@@ -2,7 +2,6 @@ import { z } from "zod";
 import { factoryWriteOriginAllowed } from "./http";
 import type { FactoryHuman } from "./approval-contract";
 import type { createFactoryApprovals } from "./approval";
-import { PublicationDeferred } from "./publication-operation";
 import { FactoryMergeRefused, type createFactoryMerges } from "./merge";
 
 export interface ApprovalHttpRequest {
@@ -13,7 +12,7 @@ export interface ApprovalHttpRequest {
   origin: string | null;
   url: string;
   body?: unknown;
-  /** The person's own GitHub user token for `accept`, read only for that operation. Null when none is linked. */
+  /** The person's own GitHub user token for `merge`, read only for that operation. Null when none is linked. */
   githubToken?: () => Promise<string | null>;
 }
 
@@ -46,14 +45,18 @@ export async function handleFactoryApproval(
     }
     // The operation owns its strict payload. Bind the envelope to the validated path.
     const parsed = z.strictObject({
-      operation: z.enum(["accept", "approve", "reject", "revoke", "publish", "reconcile"]),
+      operation: z.enum(["accept", "merge", "check_merge", "approve", "reject", "reconcile"]),
       input: z.looseObject({ binding: z.looseObject({ taskId: z.literal(req.taskId) }) }),
     }).safeParse(req.body);
     if (!parsed.success) return { status: 422, body: { error: "factoryInvalid" } };
     const { operation, input } = parsed.data;
-    if (operation === "accept") {
+    if (operation === "accept" || operation === "merge" || operation === "check_merge") {
       if (!merges) return { status: 409, body: { error: "factoryAcceptanceUnavailable" } };
-      const result = await merges.accept(req.actor, input, async () => (await req.githubToken?.()) ?? null);
+      if (operation === "accept") return { status: 200, body: await merges.accept(req.actor, input) };
+      const readToken = async () => (await req.githubToken?.()) ?? null
+      const result = operation === 'check_merge'
+        ? await merges.checkMerge(req.actor, input, readToken)
+        : await merges.merge(req.actor, input, readToken);
       return { status: result.status === "merging" ? 202 : 200, body: result };
     }
     return { status: 200, body: await service[operation](req.actor, input) };
@@ -61,16 +64,6 @@ export async function handleFactoryApproval(
     // GitHub refused the person's merge (or could not be asked): the task keeps waiting.
     if (error instanceof FactoryMergeRefused)
       return { status: 409, body: { error: error.code, pullRequestUrl: error.pullRequestUrl } };
-    if (error instanceof PublicationDeferred)
-      return {
-        status: error.state === "pending" ? 202 : 409,
-        body: {
-          error: error.code,
-          publicationId: error.publicationId,
-          status: error.state,
-          nextOperation: error.state === "failed" ? null : "reconcile",
-        },
-      };
     // #192's store may throw its own Error class; consume its public error code,
     // not an instanceof identity tied to a second copy of the stage module.
     if (

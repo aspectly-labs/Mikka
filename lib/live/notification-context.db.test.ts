@@ -245,9 +245,10 @@ test('real Factory notifications retain their database across COMMIT and delayed
       await drain()
       await requestPool.query('INSERT INTO devices(id,"ownerId",name) VALUES($1,$2,\'Activity worker\')', [deviceId,owner])
       await requestPool.query('INSERT INTO agents(id,"userId",harness,name,"deviceId") VALUES($1,$2,\'codex\',$3,$4)', [agentId,owner,agentId,deviceId])
-      await requestPool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId","botId","deviceId") VALUES($1,$2,$3,$4,$5,$6)',
-        [runId,owner,task.issueId,agentId,task.botId,deviceId])
-      await requestPool.query('UPDATE factory_attempts SET "runId"=$2 WHERE id=$1 AND "taskId"=$3', [task.attemptId,runId,task.id])
+      await requestPool.query('INSERT INTO agent_runs(id,"userId","workspaceId","issueId","agentId","botId","deviceId",kind) VALUES($1,$2,$3,$4,$5,$6,$7,\'implement\')',
+        [runId,owner,intended,task.issueId,agentId,task.botId,deviceId])
+      await requestPool.query('UPDATE factory_attempts SET "runId"=$2,status=\'running\' WHERE id=$1 AND "taskId"=$3', [task.attemptId,runId,task.id])
+      await requestPool.query('UPDATE factory_tasks SET status=\'running\' WHERE id=$1', [task.id])
       const { claimLocalRun } = await import('../computer/claim')
       const { persistRunEventBatch } = await import('../secrets/run-events')
       const { identityMasker } = await import('../secrets/mask')

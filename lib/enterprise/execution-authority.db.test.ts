@@ -128,9 +128,11 @@ test('Enterprise execution authority keeps verified device/workflow/cron provena
   const alpha = (await seedWorkspace(control, userId, [{ userId, role: 'admin' }])).id
   const beta = (await seedWorkspace(control, userId, [{ userId, role: 'admin' }])).id
   const alphaBot = await seedBot(control, alpha, userId), betaBot = await seedBot(control, beta, userId)
-  const agentId = await seedAgent(control, userId), deviceId = randomUUID()
+  const agentId = await seedAgent(control, userId), deviceId = randomUUID(), repoId = randomUUID()
   await control.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled,"protocolVersion","lastSeenAt","sessionOpenedAt")
     VALUES($1,$2,'Enterprise device fixture','local',true,3,now(),now())`, [deviceId, userId])
+  await control.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl")
+    VALUES($1,$2,$3,'/tmp/enterprise-execution-fixture','https://github.com/mikka-e2e/enterprise-execution')`, [repoId, deviceId, userId])
   const organizationId = randomUUID()
   await control.query('INSERT INTO mikka_organizations(id,name,"createdBy") VALUES($1,$2,$3)', [organizationId, 'Execution fixture', userId])
   for (const workspaceId of [alpha, beta]) await control.query('INSERT INTO mikka_organization_workspaces("workspaceId","organizationId") VALUES($1,$2)', [workspaceId, organizationId])
@@ -148,6 +150,7 @@ test('Enterprise execution authority keeps verified device/workflow/cron provena
   const { persistRunCompletion } = await import('../run-publications')
   const { freezeExecutionIdentity } = await import('../execution-identity')
   const { factoryForBot } = await import('../factory/server')
+  const { factoryBinding } = await import('../factory/contract')
   const { factoryRuntimeForBot, guardFactoryClaim } = await import('../factory/runtime')
   const factories = new Map([[alpha, factoryRuntimeForBot(alphaBot)], [beta, factoryRuntimeForBot(betaBot)]])
   let issueNumber = 0
@@ -164,11 +167,24 @@ test('Enterprise execution authority keeps verified device/workflow/cron provena
   const a = await task(alpha, alphaBot), b = await task(beta, betaBot)
   const definition = await freezeExecutionIdentity(control, { userId, botId: alphaBot, deviceId,
     agentDefinition: {} as NonNullable<Parameters<typeof freezeExecutionIdentity>[1]['agentDefinition']> }, undefined, alpha)
-  async function queuedRun(requester = userId, issueId = a.issueId) {
+  async function queuedRun(requester = userId, existingIssueId?: string) {
+    let issueId = existingIssueId
+    let routedTask: Awaited<ReturnType<typeof task>>['task']
+    if (issueId) {
+      const sourceEventId = randomUUID()
+      await control.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
+        VALUES($1::uuid,$2,$3,$4,'user_message',$1::text,'{"text":"Execution authority fixture"}')`, [sourceEventId, userId, alphaBot, issueId])
+      routedTask = (await withCron(() => factoryForBot(alphaBot).route(userId, { issueId: issueId!, sourceEventId, eventId: randomUUID(), rationale: 'Verify original authority', needsSpec: false }))).task
+    } else {
+      const created = await withCron(() => task(alpha, alphaBot))
+      issueId = created.issueId
+      routedTask = created.task
+    }
     const id = randomUUID()
-    await control.query(`INSERT INTO agent_runs(id,"userId","workspaceId","botId","issueId","agentId","deviceId",status,prompt,"agentDefinition")
-      VALUES($1,$2,$3,$4,$5,$6,$7,'queued','Synthetic native claim; no executor',$8)`,
-    [id, userId, alpha, alphaBot, issueId, agentId, deviceId, JSON.stringify({ executionIdentity: { ...definition, requester } })])
+    await control.query(`INSERT INTO agent_runs(id,"userId","workspaceId","botId","issueId","agentId","deviceId","deviceRepoId",status,kind,prompt,"agentDefinition")
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,'queued','implement','Synthetic native claim; no executor',$9)`,
+    [id, userId, alpha, alphaBot, issueId, agentId, deviceId, repoId, JSON.stringify({ executionIdentity: { ...definition, requester } })])
+    await withCron(() => factoryForBot(alphaBot).apply(userId, factoryBinding(routedTask), randomUUID(), { action: 'bind_run', runId: id }))
     return id
   }
   await control.query('UPDATE enterprise_org_policy SET "enforceSso"=true WHERE "organizationId"=$1', [organizationId])
@@ -196,11 +212,12 @@ test('Enterprise execution authority keeps verified device/workflow/cron provena
   const withCron = <T>(work: () => Promise<T>) => authority.withRecoveryCronAuthority(cronRequest, work)
 
   await t.test('a real device bearer admits a queued claim, completion and later Factory read without fabricated admission', async () => {
+    const { withProjectResourceLease } = await import('../project-resources/store')
     const id = await queuedRun()
     let hook = false
-    const claimed = await native(() => claimLocalRun(pool, id, deviceId, new Date(Date.now() + 60_000), undefined, async tx => {
+    const claimed = await native(() => withProjectResourceLease(userId, alpha, () => claimLocalRun(pool, id, deviceId, new Date(Date.now() + 60_000), undefined, async tx => {
       await guardFactoryClaim(tx, userId, deviceId, id); hook = true
-    }), { runId: id })
+    })), { runId: id })
     assert.equal(claimed.status, 200); assert.equal((await claimed.json()).value, 'claimed'); assert.equal(hook, true)
     assert.equal((await control.query('SELECT status,"machineAuthority" FROM agent_runs WHERE id=$1', [id])).rows[0].status, 'preparing')
     const completed = await native(() => persistRunCompletion(userId, id, { stopReason: 'cancelled' }, deviceId), { runId: id })

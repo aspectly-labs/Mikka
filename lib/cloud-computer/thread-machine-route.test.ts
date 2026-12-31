@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { before, mock } from 'node:test'
+import { PaidResourceError } from '../abuse/policy'
 import { WorkspaceError } from '../workspace-error'
 
 // Goes through the real app/api/threads/[runId]/machine/route.ts. The session,
@@ -8,6 +9,7 @@ import { WorkspaceError } from '../workspace-error'
 // Run with --experimental-test-module-mocks.
 
 const calls: string[] = []
+let refusal: PaidResourceError | undefined
 let route: typeof import('../../app/api/threads/[runId]/machine/route')
 
 before(async () => {
@@ -19,7 +21,11 @@ before(async () => {
     namedExports: { loadWorkspaceContext: async () => ({ workspace: { id: 'workspace-a' } }), requireWorkspace: async () => undefined, WorkspaceError },
   })
   mock.module(new URL('./thread-machines.ts', import.meta.url).href, {
-    namedExports: { threadMachineAction: async (_pool: unknown, _actor: unknown, runId: string, action: string) => { calls.push(action); return { runId, state: action } } },
+    namedExports: { threadMachineAction: async (_pool: unknown, _actor: unknown, runId: string, action: string) => {
+      if (refusal) throw refusal
+      calls.push(action)
+      return { runId, state: action }
+    } },
   })
   route = await import('../../app/api/threads/[runId]/machine/route')
 })
@@ -58,4 +64,16 @@ test('runtime refresh retains the same-origin request boundary', async () => {
   }), {params:Promise.resolve({runId})})
   assert.equal(response.status,403)
   assert.deepEqual(calls,[])
+})
+
+test('machine resume returns the scoped billing refusal without exposing its cause', async t => {
+  t.after(() => { refusal = undefined })
+  refusal = new PaidResourceError('usage_budget_exhausted', { cause: new Error('private') })
+  const response = await post(randomUUID(), { action: 'resume' })
+  assert.equal(response.status, 403)
+  const data = await response.json()
+  assert.equal(data.error.sourceCode, 'usage_budget_exhausted')
+  assert.equal(data.error.primaryAction.kind, 'open_billing')
+  assert.equal(data.error.requestId, response.headers.get('x-request-id'))
+  assert.doesNotMatch(JSON.stringify(data), /private|add_credits/)
 })

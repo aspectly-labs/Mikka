@@ -3,7 +3,6 @@ import { withFactoryBackgroundWorkspace } from '../background-workspace'
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { z } from 'zod'
 import { FactoryError } from '../contract'
 import { factoryEventId } from '../event-id'
 import { factoryChanged } from '../../live/factory'
@@ -12,7 +11,7 @@ import type { FactoryTask } from '../store'
 import type { QuestionWake } from './schema'
 
 type Actor = { userId: string; workspaceId: string }
-type Receipt = QuestionWake & { tries: number; state: 'pending' | 'started' | 'blocked'; nextAt: string; workflowRunId?: string; submittedWorkflowId?: string; previousGeneration?: string }
+type Receipt = QuestionWake & { tries: number; state: 'pending' | 'started' | 'blocked'; nextAt: string; workflowRunId?: string; submittedWorkflowId?: string }
 const QUESTION_WAKE_MAX_TRIES = 3
 const WAKE_WINDOW = 2 * 60_000
 const FAILURE = 'Original session could not start'
@@ -71,7 +70,7 @@ async function transaction<T>(pool: Pool, userId: string, target: { taskId: stri
 /** At most three unattended generations. A lost enqueue acknowledgement may
  * leave duplicate workflow records, but only one workflow can win a generation
  * before any provider call, and an older generation can never regain custody. */
-export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string, runId: string, now = new Date(), manual?: { sessionId: string; generation: string }) {
+export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string, runId: string, now = new Date()) {
   const found = await identity(pool, userId, runId)
   if (!found) return { handled: false, launched: false, recognized: false }
   const store = await questionStore(found.botId)
@@ -94,25 +93,19 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
     const task = await store.lockTask(tx, userId, found.taskId)
     const row = await scope(tx, task, runId)
     if (!row) return false
-    if (manual && !(await tx.query('SELECT 1 FROM "session" WHERE id=$1 AND "userId"=$2 AND "expiresAt">clock_timestamp() FOR SHARE', [manual.sessionId, userId])).rowCount)
-      throw new FactoryError('factoryHumanRequired')
     const saved = await receipt(tx, task, runId), previous = saved?.result
     if (previous?.generation !== observed?.result.generation || previous?.workflowRunId !== observed?.result.workflowRunId || previous?.submittedWorkflowId !== observed?.result.submittedWorkflowId) return null
     if (!row.idle || !terminal) return null
-    if (manual) {
-      if (!previous || previous.state !== 'blocked' || previous.generation !== manual.generation) return null
-    } else {
-      if (previous && Date.parse(previous.nextAt) > now.getTime()) return null
-      if ((previous?.tries ?? 0) >= QUESTION_WAKE_MAX_TRIES) {
-        if (previous?.state !== 'blocked') {
-          await tx.query(`UPDATE factory_events SET result=result || '{"state":"blocked"}'::jsonb WHERE "taskId"=$1 AND "eventId"=$2`, [task.id, eventIdFor(task, runId)])
-          await factoryChanged(tx, task)
-        }
-        return null
+    if (previous && Date.parse(previous.nextAt) > now.getTime()) return null
+    if ((previous?.tries ?? 0) >= QUESTION_WAKE_MAX_TRIES) {
+      if (previous?.state !== 'blocked') {
+        await tx.query(`UPDATE factory_events SET result=result || '{"state":"blocked"}'::jsonb WHERE "taskId"=$1 AND "eventId"=$2`, [task.id, eventIdFor(task, runId)])
+        await factoryChanged(tx, task)
       }
+      return null
     }
     const wake: Receipt = { eventId: eventIdFor(task, runId), generation: randomUUID(), tries: (previous?.tries ?? 0) + 1,
-      state: 'pending', nextAt: new Date(now.getTime() + WAKE_WINDOW).toISOString(), ...(previous ? { previousGeneration: previous.generation } : {}) }
+      state: 'pending', nextAt: new Date(now.getTime() + WAKE_WINDOW).toISOString() }
     const request = { kind: 'question_wake', userId, runId, questionId: row.questionId, answerId: row.answerId,
       requestEpoch: task.sourceEventId, attemptId: task.attemptId, workspaceId: row.workspaceId,
       originSessionId: row.originSessionId, requiredSandboxId: row.sandboxId, definitionDigest: row.digest }
@@ -127,7 +120,7 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
   if (!launch) return { handled: launch !== false, launched: false, recognized: true }
   try {
     const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
-    const { runId: submittedWorkflowId } = await start(factoryCloudStageHandoff, [launch.actor, null, runId, false, launch.wake])
+    const { runId: submittedWorkflowId } = await start(factoryCloudStageHandoff, [launch.actor, null, runId, launch.wake])
     await pool.query(`UPDATE factory_events SET result=result || jsonb_build_object('submittedWorkflowId',$4::text)
       WHERE "taskId"=$1 AND "eventId"=$2 AND result->>'generation'=$3`, [launch.taskId, launch.wake.eventId, launch.wake.generation, submittedWorkflowId])
   } catch {
@@ -213,21 +206,4 @@ export async function questionWakeFailure(pool: Pool, userId: string, runId: str
     const saved = await receipt(tx, task, runId)
     return saved?.result.state === 'blocked' && requestMatches(saved.request, task, runId, row) ? { generation: saved.result.generation, error: FAILURE } : null
   })
-}
-
-export async function retryQueuedQuestionWake(pool: Pool, actor: { userId: string; sessionId: string }, runId: string, expectedGeneration: string): Promise<{ runId: string; continued: false }> {
-  if (!z.uuid().safeParse(expectedGeneration).success) throw new FactoryError('factoryInvalid')
-  if (!(await pool.query('SELECT 1 FROM "session" WHERE id=$1 AND "userId"=$2 AND "expiresAt">clock_timestamp()', [actor.sessionId, actor.userId])).rowCount)
-    throw new FactoryError('factoryHumanRequired')
-  const result = await wakeQueuedQuestionContinuation(pool, actor.userId, runId, new Date(), { sessionId: actor.sessionId, generation: expectedGeneration })
-  if (!result.launched) {
-    const found = await identity(pool, actor.userId, runId)
-    if (!found) throw new FactoryError('factoryQuestionContinuationUnavailable')
-    const store = await questionStore(found.botId)
-    const task = await transaction(pool, actor.userId, found, tx => store.readTask(tx, actor.userId, found.taskId)), saved = await receipt(pool, task, runId)
-    // Concurrent clicks observing one failed generation acknowledge its one
-    // already reserved successor; they never reserve a second successor.
-    if (saved?.result.previousGeneration !== expectedGeneration || saved.result.state === 'blocked') throw new FactoryError('factoryQuestionContinuationUnavailable')
-  }
-  return { runId, continued: false }
 }

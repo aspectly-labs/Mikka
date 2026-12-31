@@ -1,7 +1,7 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import { db, pool } from '@/lib/db'
-import { PaidResourceError } from '@/lib/abuse/policy'
+import { PaidResourceError, type PaidResourceCode } from '@/lib/abuse/policy'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { workspaceDb, workspacePool } from '@/lib/workspace-db'
 import { resolvePlatformBillingAccount } from '@/lib/billing/organization-account'
@@ -98,7 +98,7 @@ async function sharedCreditAccounts(workspaceId: string): Promise<{ personalId: 
 }
 
 /** The workspace has nothing to spend: a member's shared credits may pay instead (lib/credit-shares.ts). */
-const EMPTY_BALANCE = new Set(['verification_required', 'free_allowance_used', 'points_exhausted'])
+export const EMPTY_BALANCE: ReadonlySet<PaidResourceCode> = new Set(['verification_required', 'free_allowance_used', 'points_exhausted'])
 /**
  * Runs `attempt` against the workspace's own balance, then, while that is
  * empty, against each balance a member shared with it, oldest share first.

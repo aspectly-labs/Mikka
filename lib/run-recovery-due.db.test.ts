@@ -120,21 +120,43 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     await clear()
   })
 
-  await t.test('a queued retry is not due while its device holds a session, and due at once when the session closes', async () => {
+  for (const retryOf of [null, randomUUID()]) await t.test(`a queued local ${retryOf ? 'retry' : 'task'} waits offline until stopped`, async () => {
     const device = randomUUID()
     await pool.query(`INSERT INTO devices (id,"ownerId",name,"sessionOpenedAt") VALUES ($1,'owner','Device',now())`, [device])
-    await run({ status: 'queued', retryOf: randomUUID(), deviceId: device })
-    assert.equal(await due(), null, 'no presence clock to wait for: the session report arms the timer')
+    const id = await run({ status: 'queued', retryOf, deviceId: device })
+    assert.equal(await due(), null)
     await pool.query(`UPDATE devices SET "sessionClosedAt"=clock_timestamp()`)
-    near(await due(), await dbNow())
+    assert.deepEqual(await runRecoveryDueSweeps(pool, { factoryLifecycle: true }), { next: null, due: new Set() })
+    await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1`, [id])
+    assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['leases']))
+    await pool.query(`UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1`, [id])
+    assert.equal(await due(), null)
     await clear()
   })
 
-  await t.test('a soft-deleted queued retry does not arm the lease sweep when its device is offline', async () => {
+  await t.test('a queued cloud stop belongs to the machine lifecycle', async () => {
     const device = randomUUID()
-    await pool.query(`INSERT INTO devices (id,"ownerId",name,"sessionOpenedAt","sessionClosedAt") VALUES ($1,'owner','Device',now()-interval '1 minute',now())`, [device])
-    await run({ status: 'queued', retryOf: randomUUID(), deviceId: device, deletedAt: new Date() })
+    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,'owner','Cloud','cloud')`, [device])
+    await run({ status: 'queued', retryOf: randomUUID(), deviceId: device, stopRequestedAt: new Date() })
     assert.equal(await due(), null)
+    await clear()
+  })
+
+  await t.test('the watchdog ignores queued local work until the selected device reconnects', async () => {
+    const task = randomUUID(), attempt = randomUUID(), device = randomUUID(), issue = randomUUID()
+    await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt")
+      VALUES('owner','Fixture','owner@example.invalid',true,now(),now())`)
+    await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,'owner','Device')`, [device])
+    const runId = await run({ status: 'queued', retryOf: randomUUID(), deviceId: device, issueId: issue })
+    await pool.query(`INSERT INTO factory_attempts (id,"taskId","runId",stage,ordinal,position,status,reason)
+      VALUES ($1,$2,$3,'execute',1,1,'running','fixture')`, [attempt, task, runId])
+    await pool.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,"attemptId",status,stage,reason,"updatedAt")
+      VALUES ($1,'owner',$2,$3,'{}',$4,'running','execute','fixture',now()-interval '2 hours')`, [task, issue, randomUUID(), attempt])
+    assert.equal(await due(), null)
+    await pool.query(`INSERT INTO devices (id,"ownerId",name,"sessionOpenedAt") VALUES ($1,'owner','Other',now())`, [randomUUID()])
+    assert.equal(await due(), null)
+    await pool.query(`UPDATE devices SET "sessionOpenedAt"=now() WHERE id=$1`, [device])
+    assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: true })).due, new Set(['tasks']))
     await clear()
   })
 

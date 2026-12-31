@@ -9,13 +9,14 @@ import { CursorAdapter } from "./adapters/cursor"
 import type { AgentAdapter, AgentSession, StartOptions } from "./adapters/types"
 import { spawnCli } from "./agents/child"
 import type { ComputerSpecProvider } from "./agents/run-context"
-import { ensureHarness, type HarnessStore } from "./harness-install"
-import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
+import { ensureHarness, harnessBinaryPath, harnessInstallState, type HarnessStore, type ManagedHarness } from "./harness-install"
+import { hasBlueprintWorker, isSubscriptionGatewayCredential } from '@mikka/protocol/device'
+import { preflightLocalSubscription } from './subscription-preflight'
 import { requireRunToolApproval } from "./agents/tool-approval"
 import { buildChildEnv } from "./env"
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { removeRunCredentials } from "./run-scratch"
-import { matchesThreadSession } from './runs/thread-continuation'
+import { matchesQuestionSession, matchesThreadSession } from './runs/thread-continuation'
 import type { RunJournal } from './runs/journal'
 
 type Detail = UserErrorDetail<"subscription_local_runtime_unavailable">
@@ -31,6 +32,7 @@ const startFailed = (error: unknown) => isUnavailable(error) ? error
 interface LocalDevice {
   stateDir: string
   store: HarnessStore
+  allowInstall?: boolean
   binaries?: Partial<Record<Harness, string>>
   computerProvider?: ComputerSpecProvider
   journal?: Pick<RunJournal, 'get'>
@@ -40,27 +42,37 @@ interface LocalDevice {
 export function createLocalAdapters(host: LocalDevice) {
   if ("sandbox" in host) throw new TypeError("Custom agent launchers are unsupported")
   const { stateDir, binaries, computerProvider } = host
+  async function binary(harness: ManagedHarness) {
+    if (harnessInstallState(host.store, harness).state === 'installed') return harnessBinaryPath(host.store, harness)
+    if (!host.allowInstall) throw unavailable('cli_missing')
+    return ensureHarness(host.store, harness)
+  }
   const adapters = new Map<Harness, AgentAdapter>([
     ["claude_code", new ClaudeAdapter({
-      stateDir, binary: binaries?.claude_code, ensureBinary: () => ensureHarness(host.store, "claude_code"), computerProvider,
+      stateDir, binary: binaries?.claude_code, ensureBinary: () => binary("claude_code"), computerProvider,
     })],
     ["codex", new CodexAdapter({
-      spawnCli, stateDir, binary: binaries?.codex, ensureBinary: () => ensureHarness(host.store, "codex"), computerProvider,
+      spawnCli, stateDir, binary: binaries?.codex, ensureBinary: () => binary("codex"), computerProvider,
     })],
     ["cursor", new CursorAdapter({ stateDir, binary: binaries?.cursor, computerProvider })],
   ])
 
-  async function startSubscription(assignment: RunAssignment, options: StartOptions): Promise<AgentSession> {
+  async function startSubscription(
+    assignment: RunAssignment,
+    options: StartOptions,
+    launch?: (adapter: AgentAdapter, options: StartOptions) => Promise<AgentSession>,
+  ): Promise<AgentSession> {
     const gate = requireRunToolApproval(options.runId, options.toolApproval)
     const selected = assignment.subscriptionBinding
     const kind = assignment.harness
     const adapter = adapters.get(kind)
     const credential = assignment.modelCredential
     const context = assignment.subscriptionContext
-    if (!adapter || !selected || !context || assignment.subscriptionLease || !isSubscriptionGatewayCredential(credential, kind === "codex" ? "openai" : "anthropic") ||
+    if (!hasBlueprintWorker(assignment) || !adapter || !selected || !context || assignment.subscriptionLease || !isSubscriptionGatewayCredential(credential, kind === "codex" ? "openai" : "anthropic") ||
       context.route !== selected.route || options.runId !== assignment.runId || (kind !== "codex" && kind !== "claude_code") ||
       selected.route !== (kind === "codex" ? "codex_cli" : "claude_code_cli") ||
-      (options.continueSession && !matchesThreadSession(assignment, options, host.journal))) throw unavailable("assignment_invalid")
+      (assignment.requireSessionResume ? !matchesQuestionSession(assignment, options, host.journal)
+        : (assignment.resumeSessionId || options.continueSession) && !matchesThreadSession(assignment, options, host.journal))) throw unavailable("assignment_invalid")
     let closed = false
     const close = () => {
       if (closed) return
@@ -73,18 +85,36 @@ export function createLocalAdapters(host: LocalDevice) {
       if (options.model !== undefined && context.modelId !== options.model) throw unavailable("model_mismatch")
       const clean = taskExecutionEnv(buildChildEnv({ host: options.env, runId: options.env.MIKKA_RUN_ID === undefined ? undefined : options.runId }), options)
       if (Object.entries(options.env).some(([name, value]) => clean[name] !== value)) throw unavailable("env_not_clean")
-      const session = await adapter.start({
+      const executable = binaries?.[kind] ?? await binary(kind)
+      if (!await gate.checkLive()) throw unavailable('run_closed')
+      const checked = await preflightLocalSubscription(kind, { store: host.store, scratchDir: stateDir, binary: executable })
+      if (!checked.ready) throw checked.error
+      if (!await gate.checkLive()) throw unavailable('run_closed')
+      const startAdapter = launch ?? ((target, opts) => target.start(opts))
+      const session = await startAdapter(adapter, {
         ...options, modelCredential: credential, subscriptionBinding: selected,
         ...(options.continueSession ? { requireSessionResume: true } : {}),
       })
       const finish = () => { offRevoke(); close() }
+      let idleSettled = false
       return {
         sessionId: session.sessionId,
         get runtimeModel() { return session.runtimeModel },
         async *events() {
-          try { yield* session.events() } finally { finish() }
+          try {
+            for await (const event of session.events()) {
+              if (event.type === 'exit' && event.sessionIdle) idleSettled = true
+              yield event
+            }
+          } finally {
+            offRevoke()
+            if (!idleSettled) close()
+          }
         },
-        send: (text, mode) => session.send(text, mode),
+        send: (text, sendOptions) => session.send(text, sendOptions),
+        ...(session.compact ? { compact: (instructions?: string) => session.compact!(instructions) } : {}),
+        ...(session.pauseGoal ? { pauseGoal: (goalId: string) => session.pauseGoal!(goalId) } : {}),
+        ...(session.detach ? { detach: async () => { try { await session.detach!() } finally { finish() } } } : {}),
         cancel: async () => { try { await session.cancel() } finally { finish() } },
       }
     } catch (error) {

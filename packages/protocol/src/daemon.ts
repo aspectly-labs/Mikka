@@ -16,6 +16,7 @@
 import { z } from "zod"
 import { TERMINAL_RUN_STATES } from "./run-state"
 import { sanitizeTraceContext } from './trace-context'
+import { deviceForemanModel, deviceForemanOwner } from './device'
 
 import { harnessInfoSchema, harnessSchema } from "./harness"
 import { quotaSnapshotReportSchema, quotaSnapshotSchema } from "./quota"
@@ -135,6 +136,11 @@ export const daemonStatusSchema = z.object({
   protocolVersion: z.number().int(),
   pid: z.number().int(),
   dataDir: z.string(),
+  /** The issuer and live registration returned by this daemon. */
+  serverUrl: z.url().max(2048).optional(),
+  ownerId: deviceForemanOwner.optional(),
+  /** Signed-out profile binding for repair only. Grants no access to the account. */
+  profileOwnerId: deviceForemanOwner.optional(),
   /** Null until the device is registered with the server. */
   deviceId: z.string().nullable(),
   /** The workspace the device credential was handed over for, if named. */
@@ -167,6 +173,10 @@ export const daemonRunActivity = { method: "daemon.runActivity", payload: z.obje
 
 const empty = z.object({}).optional()
 const ok = z.object({ ok: z.literal(true) })
+const deviceBinding = z.strictObject({
+  serverUrl: z.url().max(2048), deviceId: z.string().min(1).max(64), ownerId: z.string().min(1).max(256),
+})
+export type DeviceForemanBinding = z.infer<typeof deviceBinding>
 
 /** Every method except `daemon.hello` requires a completed handshake. */
 export const daemonRpc = {
@@ -192,7 +202,9 @@ export const daemonRpc = {
   "device.setCredential": {
     params: z.object({
       credential: z.string().min(1),
-      /** Needed only for users in more than one workspace. */
+      serverUrl: deviceBinding.shape.serverUrl.optional(),
+      ownerId: deviceBinding.shape.ownerId.optional(),
+      /** Only hosted bootstrap can hand off a workspace binding. */
       workspaceId: z.uuid().optional(),
       /** Correlation for a cloud worker handoff; never authentication. */
       traceContext: z.unknown().transform(sanitizeTraceContext).optional(),
@@ -200,7 +212,21 @@ export const daemonRpc = {
     result: ok,
   },
   /** Forget the device credential (the person signed out of the app). */
-  "device.clearCredential": { params: empty, result: ok },
+  "device.clearCredential": {
+    params: z.strictObject({ expected: deviceBinding.omit({ deviceId: true }).optional() }).optional(),
+    result: ok,
+  },
+  /** The daemon owns model discovery, profile storage and the registered server link. */
+  "device.foreman": {
+    params: z.strictObject({
+      action: z.enum(['status', 'start', 'stop']),
+      expected: deviceBinding, model: deviceForemanModel.optional(), modelUrl: z.string().max(256).optional(),
+    }).refine(value => value.action === 'start' || (value.model === undefined && value.modelUrl === undefined)),
+    result: deviceBinding.extend({
+      state: z.enum(['running', 'stopped', 'unavailable']), model: deviceForemanModel.nullable(),
+      error: z.string().max(64).optional(),
+    }),
+  },
   /** Claim a queued run pinned to this device and start it. */
   "runs.start": {
     params: z.object({ runId: z.string() }),

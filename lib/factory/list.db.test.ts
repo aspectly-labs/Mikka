@@ -1,4 +1,4 @@
-// BE-2 / #445: list carries the current candidate's sha and its newest publication.
+// BE-2 / #445: list carries the current candidate's sha and its Skill activation.
 // Real migrations and store over a disposable *_e2e PG.
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import assert from "node:assert/strict";
@@ -18,7 +18,7 @@ if (url) {
 }
 else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("list: candidate sha + newest publication of the current candidate only", { skip: !url, timeout: 180000 }, async () => {
+test("list: candidate sha and completed activation of the current candidate only", { skip: !url, timeout: 180000 }, async () => {
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `fac_list_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');
@@ -49,39 +49,39 @@ test("list: candidate sha + newest publication of the current candidate only", {
     await candidate(oldCand, shaOld);
     await candidate(curCand, shaCur);
     await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason) VALUES ($1,$2,'approval',1,100,'passed',$3,'fixture')`, [attempt, taskId, curCand]);
-    let n = 0;
-    const publish = async (candidateId: string, status: string, createdAt: string, finishedAt: string | null) => {
+    const publish = async (candidateId: string, status: string, createdAt: string, finishedAt: string | null, action = "activate_skill") => {
       const approvalId = randomUUID(), id = randomUUID();
-      n++;
-      await pool.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt") VALUES ($1,$2,$3,$4,'owner','owner','s',$5,'{}','{}','deploy_preview','t${n}','d','{}',1,$4,1,now()+interval '1 hour')`, [approvalId, taskId, candidateId, attempt, randomUUID()]);
-      await pool.query(`INSERT INTO factory_publications(id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,"createdAt","finishedAt") VALUES ($1,$2,$3,$4,'deploy_preview','t${n}',$5,'{}',$6,$7,$8)`, [id, approvalId, taskId, candidateId, randomUUID(), status, createdAt, finishedAt]);
+      const target = action === "activate_skill" ? "mikka-builtin:run-report" : "preview";
+      await pool.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
+        VALUES ($1,$2,$3,$4,'owner','session:s','s',$5,'{}','{}',$6,$7,'{}',1,$4,1,now())`, [approvalId, taskId, candidateId, attempt, randomUUID(), action, target]);
+      await pool.query(`INSERT INTO factory_publications(id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,"createdAt","finishedAt")
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'{}',$8,$9,$10)`, [id, approvalId, taskId, candidateId, action, target, randomUUID(), status, createdAt, finishedAt]);
       return { id, approvalId };
     };
-    // Newest overall belongs to the OLD candidate: dropping the candidateId filter would pick it.
+    // Both the previous candidate and an unsupported target have newer records.
     await publish(oldCand, "succeeded", "2026-10-30T09:00:00+00", "2026-10-30T09:01:00+00");
-    const older = await publish(curCand, "succeeded", "2026-10-30T05:00:00+00", "2026-10-30T05:02:00+00");
-    const newest = await publish(curCand, "uncertain", "2026-10-30T05:00:00+00", null);
-    // Make DESC unambiguous: newest strictly later than older.
-    await pool.query(`UPDATE factory_publications SET "createdAt"='2026-10-30T06:30:00+00' WHERE id=$1`, [newest.id]);
+    await publish(curCand, "succeeded", "2026-10-30T06:30:00+00", "2026-10-30T06:32:00+00", "deploy_preview");
+    const current = await publish(curCand, "succeeded", "2026-10-30T05:00:00+00", "2026-10-30T05:02:00+00");
     await pool.query(`UPDATE factory_tasks SET "candidateId"=$2,"attemptId"=$3,reason='blocked: Bearer abc.def.ghi' WHERE id=$1`, [taskId, curCand, attempt]);
 
     const [row] = (await store.listForIssue("owner", issueId)).tasks;
     assert.equal(row.candidateId, curCand);
     assert.equal(row.candidateSha, shaCur);
     assert.deepEqual(row.publication, {
-      id: newest.id, approvalId: newest.approvalId, status: "uncertain", action: "deploy_preview", target: "t3",
-      createdAt: "2026-10-30T06:30:00.000Z", finishedAt: null,
+      ...current, status: "succeeded", action: "activate_skill", target: "mikka-builtin:run-report",
+      createdAt: "2026-10-30T05:00:00.000Z", finishedAt: "2026-10-30T05:02:00.000Z",
     });
-    assert.notEqual(row.publication!.id, older.id);
     assert.match(row.reason, /\[REDACTED\]/);
     assert.doesNotMatch(row.reason, /abc\.def\.ghi/);
 
-    // finishedAt is ISO Z too.
-    await pool.query(`DELETE FROM factory_publications WHERE id=$1`, [newest.id]);
-    const [after] = (await store.listForIssue("owner", issueId)).tasks;
-    assert.equal(after.publication?.id, older.id);
-    assert.equal(after.publication?.finishedAt, "2026-10-30T05:02:00.000Z");
-    assert.equal(after.publication?.createdAt, "2026-10-30T05:00:00.000Z");
+    await pool.query(`UPDATE factory_publications SET target='unsupported' WHERE id=$1`, [current.id]);
+    assert.equal((await store.listForIssue("owner", issueId)).tasks[0].publication, null);
+    await pool.query(`UPDATE factory_publications SET target='mikka-builtin:run-report' WHERE id=$1`, [current.id]);
+    for (const status of ["reserved", "uncertain", "failed"]) {
+      await pool.query(`UPDATE factory_publications SET status=$2 WHERE id=$1`, [current.id, status]);
+      const [after] = (await store.listForIssue("owner", issueId)).tasks;
+      assert.equal(after.publication, null);
+    }
   } finally {
     await dropTestDatabase(admin, database, pool);
     await admin.end();

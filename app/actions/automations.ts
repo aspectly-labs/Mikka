@@ -21,8 +21,8 @@ async function automationActor(workspaceId?: string) {
 
 /**
  * 自动化: the page's commands. Every one goes through the schedules' one writer, `executeScheduleCommand`, as the
- * signed-in person in the workspace they have open, with that workspace's Coordinator as the chat that gets the run
- * reports. Who may list, pause, cancel, update, resume and run is the store's rule, unchanged.
+ * signed-in person in the workspace they have open. The store checks any named dispatch Bot in that workspace
+ * before using it for reports. Unassigned schedules use the workspace default.
  */
 async function command<T>(input: Command, workspaceId?: string, finish?: (workspaceId: string, result: T) => Promise<T>): Promise<ActionResult<T>> {
   return runAction(async () => {

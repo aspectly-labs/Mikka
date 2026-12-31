@@ -1,0 +1,221 @@
+import { dump as dumpYaml } from 'js-yaml'
+import { z } from 'zod'
+import coreDefinition from './core-blueprint.json'
+import { digest } from '@/lib/agent-kit/definition'
+import { FACTORY_OUTCOMES, FACTORY_STAGES, type FactoryStage } from './contract'
+
+/** MIT Open Factory Spec v0.2.0 declarative blueprint schemas, defaults, digest, YAML, and flattener. @internal */
+export const OPEN_FACTORY_SPEC_VERSION = '0.2.0' as const
+const TERMINAL_TARGET = 'completed' as const
+
+export const blueprintIdentifierSchema = z.string().trim().min(1).max(64).regex(/^[a-z][a-z0-9_-]*$/)
+const blueprintGateKindSchema = z.enum(['spec_approval', 'human_review'])
+export type BlueprintGateKind = z.infer<typeof blueprintGateKindSchema>
+
+const blueprintTransitionRuleSchema = z.strictObject({
+  outcomeIn: z.array(z.enum(FACTORY_OUTCOMES)).min(1).max(FACTORY_OUTCOMES.length).optional(),
+  outcomeNotIn: z.array(z.enum(FACTORY_OUTCOMES)).min(1).max(FACTORY_OUTCOMES.length).optional(),
+  reviewed: z.boolean().optional(),
+  needsSpec: z.boolean().optional(),
+  repair: z.boolean().optional(),
+  directAnswer: z.boolean().optional(),
+  directDelivery: z.boolean().optional(),
+})
+
+const blueprintTransitionSchema = z.strictObject({
+  to: z.union([z.literal(TERMINAL_TARGET), blueprintIdentifierSchema]),
+  when: z.string().trim().min(1).max(240),
+  rule: blueprintTransitionRuleSchema.optional(),
+})
+export type BlueprintTransition = z.infer<typeof blueprintTransitionSchema>
+
+const blueprintStageSchema = z.strictObject({
+  id: blueprintIdentifierSchema,
+  name: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(400).optional(),
+  internalStage: z.enum(FACTORY_STAGES).optional(),
+  internalStages: z.array(z.enum(FACTORY_STAGES)).min(1).max(4).optional(),
+  workerId: blueprintIdentifierSchema.optional(),
+  intake: z.strictObject({
+    harness: z.literal('eve'),
+    onMissingInput: z.literal('wait'),
+    answer: z.string().trim().min(1).max(600),
+    question: z.string().trim().min(1).max(600),
+    research: z.string().trim().min(1).max(600),
+    execution: z.string().trim().min(1).max(600),
+  }).optional(),
+  gate: blueprintIdentifierSchema.optional(),
+  scopeId: blueprintIdentifierSchema.optional(),
+  skippable: z.boolean().optional(),
+  to: z.array(blueprintTransitionSchema).min(1).max(16),
+})
+type BlueprintStage = z.infer<typeof blueprintStageSchema>
+
+const blueprintScopeSchema = z.strictObject({
+  id: blueprintIdentifierSchema,
+  name: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(400).optional(),
+  entry: blueprintIdentifierSchema,
+  stageIds: z.array(blueprintIdentifierSchema).min(1).max(32),
+  to: z.array(blueprintTransitionSchema).max(16).default([]),
+})
+type BlueprintScope = z.infer<typeof blueprintScopeSchema>
+
+const blueprintGateSchema = z.strictObject({
+  id: blueprintIdentifierSchema,
+  kind: blueprintGateKindSchema,
+  name: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(400).optional(),
+  stageId: blueprintIdentifierSchema,
+})
+type BlueprintGate = z.infer<typeof blueprintGateSchema>
+
+function validateBlueprintTopology(
+  bp: { entry: string; stages: readonly BlueprintStage[]; scopes: readonly BlueprintScope[]; gates: readonly BlueprintGate[] },
+  ctx: z.RefinementCtx,
+): void {
+  const stageById = new Map<string, BlueprintStage>()
+  const scopeIds = new Set<string>()
+  const gateIds = new Set<string>()
+  const addErr = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message })
+
+  bp.stages.forEach((stage, i) => {
+    if (stage.id === TERMINAL_TARGET) addErr(['stages', i, 'id'], 'Stage id cannot be reserved target "completed"')
+    if (stageById.has(stage.id)) addErr(['stages', i, 'id'], `Duplicate stage id "${stage.id}"`)
+    stageById.set(stage.id, stage)
+    if (stage.internalStages) {
+      if (new Set(stage.internalStages).size !== stage.internalStages.length) addErr(['stages', i, 'internalStages'], 'Duplicate internal stage')
+      if (stage.internalStage && !stage.internalStages.includes(stage.internalStage)) addErr(['stages', i, 'internalStages'], 'internalStages must include internalStage')
+    }
+  })
+
+  bp.scopes.forEach((scope, i) => {
+    if (scope.id === TERMINAL_TARGET || stageById.has(scope.id) || scopeIds.has(scope.id)) addErr(['scopes', i, 'id'], `Duplicate or reserved scope id "${scope.id}"`)
+    scopeIds.add(scope.id)
+  })
+  bp.gates.forEach((gate, i) => {
+    if (gateIds.has(gate.id)) addErr(['gates', i, 'id'], `Duplicate gate id "${gate.id}"`)
+    gateIds.add(gate.id)
+  })
+
+  const validTargets = new Set<string>([...stageById.keys(), ...scopeIds, TERMINAL_TARGET])
+  if (!stageById.has(bp.entry) && !scopeIds.has(bp.entry)) addErr(['entry'], `Unknown entry target "${bp.entry}"`)
+
+  const scopeMembers = new Map<string, Set<string>>()
+  bp.scopes.forEach((scope, i) => {
+    const members = new Set<string>()
+    scope.stageIds.forEach((memberId, j) => {
+      const member = stageById.get(memberId)
+      if (!member || members.has(memberId) || member.scopeId !== scope.id) {
+        addErr(['scopes', i, 'stageIds', j], `Invalid or mismatched scope stage "${memberId}"`)
+      }
+      members.add(memberId)
+    })
+    scopeMembers.set(scope.id, members)
+    if (!members.has(scope.entry)) addErr(['scopes', i, 'entry'], `Scope entry "${scope.entry}" must be in stageIds`)
+    scope.to.forEach((edge, j) => { if (!validTargets.has(edge.to)) addErr(['scopes', i, 'to', j, 'to'], `Unknown target "${edge.to}"`) })
+  })
+
+  bp.stages.forEach((stage, i) => {
+    if (stage.gate && !gateIds.has(stage.gate)) addErr(['stages', i, 'gate'], `Unknown gate "${stage.gate}"`)
+    if (stage.scopeId && !scopeMembers.get(stage.scopeId)?.has(stage.id)) addErr(['stages', i, 'scopeId'], `Unknown or mismatched scope "${stage.scopeId}"`)
+    stage.to.forEach((edge, j) => { if (!validTargets.has(edge.to)) addErr(['stages', i, 'to', j, 'to'], `Unknown target "${edge.to}"`) })
+  })
+
+  bp.gates.forEach((gate, i) => {
+    const stage = stageById.get(gate.stageId)
+    if (!stage || stage.gate !== gate.id) addErr(['gates', i, 'stageId'], `Gate "${gate.id}" must reference a stage declaring it`)
+  })
+}
+
+export const factoryBlueprintSchema = z.strictObject({
+  specVersion: z.literal(OPEN_FACTORY_SPEC_VERSION),
+  id: blueprintIdentifierSchema,
+  name: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(400).optional(),
+  entry: blueprintIdentifierSchema,
+  stages: z.array(blueprintStageSchema).min(1).max(32),
+  scopes: z.array(blueprintScopeSchema).max(16).default([]),
+  gates: z.array(blueprintGateSchema).max(16).default([]),
+}).superRefine(validateBlueprintTopology)
+export type FactoryBlueprint = z.infer<typeof factoryBlueprintSchema>
+
+// The exchange schema can describe other Open Factory graphs. Compile the
+// deployed graph against the handlers we have before admitting any requests.
+// Every runnable stage needs one owner. An unsupported node is a configuration
+// error, never an instruction to skip part of the workflow.
+/** @internal */
+export function executableBlueprint(input: unknown): FactoryBlueprint {
+  const definition = factoryBlueprintSchema.parse(input)
+  const nodes = flattenBlueprintStages(definition)
+  const entry = definition.scopes.find(scope => scope.id === definition.entry)?.entry ?? definition.entry
+  const invalid = (id: string): never => { throw new Error('Unsupported Factory Blueprint binding for ' + id) }
+  const assigned = new Set<FactoryStage>()
+  for (const { stage, gate, ownedInternalStages } of nodes) {
+    const handler = stage.internalStage
+    if (!handler || !ownedInternalStages.length) return invalid(stage.id)
+    for (const role of ownedInternalStages) {
+      if (assigned.has(role) || (role !== handler && !(handler === 'approval' && role === 'publish'))) return invalid(stage.id)
+      assigned.add(role)
+    }
+    if (handler === 'clarify') {
+      if (stage.id !== entry || stage.workerId !== 'triager' || !stage.intake || stage.skippable || gate) return invalid(stage.id)
+    } else if (stage.intake) return invalid(stage.id)
+    else if (handler === 'approval') {
+      if (gate?.kind !== 'human_review' || stage.workerId || !ownedInternalStages.includes('publish')) return invalid(stage.id)
+    } else {
+      if (handler === 'publish' || !stage.workerId || stage.workerId === 'triager') return invalid(stage.id)
+      if (gate?.kind !== (handler === 'spec' ? 'spec_approval' : undefined)) return invalid(stage.id)
+    }
+    if (gate?.stageId && gate.stageId !== stage.id) return invalid(stage.id)
+    if (stage.to.some(edge => definition.scopes.some(scope => scope.id === edge.to))) return invalid(stage.id)
+  }
+  for (const stage of FACTORY_STAGES) if (!assigned.has(stage)) return invalid(stage)
+  return immutable(definition)
+}
+
+function immutable<T>(source:T):T {
+  if (source && typeof source==='object' && !Object.isFrozen(source)) {
+    for (const value of Object.values(source)) immutable(value)
+    Object.freeze(source)
+  }
+  return source
+}
+
+/** The checked-in graph is the sole definition. The executor, receipts,
+ * workflow explorer and YAML export all read this validated instance. */
+export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = executableBlueprint(coreDefinition)
+
+export function blueprintDigest(bp: FactoryBlueprint): string {
+  return digest(bp)
+}
+
+const coreDigest = blueprintDigest(CORE_FACTORY_BLUEPRINT)
+
+/** An index is meaningful only in the exact ordered definition that produced it. */
+export function blueprintReceipt(transitionIds: readonly string[]) {
+  return { digest: coreDigest, transitionIds }
+}
+
+export function blueprintToYaml(bp: FactoryBlueprint): string {
+  return dumpYaml(bp, { noRefs: true, lineWidth: 100, sortKeys: false })
+}
+
+export interface FlattenedBlueprintStage {
+  stage: BlueprintStage
+  scope: BlueprintScope | null
+  gate: BlueprintGate | null
+  ownedInternalStages: readonly FactoryStage[]
+}
+
+/** Expand a blueprint's stages in deterministic execution order with resolved scope and gate metadata. */
+export function flattenBlueprintStages(bp: FactoryBlueprint): FlattenedBlueprintStage[] {
+  const scopeById = new Map(bp.scopes.map(scope => [scope.id, scope]))
+  const gateById = new Map(bp.gates.map(gate => [gate.id, gate]))
+  return bp.stages.map(stage => ({
+    stage,
+    scope: stage.scopeId ? (scopeById.get(stage.scopeId) ?? null) : null,
+    gate: stage.gate ? (gateById.get(stage.gate) ?? null) : null,
+    ownedInternalStages: stage.internalStages ?? (stage.internalStage ? [stage.internalStage] : []),
+  }))
+}

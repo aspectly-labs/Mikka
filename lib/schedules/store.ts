@@ -15,11 +15,11 @@ import { scheduleChatMessage } from './chat-result'
 import {
   AUTHORITY_LOST, COUNTED, MAX_ATTEMPTS, nextScheduleDue, SCHEDULE_DUE_SQL, SCHEDULE_LEASE_MS,
   scheduledInbox, UUID,
-  type AutomationSeams, type DispatchInput, type DispatchResult, type DispatchRun, type IssueReader,
+  type AutomationSeams, type DispatchInput, type DispatchResult, type IssueReader,
   type MessageGuard, type Occurrence, type RunNotice,
   type Schedule, type StoreHost, type WorkspaceAccess, type WorkspaceGuard,
 } from './store-types'
-import { listSchedules, scheduleHistory, scheduleUsage } from './store-queries'
+import { listSchedules, recordScheduleSource, scheduleHistory, scheduleUsage } from './store-queries'
 import { closeWebhookBatch, fireGitHubEvents, fireLinearEvents, fireSlackEvents, receiveWebhook } from './store-ingress'
 import {
   cancelQueuedRun, createSchedule, duplicateSchedule, mutateScheduleState,
@@ -29,7 +29,7 @@ import {
 
 export {
   nextScheduleDue, SCHEDULE_DUE_SQL, SCHEDULE_LEASE_MS, scheduledInbox,
-  type AutomationSeams, type DispatchInput, type DispatchRun, type IssueReader,
+  type AutomationSeams, type DispatchInput, type IssueReader,
   type MessageGuard, type Occurrence, type RunNotice,
   type Schedule, type WorkspaceAccess, type WorkspaceGuard,
 }
@@ -116,9 +116,9 @@ export class ScheduleStore {
     if (def.task.kind === 'agent_read' && !await this.agentAvailable(owner, botId)) throw new ScheduleError('scheduleAgentReadUnavailable', 503)
     if (def.task.kind === 'dispatch_task') {
       if (!workspaceId || !this.automation.check) throw new ScheduleError('scheduleDispatchUnavailable', 503)
-      await this.automation.check(tx, owner, workspaceId, def.task)
+      await this.automation.check(tx, owner, workspaceId, def.task, def.environmentId)
       if (def.environmentId && (!this.automation.environment || !await this.automation.environment(workspaceId, def.environmentId, owner))) throw new ScheduleError('scheduleEnvironmentUnavailable', 403)
-      if (def.singleThreadId && (!this.automation.thread || !await this.automation.thread(owner, workspaceId, def.singleThreadId))) throw new ScheduleError('scheduleThreadUnavailable', 403)
+      if (def.singleThreadId && (!this.automation.thread || !await this.automation.thread(owner, workspaceId, def.singleThreadId, def.task))) throw new ScheduleError('scheduleThreadUnavailable', 403)
       for (const repository of new Set((def.events ?? []).flatMap(trigger => trigger.source === 'github' ? trigger.repositories : []))) {
         if (!this.automation.repository || !await this.automation.repository(workspaceId, repository)) throw new ScheduleError('scheduleRepositoryUnavailable', 403)
       }
@@ -229,10 +229,12 @@ export class ScheduleStore {
     const inserted = await tx.query(`INSERT INTO coordinator_messages(id,"userId","botId",position,message) SELECT $1,$2,$3,COALESCE(MAX(position),0)+1,$4 FROM coordinator_messages WHERE "userId"=$2 AND "botId" IS NOT DISTINCT FROM $3::uuid ON CONFLICT(id) DO NOTHING`, [o.operation_id, row.owner_id, row.bot_id, { ...message, ...(streamId ? { mikkaStreamId: streamId } : {}) }])
     if (inserted.rowCount) await botChatChanged(tx, row.owner_id, row.bot_id)
     if (inserted.rowCount) await coordinatorSessionChanged(tx, row.owner_id, row.bot_id)
-    // A result is already in the chat. Whether it also needs the person (a failure, a skipped or cancelled run, a result they would want flagged)
-    // is triage's call on the Decisions API, not a fixed background tier: the event is left untriaged and undelivered.
-    await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1,$2,$3,'run_report',$4,$5) ON CONFLICT("dedupeKey") DO NOTHING`, [o.id, row.owner_id, row.bot_id, `schedule_result:${o.id}`, { source: 'schedule_result', scheduleId: row.id, title: o.definition.title, occurrenceId: o.id, operationId: o.operation_id, status, error }])
-    wakeCoordinatorAfterCommit(tx, row.owner_id)
+    // A private instruction is already in its Factory. A second hosted
+    // triage can spend the creator's credits on the runner's local work.
+    if (error !== 'scheduleDeviceUnavailable' && (o.definition.task.kind !== 'dispatch_task' || o.trigger)) {
+      await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1,$2,$3,'run_report',$4,$5) ON CONFLICT("dedupeKey") DO NOTHING`, [o.id, row.owner_id, row.bot_id, `schedule_result:${o.id}`, { source: 'schedule_result', scheduleId: row.id, title: o.definition.title, occurrenceId: o.id, operationId: o.operation_id, status, error }])
+      wakeCoordinatorAfterCommit(tx, row.owner_id)
+    }
     await tx.query('UPDATE schedule_occurrences SET reported_at=$2,report_attempts=report_attempts+1 WHERE id=$1', [o.id, this.clock()])
     await this.listChanged(tx, row.workspace_id)
   }
@@ -277,7 +279,7 @@ export class ScheduleStore {
         if (!skipReason && task.kind === 'dispatch_task') return { dispatch: o, runner }
         if (!skipReason && task.kind === 'agent_read') {
           const eventId = randomUUID()
-          await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$4,$5,'attention')`, [eventId, row.owner_id, row.bot_id, `schedule_due:${o.id}:${o.attempts}`, { source: 'schedule_due', scheduleId: row.id, title: o.definition.title, occurrenceId: o.id, text: task.prompt }])
+          await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$4,$5,'attention')`, [eventId, row.owner_id, row.bot_id, `schedule_due:${o.id}:${o.attempts}`, { source: 'schedule_due', scheduleId: row.id, title: o.definition.title, occurrenceId: o.id }])
           await botChatChanged(tx, row.owner_id, row.bot_id)
           await tx.query('UPDATE schedule_occurrences SET event_id=$2 WHERE id=$1', [o.id, eventId])
           return row.owner_id
@@ -294,31 +296,30 @@ export class ScheduleStore {
   private async finishDispatch(row: Schedule, o: Occurrence, runner: string) {
     const d = o.definition
     const task = d.task
-    if (!this.automation.dispatch || !row.workspace_id || task.kind !== 'dispatch_task') throw new ScheduleError('scheduleDispatchUnavailable', 503)
+    const workspaceId = row.workspace_id
+    if (!this.automation.dispatch || !workspaceId || task.kind !== 'dispatch_task') throw new ScheduleError('scheduleDispatchUnavailable', 503)
     const source = !o.trigger ? undefined : 'event' in o.trigger ? o.trigger.event.source : 'webhook' as const
     const event = !o.trigger ? undefined : 'event' in o.trigger ? (o.trigger.event.source === 'linear' ? describeLinearEvent(o.trigger.event) : o.trigger.event.source === 'slack' ? describeSlackEvent(o.trigger.event) : describeGitHubEvent(o.trigger.event)) : describeWebhook(o.trigger.webhook.requests)
     if (o.trigger && 'event' in o.trigger && event && !await this.runWhenHolds(row, o, event)) return this.skipQuietly(row, o, 'runWhenNotMet')
-    const run: DispatchRun = { ...(d.environmentId ? { environmentId: d.environmentId } : {}), ...(d.model ? { model: d.model } : {}), ...(d.machineSize ? { machineSize: d.machineSize } : {}), ...(d.runs ? { runs: d.runs } : {}) }
     const result = await this.automation.dispatch({
-      ownerId: runner, workspaceId: row.workspace_id, scheduleId: row.id, occurrenceId: o.id, task, ...(event && source ? { event, source } : {}),
-      ...(d.eachRun === 'same_task' ? { single: true as const } : {}), ...(d.eachRun === 'existing_thread' && d.singleThreadId ? { thread: d.singleThreadId } : {}), ...(Object.keys(run).length ? { run } : {}),
+      ownerId: runner, workspaceId, scheduleId: row.id, occurrenceId: o.id, task, ...(event && source ? { event, source } : {}),
+      ...(d.eachRun === 'same_task' ? { single: true as const } : {}), ...(d.eachRun === 'existing_thread' && d.singleThreadId ? { thread: d.singleThreadId } : {}), environmentId: d.environmentId,
     })
-    const recorded = await this.workspace(row.owner_id, row.workspace_id, () => this.transaction(async tx => {
+    const recorded = await this.workspace(row.owner_id, workspaceId, () => this.transaction(async tx => {
       await tx.query('SELECT id FROM user_schedules WHERE id=$1 FOR UPDATE', [row.id])
       // A lost lease means another worker owns this occurrence; it repeats the same idempotent dispatch.
       const done = (await tx.query<Occurrence>(`UPDATE schedule_occurrences SET status='succeeded',result=$3,error=NULL,finished_at=$4,lease_token=NULL,lease_until=NULL WHERE id=$1 AND status='running' AND lease_token=$2 RETURNING *`, [o.id, o.lease_token, result, this.clock()])).rows[0]
       if (!done) return
-      // 查看运行: only a task this run made (requestedBy, as the migration's backfill) remembers the automation; a run
-      // that continued an existing task or thread (continued) leaves that task as it was.
-      if (result.requestedBy && !result.continued && UUID.test(result.id)) await tx.query('UPDATE issues SET source_schedule_id=$2 WHERE id=$1::uuid AND source_schedule_id IS NULL', [result.id, row.id])
+      if (result.id && UUID.test(result.id)) await recordScheduleSource(tx, result.id, runner, workspaceId, row.id)
       await this.lockChat(tx, row)
       await this.report(tx, row, done, 'succeeded', result, null)
       return done
     }))
     if (!recorded) return
     await this.notice(recorded, 'succeeded')
-    // The request event waits in the runner's Bot chat: waking their chats delivers it.
-    return runner
+    // Foreman admission has already delivered to the bound device or server.
+    // Only authenticated external events are waiting in the Bot outbox.
+    return result.eventId ? runner : undefined
   }
   /**
    * 满足任一条件就运行: the run goes ahead when any trigger that took the event has no condition, or one of their

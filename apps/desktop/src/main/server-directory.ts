@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs'
-import { mkdir, open, rename } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { OFFICIAL_SERVER } from './server-policy'
 import { canonicalServerUrl, type DiscoveredServer, type ServerSignIn } from './server-discovery'
 
 /** What the app knows about a server: public discovery facts only, never a credential. */
@@ -32,15 +31,16 @@ function known(value: unknown): KnownServer | null {
  * minutes (or the built-in cloud), never from a renderer-supplied description.
  */
 export class ServerDirectory {
-  readonly cloud: string
+  readonly cloud = OFFICIAL_SERVER
   private selected: string
   private readonly servers = new Map<string, KnownServer>()
   private readonly probed = new Map<string, { server: DiscoveredServer; at: number }>()
-  private pending: Promise<void> = Promise.resolve()
+  readonly restored: string | null | undefined
 
-  constructor(private readonly file: string, cloudUrl: string, private readonly now: () => number = Date.now) {
-    this.cloud = canonicalServerUrl(cloudUrl)
-    this.selected = this.cloud
+  constructor(private readonly file: string, homeUrl: string, private readonly now: () => number = Date.now) {
+    this.selected = canonicalServerUrl(homeUrl)
+    if (this.selected !== this.cloud) this.servers.set(this.selected, this.info(this.selected))
+    this.restored = null
     try {
       const raw = readFileSync(file)
       if (raw.length > MAX_FILE) return
@@ -50,12 +50,16 @@ export class ServerDirectory {
         const server = known(item)
         if (server && server.url !== this.cloud) this.servers.set(server.url, server)
       }
-      const target = typeof parsed.target === 'string' ? canonicalServerUrl(parsed.target) : this.cloud
-      if (target === this.cloud || this.servers.has(target)) this.selected = target
-    } catch { /* No file yet, or an unreadable one: start on the cloud. */ }
+      if (typeof parsed.target !== 'string') return
+      const target = canonicalServerUrl(parsed.target)
+      if (target === parsed.target && (target === this.cloud || this.servers.has(target))) this.restored = this.selected = target
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') this.restored = undefined
+    }
   }
 
   target(): string { return this.selected }
+  knownUrls(): string[] { return [...this.servers.keys()] }
   info(url: string): KnownServer {
     const key = canonicalServerUrl(url)
     if (key === this.cloud) return { url: key, name: null, version: null, edition: 'cloud', signIn: null }
@@ -71,7 +75,7 @@ export class ServerDirectory {
   }
 
   /** The cloud, a server probed in the last ten minutes, or an already known one. */
-  select(url: string | null): string {
+  candidate(url: string | null): string {
     const key = url === null ? this.cloud : canonicalServerUrl(url)
     if (key !== this.cloud) {
       const probe = this.probed.get(key)
@@ -80,8 +84,6 @@ export class ServerDirectory {
         this.servers.set(key, { url: key, name: server.name, version: server.version, edition: server.edition, signIn: server.signIn })
       } else if (!this.servers.has(key)) throw new Error('desktop_server_not_probed')
     }
-    this.selected = key
-    void this.save()
     return key
   }
 
@@ -90,30 +92,29 @@ export class ServerDirectory {
   follow(url: string): void {
     const key = canonicalServerUrl(url)
     if (key !== this.cloud && !this.servers.has(key)) this.servers.set(key, { url: key, name: null, version: null, edition: null, signIn: null })
-    if (this.selected === key) return
-    this.selected = key
-    void this.save()
+    this.save(key)
   }
 
-  /** Forgets a disconnected server; the sign-in page returns to the cloud. */
+  /** Disconnecting the selected server keeps its sign-in address. */
   forget(url: string): void {
     const key = canonicalServerUrl(url)
-    if (key === this.cloud) return
+    if (key === this.cloud || this.selected === key) return
     this.servers.delete(key); this.probed.delete(key)
-    if (this.selected === key) this.selected = this.cloud
-    void this.save()
+    this.save(this.selected)
   }
 
-  private save(): Promise<void> {
-    const snapshot = JSON.stringify({ version: 1, target: this.selected, servers: [...this.servers.values()].slice(-MAX_SERVERS) })
-    this.pending = this.pending.then(async () => {
-      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
-      const temporary = `${this.file}.${process.pid}.tmp`
-      const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600)
-      try { await handle.writeFile(snapshot) } finally { await handle.close() }
-      await rename(temporary, this.file)
-    }).catch(() => { /* A preference that fails to save falls back to the cloud next launch. */ })
-    return this.pending
+  /** Persist before switching. A failed write must never silently select a different host on restart. */
+  private save(target: string): void {
+    const server = this.servers.get(target)
+    if (server) { this.servers.delete(target); this.servers.set(target, server) }
+    const servers = [...this.servers.values()].slice(-MAX_SERVERS)
+    const snapshot = JSON.stringify({ version: 1, target, servers })
+    if (Buffer.byteLength(snapshot) > MAX_FILE) throw new Error('desktop_server_directory_full')
+    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
+    const temporary = `${this.file}.${process.pid}.tmp`
+    const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600)
+    try { writeFileSync(fd, snapshot) } finally { closeSync(fd) }
+    renameSync(temporary, this.file)
+    this.selected = target
   }
-  saved(): Promise<void> { return this.pending }
 }

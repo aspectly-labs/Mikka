@@ -12,6 +12,14 @@ export interface BotEnvironmentRef {
   repository: string | null
 }
 
+/** Called only when neither the user nor an existing task supplied a repository. */
+export async function ownedBotRepository(ownerId: string, workspaceId: string, botId: string) {
+  const { pool } = await import('@/lib/db')
+  const { readOwnedBotEnvironment } = await import('./tenant-data/bot-ownership')
+  const bot = await readOwnedBotEnvironment(pool, { ownerId, workspaceId }, botId)
+  return bot ? botRepository({ workspaceId, ...bot }) : null
+}
+
 /** A live Environment a Bot can bind, as the New Bot window and Bot profile list it. */
 export interface BotEnvironmentOption { id: string; name: string; repositoryKeys: string[] }
 

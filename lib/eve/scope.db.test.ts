@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
 import test from 'node:test'
@@ -6,11 +7,10 @@ import {disposableDatabase} from '../../tests/helpers/e2e-target.mjs'
 
 const valid=disposableDatabase() && process.env.E2E_DATABASE_URL===process.env.MIKKA_DATABASE_URL && process.env.E2E_DATABASE_URL===process.env.DATABASE_URL
 if(process.env.REQUIRE_DB==='1'&&!valid)throw new Error('Eve ownership tests require matching isolated loopback _e2e databases')
-test('eve sessions keep Bot, Workspace, owner and surface authorization after import and replay',{skip:!valid},async t=>{
+test('eve sessions keep Bot, Workspace, owner and surface authorization through native delivery and replay',{skip:!valid},async t=>{
   const {pool}=await import('../db')
   await pool.query(await readFile(new URL('../../drizzle/20261112030100_eve_sessions.sql',import.meta.url),'utf8'))
   const {assertEveScope,assertSessionScope,registerSession}=await import('./scope')
-  const {priorHistory}=await import('./history')
   const {projectTurnState}=await import('./projection')
   const workspaceId=randomUUID(),botId=randomUUID(),otherBot=randomUUID(),ownerId='eve-owner-'+randomUUID(),other='eve-other-'+randomUUID(),sessionId='wrun_'+randomUUID()
   const scope={ownerId,botId,workspaceId,surface:'web' as const}
@@ -18,7 +18,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
     for(const owner of [ownerId,other])await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Eve owner fixture',$2,true,now(),now())`,[owner,owner+'@example.invalid'])
     await pool.query(`INSERT INTO mikka_workspaces(id,"userId",name)VALUES($1,$2,'Eve fixture')`,[workspaceId,ownerId])
     for(const owner of [ownerId,other])await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)VALUES($1,$2,'Owner',$3,'admin')`,[workspaceId,owner,owner+'@example.invalid'])
-    for(const [id,owner]of [[botId,ownerId],[otherBot,other]])await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name)VALUES($1,$2,$3,\'Eve bot fixture\')',[id,owner,workspaceId])
+    for (const [id, owner] of [[botId,ownerId],[otherBot,other]]) await seedBoundBot(pool, workspaceId, owner, { id, name: 'Eve bot fixture' })
     await registerSession(scope,sessionId)
     await t.test('concurrent registrations agree on one session owner', async () => {
       const fresh = 'wrun_concurrent_' + randomUUID()
@@ -42,33 +42,54 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       const route = routes.find(route => route.transport !== 'websocket' && route.path === '/eve/v1/mikka/events')
       assert.ok(route && route.transport !== 'websocket')
       t.mock.property(process, 'env', { ...process.env, MIKKA_API_INGRESS: '', MIKKA_EVE_HOST: '', BETTER_AUTH_SECRET: randomUUID() })
+      const ingressScope = { ...scope, ownerId:other, botId:otherBot }
       for (const scheduled of [false, true]) {
-        const eventId = randomUUID(), id = 'wrun_' + randomUUID()
-        const report = 'r'.repeat(8192)
-        await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier,"deliveredAt")
-          VALUES($1,$2,$3,'run_report',$4,$5,'attention',now())`, [eventId, ownerId, botId, eventId, scheduled ? {source:'schedule_due', text:report} : {text:report}])
+        const id = 'wrun_' + randomUUID()
+        const report = 'r'.repeat(scheduled ? 8000 : 8192)
+        let eventId: string, scheduleId: string | undefined
+        if (scheduled) {
+          const { ScheduleStore } = await import('../schedules/store')
+          const store = new ScheduleStore(pool,async(_owner,_workspace,work)=>work({role:'admin'}),async()=>null,async()=>{},()=>true)
+          const actor = {...ingressScope,direct:true as const}
+          const {schedule} = await store.command(actor,{action:'create',requestId:randomUUID(),definition:{
+            title:'Read tasks',timing:{kind:'manual'},timezone:'UTC',misfire:'skip',maxLatenessMinutes:30,
+            task:{kind:'agent_read',prompt:report,allowedActions:['list_issues']},
+          }}) as {schedule:{id:string;version:number}}
+          scheduleId = schedule.id
+          await store.command(actor,{action:'run_now',scheduleId,version:schedule.version,requestId:randomUUID()})
+          const claim = await store.claim()
+          assert.ok(claim && claim.schedule_id === scheduleId)
+          await store.execute(claim)
+          eventId = (await pool.query('SELECT event_id FROM schedule_occurrences WHERE id=$1',[claim.id])).rows[0].event_id
+        } else {
+          eventId = randomUUID()
+          await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier,"deliveredAt")
+            VALUES($1,$2,$3,'run_report',$4,$5,'attention',now())`, [eventId, other, otherBot, eventId, {text:report}])
+        }
         try {
           const session = {
             id,
             async send(message: string, options: {idempotencyKey: string}) {
-              assert.ok(message.includes(report), 'delivery includes the complete stored report')
-              await assertSessionScope(scope, id)
+              if (scheduled) assert.equal(message,report)
+              else assert.ok(message.includes(report), 'delivery includes the complete stored report')
+              await assertSessionScope(ingressScope, id)
               assert.equal(options.idempotencyKey, 'mikka-event:' + eventId)
               return { sessionId: id, deliveryId: eventId }
             },
           }
           const args = {
             from(address: string) {
-              assert.equal(address, conversationAddress(scope) + (scheduled ? ':schedule:' + eventId : ''))
+              assert.equal(address, conversationAddress(ingressScope) + (scheduled ? ':schedule:' + eventId : ''))
               return { create: async () => ({session}) }
             },
           } as unknown as Parameters<typeof route.handler>[1]
           const response = await route.handler(new Request('https://app.example/eve/v1/mikka/events', {
-            method: 'POST', headers: {authorization:internalEveAuthorization(scope)}, body:JSON.stringify({eventId}),
+            method: 'POST', headers: {authorization:internalEveAuthorization(ingressScope)}, body:JSON.stringify({eventId}),
           }), args)
           assert.equal(response.status, 200)
           assert.deepEqual(await response.json(), {ok:true, sessionId:id, deliveryId:eventId})
         } finally {
+          if (scheduleId) await pool.query('DELETE FROM user_schedules WHERE id=$1', [scheduleId])
           await pool.query('DELETE FROM coordinator_events WHERE id=$1', [eventId])
         }
       }
@@ -85,51 +106,39 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       for(const foreign of [{...scope,ownerId:other},{...scope,ownerId:other,botId:otherBot},{...scope,workspaceId:randomUUID()},{...scope,surface:'slack' as const}])await assert.rejects(assertSessionScope(foreign,sessionId))
       await assert.rejects(registerSession({...scope,ownerId:other,botId:otherBot},sessionId),/workspaceAccessDenied/)
     })
-    await t.test('Web history imports only current user and assistant text and leaves stored messages intact', async () => {
-      const {scheduleChatMessage}=await import('../schedules/chat-result')
-      const excluded = 'private tool result '.repeat(512)
-      const history = [
-        {role:'user', content:'  Original request  ', metadata:excluded},
-        {role:'assistant', content:[null, {type:'text',text:'First'}, {type:'image', data:excluded}, {type:'text',text:42}, {type:'text',text:''}, {type:'text',text:'Last'}]},
-        {role:'tool', content:[{type:'tool-result',output:excluded}]},
-        {role:'assistant', content:'  '},
-        {role:'user', content:{text:'not a text part'}},
-        {role:'user', content:'Again', mikkaFailure:'turn_failed'},
-        {role:'user', content:'Again', mikkaRetried:false},
-        {role:'user', content:'Again', mikkaRetried:'true'},
-        {role:'user', content:'Again', mikkaRetried:null},
-        {role:'assistant', content:'Reply', mikkaRetried:true},
-        {role:'user', content:'Old request', mikkaFailure:'turn_failed', mikkaRetried:true},
-        {role:'user', content:excluded, mikkaSuperseded:null},
-        {role:'assistant', content:excluded, mikkaSuperseded:randomUUID()},
-        {role:'system', content:excluded},
-        scheduleChatMessage('Status only', 'skipped', null),
-      ]
-      const ids = history.map(() => randomUUID())
-      for (const [index, message] of history.entries()) {
-        await pool.query('INSERT INTO coordinator_messages(id,"userId","botId",position,message)VALUES($1,$2,$3,$4,$5)',[ids[index],ownerId,botId,index+1,message])
-      }
-      const imported = await priorHistory(scope)
-      assert.deepEqual(imported, [
-        {id:ids[0], role:'user', text:'  Original request  '},
-        {id:ids[1], role:'assistant', text:'First\n\nLast'},
-        ...ids.slice(5,9).map(id => ({id, role:'user', text:'Again'})),
-        {id:ids[9], role:'assistant', text:'Reply'},
-      ])
-      assert.deepEqual(await priorHistory({...scope,ownerId:other}),[])
-      assert.deepEqual(await priorHistory({...scope,botId:otherBot}),[])
-      assert.deepEqual(await priorHistory({...scope,surface:'slack'}),[])
-      assert.deepEqual(await priorHistory({...scope,surface:'factory'}),[])
-      assert.deepEqual((await pool.query('SELECT message FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 ORDER BY position',[ownerId,botId])).rows.map(row => row.message), history)
-    })
-    await t.test('only the claimant sends a queued message, even when recovery races the receipt', async t => {
-      const { deliverEveEvent } = await import('./submission')
-      const { recordPersonalSubmission } = await import('../coordinator-submission')
-      const { db } = await import('../db')
-      const { eventId } = await recordPersonalSubmission(db, ownerId, 'Check the latest run', { botId, submissionId: randomUUID() })
+    await t.test('a queued message recovers the same native input once with references, skill and image kept separate', async t => {
+      const { acceptEveMessage, deliverEveEvent } = await import('./submission')
+      const { chatItems } = await import('../coordinator/context')
+      const { createHash } = await import('node:crypto')
+      const skill = 'release-check', body = 'Review the release notes'
+      await pool.query(`INSERT INTO personal_skills(id,user_id,name,source,slug,source_kind,source_revision,source_path,body,sha256)
+        VALUES ($1,$2,$3,'skills.sh',$3,'skills.sh','rev-1','SKILL.md',$4,$5)`,
+      [randomUUID(), ownerId, skill, body, createHash('sha256').update(body).digest('hex')])
+      const text = '  $release-check @bot\nCheck the latest release.  '
+      const quote = { artifactId: randomUUID(), version: 2, kind: 'text', text: 'Quoted source' }
+      const notes = [{ n: 1, kind: 'element', url: 'https://example.test/review', label: 'Review', note: 'One note' }]
+      const mentions = [{ kind: 'skill', id: skill, start: 2, end: 16 }, { kind: 'bot', id: botId, start: 17, end: 21 }]
+      const message = [
+        { type: 'text', text }, { type: 'file', data: 'data:image/jpeg;base64,/9j/', mediaType: 'image/jpeg' },
+      ] as const
+      const submissionId = randomUUID()
+      const request = () => new Request('https://app.example/eve/v1/session/' + sessionId, { headers: { 'x-mikka-submission-id': submissionId } })
+      const accepted = await acceptEveMessage(scope, message, { quote, notes, mentions }, request(), undefined, sessionId)
+      const { eventId } = accepted
+      const { rows: [event] } = await pool.query('SELECT payload FROM coordinator_events WHERE id=$1', [eventId])
+      assert.equal(event.payload.text, text)
+      assert.deepEqual(event.payload.notes, notes)
+      assert.deepEqual(event.payload.quote, quote)
+      assert.deepEqual(event.payload.mentions, mentions)
+      assert.equal(accepted.context.filter(entry => entry.includes(skill)).length, 1)
+      assert.equal(accepted.context.filter(entry => entry.includes('Eve bot fixture')).length, 1)
+      assert.ok(accepted.context.every(entry => !entry.includes('Check the latest release.')))
+      await assert.rejects(acceptEveMessage(scope, message, { quote, notes: [], mentions }, request(), undefined, sessionId), /submissionConflict/)
       const receipt = { sessionId, deliveryId: randomUUID() }
-      const send = t.mock.fn(async () => receipt)
-      send.mock.mockImplementationOnce(async () => {
+      const send = t.mock.fn(async (content: unknown, options: { context: string[]; idempotencyKey: string }) => {
+        assert.deepEqual(content, message)
+        assert.equal(options.idempotencyKey, submissionId)
+        assert.deepEqual(options.context, accepted.context)
         assert.equal((await recover()).deferred, true)
         return receipt
       })
@@ -138,6 +147,10 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       assert.deepEqual(await recover(), receipt)
       assert.equal((await recover()).deferred, true)
       assert.equal(send.mock.callCount(), 1)
+      const { rows } = await pool.query(`SELECT position,message,"createdAt" FROM coordinator_messages
+        WHERE "userId"=$1 AND "botId"=$2 AND message#>>'{mikkaUserEvent,id}'=$3`, [ownerId, botId, eventId])
+      const [item] = chatItems(rows)
+      assert.deepEqual([item.text, item.quote, item.notes, item.images], [text, quote, notes, 1])
     })
     await t.test('a stale session settlement cannot clear the active user session; mirror commits once',async()=>{
       await registerSession(scope,'wrun_stale_'+sessionId)
@@ -163,7 +176,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       const firstSession = 'wrun_' + randomUUID()
       const peerSession = 'wrun_' + randomUUID()
       try {
-        await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name)VALUES($1,$2,$3,'Planning peer')`, [peerBot, other, personal.workspaceId])
+        await seedBoundBot(pool, personal.workspaceId, other, { id: peerBot, name: 'Planning peer' })
         await Promise.all([registerSession(first, firstSession), registerSession(peer, peerSession)])
         const { acceptEveMessage } = await import('./submission')
         const { readEveTurnSource } = await import('./turn-source')

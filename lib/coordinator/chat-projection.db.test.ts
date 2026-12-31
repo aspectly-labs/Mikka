@@ -32,8 +32,8 @@ const bigOutput = { type: 'json', value: { rows: Array.from({ length: 300 }, (_,
 /** The shapes stored turns have in production (AI SDK model messages plus Mikka fields). */
 function conversation(): Record<string, unknown>[] {
   return [
-    { role: 'user', content: 'Fix the login bug and tell me when it is done' },
-    { role: 'assistant', mikkaStreamId: 'stream-1', content: [
+    { role: 'user', mikkaModel: 'ignored-user-value', content: 'Fix the login bug and tell me when it is done' },
+    { role: 'assistant', mikkaModel: 'lab/one', mikkaStreamId: 'stream-1', content: [
       { type: 'reasoning', text: thinking },
       { type: 'tool-call', toolCallId: 'call-1', toolName: 'list_issues', input: { query: 'login '.repeat(100) } },
       { type: 'tool-call', toolCallId: 'call-2', toolName: 'dispatch_run', input: { issueId: randomUUID(), note } },
@@ -43,7 +43,7 @@ function conversation(): Record<string, unknown>[] {
       { type: 'tool-result', toolCallId: 'call-2', toolName: 'dispatch_run', output: { type: 'json', value: { runId, status: 'queued', detail: 'x'.repeat(2000) } } },
     ] },
     { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'call-3', toolName: 'read_file', output: { type: 'error-text', value: 'ENOENT: '.repeat(100) } }] },
-    { role: 'assistant', mikkaStreamId: 'stream-1', content: [{ type: 'reasoning', text: 'Done.' }, { type: 'text', text: `Started a thread [[run:${runId}]].` }] },
+    { role: 'assistant', mikkaModel: 'lab/one', mikkaStreamId: 'stream-1', content: [{ type: 'reasoning', text: 'Done.' }, { type: 'text', text: `Started a thread [[run:${runId}]].` }] },
     { role: 'user', content: [{ type: 'text', text: 'Here is a screenshot' }, { type: 'file', mediaType: 'image/png', data: 'iVBORw0KGgo'.repeat(500) }] },
     { role: 'assistant', mikkaStopped: true, content: 'Stopped here.' },
     // Edge whitespace the SQL must trim as the chat does: a newline-led long note keeps its ellipsis; a note of only a
@@ -56,6 +56,9 @@ function conversation(): Record<string, unknown>[] {
     { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'invalid-legacy', toolName: 'none', input: { x: 1 } }] },
     { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'invalid-legacy', toolName: 'none', output: { type: 'error-text', value: 'AI_NoSuchToolError: private synthetic SDK error' } }] },
     { role: 'assistant', content: 'A corrected welcome' },
+    { role: 'assistant', content: 'First answer', mikkaModel: 'lab/one' },
+    { role: 'assistant', content: 'Second answer', mikkaModel: 'lab/two' },
+    { role: 'assistant', content: 'Older answer', mikkaModel: 'apikey:' + randomUUID() + ':model' },
   ]
 }
 
@@ -88,7 +91,7 @@ dbTest('chatView preserves public replies and tool previews from compact parts',
     const rows = bigOutput.value.rows.slice(0, 4).map(row => `{"i": ${row.i}, "title": "${row.title}"}`).join(', ')
     assert.deepEqual(view.items, [
       { ...base(1), from: 'person', text: 'Fix the login bug and tell me when it is done' },
-      { ...base(2), from: 'coordinator', streamId: 'stream-1', text: `Started a thread [[run:${runId}]].`,
+      { ...base(2), from: 'coordinator', modelLabel: 'lab/one', streamId: 'stream-1', text: `Started a thread [[run:${runId}]].`,
         tools: ['list_issues', 'dispatch_run'], threads: [runId], activity: { thought: true, reasoningAt: [2, 5], tools: [
           { call: 'call-1', name: 'list_issues', displayName: 'List issues', state: 'done', at: 0,
             target: 'login '.repeat(100).slice(0, 159) + '…', input: `{"query": "${'login '.repeat(100)}"}`.slice(0, 200), output: `{"rows": [${rows}`.slice(0, 200) },
@@ -101,7 +104,11 @@ dbTest('chatView preserves public replies and tool previews from compact parts',
           { ...dispatch, call: 'call-4', state: 'running', at: 13, input: `{"note": "\\n${'y'.repeat(200)}`.slice(0, 200), quote: `${'y'.repeat(QUOTE_PREVIEW_CHARS)}…` },
           { ...dispatch, call: 'call-5', state: 'running', at: 13, input: '{"note": "\\n", "prompt": "Use the prompt"}', quote: 'Use the prompt' },
         ] } },
+      { ...base(14), from: 'coordinator', text: 'First answer', modelLabel: 'lab/one' },
+      { ...base(15), from: 'coordinator', text: 'Second answer', modelLabel: 'lab/two' },
+      { ...base(16), from: 'coordinator', text: 'Older answer' },
     ])
+    assert.deepEqual((await store.chatView(owner, 2, botId, { through: 15 })).items, view.items.slice(-3,-1))
     assert.doesNotMatch(JSON.stringify(view.items),/NoSuchToolError|private synthetic SDK error|"none"/)
     assert.deepEqual(view.persistedStreamIds, ['stream-1'])
 
@@ -111,7 +118,7 @@ dbTest('chatView preserves public replies and tool previews from compact parts',
     const calls = compact[1].content as { inputPreview: string }[]
     assert.equal(calls[1].inputPreview.length, TOOL_PREVIEW_CHARS)
     assert.match(calls[1].inputPreview, /^\{"query": "login login/, 'the input preview is the start of the input as JSON text')
-    assert.deepEqual(compact[1], { role: 'assistant', mikkaStreamId: 'stream-1', content: [
+    assert.deepEqual(compact[1], { role: 'assistant', mikkaModel: 'lab/one', mikkaStreamId: 'stream-1', content: [
       { type: 'reasoning', chars: thinking.length },
       { type: 'tool-call', toolCallId: 'call-1', toolName: 'list_issues', inputPreview: calls[1].inputPreview, target: 'login '.repeat(100).trim().slice(0, 161) },
       { type: 'tool-call', toolCallId: 'call-2', toolName: 'dispatch_run', inputPreview: calls[2].inputPreview, quotePreview: note.slice(0, QUOTE_PREVIEW_CHARS + 1) },

@@ -31,9 +31,8 @@ export async function preflightLocalSubscription(harness: ManagedHarness, option
   try { env = (options.buildEnv ?? buildChildEnv)({ host: options.hostEnv }) }
   catch (error) { return refused("env_not_clean", error) }
   if (Object.keys(env).some(name => isDeniedEnvName(name) || !(BASE_ENV_ALLOW as readonly string[]).includes(name))) return refused("env_not_clean")
-  // Installation stays on the existing background model-probe path. The
-  // fingerprint change after installation schedules the existing redetect;
-  // startup must not wait for an unbounded registry download to register.
+  // Inventory never launches a CLI. The authorized execution path resolves
+  // the executable first, and this check never performs an installation.
   if (!options.binary && harnessInstallState(options.store, harness).state !== "installed") return refused("cli_missing")
   const binary = options.binary ?? harnessBinaryPath(options.store, harness)
   const expected = (options.store.pins ?? HARNESS_PINS).harnesses[harness].version

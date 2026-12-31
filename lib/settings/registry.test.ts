@@ -26,7 +26,7 @@ test('server guards reject unknown fields, invalid scope, coercion and out-of-ra
     { archiveIdleAfterDays: '7' }, { archiveIdleAfterDays: 4 }, { unknown: true }, { toString: 'x' }, { subagentMaxConcurrent: 3 },
     { appearanceColorScheme: 'sepia' }, { appearanceTheme: 'unknownTheme' }, { appearanceAccentColor: 'red' }, { appearanceAccentColor: '#12345' },
     { appearanceBackgroundEffect: 'blur' }, { codeFontSize: 'xl' }, { diffView: 'inline' }, { diffColors: 'mono' }, { hiddenFiles: 'hide' },
-    { sidebarPages: ['invalid'] }, { sidebarLayout: 'tabs' }, { enterAction: 'send' }, { appearanceSync: 'false' },
+    { sidebarPages: ['invalid'] }, { sidebarLayout: 'tabs' }, { enterAction: 'steer' }, { modEnterAction: 'interrupt' }, { altEnterAction: 'queue' }, { appearanceSync: 'false' },
   ]) {
     assert.throws(() => parseSettingsPatch('personal', { values }))
   }
@@ -111,10 +111,10 @@ test('Git defaults retain explicit false and empty prefixes; review fields are a
   assert.deepEqual(resolveSettingValue('prBranchPrefix', null, 'team/fix'), { value: 'team/fix', source: 'workspace' })
   assert.deepEqual(resolveSettingValue('prBranchPrefix', null, null), { value: 'mikka', source: 'default' })
   for (const values of [{ prBranchPrefix: 'refs/../main' }, { prAutoMerge: 'true' }, { prTitlePrefix: 'text\u0000more' },
-    { codeReviewModel: 'model with spaces' }, { codeReviewSeverity: 'all' }, { codeReviewIgnoredPaths: ['../secret'] }, { codeReviewOutput: 'approve' }]) {
+    { codeReviewModel: 'gpt-5' }, { codeReviewSeverity: 'all' }, { codeReviewIgnoredPaths: ['../secret'] }, { codeReviewOutput: 'approve' }]) {
     assert.throws(() => parseSettingsPatch('workspace', { values }))
   }
-  for (const key of ['codeReviewModel', 'codeReviewSeverity', 'codeReviewIgnoredPaths', 'codeReviewOutput']) assert.throws(() => parseSettingsPatch('personal', { values: { [key]: null } }))
+  for (const key of ['codeReviewSeverity', 'codeReviewIgnoredPaths', 'codeReviewOutput']) assert.throws(() => parseSettingsPatch('personal', { values: { [key]: null } }))
   assert.deepEqual(parseSettingsPatch('workspace', { values: { prBranchPrefix: 'team/fix/', codeReviewIgnoredPaths: ['vendor/**', 'vendor/**'] } }),
     { prBranchPrefix: 'team/fix', codeReviewIgnoredPaths: ['vendor/**'] })
 })

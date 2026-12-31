@@ -2,10 +2,15 @@ import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { CHAT_FILE_BUFFERED_MAX_BYTES } from '@mikka/protocol/chat-attachments'
 import { pool } from '@/lib/db'
-import { withDeviceRoute } from '@/lib/device-route'
+import { bufferedDeviceTransfer, withDeviceRoute } from '@/lib/device-route'
 import { admitsRunDeviceTokenSql, authenticateDevice } from '@/lib/device-link'
 import { chatAttachmentStorageEtag } from '@/lib/chat-attachments/storage-version'
+import { referencesRunFile } from '@/lib/chat-attachments/run-reference'
 import { isDeviceAuthorityError } from '@/lib/db/device-scope'
+import { authorizeBlueprintWorker } from '@/lib/factory/blueprint-authority'
+import { readFactoryInput } from '@/lib/factory/worker-input'
+import { queuedChildRequest } from '@/lib/tenant-data/foreman-work'
+import { readThreadRunIds } from '@/lib/threads/read'
 import {
   authorizeFileScope,
   chatFileBytes,
@@ -29,19 +34,53 @@ async function handleGET(
     return Response.json({ error: 'Unavailable' }, { status: 404, headers })
   const { deviceId, runId, id } = parsed.data
   const run = (
-    await pool.query<{ prompt: string }>(
-      `SELECT r.prompt FROM agent_runs r
+    await pool.query<{ prompt: string; inputDigest: string | null; messages: string[]; name: string; fileRunId: string | null }>(
+      `SELECT CASE WHEN r."promptTaskLength" IS NULL THEN r.prompt
+        ELSE substring(r.prompt FROM coalesce(r."promptTaskStart",0)+1 FOR r."promptTaskLength") END AS prompt,
+        r."agentDefinition"->>'inputDigest' AS "inputDigest", f.name, f."runId" AS "fileRunId",
+        ARRAY(SELECT m.text FROM run_messages m
+          WHERE m."runId"=r.id AND m."userId"=r."userId" AND m.origin='owner' AND m.failure IS NULL
+            AND position(f.id::text in lower(m.text))>0
+            AND NOT EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=m.id AND e."userId"=m."userId"
+              AND e.payload ? 'threadSystemEvent')
+            AND NOT EXISTS (SELECT 1 FROM coding_workspace_review_batches b WHERE b."userId"=m."userId"
+              AND b.destination='agent' AND b.receipt#>>'{delivery,messageId}'=m.id::text)) AS messages
+    FROM agent_runs r
     JOIN devices d ON d.id=r."deviceId"
+    JOIN chat_attachments f ON f.id=$5::uuid AND f."userId"=r."userId" AND f."usedAt" IS NOT NULL
+      AND (f."runId" IS NOT NULL OR f."botId"=r."botId")
     WHERE r.id=$1 AND r."userId"=$2 AND r."deviceId"=$3 AND d."ownerId"=$2 AND d.enabled=true AND d."removedAt" IS NULL
-      AND ${admitsRunDeviceTokenSql('r', '$4')} AND r.status IN ('preparing','running','waiting_input','paused')
-      AND (position($5 in r.prompt)>0 OR EXISTS(SELECT 1 FROM run_messages m WHERE m."runId"=r.id AND m."userId"=$2 AND position($5 in m.text)>0))`,
-      [runId, actor.userId, deviceId, actor.tokenId, `[mikka-file:${id}:`],
+      AND ${admitsRunDeviceTokenSql('r', '$4')} AND r.status IN ('preparing','running','waiting_input','paused')`,
+      [runId, actor.userId, deviceId, actor.tokenId, id.toLowerCase()],
     )
   ).rows[0]
   if (!run) return Response.json({ error: 'Unavailable' }, { status: 404, headers })
   try {
     const workspace = await authorizeFileScope(actor.userId, { kind: 'thread', id: runId })
     if (actor.scopeWorkspaceId && actor.scopeWorkspaceId !== workspace) throw Error('scope')
+    const fileRef = { id, name: run.name }
+    let sourceRunId: string | undefined
+    if (run.fileRunId && run.fileRunId !== runId) {
+      const chain = await readThreadRunIds(pool, actor.userId, runId)
+      if (!chain) throw Error('scope')
+      if (!chain.runIds.includes(run.fileRunId)) sourceRunId = run.fileRunId
+    }
+    // Use the same frozen input and current Worker grant as the device claim.
+    // Never search unrelated runs, handoffs, or an earlier version of the task.
+    let input: Awaited<ReturnType<typeof readFactoryInput>>
+    if (run.inputDigest !== null || sourceRunId) {
+      const grant = await authorizeBlueprintWorker(pool, { userId: actor.userId, workspaceId: workspace, runId, deviceId })
+      if (!grant) throw Error('scope')
+      if (run.inputDigest !== null) {
+        input = await readFactoryInput(pool, grant.taskId, run.inputDigest)
+        if (!input) throw Error('scope')
+      }
+      if (sourceRunId) {
+        const prompt = await queuedChildRequest(pool, actor.userId, workspace, grant.taskId, sourceRunId)
+        if (!prompt || !referencesRunFile(fileRef, { prompt }, [])) throw Error('scope')
+      }
+    }
+    if (!referencesRunFile(fileRef, input ?? run, sourceRunId ? [] : run.messages)) throw Error('scope')
     const file = await readChatFile(actor.userId, id)
     if ((await authorizeFileScope(actor.userId, fileScope(file))) !== workspace) throw Error('scope')
     if (!file.usedAt) return Response.json({ error: 'Unavailable' }, { status: 404, headers })
@@ -62,7 +101,7 @@ async function handleGET(
     const streaming = new URL(request.url).searchParams.get('transfer') === 'stream'
     if (!streaming && file.size > CHAT_FILE_BUFFERED_MAX_BYTES)
       return Response.json({ error: 'Upgrade the Mikka daemon to download this attachment.' }, { status: 422, headers })
-    const downloadUrl = streaming || file.sha256 ? await chatFileDownloadUrl(file) : null
+    const downloadUrl = streaming || (file.sha256 && !bufferedDeviceTransfer(request)) ? await chatFileDownloadUrl(file) : null
     const bytes = downloadUrl ? null : Buffer.from(await chatFileBytes(file))
     const storageEtag = chatAttachmentStorageEtag(file.storageKey)
     const transfer = downloadUrl

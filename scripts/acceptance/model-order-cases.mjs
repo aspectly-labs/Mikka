@@ -113,17 +113,11 @@ export function assertRunEvidence(found, { ownerId, workspaceId, botId, issueId,
 
 /** A passed Factory check alone does not prove which account/model did it. */
 export async function verifyCheckRuns(checks, scope, read) {
-  check(checks.length === 2 && new Set(checks.map(attempt => attempt.stage)).size === 2
-    && new Set(checks.map(attempt => attempt.runId)).size === 2, 'checks_missing', 'failed')
-  const result = []
-  for (const attempt of checks) {
-    check(['review', 'verify'].includes(attempt.stage) && uuid(attempt.runId), 'checks_missing', 'failed')
-    const found = await read(attempt.runId)
-    const proof = assertRunEvidence(found, scope)
-    check(proof.runId === attempt.runId && proof.status === 'succeeded', 'checks_missing', 'failed')
-    result.push({ stage: attempt.stage, ...proof, runStatus: proof.status, status: 'passed' })
-  }
-  return result
+  const [review] = checks
+  check(checks.length === 1 && review?.stage === 'review' && uuid(review.runId), 'checks_missing', 'failed')
+  const proof = assertRunEvidence(await read(review.runId), scope)
+  check(proof.runId === review.runId && proof.status === 'succeeded', 'checks_missing', 'failed')
+  return [{ stage: review.stage, ...proof, runStatus: proof.status, status: 'passed' }]
 }
 
 const providerCodes = '(payment_required|insufficient_balance|insufficient_quota|billing_hard_limit|billing_error|authentication_failed|invalid_api_key|rate_limit|overloaded|server_error|timeout|connection_error)'

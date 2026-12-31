@@ -1,22 +1,28 @@
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { factoryRunBotMatches } from './run-scope'
 import { factoryExecutionKind } from './execution-kind'
 import type { PoolClient } from 'pg';
 import { FactoryError } from './contract';
 import type { createFactoryStore, FactoryTask } from './store';
 import type { FactoryWorkspaceBoundary } from './background-workspace'
-import type { agentRuns } from '../db/schema'
+import { agentRuns, factoryAttempts, factoryTasks } from '../db/schema'
 import { deviceIsOnline } from '../device-presence'
 import { questionExpired, type FactoryQuestion } from './questions/contract'
 import { failedQuestionSource, questionLinkMatches, questionPlanContinuation, questionRuns } from './questions/execution-continuation'
 
+const dialect = new PgDialect()
+
 /** Run lineage lookup is read-only; task lock precedes issue/access and run locks. */
 export async function factoryClaimTask(tx: PoolClient, runId: string) {
-  const {rows}=await tx.query(`WITH RECURSIVE lineage AS (
-    SELECT id,"retryOf",0 AS depth,ARRAY[id] AS seen FROM agent_runs WHERE id=$1
-    UNION ALL SELECT r.id,r."retryOf",l.depth+1,l.seen||r.id FROM agent_runs r
+  const query = dialect.sqlToQuery(sql`WITH RECURSIVE lineage AS (
+    SELECT id,"retryOf",0 AS depth,ARRAY[id] AS seen FROM ${agentRuns} WHERE id=${runId}
+    UNION ALL SELECT r.id,r."retryOf",l.depth+1,l.seen||r.id FROM ${agentRuns} r
       JOIN lineage l ON r.id=l."retryOf" WHERE l.depth<32 AND NOT r.id=ANY(l.seen)
     ) SELECT DISTINCT t.id,t."userId",t."botId" FROM lineage l
-      JOIN factory_attempts a ON a."runId"=l.id JOIN factory_tasks t ON t.id=a."taskId"`,[runId]);
+      JOIN ${factoryAttempts} a ON a."runId"=l.id JOIN ${factoryTasks} t ON t.id=a."taskId"
+      WHERE t."issueId" IS NOT NULL`);
+  const {rows}=await tx.query(query.sql,query.params);
   if(rows.length>1) throw new FactoryError('factoryRunMismatch');
   return rows[0] as {id:string;userId:string;botId:string|null}|undefined;
 }
@@ -81,6 +87,7 @@ async function questionAssignment(tx: PoolClient, task: FactoryTask, run: Run, d
     continuesRunId: historyRunId,
     resumeSessionId: q.originSessionId,
     followUp: link.followUp,
+    followUpContext: link.followUpContext,
     requireSessionResume: true,
     questionId: q.id,
   }
@@ -118,7 +125,7 @@ export function createFactoryClaim(store: ReturnType<typeof createFactoryStore>,
       else await recheck()
       continuation = await questionAssignment(tx, task, run, device)
     }
-    const checking = run.questionContinuation ? run.kind === 'acceptance' : ['review', 'verify', 'monitor'].includes(task.stage)
+    const checking = run.questionContinuation ? run.kind === 'acceptance' : task.stage === 'review'
     let assignment = {}
     if (checking) {
       if (!validateCheck) throw new FactoryError('factoryDispatchAdapterRequired')

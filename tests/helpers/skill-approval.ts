@@ -5,12 +5,10 @@ import { and, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { issues, runCaptures } from '../../lib/db/schema'
-import { withPoolTransaction } from '../../lib/db/pool-transaction'
 import { createFactoryApprovals } from '../../lib/factory/approval'
 import type { FactoryAuthorize, FactoryTask } from '../../lib/factory/approval-dependencies'
 import type { FactoryHuman } from '../../lib/factory/approval-contract'
 import { handleFactoryApproval } from '../../lib/factory/approval-http'
-import { factoryBinding } from '../../lib/factory/contract'
 import type { createFactoryStore } from '../../lib/factory/store'
 import { digest } from '../../lib/factory/evidence'
 import type { SkillActivationDependencies } from '../../lib/self-improvement/activation'
@@ -83,7 +81,7 @@ export async function exerciseSkillApproval(t: TestContext, fixture: ApprovalFix
     const request = { binding, eventId: randomUUID(), candidate: manifest.candidate, action: 'activate_skill',
       target: 'mikka-builtin:run-report', targetEnvironment: 'preview' }
     const activations = async () => (await pool.query(`SELECT * FROM improvement_skill_lifecycle WHERE "versionId"=$1`, [candidateVersion.id])).rows
-    return { task, request, evidence, manifest, activations, versionId: candidateVersion.id, approve: () => post(task.id, 'approve', request) }
+    return { task, request, evidence, activations, approve: () => post(task.id, 'approve', request) }
   }
 
   await t.test('an interrupted activation rolls back approval and Skill together; concurrent retries apply once', async () => {
@@ -96,6 +94,19 @@ export async function exerciseSkillApproval(t: TestContext, fixture: ApprovalFix
     const before = await service.ledger(actor, task.id)
     assert.deepEqual(before.binding, request.binding)
     assert.deepEqual([before.approvals.length, before.publications.length, (await activations()).length], [0, 0, 0])
+    // Simulate a refused insert after activation. No reservation can precede the lifecycle record.
+    await pool.query(`CREATE FUNCTION refuse_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.status <> 'succeeded' OR NEW.receipt IS NULL OR NEW."finishedAt" IS NULL OR NOT EXISTS (
+          SELECT 1 FROM improvement_skill_lifecycle WHERE "publicationId"=NEW.id AND "approvalId"=NEW."approvalId"
+        ) THEN RAISE EXCEPTION 'publication before verified activation'; END IF;
+        RETURN NULL;
+      END; $$;
+      CREATE TRIGGER refuse_publication BEFORE INSERT ON factory_publications FOR EACH ROW EXECUTE FUNCTION refuse_publication()`)
+    try { assert.deepEqual(await approve(), { status: 409, body: { error: 'factoryPublicationAlreadyClaimed' } }) }
+    finally { await pool.query('DROP TRIGGER refuse_publication ON factory_publications; DROP FUNCTION refuse_publication()') }
+    assert.deepEqual(await service.ledger(actor, task.id), before)
+    assert.deepEqual(await activations(), [])
     const [first, ...others] = await Promise.all(Array.from({ length: 5 }, approve))
     assert.equal(first.status, 200, JSON.stringify(first.body))
     for (const other of [...others, await approve()]) assert.deepEqual(other, first)
@@ -108,8 +119,14 @@ export async function exerciseSkillApproval(t: TestContext, fixture: ApprovalFix
     assert.equal(rows[0].publicationId, publication.id)
     assert.equal(rows[0].approvalId, saved.approvals[0].id)
     assert.equal(publication.status, 'succeeded')
-    const inspect = await post(task.id, 'reconcile', { ...publication.request, publicationId: publication.id })
-    assert.deepEqual({ ...inspect.body, approvalId: rows[0].approvalId }, first.body)
+    const { action, target, targetEnvironment } = request
+    const read = { binding: saved.binding, eventId: randomUUID(), action, target, targetEnvironment,
+      approvalId: rows[0].approvalId, publicationId: publication.id }
+    const inspect = await post(task.id, 'reconcile', read)
+    assert.equal(inspect.status, 200, JSON.stringify(inspect.body))
+    assert.deepEqual({ ...inspect.body, approvalId: read.approvalId }, first.body)
+    assert.deepEqual(await post(task.id, 'reconcile', { ...publication.request, publicationId: publication.id }), inspect)
+    assert.deepEqual(await activations(), rows)
     assert.equal((await post(task.id, 'approve', request, { ...actor, sessionId: randomUUID() })).status, 401)
     assert.deepEqual((await post(task.id, 'approve', { ...request, targetEnvironment: 'production' })).body, { error: 'factoryReplayMismatch' })
     await pool.query('UPDATE factory_approvals SET "revokedAt"=now() WHERE id=$1', [rows[0].approvalId])
@@ -125,73 +142,90 @@ export async function exerciseSkillApproval(t: TestContext, fixture: ApprovalFix
     assert.equal(row.rows[0].status, 'blocked')
     assert.equal((await activations()).length, 0)
   })
-  // The old server could commit approval and reservation before activation.
-  // Materialize those records through the real stage gates on a migrated DB.
-  async function reserved(status: 'reserved' | 'uncertain') {
-    const c = await candidate()
-    const { task, request, evidence } = c
-    const approvalId = randomUUID(), publicationId = randomUUID()
-    const expiresAt = new Date(Date.now() - 60_000).toISOString()
-    const publish = await withPoolTransaction(pool, async tx => {
-      await tx.query(`INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId",
-          "humanSessionId","eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$4,$14,$15)`,
-        [approvalId,task.id,task.candidateId,task.attemptId,userId,'session:' + actor.sessionId,actor.sessionId,request.eventId,
-          { ...request, expiresAt },request.candidate,request.action,request.target,JSON.stringify(c.manifest),task.revision,expiresAt])
-      const approved = await store.apply(userId, request.binding, request.eventId, {
-        action: 'finish', status: 'passed', reason: 'Human approval', evidence, output: { approvalId },
-      }, tx)
-      const next = await store.apply(userId, factoryBinding(approved.task), randomUUID(), {
-        action: 'advance', stage: 'publish', reason: 'Pre-cutover reservation',
-      }, tx)
-      const binding = factoryBinding(next.task)
-      const prior = { binding, approvalId, eventId: randomUUID(), action: request.action,
-        target: request.target, targetEnvironment: request.targetEnvironment }
-      await tx.query('UPDATE factory_approvals SET "publishAttemptId"=$2,"publishRevision"=$3 WHERE id=$1',
-        [approvalId, binding.attemptId, binding.revision])
-      await tx.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [publicationId,approvalId,task.id,task.candidateId,prior.action,prior.target,prior.eventId,prior,status])
-      return prior
-    })
-    return { ...c, publish, publicationId, inspect: () => post(task.id, 'reconcile', { ...publish, publicationId }) }
-  }
-
-  await t.test('an existing reservation may finish once with the original key, even after legacy expiry', async () => {
-    const { task, request, publish, publicationId, approve, activations } = await reserved('reserved')
-    const retry = (input: unknown) => post(task.id, 'publish', input)
+  await t.test('readback requires the owned current Skill, its exact target and a verified result', async () => {
+    const { task, request, approve, activations } = await candidate()
+    const approved = await approve()
+    assert.equal(approved.status, 200)
+    assert.ok('approvalId' in approved.body && 'publicationId' in approved.body && 'binding' in approved.body)
+    const { approvalId, publicationId, binding } = approved.body
+    const { action, target, targetEnvironment } = request
+    const input = { binding: { taskId: task.id, revision: binding.revision }, eventId: randomUUID(), approvalId, publicationId,
+      action, target, targetEnvironment }
+    const read = (changes = {}, human = actor) => post(task.id, 'reconcile', { ...input, ...changes }, human)
+    const rows = await activations()
+    const original = await service.ledger(actor, task.id)
+    const [publication] = original.publications
+    const { receipt } = publication
+    assert.deepEqual(await read(), { status: 200, body: { publicationId, binding, receipt } })
+    assert.deepEqual((await read({ receipt })).body, { error: 'factoryInvalid' })
+    assert.deepEqual((await read({ target: 'other' })).body, { error: 'factoryInvalid' })
+    assert.deepEqual((await read({ targetEnvironment: 'production' })).body, { error: 'factoryReplayMismatch' })
+    assert.deepEqual((await read({ publicationId: randomUUID() })).body, { error: 'factoryPublicationReceiptRequired' })
+    assert.deepEqual((await read({ binding: request.binding })).body, { error: 'factoryStale' })
+    assert.deepEqual((await read({ binding: { ...binding, candidateId: randomUUID() } })).body, { error: 'factoryStale' })
+    assert.deepEqual((await read({ binding: { ...binding, attemptId: randomUUID() } })).body, { error: 'factoryStale' })
+    assert.equal((await read({}, { ...actor, userId: 'foreign' })).status, 404)
+    assert.equal((await read({}, { ...actor, sessionId: randomUUID() })).status, 401)
     const ownedIssue = and(eq(issues.userId, userId), eq(issues.id, issueId))
     await db.update(issues).set({ content: { attrs: { mikka: { deletedAt: new Date().toISOString() } } } }).where(ownedIssue)
-    try { assert.equal((await approve()).status, 404) }
-    finally { await db.update(issues).set({ content: {} }).where(ownedIssue) }
-    assert.deepEqual((await retry({ ...publish, eventId: request.eventId })).body, { error: 'factoryReplayMismatch' })
-    assert.deepEqual((await retry({ ...publish, targetEnvironment: 'production' })).body, { error: 'factoryApprovalInvalid' })
-    assert.equal((await activations()).length, 0)
-    const [published, replay] = await Promise.all([retry({ ...publish, eventId: randomUUID() }), approve()])
-    assert.equal(published.status, 200, JSON.stringify(published.body))
-    assert.deepEqual(replay.body, { ...published.body, approvalId: publish.approvalId })
-    assert.deepEqual((await activations()).map(row => row.publicationId), [publicationId])
+    try {
+      assert.equal((await approve()).status, 404)
+      assert.equal((await read()).status, 404)
+    } finally { await db.update(issues).set({ content: {} }).where(ownedIssue) }
+    await pool.query(`UPDATE factory_tasks SET status='cancelled' WHERE id=$1`, [task.id])
+    for (const operation of [approve, read]) assert.deepEqual((await operation()).body, { error: 'factoryStopped' })
+    assert.deepEqual(await service.ledger(actor, task.id), original)
+    await pool.query(`UPDATE factory_tasks SET status='passed',"candidateId"=NULL WHERE id=$1`, [task.id])
+    assert.deepEqual((await read()).body, { error: 'factoryStale' })
+    await pool.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [task.id, task.candidateId])
+    await pool.query('UPDATE factory_approvals SET "revokedAt"=now() WHERE id=$1', [approvalId])
+    assert.deepEqual((await read()).body, { error: 'factoryApprovalInvalid' })
+    assert.deepEqual((await service.ledger(actor, task.id)).publications, original.publications)
+    assert.deepEqual(await activations(), rows)
   })
 
-  await t.test('an uncertain publication can verify a prior activation but cannot create one', async () => {
-    const { task, versionId, publish, publicationId, inspect, approve, activations } = await reserved('uncertain')
-    assert.equal((await approve()).status, 409)
-    assert.deepEqual((await inspect()).body, { error: 'factorySkillActivationEvidenceRequired' })
-    assert.equal((await activations()).length, 0)
-    await pool.query(`INSERT INTO improvement_skill_lifecycle (id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
-      VALUES ($1,$2,$3,$4,$5,'activate',$6,$7)`, [randomUUID(),userId,issueId,repoId,versionId,publicationId,publish.approvalId])
-    const prior = await activations()
-    const observed = await inspect()
-    assert.equal(observed.status, 200, JSON.stringify(observed.body))
-    assert.deepEqual(await inspect(), observed)
-    assert.deepEqual(await activations(), prior)
-    assert.equal((await service.ledger(actor, task.id)).publications[0].status, 'succeeded')
+  await t.test('neither approval replay nor reconciliation writes or trusts missing and mismatched receipts', async () => {
+    const { task, approve, activations } = await candidate()
+    assert.equal((await approve()).status, 200)
+    const { publications: [publication], binding } = await service.ledger(actor, task.id)
+    const { id, request, receipt } = publication
+    const result = { publicationId: id, binding, receipt }
+    const rows = await activations()
+    const inspect = () => post(task.id, 'reconcile', { ...request, publicationId: id })
+    // Fail even an attempted duplicate activation hidden by ON CONFLICT DO NOTHING.
+    await pool.query(`CREATE FUNCTION forbid_activation() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'replayed activation'; END; $$;
+      CREATE TRIGGER forbid_activation BEFORE INSERT ON improvement_skill_lifecycle FOR EACH ROW EXECUTE FUNCTION forbid_activation()`)
+    try {
+      assert.deepEqual(await inspect(), { status: 200, body: result })
+      assert.deepEqual(await approve(), { status: 200, body: { ...result, approvalId: request.approvalId } })
+      await pool.query('UPDATE factory_publications SET "finishedAt"=NULL WHERE id=$1', [id])
+      for (const operation of [approve, inspect])
+        assert.deepEqual((await operation()).body, { error: 'factoryPublicationReceiptRequired' })
+      await pool.query('UPDATE factory_publications SET "finishedAt"=$2 WHERE id=$1', [id, publication.finishedAt])
+      const altered = structuredClone(receipt)
+      altered.verifiedTarget.skill.bindingHash = 'f'.repeat(64)
+      for (const [storedRequest, storedReceipt, storedResult] of [
+        [request, null, result],
+        [request, receipt, null],
+        [request, receipt, { ...result, publicationId: randomUUID() }],
+        [request, receipt, { ...result, binding: { ...binding, attemptId: randomUUID() } }],
+        [request, receipt, { ...result, receipt: altered }],
+        [request, altered, { ...result, receipt: altered }],
+        [{ ...request, binding: { ...request.binding, candidateId: randomUUID() } }, receipt, result],
+      ]) {
+        await pool.query('UPDATE factory_publications SET request=$2,receipt=$3,result=$4 WHERE id=$1',
+          [id, storedRequest, storedReceipt, storedResult])
+        for (const operation of [approve, inspect]) assert.equal((await operation()).status, 409)
+      }
+      assert.deepEqual(await activations(), rows)
+    } finally { await pool.query('DROP TRIGGER forbid_activation ON improvement_skill_lifecycle; DROP FUNCTION forbid_activation()') }
   })
 
-  await t.test('STOP prevents an old reservation from activating or reconciling', async () => {
-    const { publish, approve, inspect, activations } = await reserved('reserved')
-    await store.apply(userId, publish.binding, randomUUID(), { action: 'cancel', reason: 'Owner stopped' })
-    for (const operation of [approve, inspect]) assert.deepEqual((await operation()).body, { error: 'factoryStopped' })
+  await t.test('stopping a pending Skill prevents activation', async () => {
+    const { request, approve, activations } = await candidate()
+    await store.apply(userId, request.binding, randomUUID(), { action: 'cancel', reason: 'Owner stopped' })
+    assert.deepEqual((await approve()).body, { error: 'factoryStopped' })
     assert.equal((await activations()).length, 0)
   })
   return { service, candidate }

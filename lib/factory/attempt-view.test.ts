@@ -3,7 +3,7 @@ import test from 'node:test';
 import { factoryAttemptTitle, projectFactoryAttempts, type FactoryAttemptViewSource } from './attempt-view';
 
 const attempt = (id: string, position: number, stage: FactoryAttemptViewSource['stage'] = 'execute', extra: Partial<FactoryAttemptViewSource> = {}): FactoryAttemptViewSource =>
-  ({ id, position, stage, runId: `run-${id}`, reason: 'Fallback', requestEpoch: 'request-one', ...extra });
+  ({ id, position, stage, runId: `run-${id}`, requestEpoch: 'request-one', ...extra });
 
 test('attempt titles prefer the first nonempty completion line and mask before truncation', () => {
   assert.equal(factoryAttemptTitle('\n\n# Updated the parser\nFull report follows', 'other'), 'Updated the parser');
@@ -17,14 +17,24 @@ test('attempt titles prefer the first nonempty completion line and mask before t
   assert.equal(factoryAttemptTitle('A\u0000\tB'), 'A B');
 });
 
+test('only reported work can title a timeline step, including after a plan approval', () => {
+  const implementation = { ...attempt('work', 2), reason: 'The person approved the completed specification' };
+  const views = projectFactoryAttempts([
+    { ...attempt('plan', 1, 'spec'), summary: 'Search filters', reason: 'Host route' },
+    implementation,
+    { ...attempt('review', 3, 'review'), summary: '', completionSummary: 'Reviewed the change', reason: 'Host route' },
+  ]);
+  assert.deepEqual([...views.values()].map(view => view.title), ['Search filters', null, 'Reviewed the change']);
+});
+
 test('one canonical stage projection keeps spec and real review roles distinct', () => {
   const views = projectFactoryAttempts([
     attempt('planner', 1, 'spec'), attempt('implementation', 2), attempt('reviewer', 3, 'review'),
-    attempt('verifier', 4, 'verify'), attempt('handoff', 5, 'approval', { runId: null }),
+    attempt('handoff', 4, 'approval', { runId: null }),
   ]);
   assert.deepEqual([...views].map(([id, view]) => [id, view.stage, view.role]), [
     ['planner', 'spec', 'plan'], ['implementation', 'implement', 'implement'], ['reviewer', 'review', 'review'],
-    ['verifier', 'implement', 'review'], ['handoff', 'handoff', null],
+    ['handoff', 'handoff', null],
   ]);
 });
 

@@ -18,7 +18,7 @@ import { HttpServerLink } from '../src/server-link-http'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import type { JournalEntry } from '../src/runs/journal'
 import type { StartOptions, AgentSession } from '../src/adapters/types'
-import { loseDeviceSession } from './helpers'
+import { blueprintGrant, gatewayCredential, loseDeviceSession } from './helpers'
 
 // Synthetic process fixtures and retained local Git worktrees only.
 // No database, Docker, login or network fetch.
@@ -72,7 +72,7 @@ function fixture() {
 }
 
 test('claim parser preserves only an explicit transport capability and uses the configured MCP endpoint', async () => {
-  const f = fixture(), assignment: RunAssignment = { ...f.assignment, issueId: 'issue', deviceId: 'device', repoId: 'repo', baseBranch: 'main', harness: 'codex', prompt: 'Peer coordination' }
+  const f = fixture(), assignment: RunAssignment = { ...f.assignment, issueId: 'issue', deviceId: 'device', repoId: 'repo', baseBranch: 'main', harness: 'codex', prompt: 'Peer coordination', blueprint: blueprintGrant(), modelCredential: gatewayCredential('openai') }
   let enabled = true
   const link = new HttpServerLink('https://mikka.invalid/mikka', async (url, init) => String(url).endsWith('/claim')
     ? Response.json({ ...assignment, mcp: { url: endpoint.href, token: f.token, ...(enabled ? { mailbox: true } : {}) } })

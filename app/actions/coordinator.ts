@@ -43,7 +43,7 @@ async function getUserId(): Promise<string> {
 }
 
 /** `botId` is the chat's bot row, the Coordinator's included. */
-export type CoordinatorChat = ChatView & { botId: string; enabled: boolean; version?: string; after?: number; baseCursor?: number; metadataRefresh?: boolean; live?: ListLiveRead }
+export type CoordinatorChat = ChatView & { deviceTurn?: {threadId:string;attemptId:string}; botId: string; enabled: boolean; version?: string; after?: number; baseCursor?: number; metadataRefresh?: boolean; live?: ListLiveRead }
 
 const botIdSchema = z.uuid().nullable()
 
@@ -96,7 +96,7 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
   const enabled = await withReadOnlyPolicyObservation(() => coordinatorEnabled(user.id, bot.id))
   // Before the chat: a push at this revision or below is already in what follows.
   const begun = await beginBotChatRead(user.id, bot)
-  const { expiries, observedAt, ...current } = await chatVersionState(user.id, 200, bot.id)
+  const { expiries, observedAt, ...current } = await chatVersionState(user.id, 200, bot.id, { enabled })
   // The bot's tenant channel says when to read again; a lease running out is the one change with no write.
   const live = await ownerListRead(user.id, expiries, observedAt, begun)
   // The entrypoint validated the cursor. Share the transcript only, then
@@ -106,10 +106,11 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
     continuation?.after, continuation?.cursor, continuation?.prefix,
   ], async (): Promise<CoordinatorChat | UnchangedChat> => {
     if (known === current.version) return { unchanged: true, ...current, botId: bot.id, enabled, working: enabled && current.working, live }
-    const chat = await chatStore.chatUpdate(user.id, bot.id, continuation)
-    // Carry the leader's revision, read before its transcript. A joiner's newer
-    // revision must never acknowledge a write absent from this shared data.
-    return { ...chat, version: current.version, botId: bot.id, enabled, working: enabled && chat.working, live }
+    // A write can land between the compact poll and this read. The body and
+    // its version must come from the same snapshot. The live watermark stays
+    // anchored before the read so a joining poll cannot skip a later event.
+    const chat = await chatStore.chatUpdate(user.id, bot.id, continuation, { enabled, versionLimit: 200 })
+    return { ...chat, botId: bot.id, enabled, working: enabled && chat.working, live }
   })
   // This stays outside the flight, after awaiting it: cited task and artifact
   // access may have changed while another request was reading the transcript.
@@ -129,7 +130,14 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
     const current = await ownBot(user, bot.id)
     if (current.workspaceId !== bot.workspaceId) throw new ActionFailureError('botNotFound')
   }
-  return refreshed
+  if (!refreshed.working) return refreshed
+  const { pool } = await import('@/lib/db')
+  const {rows:[deviceTurn]}=await pool.query<{threadId:string;attemptId:string}>(`SELECT f.thread_id AS "threadId", f.attempt_id AS "attemptId"
+    FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.kind='bot_home' AND t.archived_at IS NULL
+      AND t.bot_id=f.bot_id AND t.workspace_id=f.workspace_id AND t.owner_id=f.owner_id
+    WHERE f.owner_id=$1 AND f.bot_id=$2 AND f.workspace_id=$3 AND f.home_event_id=f.attempt_id
+      AND f.outcome IS NULL`,[user.id,bot.id,bot.workspaceId])
+  return deviceTurn ? { ...refreshed, deviceTurn } : refreshed
 }
 
 /** A bounded older page overlaps the first rendered item, preserving multi-step reply grouping. The app's pages are

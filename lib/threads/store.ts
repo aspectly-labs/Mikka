@@ -35,10 +35,22 @@ export async function admitWorkThread(db: ThreadDb, input: {
   botId: string | null
   environmentId: string | null
   source?: { threadId: string | null }
+  threadIntake?: boolean
 }): Promise<string> {
   if (input.source) {
     if (!input.source.threadId) throw new ActionFailureError('threadCannotContinue')
     return input.source.threadId
+  }
+  // An issue created by the Foreman was attached under the same admission
+  // transaction. The client never supplies a thread to the worker queue.
+  if (input.threadIntake && input.issueId && input.botId && input.environmentId) {
+    const [bound, other] = await db.select({ id: threads.id }).from(threads).where(and(
+      eq(threads.workspaceId, input.workspaceId), eq(threads.ownerId, input.ownerId),
+      eq(threads.kind, 'work'), eq(threads.botId, input.botId), eq(threads.environmentId, input.environmentId),
+      eq(threads.issueId, input.issueId), isNull(threads.archivedAt),
+    )).limit(2).for('update')
+    if (other) throw new ActionFailureError('threadReplaced')
+    if (bound) return bound.id
   }
   const bot = input.botId ? await readBotBindingTarget(db, input.botId) : null
   const environmentId = input.environmentId ?? bot?.environmentId ?? null

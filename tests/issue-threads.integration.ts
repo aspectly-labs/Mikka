@@ -22,12 +22,21 @@ mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => '
 const bot = randomUUID()
 test('real actions keep thread content with its owner; current members see only whose threads exist and their status', async t => {
   await ownLiveRuntime(t)
-  const { pollIssueThreads, getIssueThread, sendIssueThreadReply } = await import('../app/actions/agents')
+  const { pollIssueThreads, getIssueThread, replyToThread } = await import('../app/actions/agents')
   const { actAs } = await import('../lib/acting-user')
   const { requestRunStop } = await import('../lib/agent-runs')
   const { promoteIssueToTeam } = await import('../app/actions/issues')
   try {
     for (const id of [owner, viewer, outsider, removed]) await pool.query('INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1,$2,$3,false,now(),now())', [id, id === viewer ? 'Lin' : 'Isolated run test', `${id}@example.com`])
+    const { auth } = await import('../lib/auth')
+    const context = await auth.$context
+    const sessionHeaders = async (userId: string) => {
+      const session = await context.internalAdapter.createSession(userId)
+      assert.ok(session)
+      const signature = createHmac('sha256', context.secret).update(session.token).digest('base64')
+      return new Headers({ cookie: `${context.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${signature}`)}` })
+    }
+    const viewerHeaders = await sessionHeaders(viewer)
     const home = await seedFixtureWorkspace(pool, owner), removedHome = await seedFixtureWorkspace(pool, removed)
     selectedWorkspace = home
     for (const id of [issue, other]) await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,$2,$4,$3,'{"type":"doc","content":[]}','todo','normal')`, [id, owner, 'Isolated thread', home])
@@ -49,9 +58,14 @@ test('real actions keep thread content with its owner; current members see only 
     // A personal issue is the owner's alone (R-26): a legacy invitation grants nothing.
     await assert.rejects(actAs(viewer, () => pollIssueThreads(issue)))
     await assert.rejects(actAs(viewer, () => getIssueThread(issue, run)))
-    assert.equal((await actAs(viewer, () => sendIssueThreadReply({ issueId: issue, runId: run, text: 'Must not reach the agent' }))).error, 'issueNotFound')
     const own = await actAs(owner, () => getIssueThread(issue, run))
     assert.ok(own.thread.threadId && own.thread.threadId !== run)
+    selectedWorkspace = await seedFixtureWorkspace(pool, viewer)
+    requestHeaders = viewerHeaders
+    assert.equal((await replyToThread({ threadId: own.thread.threadId, text: 'Must not reach the agent' })).error, 'runNotFound')
+    requestHeaders = new Headers()
+    selectedWorkspace = home
+    assert.deepEqual((await actAs(owner, () => getIssueThread(issue, run))).messages, [])
     assert.equal(own.thread.detail?.name, 'Route group replies')
     assert.equal(own.thread.detail?.agentName, 'Owned Bot', 'a computer thread displays its owning Bot, not the internal executor')
     await assert.rejects(actAs(owner, () => getIssueThread(other, run)))
@@ -61,12 +75,7 @@ test('real actions keep thread content with its owner; current members see only 
     await pool.query('INSERT INTO mikka_workspaces (id,"userId",name) VALUES ($1,$2,$3)',[workspace,owner,'Isolated run workspace'])
     await pool.query('INSERT INTO mikka_teams (id,"workspaceId","userId",name,identifier) VALUES ($1,$2,$3,$4,$5)',[team,workspace,owner,'Run test','RUNTEST'])
     for (const id of [owner,viewer,removed]) await pool.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$3,$4,$5,$6)',[workspace,id,'Member',`${id}@example.com`,'member','active'])
-    const { auth } = await import('../lib/auth')
-    const context = await auth.$context
-    const session = await context.internalAdapter.createSession(owner)
-    assert.ok(session)
-    const signature = createHmac('sha256', context.secret).update(session.token).digest('base64')
-    const ownerHeaders = new Headers({ cookie: `${context.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${signature}`)}` })
+    const ownerHeaders = await sessionHeaders(owner)
     requestHeaders = ownerHeaders
     const revision = (await pool.query('SELECT revision FROM issues WHERE id=$1', [issue])).rows[0].revision
     const denied = await promoteIssueToTeam({ requestId: randomUUID(), issueId: issue, revision, teamId: team, expectedTeamId: null })
@@ -94,18 +103,22 @@ test('real actions keep thread content with its owner; current members see only 
     assert.deepEqual(listed.map(row => [row.detail, row.ownerName, row.ownedByCurrentUser]).sort(), [[null, 'Isolated run test', false], [null, 'Isolated run test', false]])
     assert.ok(!/Route|Mikka Backend|Owned Bot|Routed|PRIVATE/.test(JSON.stringify(listed)))
     await assert.rejects(actAs(viewer, () => getIssueThread(issue, run)))
-    assert.equal((await actAs(viewer, () => sendIssueThreadReply({ issueId: issue, runId: run, text: 'Check the fallback' }))).error, 'runNotFound')
+    const { thread: { threadId } } = await actAs(owner, () => getIssueThread(issue, run))
+    assert.ok(threadId)
+    requestHeaders = viewerHeaders
+    assert.equal((await replyToThread({ threadId, text: 'Check the fallback' })).error, 'runNotFound')
+    requestHeaders = new Headers()
     // An acting-user override cannot attest a browser's human/session provenance.
-    assert.equal((await actAs(owner, () => sendIssueThreadReply({ issueId: issue, runId: run, text: 'No session' }))).error, 'authRequired')
+    assert.equal((await actAs(owner, () => replyToThread({ threadId, text: 'No session' }))).error, 'authRequired')
     requestHeaders = ownerHeaders
     // The owner still reads and talks in their own thread through fresh cookie authentication.
-    await actAs(owner, () => sendIssueThreadReply({ issueId: issue, runId: run, text: 'Check the fallback' }))
+    assert.deepEqual(await replyToThread({ threadId, text: 'Check the fallback' }), { sent: true, runId: run, continued: false })
     const after = await actAs(owner, () => getIssueThread(issue, run))
     assert.ok(after.thread.threadId && after.thread.threadId !== own.thread.threadId)
     assert.equal(after.chunks.length, 1)
     assert.deepEqual(after.messages.map(message => [message.text, message.mine]), [['Check the fallback', true]])
-    assert.equal((await actAs(owner, () => sendIssueThreadReply({ issueId: issue, runId: otherRun, text: 'Wrong issue' }))).error, 'runNotFound')
-    assert.equal((await actAs(owner, () => sendIssueThreadReply({ issueId: issue, runId: run, text: '   ' }))).error, 'messageRequired')
+    assert.equal((await replyToThread({ threadId: own.thread.threadId, text: 'Wrong workspace' })).error, 'runNotFound')
+    assert.equal((await replyToThread({ threadId, text: '   ' })).error, 'messageRequired')
     // Stopping stays with the owner.
     await assert.rejects(requestRunStop(viewer, run), /runNotFound/)
     const {rows:[unchanged]} = await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1',[run])

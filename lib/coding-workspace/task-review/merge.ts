@@ -8,7 +8,7 @@ import { bindingSchema, FactoryError } from '../../factory/contract'
 import { factoryEventId } from '../../factory/event-id'
 import { factoryAuthorize } from '../../factory/authorize'
 import { factoryHumanStore } from '../../factory/server'
-import { createFactoryMerges, FactoryMergeRefused, githubMergeApi, type AcceptResult, type FactoryMergeBoundary } from '../../factory/merge'
+import { createFactoryMerges, FactoryMergeRefused, githubMergeApi, type MergeResult, type FactoryMergeBoundary } from '../../factory/merge'
 import { lockFactoryHostDispatch } from '../../factory/task-dispatch'
 import { githubTokenForUser, GitHubAccessError } from '../../github/user-access'
 import type { RequestBudget } from '../../request-budget'
@@ -177,7 +177,6 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
     await grant.verifyCredential(tx)
   }
   const boundary: FactoryMergeBoundary = {
-    preserveUnknown: true,
     claim: work => withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (tx, scope) => {
       await lockReviewBoard(tx, scope)
       const replay = await requestReceipt(tx, scope)
@@ -219,15 +218,14 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
     },
   }
   const merges = createFactoryMerges(deps.database, factoryAuthorize, factoryHumanStore, githubMergeApi(fetch, budget))
-  let result: AcceptResult | undefined, refused: FactoryMergeRefused | undefined
-  try { result = await merges.accept({ userId: actor.userId, sessionId: actor.credential.id }, { binding: value.binding, eventId }, credential.token, boundary) }
+  let result: MergeResult | undefined, refused: FactoryMergeRefused | undefined
+  try { result = await merges.merge({ userId: actor.userId, sessionId: actor.credential.id }, { binding: value.binding, eventId }, credential.token, boundary) }
   catch (error) {
     if (gate) return { context, render: async () => ({ ...gate!, body: { ...gate!.body, newIntentRequired: true } }) }
     if (error instanceof FactoryMergeRefused) refused = error
     else if (error instanceof FactoryError) throw new WorkspaceReviewError('workspace_review_conflict', { cause: error })
     else throw error
   }
-  if (result?.status === 'accepted') throw outdated()
   const receipt = result ? (await deps.database.query<MergeReceipt>('SELECT * FROM factory_merges WHERE id=$1 AND "userId"=$2', [result.mergeId, actor.userId])).rows[0]
     : await existing(deps.database)
   if (receipt) return renderReceipt(receipt)

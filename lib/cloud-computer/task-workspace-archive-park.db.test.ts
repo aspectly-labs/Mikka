@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -21,7 +21,7 @@ import { seedAgent, seedIssue, seedUser, seedWorkspace } from '../../tests/suppo
 const available = disposableDatabase()
 if (!available && process.env.REQUIRE_DB === '1') throw new Error('Park regression requires disposable PostgreSQL')
 
-test('production park preserves the prior portable archive on failed upload with a single APP connection', { skip: !available, timeout: 120_000 }, async t => {
+test('production park saves the continued worktree and preserves its prior archive on a failed upload with one APP connection', { skip: !available, timeout: 120_000 }, async t => {
   const target = new URL(process.env.E2E_DATABASE_URL!)
   const admin = new Pool({ connectionString: target.href })
   const database = `archive_park_${randomUUID().replaceAll('-', '')}_e2e`
@@ -50,26 +50,24 @@ test('production park preserves the prior portable archive on failed upload with
   await writeFile(join(worktree, 'tracked.txt'), 'committed version\n')
   git('add', 'tracked.txt')
   git('-c', 'user.name=Archive Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Seed task fixture')
-  const fixture = async (name: string) => {
-    await writeFile(join(worktree, 'tracked.txt'), name + '\n')
-    const path = join(scratch, name + '.tar.zst')
-    const receipt = await writeTaskArchive(worktree, path)
-    return { receipt, bytes: await readFile(path) }
-  }
-  const firstArchive = await fixture('previous')
-  const nextArchive = await fixture('candidate')
-  const secretValue = 'fixture-never-upload-' + randomUUID()
-  const taintedArchive = await fixture(secretValue)
-  let candidateArchive = nextArchive
-  const captures: string[] = []
-  const services = await startExternalServices({ e2b: { commands(command: string, { sandbox }: { sandbox: { files: Map<string, Buffer> } }) {
+  const { WorktreeManager } = await import('@mikka/daemon/worktrees')
+  const trees = new WorktreeManager(join(scratch, 'worktrees'), false, true)
+  const workerRoot = '/home/user/.mikka/worker/worktrees/'
+  const captures: { bytes: Buffer; sha256: string; treeId: string }[] = []
+  const services = await startExternalServices({ e2b: { async commands(command: string, { sandbox }: { sandbox: { files: Map<string, Buffer> } }) {
     if (command.startsWith('env -i ')) {
+      // Mount the requested guest checkout in the fixture. Only the first
+      // directory exists when the daemon continues it under another branch.
+      const treeId = /"\/home\/user\/\.mikka\/worker\/worktrees\/([a-f0-9-]{36})"/.exec(command)?.[1]
       const path = /\/tmp\/mikka-task-workspace-[\w-]+\.tar\.zst/.exec(command)?.[0]
-      assert.ok(path)
-      const source = captures.length ? candidateArchive : firstArchive
-      sandbox.files.set(path, source.bytes)
-      captures.push(path)
-      return { stdout: JSON.stringify(source.receipt), exitCode: 0 }
+      assert.ok(path && treeId)
+      if (!existsSync(trees.pathFor(treeId))) return { exitCode: 1, stderr: 'Missing checkout ' + treeId }
+      const output = join(scratch, randomUUID() + '.tar.zst')
+      const receipt = await writeTaskArchive(trees.pathFor(treeId), output)
+      const bytes = await readFile(output)
+      sandbox.files.set(path, bytes)
+      captures.push({ bytes, sha256: receipt.sha256, treeId })
+      return { stdout: JSON.stringify(receipt), exitCode: 0 }
     }
     if (command.startsWith('install -d -m 700 ')) {
       if (!command.includes('test ! -L')) return { exitCode: 0 }
@@ -156,30 +154,41 @@ test('production park preserves the prior portable archive on failed upload with
   const issueId = await seedIssue(app, owner, workspaceId)
   const agentId = await seedAgent(app, owner)
   const actor = { userId: owner, workspaceId } as Parameters<typeof parkThreadMachine>[1]
-  const machine = async (createdAt: string) => {
-    const sandbox = await Sandbox.create('codex', services.e2bOptions)
-    const runId = randomUUID(), deviceId = randomUUID(), repoId = randomUUID()
-    await app.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'Archive park fixture','cloud')`, [deviceId, owner])
-    await app.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl")
-      VALUES ($1,$2,$3,'v2/github.com/acme/task','https://github.com/acme/task.git')`, [repoId, deviceId, owner])
-    await app.query(`INSERT INTO agent_runs (id,"userId","agentId","issueId","deviceId","deviceRepoId",status,report,"startedAt","createdAt")
-      VALUES ($1,$2,$3,$4,$5,$6,'succeeded','{"safePoint":{"session":"exited"}}',$7,$7)`, [runId, owner, agentId, issueId, deviceId, repoId, createdAt])
+  type Machine = { runId: string; sandboxId: string; deviceId: string; repoId: string; treeId: string }
+  const machine = async (createdAt: string, previous?: Machine) => {
+    const sandbox = previous ? await Sandbox.connect(previous.sandboxId, services.e2bOptions) : await Sandbox.create('codex', services.e2bOptions)
+    const runId = randomUUID(), deviceId = previous?.deviceId ?? randomUUID(), repoId = previous?.repoId ?? randomUUID()
+    const treeId = previous?.treeId ?? runId
+    if (previous) {
+      await app.query(`UPDATE thread_machines SET state='ended',"sandboxId"=NULL WHERE "runId"=$1`, [previous.runId])
+      assert.equal(await trees.continueFrom(worktree, trees.pathFor(treeId), runId), trees.pathFor(treeId))
+    } else {
+      await app.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'Archive park fixture','cloud')`, [deviceId, owner])
+      await app.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl")
+        VALUES ($1,$2,$3,'v2/github.com/acme/task','https://github.com/acme/task.git')`, [repoId, deviceId, owner])
+      await bindE2BResource(owner, 'sandbox', sandbox.sandboxId, environmentSnapshotScope())
+      await trees.create(runId, worktree, 'HEAD')
+    }
+    await app.query(`INSERT INTO agent_runs (id,"userId","agentId","issueId","deviceId","deviceRepoId",status,report,"startedAt","createdAt","worktreePath","continuesRunId")
+      VALUES ($1,$2,$3,$4,$5,$6,'succeeded','{"safePoint":{"session":"exited"}}',$7,$7,$8,$9)`,
+    [runId, owner, agentId, issueId, deviceId, repoId, createdAt, workerRoot + treeId, previous?.runId ?? null])
     await app.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","issueId","deviceId","repoId","sandboxId","operationId","snapshotId",state)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'codex','running')`, [runId, workspaceId, owner, issueId, deviceId, repoId, sandbox.sandboxId, randomUUID()])
-    await bindE2BResource(owner, 'sandbox', sandbox.sandboxId, environmentSnapshotScope())
-    return { runId, sandboxId: sandbox.sandboxId }
+    return { runId, sandboxId: sandbox.sandboxId, deviceId, repoId, treeId }
   }
   const archive = async () => (await app.query('SELECT "archiveId","sourceRunId" AS "runId",sha256 FROM task_workspace_archives WHERE "issueId"=$1', [issueId])).rows[0]
   const state = async (runId: string) => (await app.query('SELECT state,lifecycle FROM thread_machines WHERE "runId"=$1', [runId])).rows[0]
 
   const first = await machine('2026-01-01T00:00:00Z')
+  await writeFile(join(trees.pathFor(first.runId), 'draft.txt'), 'first turn\n')
   await parkThreadMachine(pool, actor, first.runId)
   assert.equal((await state(first.runId)).state, 'paused')
   const prior = await archive()
   assert.equal(prior.runId, first.runId)
-  assert.deepEqual([...objects.values()], [firstArchive.bytes])
+  assert.deepEqual([...objects.values()], [captures[0].bytes])
 
-  const next = await machine('2026-01-01T00:01:00Z')
+  const next = await machine('2026-01-01T00:01:00Z', first)
+  await writeFile(join(trees.pathFor(next.treeId), 'tracked.txt'), 'candidate\n')
   refuseUpload = true
   await assert.rejects(parkThreadMachine(pool, actor, next.runId), /403/)
   assert.deepEqual(await archive(), prior)
@@ -194,19 +203,19 @@ test('production park preserves the prior portable archive on failed upload with
   const current = await archive()
   assert.equal(current.runId, next.runId)
   assert.notEqual(current.archiveId, prior.archiveId)
-  assert.equal(current.sha256, nextArchive.receipt.sha256)
+  assert.equal(current.sha256, captures[2].sha256)
   assert.equal((await state(next.runId)).state, 'paused')
-  assert.deepEqual([...objects.values()], [firstArchive.bytes, nextArchive.bytes])
-  assert.equal(captures.length, 3)
+  assert.deepEqual([...objects.values()], [captures[0].bytes, captures[2].bytes])
+  assert.deepEqual(captures.map(capture => capture.treeId), [first.runId, first.runId, first.runId])
   assert.equal(freeSlotReads, 3)
 
   // Lose the old provider cache and restore the bytes through the real R2
   // reader and daemon into a new Git checkout, without the previous VM.
   await Sandbox.kill(next.sandboxId, services.e2bOptions)
   const { loadTaskWorkspaceArchive } = await import('./task-workspace-archive-store')
-  const { WorktreeManager } = await import('@mikka/daemon/worktrees')
   const saved = await loadTaskWorkspaceArchive(app, { ownerId: owner, workspaceId, issueId, repositoryKey: 'v2/github.com/acme/task' }, next.runId)
   assert.ok(saved)
+  assert.equal(saved.source.runId, next.runId)
   const { stageE2BTaskWorkspace } = await import('./e2b-task-workspace-archive')
   const newSandbox = await Sandbox.create('codex', services.e2bOptions)
   const fresh = join(scratch, 'new-machine'), cache = join(fresh, 'repository')
@@ -222,19 +231,67 @@ test('production park preserves the prior portable archive on failed upload with
   await pipeline(staged, createWriteStream(join(staging, freshRun + '.tar.zst')))
   await manager.restorePortableWorkspace(freshRun, stagingReceipt, base)
   assert.equal(await readFile(join(checkout, 'tracked.txt'), 'utf8'), 'candidate\n')
+  assert.equal(await readFile(join(checkout, 'draft.txt'), 'utf8'), 'first turn\n')
   // A resolved workspace credential copied into an ordinary file must be
   // rejected on the sealed validation pass, before any R2 request writes it.
+  const secretValue = 'fixture-never-upload-' + randomUUID()
   const { sealSecret, secretAad } = await import('../secrets/crypto')
   const encrypted = sealSecret(secretValue, secretAad({ workspaceId, kind: 'secret', scopeType: 'workspace', scopeRef: '', name: 'ARCHIVE_FIXTURE' }))
   await app.query(`INSERT INTO workspace_secrets (id,"workspaceId",name,kind,"scopeType",ciphertext,iv,"keyVersion","createdBy","updatedBy")
     VALUES ($1,$2,'ARCHIVE_FIXTURE','secret','workspace',$3,$4,$5,$6,$6)`,
   [randomUUID(), workspaceId, encrypted.ciphertext, encrypted.iv, encrypted.keyVersion, owner])
-  candidateArchive = taintedArchive
   const tainted = await machine('2026-01-01T00:02:00Z')
+  // A fresh checkout can also have a predecessor. Validate its own bytes.
+  await app.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [tainted.runId, next.runId])
+  await writeFile(join(trees.pathFor(tainted.runId), 'tracked.txt'), secretValue)
   await assert.rejects(parkThreadMachine(pool, actor, tainted.runId), /contains a secret/)
   assert.equal(freeSlotReads, 3, 'the rejected staged archive never reached storage')
   assert.equal(objects.size, 2)
   assert.deepEqual(await archive(), current)
+
+  await t.test('a retry may reuse the original directory only along an unbroken same-thread continuation', async () => {
+    const start = await machine('2026-01-01T00:03:00Z')
+    const followUp = await machine('2026-01-01T00:04:00Z', start)
+    const retry = await machine('2026-01-01T00:05:00Z', followUp)
+    const thread = randomUUID(), sibling = randomUUID()
+    await app.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id)
+      VALUES ($1,$3,$4,$5), ($2,$3,$4,$5)`, [thread, sibling, workspaceId, owner, issueId])
+    await app.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [start.runId, thread])
+    await app.query(`UPDATE agent_runs SET thread_id=$2,status='failed' WHERE id=$1`, [followUp.runId, sibling])
+    await app.query(`UPDATE agent_runs SET thread_id=$2,"retryOf"=$3,"continuesRunId"=NULL WHERE id=$1`, [retry.runId, thread, followUp.runId])
+    const before = captures.length
+    const unavailable = () => assert.rejects(parkThreadMachine(pool, actor, retry.runId), /workspace checkout unavailable/)
+    await unavailable()
+    await app.query('UPDATE agent_runs SET thread_id=$2,"worktreePath"=$3 WHERE id=$1',
+      [followUp.runId, thread, workerRoot + followUp.runId])
+    await unavailable()
+    await app.query('UPDATE agent_runs SET "worktreePath"=$2 WHERE id=$1', [followUp.runId, workerRoot + start.runId])
+    const otherRepo = randomUUID()
+    await app.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl")
+      VALUES ($1,$2,$3,'v2/github.com/acme/other','https://github.com/acme/other.git')`, [otherRepo, followUp.deviceId, owner])
+    const bindRepo = async (repoId: string) => {
+      await app.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [followUp.runId, repoId])
+      await app.query('UPDATE thread_machines SET "repoId"=$2 WHERE "runId"=$1', [followUp.runId, repoId])
+    }
+    await bindRepo(otherRepo)
+    await unavailable()
+    await bindRepo(followUp.repoId)
+    for (const path of [workerRoot + first.runId, workerRoot + '../' + start.runId, '/workspace/worktrees/' + start.runId]) {
+      await app.query('UPDATE agent_runs SET "worktreePath"=$2 WHERE id=$1', [retry.runId, path])
+      await unavailable()
+    }
+    assert.equal(captures.length, before, 'reject unrelated or noncanonical directories before any provider read')
+    await app.query('UPDATE agent_runs SET "worktreePath"=$2 WHERE id=$1', [retry.runId, workerRoot + start.runId])
+    await parkThreadMachine(pool, actor, retry.runId)
+    assert.equal(captures.at(-1)?.treeId, start.runId)
+    const { rows: [head] } = await app.query(`SELECT o."headRunId",o."headOperationId",o."headEpoch",m."operationId",m.epoch
+      FROM task_workspace_archive_objects o JOIN thread_machines m ON m."runId"=o."headRunId"
+      WHERE o."headThreadId"=$1`, [thread])
+    assert.equal(head.headRunId, retry.runId)
+    assert.equal(head.headOperationId, head.operationId)
+    assert.equal(head.headEpoch, head.epoch)
+    assert.deepEqual(await archive(), current)
+  })
   assert.equal((await app.query('SELECT 1 FROM e2b_compute_leases')).rowCount, 0,
     'capturing a running workspace never purchases or extends compute')
 })

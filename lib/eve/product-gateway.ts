@@ -7,6 +7,7 @@ import { asProductPrincipal, productContext, productTools, readProductCatalogue 
 import { productCatalogueOperation } from './catalogue-operation'
 import { hostedApiKeySnapshotSchema, selectionScope } from '../hosted-model-selection'
 import { eveAttachmentOperation, eveAttachmentResult } from './attachment-operation'
+import { foremanOperation } from './foreman/contract'
 
 const id = z.string().min(1).max(256)
 const common = { sessionId: id, turnId: id, executionId: z.uuid().nullable().optional() }
@@ -19,6 +20,7 @@ const approvalResponder = z.object({
 }).strict()
 const requestSchema = z.discriminatedUnion('operation', [
   productCatalogueOperation,
+  foremanOperation,
   z.object({ ...toolCall, operation: z.literal('approval') }).strict(),
   z.object({ ...toolCall, operation: z.literal('execute'), approvalResponder: approvalResponder.optional(), webSearchModel: hostedApiKeySnapshotSchema.nullable().optional() }).strict(),
   z.object({ ...common, operation: z.literal('finish'), outcome: z.enum(['completed', 'failed', 'cancelled']), messages: z.array(z.unknown()).optional() }).strict(),
@@ -49,18 +51,18 @@ export async function handleEveProductRequest(request: Request, services: EvePro
     if (!scope) return Response.json({ error: 'authRequired' }, { status: 401 })
     const parsed = requestSchema.safeParse(await boundedBody(request))
     if (!parsed.success) return Response.json({ error: 'validationGeneric' }, { status: 400 })
-    if (parsed.data.operation === 'validateChatAttachments' && scope.surface === 'factory')
-      return Response.json({ error: 'notFound' }, { status: 404 })
+    // Private Foreman turns bind to factory_thread_turns. They never own a
+    // Bot chat session, its product tools, or its settlement operation.
+    const foreman = parsed.data.operation === 'threadForeman'
+    if (foreman !== (scope.surface === 'factory')) return Response.json({ error: 'notFound' }, { status: 404 })
     if (parsed.data.operation === 'execute' && parsed.data.webSearchModel !== undefined) {
       const frozen = parsed.data.webSearchModel && selectionScope(parsed.data.webSearchModel)
       // Eve passes its concrete Bot ID to freezeBotModel, including the Coordinator chat.
-      if (parsed.data.name !== 'web_search' || scope.surface === 'factory'
+      if (parsed.data.name !== 'web_search'
           || (frozen && (frozen.ownerId !== scope.ownerId || frozen.botId !== scope.botId || frozen.workspaceId !== scope.workspaceId)))
         return Response.json({ error: 'notFound' }, { status: 404 })
     }
-    if (parsed.data.operation === 'catalogue' && scope.surface === 'factory')
-      return Response.json({ error: 'notFound' }, { status: 404 })
-    await services.assertSession(scope, parsed.data.sessionId)
+    if (parsed.data.operation !== 'threadForeman') await services.assertSession(scope, parsed.data.sessionId)
     const result = await services.run(scope, parsed.data, request.signal, request)
     return Response.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {
@@ -86,6 +88,20 @@ const defaultServices: EveProductGatewayServices = {
       return readProductCatalogue(scope, input)
     }
     return asProductPrincipal(scope, async () => {
+      if (input.operation === 'threadForeman') {
+        signal.throwIfAborted()
+        const host = await import('../threads/foreman-runtime')
+        const { action, threadId, attemptId } = input
+        const binding = { ownerId: scope.ownerId, workspaceId: scope.workspaceId, botId: scope.botId, threadId, attemptId }
+        if (action.kind === 'read') {
+          const turn = await host.readForemanTurn(binding)
+          if (turn.sessionId && turn.sessionId !== action.sessionId) throw new Error('notFound')
+          return turn
+        }
+        if (action.kind === 'bind') await host.bindForemanSession(binding, action.sessionId)
+        else await host.finishForemanTurn(binding, action.sessionId, action.result)
+        return { ok: true }
+      }
       if (input.operation === 'validateChatAttachments') {
         signal.throwIfAborted()
         const { validateChatFileIds } = await import('../chat-attachments/store')
@@ -121,9 +137,13 @@ const defaultServices: EveProductGatewayServices = {
         const call = { ...scope, sessionId: input.sessionId, turnId: input.turnId, executionId: execution?.id, sourceEventId, name: input.name, input: checked.value, callId: input.callId }
         const { reviewEveProductApproval, executeEveApprovedWrite } = await import('./product-approval')
         if (input.operation === 'approval') return reviewEveProductApproval(call, signal)
-        const approved = await executeEveApprovedWrite(call, signal)
-        if (approved) return approved.output
-        return tool.execute!(checked.value, { toolCallId: input.callId, messages: [], context: {}, abortSignal: signal })
+        const { withAuthorizedBotTool } = await import('./authorize-delegation')
+        return withAuthorizedBotTool(scope, call, async () => {
+          signal.throwIfAborted()
+          const approved = await executeEveApprovedWrite(call, signal)
+          if (approved) return approved.output
+          return tool.execute!(checked.value, { toolCallId: input.callId, messages: [], context: {}, abortSignal: signal })
+        })
       })
       if (input.operation === 'approval') return output
       const { maskDeep, credentialMasker } = await import('../secrets/mask')

@@ -93,6 +93,7 @@ export function cloudModelSupport(entry: Pick<OrderEntry, 'harness' | 'model' | 
   // subscription catalogue and current allowance are authorized by dispatch.
   // Mikka 额度 reaches any catalogue model through the model gateway, on either image.
   // Repository admission selects and validates the machine after model selection.
+  if (entry.source.kind === 'local_cli') return 'cloudModelNotReported'
   if (purpose === 'repository_admission') return 'ready'
   if (purpose === 'cloudflare_task') return entry.source.kind === 'subscription' || entry.source.kind === 'credits' ? 'ready' : 'cloudModelNotReported'
   const catalogue = cloudTemplateModels(env)

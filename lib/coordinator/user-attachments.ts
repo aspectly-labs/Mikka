@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import type { UserModelMessage } from 'ai'
 
 const MAX_USER_IMAGES = 2
 const MAX_USER_IMAGE_BYTES = 1024 * 1024
@@ -28,7 +27,7 @@ export function normalizeUserImages(input: unknown): StoredUserImage[] {
 }
 const storedImageSchema = z.strictObject({ dataUrl:userImageInputSchema.shape.dataUrl,mediaType:z.enum(['image/png','image/jpeg','image/webp']),byteLength:z.number().int().positive().max(MAX_USER_IMAGE_BYTES),sha256:z.string().regex(/^[a-f0-9]{64}$/) })
 /** Read only from the stored host user_message event, never from peer/tool prose. */
-export function userImageContent(input: unknown): Extract<UserModelMessage['content'], unknown[]> {
+export function userImageContent(input: unknown) {
   if (input === undefined) return []
   const images = z.array(storedImageSchema).max(MAX_USER_IMAGES).parse(input)
   return images.map(stored => {

@@ -91,6 +91,9 @@ workspace column. Tokens are stored hashed (`run_tokens`,
 `drizzle/0012_run_tokens.sql`), live at most 24 hours, work only while the run
 is live, and are revoked when the run completes.
 
+The [Blueprint](design/decisions/2026-12-30-0524-blueprint-worker-authority.md)
+assigns Workers to stages. The Worker MCP tools cannot assign another Worker.
+
 ## Artifacts
 
 `submit_artifact` is the one way every harness hands over a document or a web
@@ -116,8 +119,8 @@ run and its issue, and the author shown is the agent's name.
   app only through `postMessage`.
 - Each version records `artifact_submitted` for the Coordinator, which shows
   the artifact as a card under its next reply. A quote the person sends from
-  the reader reaches the Coordinator as
-  `<quote artifact=".." version="2" kind="text|element">…</quote>` before the message.
+  the reader reaches the Coordinator in the `quote` context field with the
+  artifact ID, version and selected text or element. The request stays separate.
 
 ## Run captures (screenshots and recordings)
 

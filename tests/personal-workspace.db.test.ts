@@ -421,7 +421,7 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     await pool.query(`UPDATE byos_bindings SET route='claude_cpa' WHERE "connectionId"=$1`, [connection])
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify(quota(1))])
     assert.equal(await coordinatorEnabled(owner, bot), false, 'a known exhausted selected model remains unavailable')
-    const { addApiKey, setApiKeyAfterQuota, setBotApiKeyChoice } = await import('../lib/model-api-keys')
+    const { addApiKey, setBotApiKeyChoice } = await import('../lib/model-api-keys')
     const { readOrder, changeOrder } = await import('../lib/model-order')
     // No ordered replacement can mask a refused credential.
     await changeOrder(pool, scope, { kind: 'remove', id: (await readOrder(pool, scope)).entries[0].id })
@@ -429,10 +429,7 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     const key = await addApiKey(pool, owner, { provider: 'anthropic', apiKey: randomUUID() }, {
       env: { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') }, fetch: async () => Response.json({ data: [{ id: model }, { id: 'another' }] }),
     })
-    assert.equal(await ready(), true, 'the configured same-model key covers exhaustion')
-    await setApiKeyAfterQuota(pool, owner, false)
-    assert.equal(await ready(), false)
-    await setApiKeyAfterQuota(pool, owner, true)
+    assert.equal(await ready(), false, 'a key with the same model cannot take over the selected subscription')
     await pool.query(`UPDATE model_api_keys SET "modelsError"='invalid' WHERE id=$1`, [key.id])
     assert.equal(await ready(), false)
     await pool.query(`UPDATE model_api_keys SET "modelsError"=NULL, models='["another"]' WHERE id=$1`, [key.id])
@@ -445,7 +442,7 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     assert.equal(await coordinatorEnabled(owner, bot), true, 'the chosen subscription stays chosen')
     const { connectionId } = await seedAllowedModel(pool, owner, { workspaceId: workspace.id })
     await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [connection])
-    assert.equal(await ready(), true, 'the withdrawn seat can fall back to Codex')
+    assert.equal(await ready(), false, 'another Codex account needs an explicit choice before use')
     assert.deepEqual(await choices(), saved)
     await settings.setBotModel(scope, bot, (await settings.chatModels(scope))[0].bindingId)
     assert.equal(await ready(), true, 'Codex alone can wake its Bot')

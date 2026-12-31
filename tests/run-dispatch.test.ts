@@ -117,20 +117,22 @@ test('real Postgres queueRun admission, concurrency, replay, ownership and rollb
       assert.equal(fresh.replayed, false)
       assert.notEqual(fresh.runId, rolledBackId)
     })
-    await t.test('active subagents do not block primary admission and fork question continuations stay isolated from primary runs', async () => {
+    await t.test('active subagents do not block primary admission and side continuations stay isolated from primary runs', async () => {
       const f = await fixture(), primary = await queueRun(f.userId, publicInput(f))
       const primaryRow = (await pool.query('SELECT "agentDefinition",thread_id FROM agent_runs WHERE id=$1', [primary.runId])).rows[0]
-      const fork = await queueRun(f.userId, { ...publicInput(f), fork: { parentRunId: primary.runId } })
-      const forkRow = (await pool.query('SELECT "agentDefinition",thread_id FROM agent_runs WHERE id=$1', [fork.runId])).rows[0]
-      await pool.query("UPDATE agent_runs SET status='stopped' WHERE id=$1", [fork.runId])
-      const forkContinuationId = randomUUID()
+      await pool.query("UPDATE agent_runs SET status='succeeded' WHERE id=$1", [primary.runId])
+      const side = await queueRun(f.userId, publicInput(f, randomUUID()))
+      const sideRow = (await pool.query('SELECT "agentDefinition",thread_id FROM agent_runs WHERE id=$1', [side.runId])).rows[0]
+      await pool.query(`UPDATE agent_runs SET status='stopped',"threadRelation"='side',"parentRunId"=$2 WHERE id=$1`, [side.runId, primary.runId])
+      await pool.query("UPDATE agent_runs SET status='queued' WHERE id=$1", [primary.runId])
+      const sideContinuationId = randomUUID()
       await acceptLocalRun({
-        id: forkContinuationId, userId: f.userId, issueId: f.issueId, agentId: f.agentId, deviceId: f.deviceId, deviceRepoId: f.repoId,
-        origin: 'automation', botId: null, prompt: 'Fork answer continuation', definition: forkRow.agentDefinition,
-        continuation: true, sourceRunId: fork.runId,
+        id: sideContinuationId, userId: f.userId, issueId: f.issueId, agentId: f.agentId, deviceId: f.deviceId, deviceRepoId: f.repoId,
+        origin: 'automation', botId: null, prompt: 'Side continuation', definition: sideRow.agentDefinition,
+        continuation: true, sourceRunId: side.runId,
       })
-      const [cont] = (await pool.query('SELECT "threadRelation",thread_id FROM agent_runs WHERE id=$1', [forkContinuationId])).rows
-      assert.deepEqual([cont.threadRelation, cont.thread_id], ['fork', forkRow.thread_id])
+      const [cont] = (await pool.query('SELECT "threadRelation",thread_id FROM agent_runs WHERE id=$1', [sideContinuationId])).rows
+      assert.deepEqual([cont.threadRelation, cont.thread_id], ['side', sideRow.thread_id])
       await pool.query("UPDATE agent_runs SET status='succeeded' WHERE id=$1", [primary.runId])
       await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","workspaceId","agentId","deviceId","deviceRepoId",status,kind,prompt,"agentDefinition","parentRunId","threadRelation",thread_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7,'running','implement','subagent',$8,$9,'subagent',$10)`, [randomUUID(), f.userId, f.issueId, f.workspaceId, f.agentId, f.deviceId, f.repoId, primaryRow.agentDefinition, primary.runId, primaryRow.thread_id])

@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import test from 'node:test'
+import { CAPTURE_MAX_BYTES } from '@mikka/protocol/capture'
 import { Pool } from 'pg'
+import { runtimeEnv } from '../env/server'
 import { factory194Target } from '../../tests/helpers/factory194-target'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { createCapturePosters, type CapturePosterStorage } from '../captures/poster-store'
@@ -42,8 +44,8 @@ test('task media uses real owner/task/run relations and private cached video cov
     CREATE TABLE memberships ("userId" text,workspace uuid,active boolean);
     CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text);
     CREATE TABLE coordinator_events (id uuid PRIMARY KEY,"userId" text,kind text,"botId" uuid,"issueId" uuid);
-    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"sourceEventId" uuid,"scopeVersion" integer,"workspaceId" uuid);
-    CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid);
+    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"sourceEventId" uuid,"scopeVersion" integer,"workspaceId" uuid,stage text DEFAULT 'execute');
+    CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text DEFAULT 'execute');
     CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid);
     CREATE TABLE run_captures (id uuid PRIMARY KEY,"userId" text,"runId" uuid REFERENCES agent_runs ON DELETE CASCADE,"issueId" uuid,
       kind text,"contentType" text,source text,status text,title text,size integer,"durationMs" integer,"createdAt" timestamptz NOT NULL DEFAULT now(),
@@ -78,7 +80,7 @@ test('task media uses real owner/task/run relations and private cached video cov
   }
   const oldImage = await capture(runs[0]), videoId = await capture(runs[1],{kind:'video'}), legacyImage=await capture(runs[0],{issue:null})
   const unbound=await capture(runs[2]), wrongIssue=await capture(runs[0],{issue:otherIssue}), foreign=await capture(runs[4],{owner:peer})
-  await capture(runs[1],{status:'uploading'})
+  const uploading = await capture(runs[1], { status: 'uploading' })
 
   await t.test('all attempts include unreferenced and historical media once; unrelated runs, owners and inconsistent issues stay private',async()=>{
     const media=await readFactoryTaskMedia(database,task)
@@ -91,6 +93,16 @@ test('task media uses real owner/task/run relations and private cached video cov
     for(const id of [oldImage,videoId,legacyImage]) assert.deepEqual(await authorizeFactoryTaskCapture(database,store,owner,taskId,id),{ownerId:owner})
     for(const id of [unbound,wrongIssue,foreign,randomUUID()]) await assert.rejects(authorizeFactoryTaskCapture(database,store,owner,taskId,id),error=>error instanceof FactoryError&&error.code==='factoryNotFound')
     await assert.rejects(authorizeFactoryTaskCapture(database,store,peer,taskId,oldImage),error=>error instanceof FactoryError&&error.code==='factoryNotFound')
+  })
+
+  await t.test('retired attempts cannot list or authorize task media', async () => {
+    await database.query(`UPDATE factory_attempts SET stage='monitor' WHERE "runId"=$1`, [runs[1]])
+    try {
+      assert.ok(!(await readFactoryTaskMedia(database, task)).some(item => item.captureId === videoId))
+      await assert.rejects(authorizeFactoryTaskCapture(database, store, owner, taskId, videoId), { code: 'factoryNotFound' })
+    } finally {
+      await database.query(`UPDATE factory_attempts SET stage='execute' WHERE "runId"=$1`, [runs[1]])
+    }
   })
 
   await t.test('detail authorization applies to media after workspace membership or source ownership changes',async()=>{
@@ -112,6 +124,43 @@ test('task media uses real owner/task/run relations and private cached video cov
       assert.ok(!(await readFactoryTaskMedia(database,task)).some(item=>item.captureId===oldImage||item.captureId===legacyImage))
       await assert.rejects(authorizeFactoryTaskCapture(database,store,owner,taskId,oldImage),{code:'factoryNotFound'})
     } finally { await database.query('UPDATE agent_runs SET "workspaceId"=$2 WHERE id=$1',[runs[0],workspace]) }
+  })
+
+  await t.test('private object images stay on the task server and reject unverified bytes', async t => {
+    const id = await capture(runs[1], { inline: false })
+    t.mock.property(process, 'env', { ...runtimeEnv(), S3_ENDPOINT: 'https://storage.example.invalid',
+      S3_BUCKET: 'private', S3_ACCESS_KEY_ID: 'fixture', S3_SECRET_ACCESS_KEY: 'fixture' })
+    let object = new Uint8Array(png)
+    const reads: Request[] = []
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      reads.push(new Request(input, init))
+      return new Response(object, { status: 206 })
+    })
+    const read = createCaptureDownloads(database)
+    const request = new Request('https://app.example.invalid/media', { redirect: 'error' })
+    assert.equal(await read(request, peer, id), null)
+    assert.equal(await read(request, owner, uploading), null)
+    const mismatchedRun = await capture(runs[4], { inline: false })
+    assert.equal(await read(request, owner, mismatchedRun), null)
+    assert.equal(reads.length, 0)
+    const response = await read(request, owner, id)
+    assert.ok(response)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('location'), null)
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    assert.equal(response.headers.get('content-type'), 'image/png')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), png)
+    assert.equal(new URL(reads[0].url).pathname, `/private/${owner}/source/${id}`)
+    assert.equal(reads[0].headers.get('range'), `bytes=0-${CAPTURE_MAX_BYTES.image}`)
+    assert.equal(reads[0].redirect, 'error')
+
+    object = object.slice(1)
+    await assert.rejects(read(request, owner, id), /captureImageIntegrityMismatch/)
+    object = new Uint8Array(png).reverse()
+    await assert.rejects(read(request, owner, id), /captureImageIntegrityMismatch/)
+    await database.query('UPDATE run_captures SET size=$2 WHERE id=$1', [id, CAPTURE_MAX_BYTES.image + 1])
+    await assert.rejects(read(request, owner, id), /captureImageSizeInvalid/)
+    assert.equal(reads.length, 3, 'invalid metadata must be rejected before reading the object')
   })
 
   await t.test('original videos use scoped short-lived object downloads; inline files keep byte ranges',async()=>{

@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import type { Query, SDKUserMessage, SpareProcess } from '@anthropic-ai/claude-agent-sdk'
+import { userTexts } from '../agents/run-input'
 import type { AgentSession, PreparedAgentStart, StartOptions } from './types'
 import { daemonTracer, runIdHash, type DaemonPreparationTiming } from '../tracing'
 
@@ -31,7 +32,7 @@ export function prepareAgentStart(signal: AbortSignal, open: (control: ClaudePre
   })
   void starting.catch(error => { failed(error); abort() })
   const cancel = () => {
-    if (closing) return closing
+    if (closing !== undefined) return closing
     closing = Promise.resolve().then(async () => {
       try {
         const session = await starting.catch(() => undefined)
@@ -69,18 +70,20 @@ export interface ClaudePrewarmBinding {
   readonly policyHash: string | null
 }
 
+type PromptOptions = { clientComposed?: true; inputContext?: StartOptions['inputContext'] }
+
 /** The SDK reads the same user frames for ordinary and claimed sessions. */
 export class ClaudePrompts implements AsyncIterable<SDKUserMessage> {
   private readonly items: SDKUserMessage[] = []
   private wake: (() => void) | undefined
   private closed = false
   constructor(private readonly sessionId: string) {}
-  push(text: string, opts?: { clientComposed?: true }) {
+  push(text: string, opts?: PromptOptions) {
     if (this.closed) throw Error('The Claude session already ended')
     const uuid = randomUUID()
     this.items.push({ type: 'user', uuid, session_id: this.sessionId, parent_tool_use_id: null,
       ...(opts?.clientComposed ? { client_composed: true } : {}),
-      message: { role: 'user', content: [{ type: 'text', text }] } })
+      message: { role: 'user', content: userTexts(text, opts?.inputContext).map(text => ({ type: 'text', text })) } })
     this.wake?.(); this.wake = undefined
     return uuid
   }
@@ -138,7 +141,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
     return value
   })
   const cancel = (): Promise<void> => {
-    if (closing) return closing
+    if (closing !== undefined) return closing
     state = 'closed'
     prompts.discard()
     // Publish before abort: SDK/lease callbacks may re-enter cancellation.
@@ -205,7 +208,7 @@ export function prepareClaudeSession(options: PreparedOptions) {
         await verification
         assertOpen()
         state = 'ready'
-        return { query, close: cancel, send(text: string, opts?: { clientComposed?: true }) {
+        return { query, close: cancel, send(text: string, opts?: PromptOptions) {
           try { assertOpen(); return prompts.push(text, opts) }
           catch (error) { abort(); throw error }
         } }

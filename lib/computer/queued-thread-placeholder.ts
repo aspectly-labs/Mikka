@@ -35,23 +35,15 @@ const pristinePlaceholder = `m.state='starting' AND m.epoch=1 AND m."endedAt" IS
 
 export const pristineNativeThreadPlaceholderSql = `m."snapshotId"='pending' AND m."issueId" IS NULL AND ${pristinePlaceholder}`
 
-export type PendingTaskStartup = 'factoryPending' | 'quotaPending'
+export type PendingTaskStartup = 'factoryPending'
 
 /** The provider's reservation transaction owns the per-run and task-machine
- * locks. A Factory retry must already be adopted by the current task. Only
- * a non-Factory quota child may instead bind directly to its ended parent. */
-export async function lockPendingTaskStartup(tx: PoolClient, actor: { userId: string; workspaceId: string }, runId: string, startup: PendingTaskStartup) {
-  const source = startup === 'factoryPending'
-    ? sql`JOIN factory_attempts a ON a."runId"=r.id AND a.status='running'
-       JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id AND t.status='running'`
-    : sql`JOIN ${agentRuns} t ON t.id=r."retryOf" AND t.status='failed' AND t."stopReason"='quota_exhausted'
-       AND t."deletedAt" IS NULL AND t."stopRequestedAt" IS NULL AND t."botId" IS NOT DISTINCT FROM r."botId"
-       AND NOT EXISTS (SELECT 1 FROM factory_attempts a WHERE a."runId" IN (t.id,r.id))
-       JOIN computer_run_bindings parent ON parent."runId"=t.id AND parent."ownerId"=t."userId"
-         AND parent."workspaceId"=t."workspaceId" AND parent."botId"=b."botId"`
+ * locks. Every retry must already be adopted by the current task. */
+export async function lockPendingTaskStartup(tx: PoolClient, actor: { userId: string; workspaceId: string }, runId: string) {
   const pending = await drizzle(tx).execute(sql`SELECT t.id FROM ${agentRuns} r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId"
-    ${source}
+    JOIN factory_attempts a ON a."runId"=r.id AND a.status='running'
+    JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id AND t.status='running'
     JOIN issues i ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i.status NOT IN ('done','canceled','duplicate')
     JOIN bots bot ON bot.id=b."botId" AND bot."ownerId"=r."userId" AND bot."workspaceId"=r."workspaceId" AND bot."archivedAt" IS NULL
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"

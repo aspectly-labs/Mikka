@@ -145,7 +145,10 @@ try {
   // signed-out reads follow; choosing the built-in server comes back.
   const builtIn = `${environment.origin}/mikka`
   assert.equal(await page.evaluate(() => window.mikka.app.serverUrl), builtIn)
-  assert.equal((await page.evaluate(() => window.mikka.bundled.server.state())).current.cloud, true)
+  const initialServer = await page.evaluate(() => window.mikka.bundled.server.state())
+  assert.equal(initialServer.current.url, builtIn)
+  assert.equal(initialServer.current.cloud, builtIn === 'https://app.aspectlylabs.com/mikka')
+  assert.ok(initialServer.servers.some(server => server.cloud && server.url === 'https://app.aspectlylabs.com/mikka'))
   selfHosted = await startDiscoveryStub()
   const closedPort = await unusedPort()
   assert.equal((await page.evaluate(address => window.mikka.bundled.server.probe(address), `http://127.0.0.1:${closedPort}`)).status, 'unreachable')
@@ -200,7 +203,7 @@ try {
   }
   await Promise.all([waitForClose(aborted), waitForClose(cancelled)])
   assert.equal(active.closed, false)
-  await selectBundledServer(page, null, builtIn)
+  await selectBundledServer(page, builtIn, builtIn)
   await waitForClose(active)
   await live.dispose()
   await rendered(page)

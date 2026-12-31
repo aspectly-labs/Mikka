@@ -25,6 +25,7 @@ function fixture() {
     authenticate: async headers => { assert.equal(headers.has('cookie'), false); return sessions.get(headers.get('authorization')!.slice(7)) ?? null },
     scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: {
+      'agents.startThread': { args: desktopActionSchemas['agents.startThread'], invoke: async () => { calls++; return {} } },
       'fixture.read': { args: z.tuple([]), invoke: async () => { calls++; return { session: currentDesktopSession(), at: new Date(0), optional: undefined } } },
       'model-order.getModelOrder': { args: z.tuple([]), invoke: async () => { calls++; return [] } },
       'fixture.owned': { args: z.tuple([z.uuid()]), invoke: async ([id]) => {
@@ -57,6 +58,20 @@ test('authenticated bearer wins over foreign cookies and the original action see
   const value = decode((await response.json()).result) as { session: unknown; at: Date }
   assert.deepEqual(value.session, sessions.get(tokenA)); assert.deepEqual(value.at, new Date(0))
   assert.equal(currentDesktopSession(), undefined)
+})
+
+test('retired standalone starts require a client update and cannot create an unbound thread', async () => {
+  const f = fixture()
+  const draft = { requestId: owner, expectedOwnerId: owner, expectedWorkspaceId: peer, message: 'Start here' }
+  for (const legacy of [draft, { ...draft, botId: null }, { ...draft, model: { id: 'old' } }]) {
+    const response = await f.handle(request('agents.startThread', [legacy]))
+    assert.equal(response.status, 426)
+    assert.equal((await response.json()).error.code, UPDATE_REQUIRED)
+  }
+  assert.equal((await f.handle(request('agents.startThread', [{ ...draft, botId: 'invalid' }]))).status, 400)
+  assert.equal(f.calls(), 0)
+  assert.equal((await f.handle(request('agents.startThread', [{ ...draft, botId: peer }]))).status, 200)
+  assert.equal(f.calls(), 1)
 })
 
 test('parallel users retain separate request scopes and original tenant checks', async () => {
@@ -209,6 +224,22 @@ test('browser workspace settings saves forward valid patches and reject invalid 
   assert.deepEqual(calls, [[valid, owner]])
 })
 
+test('tracker writes accept plain records and revisioned edits and reject execution options', () => {
+  const schema = desktopActionSchemas['issues.saveIssue']
+  const record = { title: 'Release notes', content: { type: 'doc' }, priority: 'low', status: 'todo' }
+  const edit = { ...record, id: owner, revision: 3, stateId: peer }
+  for (const value of [record, edit]) {
+    assert.deepEqual(schema.parse([value]), [value])
+    for (const extra of [{ assignee: { kind: 'bot', id: peer } }, { delegate: { kind: 'bot', id: peer } },
+      { taskCommand: {} }, { taskDestination: { kind: 'cloud' } }, { intent: 'create_and_dispatch' }]) {
+      assert.equal(schema.safeParse([{ ...value, ...extra }]).success, false)
+    }
+  }
+  for (const extra of [{ id: owner }, { revision: 1 }, { stateId: peer }, { id: owner, revision: 0 }]) {
+    assert.equal(schema.safeParse([{ ...record, ...extra }]).success, false)
+  }
+})
+
 test('Board status moves accept an optional checked block change across the shared RPC boundary', () => {
   const schema = desktopActionSchemas['issues.moveIssue']
   const move = { id: owner, revision: 3, status: 'doing' }
@@ -248,22 +279,16 @@ test('the server rejects retired methods, other module exports and inherited pro
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
     'bots.setBotEffort', 'bots.setBotAccess', 'bots.followBot',
     'bots.transferBot', 'bots.saveBotInstructions',
+    'agents.moveThreadToTarget', 'task-runs.forkThreadFrom',
     'collaboration.exchangeDocument', 'task-comments.getTaskCommentState',
     'task-comments.editTaskComment', 'task-comments.deleteTaskComment', 'task-comments.setTaskCommentReaction',
+    'issues.createTaskOnly', 'issues.getDispatchedTaskReceipt', 'issue-metadata.getNewTaskOptions', 'issues.createIssueForTeam',
     'agents.pollTaskDetail', 'issues.setIssueScope', 'issues.pollIssueVersionSummaries', 'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))
     assert.equal(response.status, 404, name)
     assert.equal(response.headers.get('x-mikka-action-not-found'), '1', name)
   }
-})
-
-test('machine moves accept the issued task and run tuple with a single device or cloud target', () => {
-  const move = desktopActionSchemas['agents.moveThreadToTarget']
-  assert.ok(move.safeParse([null, owner, { deviceId: 'cloud' }]).success)
-  assert.ok(move.safeParse([owner, peer, { deviceId: owner }]).success)
-  for (const args of [[owner, peer, { deviceId: 'local' }], [null, peer, { deviceId: owner, issueId: owner }], [peer, { deviceId: owner }]])
-    assert.equal(move.safeParse(args).success, false)
 })
 
 const held = (length: number) => Array.from({ length }, (_, index) => ({ id: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, '0')}`, version: 'a'.repeat(32) }))
@@ -443,7 +468,12 @@ test('retired model favorite RPCs are removed while model menu, route and option
     assert.equal(Object.hasOwn(desktopActionSchemas, name), false, `${name} must not have an RPC schema`)
     assert.equal(Object.hasOwn(desktopActions, name), false, `${name} must not be registered in registry.ts`)
   }
-  assert.equal(desktopActionSchemas['execution-settings.getBotModelMenu'].safeParse([null]).success, true)
+  const menu = desktopActionSchemas['execution-settings.getBotModelMenu']
+  assert.equal(menu.safeParse([null]).success, true)
+  assert.equal(menu.safeParse([owner,peer]).success, true)
+  assert.equal(menu.safeParse([owner,peer,owner]).success, true)
+  for (const args of [[null,peer,owner],[owner,undefined,peer],[owner,peer,'cloud']])
+    assert.equal(menu.safeParse(args).success, false)
   assert.equal(desktopActionSchemas['execution-settings.refreshBotModelMenuAction'].safeParse([owner]).success, true)
   assert.equal(desktopActionSchemas['execution-settings.chooseBotModel'].safeParse([owner, 'credits:anthropic/claude-sonnet-5.5']).success, true)
   assert.equal(desktopActionSchemas['execution-settings.setPreferredModelRoute'].safeParse([owner, 'anthropic/claude-sonnet-5-5', 'credits:anthropic/claude-sonnet-5.5']).success, true)

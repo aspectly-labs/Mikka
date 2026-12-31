@@ -92,7 +92,7 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
     assert.equal(saved.sha256, createHash('sha256').update(saved.inlineContent).digest('hex'));
     assert.equal(saved.size, Buffer.byteLength(saved.inlineContent));
     assert.equal(saved.sha256, ref.sha256);
-    assert.ok(saved.inlineContent.includes(first.runId));
+    assert.equal(saved.inlineContent.includes(first.runId), false);
     assert.match(saved.inlineContent, /Retain workspace isolation/);
     assert.doesNotMatch(saved.inlineContent, /synthetic-secret|PRIVATE_PROMPT_NOT_A_SPEC|synthetic-session/);
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM coordinator_events WHERE kind='artifact_submitted' AND "runId"=$1`, [first.runId])).rows[0].n, 1);
@@ -156,11 +156,11 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
       assert.equal(recovered?.artifactId, rolledBackArtifact!, 'a retry reuses the same immutable object key');
     });
 
-    const submit = async (summary: string, spec: unknown) => {
+    const submit = async (summary: string, spec: unknown, split?: unknown) => {
       const plan = await fixture();
       plan.report.summary = summary;
       await pool.query('UPDATE agent_runs SET report=$2 WHERE id=$1', [plan.runId,
-        JSON.stringify({ ...plan.report, plan: { ...plan.report.plan, spec } })]);
+        JSON.stringify({ ...plan.report, plan: { ...plan.report.plan, spec, split } })]);
       await finish(plan.task, plan.runId);
       const result = await pool.query(`SELECT a.title,v."inlineContent" AS content
         FROM artifacts a JOIN artifact_versions v ON a.id=v."artifactId"
@@ -168,6 +168,16 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
       assert.equal(result.rowCount, 1);
       return result.rows[0];
     };
+
+    await t.test('the document includes all visible acceptance criteria without hidden commands', async () => {
+      const document = await submit('Internal hand-in', {
+        title: 'Parser plan', sections: [{ heading: 'Implementation', items: ['Change the parser.'] }],
+      }, { issues: [{ key: 'parser', title: 'Compatibility', verifyCommand: 'private-verify',
+        criteria: [{ body: 'Retain quoted commas.', checkCommand: 'private-check' },
+          { body: 'Last example with password=synthetic-secret' }] }] });
+      assert.match(document.content, /Compatibility[\s\S]+Retain quoted commas\.[\s\S]+Last example with password=\\\[REDACTED\\\]/);
+      assert.doesNotMatch(document.content, /synthetic-secret|private-verify|private-check|Internal hand-in/);
+    });
 
     await t.test('a summary-only submission saves the original text without inventing verification', async () => {
       const summary = '先保留现有 API。\n再补工作区权限测试。';

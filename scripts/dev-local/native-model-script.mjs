@@ -5,6 +5,16 @@ import { reply, scriptContext } from './model-scripts.mjs'
 export function nativeLocalModelAnswer(request) {
   const c = scriptContext(request)
   if (!c.has('submit')) return null
+  const probe = /Owner acceptance marker ((?:offline|watchdog)-[a-f0-9-]{36})\./.exec(c.all)?.[1]
+  if (probe) {
+    const calls = c.results('Bash', true)
+    if (!calls.length) return c.call('Bash', {
+      command: `printf '%s\\n' '${probe}' > '${probe}.txt' && cat '${probe}.txt'`,
+      description: 'Write and read the local device marker',
+    })
+    if (calls.length !== 1 || !JSON.stringify(calls[0]).includes(probe)) return { status: 422, code: 'fixture_device_probe_incomplete' }
+    return c.call('Bash', { command: 'sleep 300', timeout: 600000, description: 'Wait once for the local fault exercise' })
+  }
   const marker = /local acceptance ([a-f0-9-]{36})/.exec(c.all)?.[1]
   const readOnly = /验收标记：[a-f0-9-]{36}-item[23]/.test(c.all)
   const worker = /Personal mailbox notification acceptance (worker-mailbox-[a-f0-9-]{36})/.exec(c.all)?.[1]
@@ -12,7 +22,7 @@ export function nativeLocalModelAnswer(request) {
   const inspect = c.results('inspect_artifact', true)
   const shell = c.results('Bash', true).map(value => typeof value === 'string' ? value : JSON.stringify(value))
   if (c.results('submit', true).length) return reply('The real submit tool recorded the hand-in.')
-  const factory = /Factory stage: (review|verify)\./.exec(c.all)?.[1]
+  const factory = /Factory stage: (review)\./.exec(c.all)?.[1]
   if (worker && !factory) {
     if (!c.results('mailbox_recipients', true).length) return c.call('mailbox_recipients', {})
     if (c.has('inspect_artifact') && inspect.length < 8) return c.call('inspect_artifact', { path: 'README.md' })
@@ -26,19 +36,10 @@ export function nativeLocalModelAnswer(request) {
     const contents = inspect[0]?.contentUtf8
     if (typeof contents !== 'string') return { status: 422, code: 'fixture_artifact_content_missing' }
     if (marker && !contents.includes(`local acceptance ${marker}`)) return { status: 422, code: 'fixture_candidate_marker_missing' }
-    if (factory === 'verify' && c.has('verify_command')) {
-      if (inspect.length < 2) return c.call('inspect_artifact', { path: 'package.json' })
-      const packageText = inspect[1]?.contentUtf8
-      if (!packageText || JSON.parse(packageText)?.scripts?.test !== 'git diff --check origin/trunk HEAD') return { status: 422, code: 'fixture_verification_script_missing' }
-      if (!c.results('verify_command', true).length) return c.call('verify_command', { command: 'npm test', basis: 'package.json scripts.test' })
-      const observed = c.results('verify_command', true).at(-1)
-      if (observed?.exitCode !== 0) return { status: 422, code: 'fixture_verification_failed' }
-    }
     return c.call('submit', {
       summary: `Inspected actual README.md bytes${factory ? ` during independent ${factory}` : ''}.`,
       ...(factory === 'review' ? { reviewVerdict: 'passed' } : {}),
-      ...(factory === 'verify' && c.has('verify_command') ? { verificationCommand: { command: 'npm test', basis: 'package.json scripts.test' } } : {}),
-      criteria: [{ text: marker ? `README.md contains local acceptance ${marker}` : 'Read README.md without changing the repository', passed: true, evidence: JSON.stringify({ artifact: inspect[0], command: c.results('verify_command', true).at(-1) }) }],
+      criteria: [{ text: marker ? `README.md contains local acceptance ${marker}` : 'Read README.md without changing the repository', passed: true, evidence: JSON.stringify({ artifact: inspect[0] }) }],
     })
   }
   if (!c.has('Bash')) return { status: 422, code: 'fixture_native_shell_missing' }

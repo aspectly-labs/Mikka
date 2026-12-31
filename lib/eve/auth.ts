@@ -58,6 +58,7 @@ export function isRevokedEveScopeError(error: unknown): boolean {
 }
 
 export async function verifyActiveEveScope(scope: EveScope): Promise<EveScope | null> {
+  if (scope.surface === 'factory') return null
   try {
     return await assertEveScope(scope)
   } catch (error) {

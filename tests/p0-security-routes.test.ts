@@ -390,7 +390,6 @@ test('P0 #2: 4 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
 
 test('P0 #3: WorkspaceError returns 403/409 across guarded routes and computer-policy forwards enterprisePrincipal', async () => {
   const artifacts = await import('../app/api/artifacts/[artifactId]/route')
-  const computerRuns = await import('../app/api/bots/[botId]/computer/runs/route')
   const computerRuntimes = await import('../app/api/bots/[botId]/computer/runtimes/route')
   const computerSub = await import('../app/api/bots/[botId]/computer/subscription/route')
   const threadMachine = await import('../app/api/threads/[runId]/machine/route')
@@ -404,12 +403,6 @@ test('P0 #3: WorkspaceError returns 403/409 across guarded routes and computer-p
     ['DELETE /api/artifacts/[artifactId]', artifacts.DELETE(
       new Request(`${ORIGIN}/api/artifacts/${ART_1}`, { method: 'DELETE', headers: { origin: ORIGIN } }),
       { params: Promise.resolve({ artifactId: ART_1 }) },
-    )],
-    ['POST /api/bots/[botId]/computer/runs', computerRuns.POST(
-      new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
-        method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ issueId: ISSUE_1 }),
-      }),
-      { params: Promise.resolve({ botId: BOT_1 }) },
     )],
     ['GET /api/bots/[botId]/computer/runtimes', computerRuntimes.GET(
       new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runtimes`),
@@ -473,16 +466,10 @@ test('P0 #3: WorkspaceError returns 403/409 across guarded routes and computer-p
   apiSession = makeBrowserSession()
   const botParams = { params: Promise.resolve({ botId: BOT_1 }) }
   cloudRunsEnabled = false
-  assert.equal((await computerRuns.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
-    method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: '{}',
-  }), botParams)).status, 503)
   assert.equal((await computerSub.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/subscription`, {
     method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: '{}',
   }), botParams)).status, 503)
   cloudRunsEnabled = true
-  assert.equal((await computerRuns.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
-  }), botParams)).status, 403)
   assert.equal((await computerSub.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/subscription`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
   }), botParams)).status, 403)

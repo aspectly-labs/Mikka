@@ -7,9 +7,9 @@ const owner = 'synthetic-owner', workspaceId = id(1), personal = id(2), botId = 
 const time = '2026-11-07T22:23:00.000Z'
 const identity = { user: { id: owner, email: 'owner@example.invalid' }, session: { id: 'current-session', token: 'CURRENT_PRIVATE' } }
 const profile = (harness, n) => ({ id: id(n), name: '测试1505 1234abcd ' + harness,
-  description: 'Temporary startup measurement', harness, enabled: true, version: 1,
+  description: 'Temporary startup measurement', kind: 'custom', enabled: true, version: 1,
   createdAt: time, updatedAt: time, archivedAt: null,
-  model: { mode: 'fixed', harness, model: harness === 'codex' ? 'gpt-6-luna' : 'claude-haiku-5-5', source: { kind: 'subscription' } } })
+  routing: { place: 'cloud', harness, model: harness === 'codex' ? 'gpt-6-luna' : 'claude-haiku-5-5', source: { kind: 'subscription', connectionId: id(56) } } })
 const fixture = () => ({ identity, workspaceId, profiles: [profile('claude_code', 4), profile('codex', 5)],
   bots: { items: [{ id: botId, name: '测试1505 1234abcd' }], live: { ownerId: owner, workspaceId } },
   sessions: [{ id: 'old-session', userId: owner, token: 'OLD_PRIVATE'.repeat(4), userAgent: 'node', createdAt: time, updatedAt: time }] })
@@ -30,8 +30,8 @@ test('changed, ambiguous, foreign, currently used and outside-window fixtures re
     f => { f.bots.items.push({ ...f.bots.items[0], id: id(8) }) },
     f => { f.profiles[0].version = 2 }, f => { f.profiles[0].updatedAt = '2026-11-07T22:24:00Z' },
     f => { f.profiles[0].name = '测试1505 ffffffff claude_code' },
-    f => { f.profiles[0].model.source.kind = 'api_key' },
-    f => { f.profiles[0].model.model = 'pro' }, f => { f.profiles[0].description = 'real work' },
+    f => { f.profiles[0].routing.source.kind = 'api_key' },
+    f => { f.profiles[0].routing.model = 'pro' }, f => { f.profiles[0].description = 'real work' },
     f => { f.sessions[0].userId = 'foreign' }, f => { f.sessions[0].id = identity.session.id },
     f => { f.sessions[0].token = identity.session.token }, f => { f.sessions[0].userAgent = 'browser' },
     f => { f.sessions[0].updatedAt = '2026-11-07T22:24:00Z' }, f => { f.sessions.push({ ...f.sessions[0], id: 'another' }) },
@@ -52,18 +52,18 @@ function dependencies({ failArchive = false, empty = false } = {}) {
       if (path === '/api/auth/revoke-session') {
         assert.deepEqual(JSON.parse(init.body), { token: own.sessions[0].token }); revoked = true; return { status: true }
       }
-      if (path.startsWith('/api/factory/agent-profiles?')) {
-        assert.equal(path, '/api/factory/agent-profiles?workspaceId=' + workspaceId)
-        return { profiles: empty ? [] : own.profiles }
+      if (path.startsWith('/api/factory/workers?')) {
+        assert.equal(path, '/api/factory/workers?workspaceId=' + workspaceId)
+        return { workers: empty ? [] : own.profiles }
       }
-      const row = own.profiles.find(p => path.startsWith('/api/factory/agent-profiles/' + p.id))
+      const row = own.profiles.find(p => path.startsWith('/api/factory/workers/' + p.id))
       assert.ok(row, path)
       if (init?.method === 'DELETE') {
-        assert.deepEqual(JSON.parse(init.body), { workspaceId, version: 1 })
+        assert.deepEqual(JSON.parse(init.body), { version: 1 })
         if (failArchive) throw Error('PRIVATE_PROVIDER_BODY')
         archived.add(row.id)
       }
-      assert.ok(archived.has(row.id)); return { profile: { ...row, enabled: false, archivedAt: '2026-11-07T23:00:00Z' } }
+      assert.ok(archived.has(row.id)); return { worker: { ...row, enabled: false, archivedAt: '2026-11-07T23:00:00Z' } }
     },
     async rpc(action, args) {
       calls.push(action)

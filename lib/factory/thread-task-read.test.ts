@@ -178,3 +178,43 @@ test('side threads never inherit primary factoryTaskId and fork threads scope st
   assert.deepEqual(forkCalls[0]?.params, [ISSUE_ID, 'owner', WORKSPACE_ID, forkRuns])
   assert.match(forkCalls[0]?.sql ?? '', /EXISTS \(SELECT 1 FROM factory_attempts a WHERE a\."taskId"=t\.id AND a\."runId"=ANY\(\$4::uuid\[\]\)\)/)
 })
+
+test('thread-only resolution queries by threadId with issueId IS NULL and fails closed on mismatch', async () => {
+  const threadId = '51000000-0000-4000-8000-000000000077'
+  const { database, calls } = makeDb([
+    { id: TASK_ID, issueId: null, threadId, userId: 'owner', workspaceId: WORKSPACE_ID, sourceAllowed: true },
+  ])
+  const result = await readThreadFactoryTaskId(database, {
+    viewerId: 'owner',
+    ownerId: 'owner',
+    issueId: null,
+    threadId,
+    workspaceId: WORKSPACE_ID,
+    issue: null,
+  })
+  assert.equal(result, TASK_ID)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0]?.params, [threadId, 'owner', WORKSPACE_ID])
+  const sql = calls[0]?.sql ?? ''
+  assert.ok(sql.includes(factorySourceAllowed), 'thread-only query must evaluate canonical factorySourceAllowed')
+  assert.match(sql, /FROM factory_tasks t\s+WHERE t\."threadId"=\$1 AND t\."issueId" IS NULL AND t\."userId"=\$2 AND t\."workspaceId"=\$3/)
+
+  for (const badRow of [
+    { id: TASK_ID, issueId: null, threadId, userId: 'owner', workspaceId: WORKSPACE_ID, sourceAllowed: false },
+    { id: TASK_ID, issueId: ISSUE_ID, threadId, userId: 'owner', workspaceId: WORKSPACE_ID, sourceAllowed: true },
+    { id: TASK_ID, issueId: null, threadId: '51000000-0000-4000-8000-000000000078', userId: 'owner', workspaceId: WORKSPACE_ID, sourceAllowed: true },
+    { id: TASK_ID, issueId: null, threadId, userId: 'owner', workspaceId: OTHER_WORKSPACE_ID, sourceAllowed: true },
+  ]) {
+    const { database: badDb } = makeDb([badRow])
+    assert.equal(await readThreadFactoryTaskId(badDb, {
+      viewerId: 'owner', ownerId: 'owner', issueId: null, threadId, workspaceId: WORKSPACE_ID, issue: null,
+    }), null)
+  }
+
+  // Empty string issueId never issues a UUID-cast query against issueId.
+  const { database: emptyIssueDb, calls: emptyIssueCalls } = makeDb([])
+  assert.equal(await readThreadFactoryTaskId(emptyIssueDb, {
+    viewerId: 'owner', ownerId: 'owner', issueId: '', threadId: null, workspaceId: WORKSPACE_ID, issue: boundIssue,
+  }), null)
+  assert.equal(emptyIssueCalls.length, 0)
+})

@@ -150,8 +150,8 @@ export interface DeviceSessionOptions {
 
 /**
  * The daemon's one session loop: ticket, socket, read on open and on each
- * push, and on any loss a redial after a jittered backoff. Nothing else talks
- * to the server on a timer.
+ * push, and on any loss a redial after a jittered backoff. Local Eve work
+ * and lease checks run only during this session.
  */
 export class DeviceSession {
   private readonly stopped = new AbortController()

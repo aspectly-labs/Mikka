@@ -19,7 +19,7 @@ test('a response-lost creation stays uncertain, and acknowledged IDs are checkpo
   await assert.rejects(journalMutation(record, 'issue_create', async () => { throw Error(privateText) }, () => assert.fail(), checkpoint))
   assert.equal(record.intents[0].state, 'uncertain'); assert.equal(record.issueId, undefined)
   assert.equal(snapshots[0].intents[0].state, 'requested')
-  await journalMutation(record, 'profile_create', async () => ({ profile: { id: id(4) } }), value => { record.profileId = value.profile.id }, checkpoint)
+  await journalMutation(record, 'profile_create', async () => ({ worker: { id: id(4) } }), value => { record.profileId = value.worker.id }, checkpoint)
   assert.equal(snapshots.at(-1).profileId, id(4)); assert.equal(snapshots.at(-1).intents[1].state, 'responded')
   assert.equal(JSON.stringify(record).includes(privateText), false)
 })
@@ -38,7 +38,7 @@ function factoryFixture() {
   const record = { factoryTaskId: id(3), issueId: id(4), botId: id(5), workspaceId }
   const candidate = { id: id(6), runId: id(7), sha: 'c'.repeat(40), repository: 'alexj11324/Mikka-handoff' }
   const state = { liveWorkspaceId: workspaceId, task: { id: record.factoryTaskId, issueId: record.issueId, botId: record.botId,
-    sourceEventId: id(8), candidateId: candidate.id, stage: 'approval', status: 'pending', route: { flowVersion: 2 } },
+    sourceEventId: id(8), candidateId: candidate.id, stage: 'approval', status: 'pending', route: {} },
     candidates: [candidate], attempts: ['execute', 'review'].map((stage, index) => ({ id: id(30 + index), stage,
       runId: index ? id(9) : candidate.runId, candidateId: candidate.id, status: 'passed', output: { requestEpoch: id(8) } })),
     delivery: { pullRequest: { state: 'open', url: 'https://github.com/alexj11324/Mikka-handoff/pull/31' } } }
@@ -84,9 +84,9 @@ function driverFixture({ failedCleanup = false, loseBotResponse = false, invalid
       if (path === '/api/version') return { build: source }
       if (path === '/api/auth/get-session') return { user: { id: ownerId, email } }
       if (path === '/api/workspace') return { currentUserId: ownerId, workspace: { id: selected }, choices: [{ id: workspaceId }, { id: otherId }] }
-      if (path === '/api/factory/agent-profiles') {
-        const input = JSON.parse(init.body), profile = { ...input.profile, id: id(next++), version: 1, digest: 'd'.repeat(64) }
-        profiles.set(profile.id, profile); actions.push('create:profile'); return invalidProfileResponse ? {} : { profile }
+      if (path === '/api/factory/workers?workspaceId=' + workspaceId) {
+        const input = JSON.parse(init.body), profile = { ...input, kind: 'custom', capabilityRole: 'implementer', id: id(next++), version: 1, digest: 'd'.repeat(64) }
+        profiles.set(profile.id, profile); actions.push('create:profile'); return invalidProfileResponse ? {} : { worker: profile }
       }
       assert.fail('unexpected HTTP request')
     },
@@ -208,12 +208,12 @@ test('fixed repository work is unique to this acceptance and cannot borrow an ol
   assert.throws(() => codingFixture(id(50), 'other-model'))
 })
 
-test('independent checker proof preserves the same shared subscription/model and requires actual decision provenance', async () => {
-  const profile = { id: id(60), version: 1, digest: 'd'.repeat(64), model: { model: 'gpt-6-luna', source: { connectionId: id(61) } } }
+test('independent checker proof preserves the same shared subscription/model and requires the Blueprint reviewer built-in receipt', async () => {
+  const profile = { id: id(60), version: 1, digest: 'd'.repeat(64), routing: { model: 'gpt-6-luna', source: { kind: 'subscription', connectionId: id(61) } } }
   const scope = { ownerId, adminId, workspaceId, botId: id(62), evidence: { teamWorkspaceHash: 'e'.repeat(16) } }
-  const record = { issueId: id(63), runId: id(64), profileId: profile.id, harness: 'codex', placement: { kind: 'cloud' } }
+  const record = { issueId: id(63), runId: id(64), profileId: 'default', harness: 'codex', placement: { kind: 'cloud' } }
   const run = { id: record.runId, issueId: record.issueId, harness: 'codex', model: 'gpt-6-luna', credentialType: 'subscription', subscriptionRoute: 'codex_cli',
-    agentProfile: { profileId: profile.id, version: 1, digest: profile.digest, source: 'decision' },
+    agentProfile: { profileId: 'default', version: 1, digest: 'f'.repeat(64), source: 'default' },
     executionIdentity: { version: 1, requester: ownerId, executionPrincipal: ownerId, botId: scope.botId, botOwner: ownerId, outputOwner: ownerId,
       workspaceId, personalResourcePolicy: 'requester_only', resourceBindings: [
         { kind: 'device', id: id(65), ownerId, access: 'owner' }, { kind: 'subscription', id: id(66), ownerId, access: 'owner', revision: '1' },
@@ -221,11 +221,11 @@ test('independent checker proof preserves the same shared subscription/model and
   const client = { json: async () => ({ run }) }
   await assert.rejects(subscriptionProof(client, { ...record }, scope, profile))
   const checked = { ...record }
-  await subscriptionProof(client, checked, scope, profile, { profileSource: 'decision' })
+  await subscriptionProof(client, checked, scope, profile, { stage: 'review' })
   assert.equal(checked.execution.model, 'gpt-6-luna'); assert.equal(checked.execution.ownerScope.verified, true)
   for (const mutation of [value => { value.model = 'gpt-6-pro' }, value => { value.executionIdentity.workspaceId = otherId },
     value => { value.executionIdentity.billingAccount.model.ownerId = 'other-owner' }, value => { value.agentProfile.source = 'explicit' }]) {
     const changed = structuredClone(run); mutation(changed)
-    await assert.rejects(subscriptionProof({ json: async () => ({ run: changed }) }, { ...record }, scope, profile, { profileSource: 'decision' }))
+    await assert.rejects(subscriptionProof({ json: async () => ({ run: changed }) }, { ...record }, scope, profile, { stage: 'review' }))
   }
 })

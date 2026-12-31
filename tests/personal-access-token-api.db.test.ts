@@ -51,7 +51,6 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
   const searchRoute = await import('../app/api/search/route')
   const mobileImage = await import('../app/api/mobile/chat/image/route')
   const pullRequestStatusRoute = await import('../app/api/github/pull-request-status/route')
-  const computerRunsRoute = await import('../app/api/bots/[botId]/computer/runs/route')
   const token = await store.createLegacyPersonalAccessToken(owner, ws.id, { name: 'API test' })
   const memberToken = await store.createLegacyPersonalAccessToken(member, ws.id, { name: 'Member API test' })
   const server = createServer(async (req, res) => {
@@ -69,7 +68,6 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
         : pathname === '/api/mobile/chat/image' ? await mobileImage.GET(request)
         : pathname === '/api/search' ? await searchRoute.GET(request)
         : pathname === '/api/github/pull-request-status' ? await pullRequestStatusRoute.POST(request)
-        : pathname.startsWith('/api/computer-runs/') ? await computerRunsRoute.POST(request, { params: Promise.resolve({ botId: pathname.split('/')[3] }) })
         : await (req.method === 'POST' ? policyRoute.POST : policyRoute.GET)(request, { params: Promise.resolve({ workspaceId: pathname.split('/')[3] }) })
       res.writeHead(response.status, Object.fromEntries(response.headers)); res.end(Buffer.from(await response.arrayBuffer()))
     } catch { res.writeHead(500); res.end('fixture handler failed') }
@@ -142,9 +140,6 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
     // Visible task without that PR linked: the lookup passed; another workspace's task is not found.
     assert.deepEqual(await post('/api/github/pull-request-status', { issueId: ownIssue, url }), { status: 404, error: 'githubPullRequestNotLinked' })
     assert.deepEqual(await post('/api/github/pull-request-status', { issueId: otherIssue, url }), { status: 404, error: 'issueNotFound' })
-    // Visible task without a bot runtime: 409; another workspace's task: 404.
-    assert.equal((await post(`/api/computer-runs/${ownBot}`, { issueId: ownIssue, harness: 'codex' })).status, 409)
-    assert.deepEqual(await post(`/api/computer-runs/${ownBot}`, { issueId: otherIssue, harness: 'codex' }), { status: 404, error: 'Task unavailable' })
   })
   await t.test('chat images require both the sender and the bound Bot workspace', async () => {
     // The smallest valid PNG (1×1), as the app sends a photo.

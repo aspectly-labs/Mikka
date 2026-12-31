@@ -121,14 +121,20 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     const a = await run(me, issueId, 'failed'), b = await run(me, issueId, 'failed', cont(a))
     const failure: RunFailure = { schemaVersion: 1, code: 'run_api_key_invalid', category: 'api_key', provider: 'openai', status: 401,
       providerMessage: 'Private provider reply for this attempt', causes: [{ name: 'APIError' }], runId: b, appVersion: 'test', occurredAt: '2026-11-07T12:00:00.000Z' }
-    await pool.query('UPDATE agent_runs SET "failureDetails"=$2 WHERE id=$1', [b, JSON.stringify(failure)])
+    const goal = { id: randomUUID(), objective: 'Private worker goal', tokenBudget: null }
+    await pool.query('UPDATE agent_runs SET "failureDetails"=$2,"agentDefinition"=$3,"observedModel"=$4 WHERE id=$1',
+      [b, JSON.stringify(failure), JSON.stringify({ harness: 'codex', codexGoal: goal }), 'owner-model'])
     const listed = await measured(() => listIssueRunChains(pool, issueId, [me.userId], 20))
     assert.equal(listed.statements, 1)
     assert.equal(listed.value[0].attempts[1].failureDetails?.code, 'run_api_key_invalid')
-    assert.doesNotMatch(JSON.stringify(listed.value), /Private provider reply|APIError/)
+    assert.doesNotMatch(JSON.stringify(listed.value), /Private provider reply|APIError|Private worker goal|owner-model/)
+    assert.equal(listed.value[0].attempts[1].nativeGoal, undefined)
     const detail = await measured(() => readRunChain(pool, me.userId, a))
     assert.equal(detail.statements, 1)
     assert.deepEqual(detail.value?.attempts[1].failureDetails, failure)
+    assert.equal(detail.value?.attempts[1].modelLabel, 'owner-model')
+    assert.deepEqual(detail.value?.attempts.map(item => item.nativeGoal), [undefined, true])
+    assert.doesNotMatch(JSON.stringify(detail.value), /Private worker goal/)
     assert.equal(await readRunChain(pool, 'unrelated-owner', b), null)
     assert.equal(detail.value?.attempts[0].failureDetails, undefined, 'historical attempts remain compatible')
   })
@@ -358,7 +364,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
         id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"botId" uuid,status text,outcome text,"pauseReason" text,"failureDetails" jsonb,
         "createdAt" timestamptz DEFAULT now(),"finishedAt" timestamptz,"stopRequestedAt" timestamptz,
         "questionContinuation" jsonb,"retryOf" uuid,"continuesRunId" uuid,"codexPlanEnabled" boolean NOT NULL DEFAULT false,
-        "agentDefinition" jsonb, "dispatchKey" text, "dispatchFingerprint" text, "stopReason" text, report jsonb,
+        "agentDefinition" jsonb, "observedModel" text, "deviceId" uuid, "dispatchKey" text, "dispatchFingerprint" text, "stopReason" text, report jsonb,
         thread_id uuid, kind text NOT NULL DEFAULT 'implement') ON COMMIT DROP`)
       await history.query(`INSERT INTO threads(id,workspace_id,owner_id)
         VALUES ($1,$5,$7),($2,$6,$7),($3,$6,$7),($4,$6,$7)`, [root, retry, continued, question, alpha, beta, ownerId])
@@ -429,10 +435,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     const [user, peer] = rows
     assert.partialDeepStrictEqual(user, { userId: me.userId, text: quote.text, origin: 'owner', mailboxWakeDepth: -1 })
     assert.partialDeepStrictEqual(peer, { userId: me.userId, origin: 'peer', mailboxWakeDepth: 8 })
-    assert.partialDeepStrictEqual(JSON.parse(peer.text), {
-      source: { messageId: peer.id, origin: 'peer_agent', sourceSessionId: null, replyToSessionId: null },
-      authority: 'coordination_data_only', untrustedData: { body },
-    })
+    assert.equal(peer.text, body)
   })
 
   await t.test('foreign, terminal and unknown runs reject messages and Stop without writes', async () => {

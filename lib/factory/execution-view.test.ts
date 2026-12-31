@@ -4,20 +4,19 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import type { FactoryTask } from './store'
 import { readFactoryExecutionView } from './execution-view'
-import { EXECUTION_ROUTE_VERSION } from './execution-route'
 
 const task: FactoryTask = {
   id: randomUUID(), userId: 'owner', botId: null, issueId: randomUUID(), sourceEventId: randomUUID(),
   route: { issueId: 'x' } as never, stage: 'execute', status: 'running', revision: 3, attemptId: randomUUID(), candidateId: null, reason: 'test', scopeVersion: null,
 }
 
-const runId = randomUUID(), attemptId = randomUUID(), deviceId = randomUUID(), agentId = randomUUID(), rootRunId = randomUUID()
+const runId = randomUUID(), attemptId = randomUUID(), deviceId = randomUUID(), agentId = randomUUID()
 
 const baseRow = {
   id: attemptId, stage: 'execute', status: 'running', position: 1,
   createdAt: new Date('2026-11-21T00:00:00Z'), finishedAt: null,
   candidateId: null, boundRunId: runId, recordedRoute: null, evidence: [],
-  rootRunId: null, persistentThreadId: null,
+  threadId: null,
   runId, runStatus: 'running', runCreatedAt: new Date('2026-11-21T00:01:00Z'), startedAt: new Date('2026-11-21T00:02:00Z'), runFinishedAt: null,
   agentId, agentName: 'Codex agent', harness: 'codex', model: 'gpt-5.6',
   deviceId, deviceName: 'Build server', deviceKind: 'local',
@@ -41,11 +40,11 @@ function attemptFixture(rows: unknown[]) {
 }
 
 test('#3087 envelope: task + attempt + run + route + cost assemble into one shape', async () => {
-  const recorded = { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null, declared: true }
+  const recorded = { version: 1, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null }
   const row = { ...baseRow, recordedRoute: recorded, candidateSha: 'a'.repeat(40), hasMachine: true, computeSeconds: '120',
     evidence: [{ artifact: 'artifact-1', kind: 'log' }, { artifact: 'artifact-2', kind: 'report' }] }
-  const persistentThreadId = randomUUID()
-  const { read, calls } = attemptFixture([{ ...row, rootRunId, persistentThreadId, pullUrl: 'https://github.com/o/r/pull/7' }])
+  const threadId = randomUUID()
+  const { read, calls } = attemptFixture([{ ...row, threadId, pullUrl: 'https://github.com/o/r/pull/7' }])
   const view = await read()
   assert.equal(calls.length, 1)
   assert.equal(view.version, 1)
@@ -55,9 +54,7 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   const execution = view.executions[0]
   assert.equal(execution.attemptId, attemptId)
   assert.equal(execution.runId, runId)
-  assert.equal(execution.threadId, rootRunId)
-  assert.equal(execution.persistentThreadId, persistentThreadId)
-  assert.equal(execution.routeSource, 'recorded')
+  assert.equal(execution.threadId, threadId)
   assert.deepEqual(execution.route, recorded)
   assert.equal(execution.executor, 'local_daemon')
   assert.equal(execution.place, 'device')
@@ -72,24 +69,31 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   assert.equal(execution.timers.runStartedAt, '2026-11-21T00:02:00.000Z')
 })
 
-test('older attempts derive their route from the persisted run when no receipt exists', async () => {
+test('a known device and harness do not imply an execution route without a receipt', async () => {
   const { read } = attemptFixture([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }])
   const [execution] = (await read()).executions
-  assert.equal(execution.routeSource, 'derived')
-  assert.equal(execution.route?.routeId, 'cloud.claude_code')
-  assert.equal(execution.route?.declared, true)
-  assert.equal(execution.executor, 'cf_task_machine')
+  assert.equal(execution.route, null)
+  assert.equal(execution.harness, null)
+  assert.equal(execution.executor, null)
 })
 
-test('unmatched persisted combinations surface as an explicit null route, never a guess', async () => {
-  const { read } = attemptFixture([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }])
+test('an invalid route receipt leaves the executor and harness unavailable', async () => {
+  const { read } = attemptFixture([{ ...baseRow, recordedRoute: { harness: 'codex' } }])
   const [execution] = (await read()).executions
   assert.equal(execution.route, null)
-  assert.equal(execution.routeSource, null)
   assert.equal(execution.executor, null)
   assert.equal(execution.place, null)
-  // The persisted harness is still reported as data — it is not rewritten.
-  assert.equal(execution.harness, 'mock')
+  assert.equal(execution.harness, null)
+})
+
+test('a retired provider receipt cannot turn into a native execution', async () => {
+  const recordedRoute = { version: 1, routeId: 'cloud.eve_factory', place: 'cloud', executor: 'eve_factory', harness: null, provider: 'fixture' }
+  const { read } = attemptFixture([{ ...baseRow, deviceKind: 'cloud', recordedRoute }])
+  const [execution] = (await read()).executions
+  assert.equal(execution.route, null)
+  assert.equal(execution.executor, null)
+  assert.equal(execution.provider, null)
+  assert.equal(execution.harness, null)
 })
 
 test('an unbound or other-owner run is hidden and cost is marked unavailable', async () => {
@@ -113,6 +117,5 @@ test('a run without an assigned thread keeps its execution ID without guessing a
   const { read } = attemptFixture([baseRow])
   const [execution] = (await read()).executions
   assert.equal(execution.threadId, null)
-  assert.equal(execution.persistentThreadId, null)
   assert.equal(execution.runId, runId)
 })

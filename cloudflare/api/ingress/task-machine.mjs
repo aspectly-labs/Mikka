@@ -92,7 +92,8 @@ export async function taskMachine(request, env, { params }) {
       case '/v1/portable-archive': {
         if (!['capture', 'read', 'delete'].includes(body.operation) || typeof body.id !== 'string' || body.id.length !== 36)
           return refused('invalid_options', 400)
-        const value = await machine.portableArchive(body.grant, body.operation, body.id)
+        const value = await machine.portableArchive(body.grant, body.operation, body.id,
+          body.operation === 'capture' ? body.worktreeRunId : undefined)
         return value instanceof Response ? value : Response.json(value, { headers: { 'cache-control': 'no-store' } })
       }
       case '/v1/open': return Response.json(await machine.open(body.grant))

@@ -13,18 +13,19 @@ import { resolveAppOrigin } from '../auth-config';
 import { withBasePath } from '../base-path';
 import { redactFactoryCheckText } from './checks';
 import type { FactoryTask } from './store';
+import { approvedPlanCriteria, readApprovedSpecification } from './spec-evidence';
 import type { FactoryAcceptanceMedia } from './public-flow';
 import { runtimeEnv } from '@/lib/env/server';
 
 type Report = { summary: string; criteria: RunCriterion[]; filesChanged: string[]; verify: { status?: string; command?: string; output?: string }; reviewVerdict?: string; visualEvidence?: unknown };
-type Source = { id: string; candidateId: string; sha: string | null; report: Report; author: string; title: string; locale: string; pullRequest: { url: string; additions?: number; deletions?: number } | null };
+type Source = { id: string; candidateId: string; sha: string | null; report: Report; approvedCriteria?: ReturnType<typeof approvedPlanCriteria>; author: string; title: string; locale: string; pullRequest: { url: string; additions?: number; deletions?: number } | null };
 /** Narrow JSON paths, bounded arrays and excerpts: never read a whole run/snapshot. */
 const excerpt = (expression: string, length: number) => `CASE WHEN length(${expression})>${length} THEN left(${expression},${length}) || ' […]' ELSE ${expression} END`;
 const projection = (alias: string) => `jsonb_build_object(
   'summary',${excerpt(`${alias}.report->>'summary'`,2000)},
   'filesChanged',COALESCE((SELECT jsonb_agg(${excerpt('file',300)}) FROM (SELECT value AS file FROM jsonb_array_elements_text(COALESCE(${alias}.report->'filesChanged','[]')) LIMIT 100) files),'[]'),
   'criteria',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-    'criterionId',entry->>'criterionId','text',${excerpt("entry->>'text'",500)},'passed',entry->'passed','status',entry->>'status',
+    'criterionId',entry->>'criterionId','text',${excerpt("entry->>'text'",2000)},'passed',entry->'passed','status',entry->>'status',
     'reason',${excerpt("entry->>'reason'",1000)},'resolution',${excerpt("entry->>'resolution'",1000)},'evidence',${excerpt("entry->>'evidence'",2000)},
     'command',${excerpt("entry->>'command'",500)},'exitCode',entry->'exitCode'))) FROM (SELECT value AS entry FROM jsonb_array_elements(COALESCE(${alias}.report->'criteria','[]')) LIMIT 200) criteria),'[]'),
   'verify',jsonb_build_object('status',${alias}.report->'verify'->>'status','command',${excerpt(`${alias}.report->'verify'->>'command'`,500)},'output',${excerpt(`${alias}.report->'verify'->>'output'`,2000)}),
@@ -46,52 +47,81 @@ function block(value: string) {
 const safePr = (value: string | undefined) => value && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(value) ? value : null;
 
 type Review = { candidateId: string | null; report: Report };
-type ReportCriterion = { criterion: RunCriterion; implementation?: RunCriterion; reviewObservation?: RunCriterion };
-/** Current negative review observations affect the current report's counts.
- * Historical reviews stay historical after repair. Both original reports are
- * immutable, and the implementation's observation stays visible alongside a
- * current review finding. At most 200 + 200 observations enter this union. */
-function reportCriteria(source: Source, review: Review | null): ReportCriterion[] {
+type Subject = Pick<RunCriterion, 'criterionId' | 'text'>;
+function group<T extends Subject>(criterion: T) {
+  return { criterion, implementation: [] as RunCriterion[], review: [] as RunCriterion[] };
+}
+
+/** Only the approved plan defines required observations. Bind both reports
+ * independently so duplicates cannot verify another item or erase a finding. */
+function reportCriteria(source: Source, review: Review | null) {
   const copy = (source.locale === 'en' ? englishMessages : chineseMessages).FactoryFlow.report;
-  const entries: ReportCriterion[] = source.report.criteria.slice(0,200).flatMap(value => {
-    const parsed = runCriterion.safeParse(value);
-    return parsed.success ? [{criterion:parsed.data}] : [];
-  });
-  if (!entries.length) entries.push({criterion:{text:copy.observations,passed:false,status:'unverified',
-    reason:copy.missingObservations}});
-  if (review?.candidateId === source.candidateId) for (const value of review.report.criteria.slice(0,200)) {
-    const parsed = runCriterion.safeParse(value);
-    if (!parsed.success || criterionVerificationStatus(parsed.data) === 'passed') continue;
-    const finding = parsed.data;
-    const existing = entries.find(entry => finding.criterionId && entry.criterion.criterionId
-      ? entry.criterion.criterionId === finding.criterionId
-      : finding.text?.trim() && entry.criterion.text?.trim() === finding.text.trim());
-    if (existing?.reviewObservation && !existing.implementation) {
-      existing.criterion = {...finding}; delete existing.criterion.resolution;
-      existing.reviewObservation = finding;
-    } else if (existing) {
-      const original = existing.implementation ?? existing.criterion;
-      existing.implementation = original;
-      existing.criterion = {...original,passed:false,status:criterionVerificationStatus(finding),reason:finding.reason};
-      existing.reviewObservation = finding;
-    } else {
-      const criterion = {...finding};
-      delete criterion.resolution; // A reviewer cannot claim implementation resolved its new finding.
-      entries.push({criterion,reviewObservation:finding});
+  const approved = (source.approvedCriteria ?? []).map(group);
+  const byId = new Map(approved.map(entry => [entry.criterion.criterionId, entry]));
+  const byText = Map.groupBy(approved, entry => entry.criterion.text);
+  const extra: ReturnType<typeof group>[] = [];
+  const unmatched: { author: 'implementation' | 'review'; observation: RunCriterion }[] = [];
+  const findings: { observation: RunCriterion; resolution?: string }[] = [];
+  const current = review?.candidateId === source.candidateId;
+
+  for (const author of ['implementation', 'review'] as const) {
+    const report = author === 'implementation' ? source.report : review?.report;
+    for (const value of report?.criteria.slice(0, 200) ?? []) {
+      const parsed = runCriterion.safeParse(value);
+      if (!parsed.success) continue;
+      const observation = parsed.data;
+      const id = observation.criterionId, text = observation.text?.trim();
+      const named = text ? byText.get(text) : undefined;
+      const target = id ? byId.get(id) : named?.length === 1 ? named[0] : undefined;
+      const match = !text || text === target?.criterion.text ? target : undefined;
+      const prior = match ?? (author === 'review' ? extra.find(({ criterion }) => id && criterion.criterionId
+        ? criterion.criterionId === id : text && criterion.text?.trim() === text) : undefined);
+      if (author === 'review') {
+        if (!observation.passed) findings.push({ observation, resolution: prior?.implementation.find(item => item.resolution)?.resolution });
+        if (!current) continue;
+      }
+      // A contradictory or ambiguous claim is visible but adds no verified count.
+      if (!match && observation.passed && (target || named)) {
+        unmatched.push({ author, observation });
+        continue;
+      }
+      if (author === 'review' && observation.passed && !match) continue;
+      const entry = prior ?? group(observation);
+      entry[author].push(observation);
+      if (!prior) extra.push(entry);
     }
+    if (author === 'implementation' && !approved.length && !extra.length) extra.push(group({ text: copy.observations }));
   }
-  return entries;
+  const entries = [...approved, ...extra].map(({ criterion, implementation, review }, index) => {
+    const required = index < approved.length;
+    const missingImplementation = !implementation.length && (required || !review.length);
+    const missingReview = required && current && !review.length;
+    // Outside the approved plan, keep the existing latest-finding semantics.
+    const observations = required ? [...implementation, ...review] : review.length ? review.slice(-1) : implementation;
+    const statuses = observations.map(criterionVerificationStatus);
+    const status = statuses.includes('failed') ? 'failed'
+      : missingImplementation || missingReview || statuses.includes('unverified') ? 'unverified' : 'passed';
+    const id = criterion.criterionId;
+    const key = id && (required || !byId.has(id)) ? id : `criterion-${index + 1}`;
+    return { criterion, implementation, review, index, key, status, missingImplementation, missingReview } as const;
+  });
+  return { entries, unmatched, findings };
 }
 
 /** All claims come from the implementation/review report; host provenance is shown separately. */
-export function acceptanceMarkdown(source: Source, review: Review | null, media: FactoryAcceptanceMedia[]) {
+export function acceptanceMarkdown(source: Source, review: Review | null, captures: FactoryAcceptanceMedia[]) {
   const messages = (source.locale === 'en' ? englishMessages : chineseMessages).FactoryFlow;
   const copy = messages.report;
-  const entries = reportCriteria(source,review);
-  const criteria = entries.map(entry => entry.criterion);
+  const { entries, unmatched, findings } = reportCriteria(source, review);
+  const media = captures.map(capture => {
+    if (capture.criterion || capture.appliesToCurrentCandidate === false) return capture;
+    const author = capture.runId === source.id ? 'implementation' : 'review';
+    const match = entries.find(entry => entry[author].some(value => value.evidence?.includes(capture.captureId)));
+    return match ? { ...capture, criterion: match.key } : capture;
+  });
   const counts = { passed: 0, failed: 0, unverified: 0 };
-  for (const criterion of criteria) counts[criterionVerificationStatus(criterion)]++;
-  const ordered = entries.map((entry,index) => ({...entry,index})).sort((a,b) => Number(criterionVerificationStatus(b.criterion)==='unverified') - Number(criterionVerificationStatus(a.criterion)==='unverified'));
+  for (const { status } of entries) counts[status]++;
+  const ordered = entries.toSorted((a, b) => Number(b.status === 'unverified') - Number(a.status === 'unverified'));
   const parts = [`# ${messages.acceptance} · ${plain(source.title)}`, plain(bounded(source.report.summary,4000))];
   const shownCaptures = new Set<string>();
   const captureMarkup = (capture: FactoryAcceptanceMedia) => {
@@ -100,41 +130,46 @@ export function acceptanceMarkdown(source: Source, review: Review | null, media:
     return capture.kind === 'image' ? `![${plain(bounded(capture.title,800))}](${capture.url})`
       : `[${copy.recording}: ${plain(bounded(capture.title,800))}](${capture.url})`;
   };
-  const perCriterion = Math.min(8500, Math.floor(210000 / Math.max(1,criteria.length)));
+  // The plan adds up to 200 headings. Bound the observations separately:
+  // all 400 may belong to a single criterion.
+  const observations = entries.reduce((n, entry) => n + entry.implementation.length + entry.review.length, unmatched.length);
+  const perHeading = Math.min(6000, Math.floor(75000 / (entries.length + unmatched.length)));
+  const perObservation = Math.min(8500, Math.floor(210000 / Math.max(1, observations)));
   const labels = copy.status;
-  for (const {criterion,index,implementation,reviewObservation} of ordered) {
-    const key = criterion.criterionId ?? `criterion-${index + 1}`;
-    parts.push(`## ${index + 1}. ${plain(bounded(criterion.text ?? criterion.criterionId ?? '',Math.floor(perCriterion * .15)))} · ${labels[criterionVerificationStatus(criterion)]}`);
-    if (criterion.reason) parts.push(plain(bounded(criterion.reason,Math.floor(perCriterion * .25))));
-    if (reviewObservation) {
-      parts.push(copy.reviewObservation.replace('{status}', () => labels[criterionVerificationStatus(reviewObservation)]));
-      if (implementation) {
-        parts.push(copy.implementationObservation.replace('{status}', () => labels[criterionVerificationStatus(implementation)]));
-        if (implementation.reason && implementation.reason !== criterion.reason) parts.push(plain(bounded(implementation.reason,Math.floor(perCriterion * .15))));
-      }
-      if (reviewObservation.evidence && reviewObservation.evidence !== criterion.evidence) parts.push(block(bounded(reviewObservation.evidence,Math.floor(perCriterion * .2))));
-    }
-    if (criterion.command) parts.push(block(bounded(`${criterion.command}\n${copy.exit}: ${criterion.exitCode ?? copy.unrecorded}`,Math.floor(perCriterion * .15))));
-    if (criterion.evidence) parts.push(block(bounded(criterion.evidence,Math.floor(perCriterion * .35))));
-    if (criterion.resolution) parts.push(`${copy.implementationResolution}: ${plain(bounded(criterion.resolution,Math.floor(perCriterion * .25)))}`);
+  const show = (value: RunCriterion, author: 'implementation' | 'review', label = true) => {
+    const template = author === 'review' ? copy.reviewObservation : copy.implementationObservation;
+    if (label) parts.push(template.replace('{status}', () => labels[criterionVerificationStatus(value)]));
+    if (value.reason) parts.push(plain(bounded(value.reason, Math.floor(perObservation * .25))));
+    if (value.command) parts.push(block(bounded(`${value.command}\n${copy.exit}: ${value.exitCode ?? copy.unrecorded}`, Math.floor(perObservation * .15))));
+    if (value.evidence) parts.push(block(bounded(value.evidence, Math.floor(perObservation * .35))));
+    if (author === 'implementation' && value.resolution) parts.push(`${copy.implementationResolution}: ${plain(bounded(value.resolution, Math.floor(perObservation * .25)))}`);
+  };
+  for (const { criterion, index, key, status, implementation, review, missingImplementation, missingReview } of ordered) {
+    parts.push(`## ${index + 1}. ${plain(bounded(criterion.text ?? criterion.criterionId ?? '', perHeading))} · ${labels[status]}`);
+    if (missingImplementation) parts.push(copy.missingObservations);
+    if (missingReview) parts.push(copy.reviewObservation.replace('{status}', copy.unrecorded));
+    for (const value of review) show(value, 'review');
+    for (const value of implementation) show(value, 'implementation', missingReview || !!review.length || implementation.length > 1);
     for (const capture of media.filter(item => item.criterion === key)) parts.push(captureMarkup(capture));
   }
   if (review) {
     parts.push(`## ${copy.review}`, plain(bounded(review.report.summary,4000)));
     if (review.candidateId !== source.candidateId) parts.push(copy.priorReview);
-    const findings = review.report.criteria.filter(c => c.passed === false).slice(0,200);
     const findingBudget = Math.min(2000,Math.floor(70000 / Math.max(1,findings.length)));
-    for (const finding of findings) {
+    for (const { observation: finding, resolution } of findings) {
       parts.push(`### ${plain(bounded(finding.text ?? finding.criterionId ?? '',Math.floor(findingBudget / 4)))}`);
       if (finding.reason) parts.push(plain(bounded(finding.reason,Math.floor(findingBudget / 4))));
       if (finding.evidence?.trim()) parts.push(block(bounded(finding.evidence,Math.floor(findingBudget / 4))));
-      const resolution = source.report.criteria.find(c => finding.criterionId ? c.criterionId === finding.criterionId : c.text === finding.text)?.resolution;
       parts.push(resolution ? plain(bounded(resolution,Math.floor(findingBudget / 4))) : copy.resolutionMissing);
     }
   }
   const extra = media.filter(item => !item.criterion);
-  if (extra.length) {
+  if (extra.length || unmatched.length) {
     parts.push(`## ${copy.additionalObservations}`);
+    for (const { author, observation } of unmatched) {
+      parts.push(`### ${plain(bounded(observation.text ?? observation.criterionId ?? '', perHeading))}`);
+      show(observation, author);
+    }
     for (const capture of extra) parts.push(captureMarkup(capture));
   }
   parts.push(`## ${copy.changes}`);
@@ -145,7 +180,7 @@ export function acceptanceMarkdown(source: Source, review: Review | null, media:
   else parts.push(copy.lineCountsMissing);
   parts.push(block(source.report.filesChanged.slice(0,100).map(file => bounded(file,300)).join('\n')));
   parts.push(`${copy.run}: ${source.id}\n\n${copy.candidate}: ${source.candidateId}${source.sha ? `\n\nSHA: ${source.sha}` : ''}`);
-  return { content: parts.filter(Boolean).join('\n\n'), counts };
+  return { content: parts.filter(Boolean).join('\n\n'), counts, media };
 }
 
 /** Runs only for a completed implementation/review; one Artifact is versioned across repairs. */
@@ -159,6 +194,12 @@ export async function syncFactoryAcceptanceArtifact(tx: PoolClient, task: Factor
     LEFT JOIN attention_settings settings ON settings."userId"=$3 LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=$3
     WHERE c.id=$1 AND c."taskId"=$2 AND r.status='succeeded' AND r."stopReason"='submitted' LIMIT 1`, [task.candidateId,task.id,task.userId,task.issueId]);
   if (!source) return;
+  const plan = await readApprovedSpecification(tx, task);
+  if (plan) {
+    // Shared reports can name the approved plan, never a private thread.
+    source.title = plan.title || source.title;
+    source.approvedCriteria = approvedPlanCriteria(plan);
+  }
   const { rows: [review] } = await tx.query<{ id: string; candidateId: string | null; report: Report }>(`SELECT r.id,a."candidateId",${projection('r')} AS report FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$2 AND r."issueId"=$3
     WHERE a."taskId"=$1 AND a.stage='review' AND a.status IN ('passed','failed') ORDER BY a.position DESC LIMIT 1`,[task.id,task.userId,task.issueId]);
   const runIds = [source.id,...(review ? [review.id] : [])];
@@ -168,14 +209,12 @@ export async function syncFactoryAcceptanceArtifact(tx: PoolClient, task: Factor
   // when exploratory screenshots would otherwise exhaust the report limit.
   const { rows: captures } = await tx.query<{ id: string; kind: 'image' | 'video'; title: string; runId: string; contentType: string; size: number; durationMs: number | null }>(`SELECT id,kind,left(title,200) AS title,"runId","contentType",size,"durationMs" FROM run_captures WHERE "userId"=$1 AND "runId"=ANY($2::uuid[]) AND ("issueId" IS NULL OR "issueId"=$5) AND status='ready' ORDER BY CASE WHEN "runId"=$3 AND id=ANY($4::uuid[]) THEN 0 ELSE 1 END,"createdAt",id LIMIT 40`,[task.userId,runIds,source.id,publicCaptureIds,task.issueId]);
   const origin = resolveAppOrigin(runtimeEnv());
-  const currentCriteria = reportCriteria(source,review ?? null);
   const media: FactoryAcceptanceMedia[] = captures.map(capture => {
-    const index = currentCriteria.findIndex(entry => entry.criterion.evidence?.includes(capture.id) || entry.reviewObservation?.evidence?.includes(capture.id));
     return { captureId: capture.id, kind: capture.kind, title: redactFactoryCheckText(capture.title), runId: capture.runId,
       contentType: capture.contentType, size: capture.size, durationMs: capture.durationMs,
       candidateId: capture.runId === source.id ? source.candidateId : review?.candidateId ?? undefined,
       appliesToCurrentCandidate: capture.runId === source.id || review?.candidateId === source.candidateId,
-      criterion: index < 0 ? null : currentCriteria[index].criterion.criterionId ?? `criterion-${index + 1}`,
+      criterion: null,
       url: origin ? new URL(withBasePath(`/api/captures/${capture.id}`),origin).href : withBasePath(`/api/captures/${capture.id}`) };
   });
   const rendered = acceptanceMarkdown(source,review ?? null,media), hash = createHash('sha256').update(rendered.content).digest('hex');
@@ -193,7 +232,7 @@ export async function syncFactoryAcceptanceArtifact(tx: PoolClient, task: Factor
     [randomUUID(),artifactId,version,storageKey,storage === 'inline' ? rendered.content : null,hash,Buffer.byteLength(rendered.content),source.author,identity ? JSON.stringify(identity) : null]);
   await tx.query(`INSERT INTO factory_acceptance_artifacts ("taskId","artifactId","candidateId","runId",sha256,media,counts) VALUES ($1,$2,$3,$4,$5,$6,$7)
     ON CONFLICT ("taskId") DO UPDATE SET "candidateId"=excluded."candidateId","runId"=excluded."runId",sha256=excluded.sha256,media=excluded.media,counts=excluded.counts,"updatedAt"=now()`,
-    [task.id,artifactId,task.candidateId,source.id,hash,JSON.stringify(media),JSON.stringify(rendered.counts)]);
+    [task.id,artifactId,task.candidateId,source.id,hash,JSON.stringify(rendered.media),JSON.stringify(rendered.counts)]);
   await recordCoordinatorEvent(drizzle(tx),artifactSubmittedEvent({ userId: task.userId, botId: task.botId, runId: source.id, issueId: task.issueId, authorName: source.author },
     { artifactId,version,title,kind:'markdown' }));
   await artifactChanged(tx,task.userId,artifactId);

@@ -5,15 +5,15 @@ import {
   FACTORY_STAGES,
   FactoryError,
   factoryOutcomeAllowsGitHubWrite,
-  nextStageForOutcome,
   resolveFactoryOutcome,
-  routeStage,
   type FactoryOutcome,
   type FactoryOutcomeResolutionInput,
   type FactoryStage,
   type FactoryStatus,
 } from './contract'
-import { factoryWorkStatus, publicFactoryState } from './public-flow'
+import { evaluateBlueprintNextStage, resolveBlueprintInitialStage } from './blueprint-engine'
+import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
+import { publicFactoryState } from './public-flow'
 import { userWorkStatusSchema } from '@/lib/user-work-status'
 
 const FACTORY_EXECUTION_ENVELOPE_VERSION = 1 as const
@@ -21,7 +21,7 @@ const ANSWER_PERMITTED_STAGES = new Set<FactoryStage>(['clarify', 'execute'])
 
 /**
  * Unified Warp Factory execution envelope attached across all execution entrypoints
- * (Side Thread / Local Fork, Group Chat, Automation, Web Subagent, Direct Thread).
+ * (Group Chat, Automation, Web Subagent, Direct Thread).
  */
 export const factoryExecutionEnvelopeSchema = z.strictObject({
   version: z.literal(FACTORY_EXECUTION_ENVELOPE_VERSION),
@@ -38,6 +38,8 @@ export const factoryExecutionEnvelopeSchema = z.strictObject({
 export type FactoryExecutionEnvelope = z.infer<typeof factoryExecutionEnvelopeSchema>
 
 type BuildFactoryExecutionEnvelopeInput = FactoryOutcomeResolutionInput & {
+  /** Host-provided scope. An issue worker can also use the thread adapter. */
+  issueId?: string | null
   needsSpec?: boolean
   stage?: FactoryStage
   taskStatus?: FactoryStatus
@@ -53,7 +55,7 @@ export function buildFactoryExecutionEnvelope(
   input: BuildFactoryExecutionEnvelopeInput,
 ): FactoryExecutionEnvelope {
   const outcome = resolveFactoryOutcome(input)
-  const initialStage = routeStage({
+  const initialStage = resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, {
     missingInformation: [],
     missingPermissions: [],
     needsSpec: Boolean(input.needsSpec),
@@ -64,16 +66,19 @@ export function buildFactoryExecutionEnvelope(
     throw new FactoryError('factoryTransition')
   }
   const status = input.taskStatus ?? 'pending'
-  const nextStageAfterExecute = nextStageForOutcome('execute', {
-    flowVersion: 2,
+  const directDelivery = input.issueId === null && input.entrypoint === 'thread' && outcome === 'deliverable'
+  const nextStageAfterExecute = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+    currentInternalStage: 'execute',
     outcome,
-    reviewed: false,
-  }) ?? null
+    directDelivery,
+  }).nextInternalStage ?? null
   const githubWriteAllowed = factoryOutcomeAllowsGitHubWrite(outcome)
   const explicitReadOnly = 'readOnly' in input && input.readOnly === true
   const readOnly = explicitReadOnly || (!githubWriteAllowed && outcome === 'answer')
-  const flowState = publicFactoryState({ stage, status, route: { outcome } }, { outcome })
-  const workStatus = factoryWorkStatus({ stage, status }, flowState)
+  const { workStatus } = publicFactoryState({
+    stage, status, issueId: input.issueId,
+    route: { outcome, factoryExecution: { entrypoint: input.entrypoint } },
+  })
 
   return factoryExecutionEnvelopeSchema.parse({
     version: FACTORY_EXECUTION_ENVELOPE_VERSION,
@@ -81,7 +86,7 @@ export function buildFactoryExecutionEnvelope(
     outcome,
     initialStage,
     nextStageAfterExecute,
-    skipsReviewAndApproval: outcome === 'answer',
+    skipsReviewAndApproval: nextStageAfterExecute === null,
     githubWriteAllowed,
     readOnly,
     workStatus,
@@ -96,8 +101,8 @@ type EnforcedSourceFactoryExecution = {
 }
 
 /**
- * Enforces an incoming `coordinator_events.payload.factoryExecution` envelope (or
- * legacy `schedule.codeReview: true` marker) during `store.route()`.
+ * Enforces an incoming `coordinator_events.payload.factoryExecution` envelope
+ * during `store.route()`. A code-review schedule requires this envelope.
  *
  * - Inherits `envelope.outcome` when `requestedOutcome` is omitted.
  * - Rejects (`FactoryError('factoryTransition')`) any caller `requestedOutcome`
@@ -117,21 +122,10 @@ export function enforceSourceFactoryExecution(
     : null
   const isCodeReview = schedule?.codeReview === true
 
-  let envelope: FactoryExecutionEnvelope | null = null
-  if (payload.factoryExecution !== undefined) {
-    const parsed = factoryExecutionEnvelopeSchema.safeParse(payload.factoryExecution)
-    if (!parsed.success) throw new FactoryError('factoryTransition')
-    envelope = parsed.data
-  } else if (isCodeReview) {
-    envelope = buildFactoryExecutionEnvelope({
-      entrypoint: 'automation',
-      taskKind: 'dispatch_task',
-      codeReview: true,
-      readOnly: true,
-      hasRepository: false,
-    })
-  }
-  if (!envelope) return null
+  if (payload.factoryExecution === undefined && !isCodeReview) return null
+  const parsed = factoryExecutionEnvelopeSchema.safeParse(payload.factoryExecution)
+  if (!parsed.success) throw new FactoryError('factoryTransition')
+  const envelope = parsed.data
 
   const sealedReadOnly = envelope.readOnly || isCodeReview || envelope.outcome === 'answer'
   const sealedGitHubWrite = !sealedReadOnly && envelope.githubWriteAllowed && factoryOutcomeAllowsGitHubWrite(envelope.outcome)
@@ -151,8 +145,17 @@ export function enforceSourceFactoryExecution(
   const enforcedEnvelope = factoryExecutionEnvelopeSchema.parse({
     ...envelope,
     outcome: effectiveOutcome,
-    initialStage: routeStage({ missingInformation: [], missingPermissions: [], needsSpec: false, outcome: effectiveOutcome }),
-    nextStageAfterExecute: nextStageForOutcome('execute', { flowVersion: 2, outcome: effectiveOutcome, reviewed: false }) ?? null,
+    initialStage: resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, {
+      missingInformation: [],
+      missingPermissions: [],
+      needsSpec: envelope.initialStage === 'spec',
+      outcome: effectiveOutcome,
+    }),
+    nextStageAfterExecute: evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+      currentInternalStage: 'execute',
+      outcome: effectiveOutcome,
+      reviewed: false,
+    }).nextInternalStage ?? null,
     skipsReviewAndApproval: effectiveOutcome === 'answer',
     githubWriteAllowed,
     readOnly,

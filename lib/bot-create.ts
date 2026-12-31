@@ -7,7 +7,7 @@ import { bots, coordinatorBots, WORKSPACE_BOT_MODELS } from '@/lib/db/schema'
 import { ACCEPTED_BOT_SHAPES, DEFAULT_BOT_COLOR, isStoredBotColor } from '@/lib/bot-shapes'
 import { defaultBotEnvironment } from '@/lib/bot-environment'
 import type { BotSettingsInput } from '@/lib/bot-settings'
-import { botConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
+import { botConflict, assertBotSettings, assertBotWorkerDefaults, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
 import { repositoryAvailable, workspaceBotDefaults } from '@/lib/workspace-admin/bots'
 import { botListChanged } from './live/lists'
 import { withTaskWorkspace } from './task-workspace'
@@ -55,12 +55,12 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
   // Every new Bot has an Environment: the one picked, else the default (made now in a workspace with none).
   const environmentId = settings.environmentId
     ?? await defaultBotEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
-  const bot = { id: options.requestId ?? crypto.randomUUID(), ...look }
+  const bot = { id: options.requestId ?? crypto.randomUUID(), ...look, factoryName: options.seed ? null : look.name }
   // The Bot, its access and its followers commit together or not at all.
   return withTaskWorkspace(owner.ownerId, owner.workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
     if (options.seed) {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'coordinator-bot:' + owner.ownerId + ':' + owner.workspaceId},0))`)
-      const [existing] = await tx.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape }).from(bots)
+      const [existing] = await tx.select({ id: bots.id, name: bots.name, factoryName: bots.factoryName, color: bots.color, shape: bots.shape }).from(bots)
         .where(and(eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId), isNull(bots.archivedAt)))
         .orderBy(bots.createdAt, bots.id).limit(1)
       if (existing) return existing
@@ -68,6 +68,7 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
         .where(and(eq(coordinatorBots.ownerId, owner.ownerId), eq(coordinatorBots.workspaceId, owner.workspaceId))).limit(1)
       if (onboarded) throw new ActionFailureError('botNotFound')
     }
+    await assertBotWorkerDefaults(tx, owner, settings)
     const policy = await readWorkCreationPolicy(tx, actor)
     // Refuse policy or follower input before the row exists; the WS lease is
     // held until this Bot and its existing ACL trigger commit together.
@@ -77,7 +78,7 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
       const insert = tx.insert(bots).values({ ...bot, ...owner, ...botSettingsColumns(settings), environmentId, model: model === undefined ? defaults!.defaultModel : model })
       if (!options.requestId) await insert
       else if (!(await insert.onConflictDoNothing({ target: bots.id }).returning({ id: bots.id })).length) {
-        const [same] = await tx.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape }).from(bots)
+        const [same] = await tx.select({ id: bots.id, name: bots.name, factoryName: bots.factoryName, color: bots.color, shape: bots.shape }).from(bots)
           .where(and(eq(bots.id, bot.id), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId), eq(bots.name, bot.name)))
         if (!same) throw new ActionFailureError('submissionConflict')
         return same

@@ -825,7 +825,7 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
     assert.deepEqual((await pool.query('SELECT DISTINCT status FROM agent_tool_approvals WHERE "runId"=$1', [byName('shared-active').id])).rows, [{ status: 'cancelled' }])
     assert.deepEqual((await pool.query('SELECT status FROM factory_tasks WHERE id=$1', [activeFactory.id])).rows, [{ status: 'revoked' }])
     assert.deepEqual((await pool.query('SELECT status FROM factory_attempts WHERE id=$1', [activeFactory.attemptId])).rows, [{ status: 'revoked' }])
-    assert.deepEqual((await pool.query('SELECT status FROM factory_publications WHERE id=$1', [activeFactory.publicationId])).rows, [{ status: 'uncertain' }])
+    assert.deepEqual((await pool.query('SELECT status FROM factory_publications WHERE id=$1', [activeFactory.publicationId])).rows, [{ status: 'reserved' }])
     assert.equal((await pool.query('SELECT count(*)::int n FROM factory_approvals WHERE "taskId"=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [[completedFactory.id, activeFactory.id]])).rows[0].n, 2)
     assert.equal((await pool.query('SELECT count(*)::int n FROM factory_tasks WHERE id=$1', [personalFactory.id])).rows[0].n, 0)
     assert.equal((await pool.query('SELECT count(*)::int n FROM factory_publications WHERE "taskId"=$1', [personalFactory.id])).rows[0].n, 0)

@@ -808,7 +808,7 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
     await assert.rejects(store.reserve(teamWs.id, 'fixture/model', `blocked-${randomUUID()}`, {}, 100_000), { code: 'usage_budget_exhausted' })
     assert.equal(await hostedPointsRefusal(teamWs.id, id => store.canUseMikkaPaid(id)), 'usage_budget_exhausted')
     if (process.env.MIKKA_EDITION === 'cloud') {
-      assert.deepEqual(await hostedPointsHere(teamWs.id), { points: 0 })
+      assert.deepEqual(await hostedPointsHere(teamWs.id), { points: 0, refusal: 'usage_budget_exhausted' })
     }
 
     // Past-due status within paid-through billingExpiresAt still enforces disabled overage

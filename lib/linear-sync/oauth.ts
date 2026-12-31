@@ -3,7 +3,7 @@ import { randomBytes, createHash } from 'node:crypto'
 import { and, eq, gt, lt } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { linearConnections, linearOAuthStates, linearTeamSyncs } from '@/lib/db/schema'
-import { ownerWorkspaceSettingsChanged } from '@/lib/live/lists'
+import { ownerIntegrationSettingsChanged, ownerWorkspaceSettingsChanged } from '@/lib/live/lists'
 import { authBaseURL } from '@/lib/auth'
 import { withBasePath } from '@/lib/base-path'
 import { LOCALHOST_HOSTNAME } from '@/lib/env/hosts'
@@ -87,6 +87,7 @@ export async function exchangeLinearCode(state: string, code: string, userId: st
       },
     })
     await ownerWorkspaceSettingsChanged(tx, grant.userId)
+    await ownerIntegrationSettingsChanged(tx, grant.userId)
   })
   return grant.userId
 }
@@ -108,5 +109,6 @@ export async function disconnectLinear(userId: string) {
     await tx.update(linearTeamSyncs).set({ active: false, updatedAt: new Date() }).where(eq(linearTeamSyncs.ownerId, userId))
     await tx.delete(linearConnections).where(eq(linearConnections.userId, userId))
     await ownerWorkspaceSettingsChanged(tx, userId)
+    await ownerIntegrationSettingsChanged(tx, userId)
   })
 }

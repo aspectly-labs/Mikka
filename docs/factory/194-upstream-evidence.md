@@ -2,7 +2,7 @@
 
 > Frozen PR199 handoff. The composition example and acceptance prerequisites
 > below belong to that revision. The integrated composition is
-> [server.ts](../../lib/factory/server.ts), with [flow v2](1276-flow-v2.md),
+> [server.ts](../../lib/factory/server.ts), with [Factory flow](flow.md),
 > [merge acceptance](warp-aligned-factory.md#acceptance-is-the-merge-528) and
 > [skill approval](494-approve-and-publish.md).
 

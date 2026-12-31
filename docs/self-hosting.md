@@ -6,6 +6,12 @@ Deploy the community server, then connect the official app to that server. It ru
 
 The image provides the API, realtime service, daemon gateway, scheduling, migrations and BYOK. The official Web and Desktop clients [share one UI](design/decisions/2026-11-08-2133-one-ui.md). Sign in through either client. A [public server build](design/decisions/2026-11-24-1000-all-ui-in-hosted.md) shows only a notice in the browser and contains no official UI screenshots. `MIKKA_COMMUNITY_UI=1` cannot restore the retired built-in workspace.
 
+## Run Eve on a device
+
+After signing in, register a computer with this server and follow the
+[device setup guide](device-local.md). Eve and the selected local model
+run on that computer. This server and its own gateway handle the relay.
+
 ## Start the server
 
 Use a Linux host with Docker Engine and Docker Compose 2.24 or newer. The first published image targets `linux/amd64`. Start with 2 CPU cores and 4 GB RAM for the application, PostgreSQL and LiteLLM; running coding agents on this same host needs additional resources. The application listens on port 3000 and is served at `/mikka`. This version supports a configurable origin; the `/mikka` path is fixed in the compiled web application.

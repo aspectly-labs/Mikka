@@ -31,10 +31,14 @@ after(() => mock.restoreAll())
 
 test('real PG: computer changes publish committed owner state without heartbeat polling', { skip: !url, timeout: 120_000 }, async t => {
   const edition = process.env.MIKKA_EDITION
+  const authUrl = process.env.BETTER_AUTH_URL
   process.env.MIKKA_EDITION = 'community'
+  delete process.env.BETTER_AUTH_URL
   t.after(() => {
     if (edition === undefined) delete process.env.MIKKA_EDITION
     else process.env.MIKKA_EDITION = edition
+    if (authUrl === undefined) delete process.env.BETTER_AUTH_URL
+    else process.env.BETTER_AUTH_URL = authUrl
   })
   const connectionString = await isolatedPostgresURL(url!)
   const admin = new Pool({ connectionString })

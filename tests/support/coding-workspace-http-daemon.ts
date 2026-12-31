@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { Pool } from 'pg'
-import { sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { apiAliases } from '../../apps/api/compat-aliases.mjs'
 import type { ApiRoute } from '../../apps/api/src/routes'
 import { daemonStatusSchema, runAssignmentSchema } from '@mikka/protocol'
@@ -244,14 +244,33 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
     // cloud-machine credentials and would correctly fail real local HTTP auth.
     await pool.query('INSERT INTO device_tokens(id,"userId","tokenHash") VALUES($1,$2,$3)', [tokenId, owner, hashDeviceToken(credential)])
     const { admitWorkThread } = await import('../../lib/threads/store')
-    const threadId = await admitWorkThread(db, { workspaceId, ownerId: owner, issueId, botId: null, environmentId: null })
+    const { admitRepositoryTask } = await import('../../lib/repository-admission')
+    const { factoryBinding } = await import('../../lib/factory/contract')
+    const { factoryRuntimeForBot } = await import('../../lib/factory/runtime')
+    const { authorizeBlueprintWorker } = await import('../../lib/factory/blueprint-authority')
     const { agentRuns } = await import('../../lib/db/schema')
-    const storedRun = { userId: owner, workspaceId, threadId, issueId, agentId, deviceId,
+    const admission = admitRepositoryTask({ userId: owner, issueId, deviceId, agentId, remoteKey: repositoryKey,
+      remoteUrl: remote, targetBranch: 'mikka/http-review-1', workspaceId, now: new Date() })
+    assert.ok(admission)
+    const botId = randomUUID(), sourceEventId = randomUUID()
+    await pool.query(`INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,'HTTP Task review')`, [botId, workspaceId, owner])
+    await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
+      VALUES($1::uuid,$2,$3,$4,'user_message',$1::text,'{"text":"Retained source fixture"}')`, [sourceEventId, owner, botId, issueId])
+    const store = factoryRuntimeForBot(botId).store
+    const { task } = await store.route(owner, { issueId, sourceEventId, eventId: randomUUID(),
+      needsSpec: false, rationale: 'Implement a change for HTTP review.' })
+    const threadId = await admitWorkThread(db, { workspaceId, ownerId: owner, issueId, botId: null, environmentId: null })
+    const storedRun = { userId: owner, workspaceId, threadId, issueId, agentId, deviceId, botId,
       deviceRepoId: repoId, deviceTokenId: tokenId, status: 'succeeded' as const, finishedAt: sql`now()` }
-    await db.insert(agentRuns).values({ ...storedRun, id: runId, worktreePath: worktree,
-      agentDefinition: sql`${JSON.stringify({ executionIdentity: { workspaceId }, repositoryAdmission: { workspaceId, remoteKey: repositoryKey } })}::jsonb` })
+    // Exercise a real active inbox. The retained daemon journal supplies file
+    // reads only. No CLI model consumes messages in this HTTP fixture.
+    await db.insert(agentRuns).values({ ...storedRun, id: runId, worktreePath: worktree, status: 'running', finishedAt: null,
+      leaseExpiresAt: sql`now()+interval '10 minutes'`, prompt: 'Retained source fixture', kind: 'implement',
+      agentDefinition: sql`${JSON.stringify({ executionIdentity: { workspaceId }, repositoryAdmission: admission })}::jsonb` })
+    await store.apply(owner, factoryBinding(task), randomUUID(), { action: 'bind_run', runId })
+    assert.equal((await authorizeBlueprintWorker(pool, { userId: owner, workspaceId, deviceId, runId }))?.stage, 'execute')
     const { RunJournal } = await import('@mikka/daemon/journal')
-    await writeFile(paths.device, JSON.stringify({ credential, deviceId, workspaceId }), { mode: 0o600 })
+    await writeFile(paths.device, JSON.stringify({ credential, deviceId, ownerId: owner, serverUrl: `${origin}/mikka` }), { mode: 0o600 })
     new RunJournal(paths.journal).put({
       assignment: runAssignmentSchema.parse({ runId, issueId, repoId, deviceId, remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Retained source fixture', kind: 'implement' }),
       state: 'succeeded', sessionId: null, worktree, baseCommit: headSha, lastSeq: 0, error: null, updatedAt: new Date().toISOString(),
@@ -597,8 +616,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
       const refQuery = (reference: TaskReviewRef) => ({ snapshotId: reference.snapshotId, sourceVersion: reference.sourceVersion })
       const taskFile = (reference: TaskReviewRef, path: string, token = session.token, selectedWorkspace = workspaceId) =>
         taskGet('/file', { ...refQuery(reference), path }, token, selectedWorkspace)
-      const { rows: [originalRun] } = await pool.query('SELECT status,"finishedAt","leaseExpiresAt","botId","agentDefinition" FROM agent_runs WHERE id=$1', [runId])
-      const botId = randomUUID(), secretId = randomUUID()
+      const secretId = randomUUID()
       const secretParts = ['http-private-start-' + randomUUID(), 'http-private-end-' + randomUUID()]
       const secretValue = secretParts.join('\n'), hiddenText = 'hidden-directory-' + randomUUID()
       const safePublic = (value: unknown) => {
@@ -609,18 +627,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
           'maskPolicy', 'sourcePolicy', 'bindingId', 'repositoryKey', 'worktreePath'])
           assert.equal(serialized.includes('"' + field + '"'), false, 'Task HTTP projections exclude private proof and machine metadata')
       }
-      const { admitRepositoryTask } = await import('../../lib/repository-admission')
       const { sealSecret, userSecretAad } = await import('../../lib/secrets/crypto')
-      const admission = admitRepositoryTask({ userId: owner, issueId, deviceId, agentId, remoteKey: repositoryKey,
-        remoteUrl: remote, targetBranch: 'mikka/http-review-1', workspaceId, now: new Date() })
-      assert.ok(admission)
-      await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'HTTP Task review\')', [botId, workspaceId, owner])
-      // The server's real live inbox has a complete repository admission. The
-      // harnessless daemon keeps its terminal journal: it reads source but
-      // never starts a model to prove durable message acceptance.
-      await pool.query(`UPDATE agent_runs SET status='running',"finishedAt"=NULL,"leaseExpiresAt"=now()+interval '10 minutes',
-        "botId"=$2,"agentDefinition"=$3 WHERE id=$1`, [runId, botId,
-        { executionIdentity: { workspaceId }, repositoryAdmission: admission }])
       const secretRow = { id: secretId, userId: owner, name: 'HTTP_REVIEW_SECRET', kind: 'secret' }
       const sealed = sealSecret(secretValue, userSecretAad(secretRow))
       await pool.query('INSERT INTO user_secrets(id,"userId",name,kind,ciphertext,iv,"keyVersion") VALUES($1,$2,$3,$4,$5,$6,$7)',
@@ -649,6 +656,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
           assert.deepEqual(initial.summary.reviewRef, firstRef)
           assert.equal(initial.summary.taskId, issueId); assert.equal(initial.summary.running, true)
           assert.equal(initial.summary.permissions.canSend, true)
+          assert.equal(initial.summary.activeRunId, runId)
           assert.equal(initial.diff.source.kind, 'machine'); assert.equal(initial.diff.live, true)
           assert.equal(initial.diff.base, headSha); assert.equal(initial.diff.head, headSha)
           assert.deepEqual(initial.diff.files.map((file: { path: string }) => file.path).sort(), ['src/example.ts', 'src/lazy.ts', 'src/sensitive.ts'])
@@ -730,7 +738,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
           assert.equal(fileResponse.status, 200, await statusDiagnostic(fileResponse))
           const file = await fileResponse.json(); safePublic(file)
           assert.match(file.file.patch, /^\+export const answer = 46$/m)
-          const input: TaskReviewSubmission = { reviewRef: currentRef, idempotencyKey: randomUUID(), attachedChecks: [],
+          const input: TaskReviewSubmission = { reviewRef: currentRef, targetRunId: runId, idempotencyKey: randomUUID(), attachedChecks: [],
             comments: [{ path: 'src/example.ts', line: 1, side: 'new', body: 'Please explain the changed answer.' }], note: 'Keep the original task branch.' }
           const memberSession = await (await auth.$context).internalAdapter.createSession(member)
           assert.ok(memberSession)
@@ -766,7 +774,8 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
             hunkFingerprint: patch.hunks[0]!.fingerprint })
           assert.equal(comment.body, input.comments[0]!.body)
           const messages = (await pool.query('SELECT id,"runId","userId",text,origin,"mailboxWakeDepth" FROM run_messages WHERE "runId"=$1', [runId])).rows
-          assert.deepEqual(messages, [{ id: result.messageId, runId, userId: owner, text: batch.input.agent.text, origin: 'owner', mailboxWakeDepth: -1 }])
+          assert.ok(!('text' in batch.input.agent))
+          assert.deepEqual(messages, [{ id: result.messageId, runId, userId: owner, text: `${anchor.path}:1\n${comment.body}\n\n${input.note}`, origin: 'owner', mailboxWakeDepth: -1 }])
           assert.ok(messages[0].text.includes(input.comments[0]!.body)); assert.ok(messages[0].text.includes(input.note!))
           const beforeReplay = deliveries.length
           for (const retry of [input, { ...input, idempotencyKey: randomUUID() }]) {
@@ -837,9 +846,8 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
         })
       } finally {
         await pool.query('DELETE FROM user_secrets WHERE id=$1', [secretId])
-        await pool.query('UPDATE agent_runs SET status=$2,"finishedAt"=$3,"leaseExpiresAt"=$4,"botId"=$5,"agentDefinition"=$6 WHERE id=$1',
-          [runId, originalRun.status, originalRun.finishedAt, originalRun.leaseExpiresAt, originalRun.botId, originalRun.agentDefinition])
-        await pool.query('DELETE FROM bots WHERE id=$1', [botId])
+        await db.update(agentRuns).set({ status: 'succeeded', finishedAt: sql`now()`, leaseExpiresAt: null })
+          .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, owner), eq(agentRuns.workspaceId, workspaceId)))
         await rm(join(worktree, '.mikka'), { recursive: true, force: true })
         await rm(join(worktree, 'src/sensitive.ts'), { force: true })
       }

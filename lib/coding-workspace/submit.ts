@@ -11,7 +11,7 @@ import { acquireWorkspaceMembership } from '../workspace-membership-guard'
 import { MailboxError } from '../mailbox-error'
 import { writeTransaction } from '../operations/write-transaction'
 import { resolveRunWorktree, type WorkspaceActor } from './identity'
-import { fileMentionMessage, type resolveFileMentions } from './mentions'
+import type { resolveFileMentions } from './mentions'
 import { assertWorkspaceResultMaskPolicy } from './requests'
 
 /** Supplement the exact observed Run. A stale selection never follows a chain
@@ -19,10 +19,14 @@ import { assertWorkspaceResultMaskPolicy } from './requests'
 export async function submitFileMentions(database: Pool, membership: Pool,
   actor: WorkspaceActor & { sessionId: string }, input: { runId: string; repoId: string; text: string; requestId: string },
   resolved: Awaited<ReturnType<typeof resolveFileMentions>>, signal?: AbortSignal) {
-  const message = fileMentionMessage(input.text, resolved)
   if (resolved.identity.runId !== input.runId || resolved.identity.repoId !== input.repoId ||
     resolved.identity.ownerId !== actor.userId || resolved.identity.workspaceId !== actor.workspaceId)
     throw new CodingWorkspaceError('workspace_not_found')
+  // Only the user's text is a message. Attachment syntax in selected source stays inert.
+  const fileContext = resolved.files.map(file => ({ kind: 'evidence' as const, text: JSON.stringify({
+    runId: input.runId, repoId: input.repoId, headSha: resolved.revision.headSha,
+    path: file.path, sha256: file.contentSha256, startLine: file.startLine, endLine: file.endLine, content: file.content,
+  }) }))
   const messageId = factoryEventId('coding-workspace-message', `${actor.userId}:${input.requestId}`)
   let deviceId: string | null = null
   try {
@@ -68,7 +72,7 @@ export async function submitFileMentions(database: Pool, membership: Pool,
         [input.runId, actor.userId])).rowCount) throw new CodingWorkspaceError('workspace_version_conflict')
         if ((await readRunChain(client, actor.userId, input.runId))?.latestRunId !== input.runId)
           throw new CodingWorkspaceError('workspace_version_conflict')
-        deviceId = await sendOwnedRunMessageInTransaction(drizzle(client), actor.userId, { runId: input.runId, text: message, messageId })
+        deviceId = await sendOwnedRunMessageInTransaction(drizzle(client), actor.userId, { runId: input.runId, text: input.text, fileContext, messageId })
         txSignal.throwIfAborted()
         await assertWorkspaceResultMaskPolicy(resolved, actor)
         return state

@@ -104,10 +104,10 @@ infrastructure (manifest `exempt` block), matching the #3085 definition —
 | Future timer (one-shot) | (b) | Due-timer workflow path (already event-driven, no resident consumer needed) | — |
 | GitHub CI success/failure | (b)+(c) | `CI_WORKFLOW_RESULTS` queue + #1935 edge worker (HMAC verify + filters + DLQ, proven idempotent by chain-E #3098 PG tests 36/36); needs a real `workflow_run` delivery against a fixture repo on staging | G3: fixture repo + signed delivery recipe |
 | Custom webhook | (b) | `lib/schedules` webhook endpoint on staging | — |
-| Manual approval receipt | (b) | Existing approval endpoints; local coverage via `scripts/dev-local/factory-handoff-acceptance.mjs` + watchdog; staging run of the same flow | — |
+| Manual approval receipt | (b) | Exercise the existing approval endpoints on staging and check the approval receipt | — |
 | Provider/model retry | (b) | LiteLLM path wakes its managed container; observe queue retry → reply | — |
 | Slack / Linear channel | (b)+(c) | `cloudflare/linear-sync` worker (exempt); Slack signed callback endpoint | G4: no scripted staging Slack/Linear round-trip today |
-| Owned-device failover/recovery | (a) | `workload=factory-handoff` on the candidate SHA | — |
+| Local lease expires | (a) | `workload=factory-handoff` checks the assertions. [Linux item 9](../local-runtime.md#local-device-faults) verifies the selected device stops and a second online device receives no work | — |
 
 Every wake case ends with the same probe re-check that compute returned to
 zero — the JSONL window doubles as the "released after completion" receipt.
@@ -118,7 +118,7 @@ zero — the JSONL window doubles as the "released after completion" receipt.
 |---|---|---|---|
 | Cloud + Claude Code | `pnpm test:local-loop` items; `workload=startup-timing` for dispatch/CLI timing evidence on the exact SHA | Create task `cloud` + `claude_code` on staging → real branch, CLI/SDK fingerprint, tests, independent Review, CI, controlled PR, artifact; verify `permissionMode:"bypassPermissions"` + `allowDangerouslySkipPermissions` startup flags produce **zero tool-approval waits** end-to-end | G6: no single staging matrix driver |
 | Cloud + Codex | same local lanes | Same flow with `codex`; verify `approvalPolicy:"never"` + `sandbox:"danger-full-access"`, zero approvals incl. Factory review-fix cycles | G6 |
-| Device + Claude Code | `workload=factory-handoff` (device failover/recovery), daemon acceptance items | Enrolled real device on staging daemon channel; run factory task on-device; verify identical native flags and resume across disconnect | G7: staging device enrollment recipe + subscription custody is owned by the native gates (`e2b-official-runtime.yml` subscription tasks), not this plan |
+| Device + Claude Code | Daemon acceptance items 9 and 10 cover local lease expiry and stalled work | Run a Factory task on the enrolled staging device, verify native flags and check that losing the lease leaves the task on that device | G7: staging device enrollment recipe + subscription custody is owned by the native gates (`e2b-official-runtime.yml` subscription tasks), not this plan |
 | Device + Codex | same | same, Codex App Server flags | G7 |
 | Third-party Eve factory | chain-A1 `EVE_WAKE` buffer tests (37/37), adapter contract tests once #3082 merges | Factory task routed `factory-eve`/third-party provider → Foreman classify→analyse→implement→independent-review against the real CF sandbox; reviewer rejection → original implementer fix → re-review on new SHA; verifier/approval/publish stay Mikka-owned | G8: staging third-party provider credential via Credential Broker + adapter not merged; Eve CF residency still `always-on-tracked` until #3078 deploys |
 
@@ -136,7 +136,7 @@ the #3089 Capy-parity additions).
 | 50/100 concurrent requests | (c) | G9: staging load harness; task-sandbox `TaskCapacity`/`WORKSPACE_MACHINES` admission tests exist — the live 50/100 burst against staging needs a scripted driver and ops sign-off |
 | Work queue redelivery / dup | (a)+(b) | #3098 idempotency PG suite (36/36); DLQ replay on staging | G10: DLQ replay is an ops action, needs authorized window |
 | Neon/Queue short outage | (b)+(c) | `scripts/ops/recovery-failures.test.mjs` covers classification; live fault injection on staging needs the private ops runbook | G11 |
-| Container force-kill mid-run | (b)+(c) | Stopping a CF instance is a write — allowed only inside the declared acceptance window; lease/alarm recovery proven by task-sandbox unit+`factory-handoff` | G12 |
+| Container force-kill mid-run | (b)+(c) | Stopping a CF instance is a write — allowed only inside the declared acceptance window; check lease and alarm recovery with the task-sandbox suite | G12 |
 | R2 snapshot lost/expired | (b)+(c) | Snapshot TTL/restore tests exist in task-sandbox; destructive loss drill needs fixtures + authority | G12 |
 | Eve version upgrade | (b)+(c) | #3078 deploy sequence (PR #3103 stacked on #3068 eve-1.3.0); upgrade-interleave run needs two deployed releases | G13 |
 | Old/new release interleave | (b) | Already observable: three production `businessapi` releases report running=1 today; the matrix requires a defined current+previous pair, not residue | — |
@@ -159,7 +159,7 @@ existing idempotency/ACL suites; live re-verification rides on each case above.
 | Item | Lane | Entry |
 |---|---|---|
 | Credential broker / scoped secrets | (b) | Existing broker suites + `scripts/acceptance/task-secrets-*.mjs`; run-scoped grant seal per AGENTS.md credential boundary |
-| Tenant/repo ACL | (a)+(b) | `factory-handoff` + ACL suites; staging cross-workspace negative probes (`auth-audit-production.mjs` pattern) |
+| Tenant/repo ACL | (a)+(b) | ACL suites and staging cross-workspace negative probes (`auth-audit-production.mjs` pattern) |
 | CI webhook raw signature | (a)+(b) | #3098 HMAC verification tests; live signed delivery via G3 fixture |
 | Idempotency / replay | (a)+(b) | #3098 PG idempotency proof; replayed deliveries → dedupe → DLQ |
 | No secrets in logs | (b)+(c) | Probe/report formats keep allowlists; G15: staging log scan for secret patterns across the run receipts |

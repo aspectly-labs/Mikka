@@ -1,8 +1,10 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { accountFile, type DesktopScope } from './server-policy'
 import { desktopAppSettings, type DesktopAppSettings } from '@mikka/protocol/bridge'
 
 export class AppSettings {
-  private value: DesktopAppSettings
+  private value: DesktopAppSettings = { startAtLogin: false, menuBarIcon: true, preventSleep: false }
+  private selected: string | null = null
   private active = false
   private blocker: number | null = null
 
@@ -13,21 +15,30 @@ export class AppSettings {
     tray(visible: boolean): void
     block(): number
     unblock(id: number): void
-  }) {
-    this.value = existsSync(file) ? desktopAppSettings.parse(JSON.parse(readFileSync(file, 'utf8')))
-      : { startAtLogin: false, menuBarIcon: true, preventSleep: false }
+  }) {}
+
+  select(scope: DesktopScope | null) {
+    this.selected = scope ? accountFile(this.file, scope) : null
+    this.value = { startAtLogin: false, menuBarIcon: true, preventSleep: false }
+    if (this.selected && existsSync(this.selected)) {
+      try { this.value = desktopAppSettings.parse(JSON.parse(readFileSync(this.selected, 'utf8'))) }
+      catch (error) { console.warn('Desktop preferences unavailable', error instanceof Error ? error.name : 'invalid') }
+    }
+    if (this.native.loginSupported && this.native.getLogin() !== this.value.startAtLogin) this.native.setLogin(this.value.startAtLogin)
+    this.apply()
   }
 
   read() {
-    return { ...this.value, startAtLogin: this.native.loginSupported && this.native.getLogin(), loginSupported: this.native.loginSupported }
+    return { ...this.value, startAtLogin: !!this.selected && this.native.loginSupported && this.native.getLogin(), loginSupported: this.native.loginSupported }
   }
 
   write(raw: unknown) {
+    if (!this.selected) throw new Error('desktop_session_expired')
     const patch = desktopAppSettings.partial().strict().parse(raw)
     if (patch.startAtLogin !== undefined && !this.native.loginSupported) throw new Error('unsupportedPlatform')
     const next = { ...this.value, ...patch }
-    writeFileSync(this.file + '.tmp', JSON.stringify(next), { mode: 0o600 })
-    renameSync(this.file + '.tmp', this.file)
+    writeFileSync(this.selected + '.tmp', JSON.stringify(next), { mode: 0o600 })
+    renameSync(this.selected + '.tmp', this.selected)
     if (patch.startAtLogin !== undefined) this.native.setLogin(patch.startAtLogin)
     this.value = next
     this.apply()

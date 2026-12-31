@@ -477,6 +477,67 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
     assert.equal((await orgGet(organizationId, {}, `?usageMember=${member}`)).status, 403)
   })
 
+  await t.test('billing separates hosted models and machines from external accounts and preserves who funded each receipt', async () => {
+    actor = owner
+    const createdAt = new Date('2026-07-15T12:00:00Z')
+    const agentId = await seedAgent(pool, owner)
+    const run = async (source: 'credits' | 'api_key' | 'subscription' | 'native_login', runtime: 'e2b' | 'local_device') => {
+      const id = await seedRun(pool, { userId: owner, agentId, workspaceId: second.id, createdAt })
+      await pool.query('update agent_runs set "agentDefinition"=$2::jsonb where id=$1', [id, {
+        ...(source === 'credits' && { credits: { model: 'fixture/model' } }),
+        executionIdentity: { version: 1, billingAccount: {
+          model: { kind: source === 'credits' ? 'native_login' : source, amount: 'provider_unknown' },
+          runtime: { kind: runtime, amount: runtime === 'e2b' ? 'provider_unknown' : 'not_applicable' },
+        } },
+      }])
+      return id
+    }
+    const receipt = (runId: string, id: string, model: string, cost: number | null, platform: number | null, workspaceId = second.id) =>
+      pool.query(`insert into hosted_usage(id,"workspaceId","usageWorkspaceId","executionOwnerId","actorId","usageRunId",
+        "createdAt",model,state,"billingSource","costMicroUsd","platformMicroUsd")
+        values ($1,$2,$3,$4,$4,$5,$6,$7,'settled','credits',$8,$9)`, [id, first.id, workspaceId, owner, runId, createdAt, model, cost, platform])
+    const machineId = () => `machine:e2b:${randomUUID()}:0`
+    const query = `?month=2026-07&usageMember=${encodeURIComponent(owner)}`
+    const usage = async () => ((await (await orgGet(organizationId, {}, query)).json()) as BillingManagementView).usage
+
+    const hosted = await run('credits', 'e2b')
+    const local = await run('credits', 'local_device')
+    await seedRun(pool, { userId: owner, agentId, workspaceId: second.id, createdAt })
+    await receipt(hosted, machineId(), 'machine/e2b-small', 900, 0)
+    await receipt(hosted, randomUUID(), 'fixture/model', 400, 400)
+    await receipt(local, randomUUID(), 'fixture/model', 100, null)
+    await receipt(local, randomUUID(), 'fixture/model', null, null)
+    const platform = await usage()
+    assert.equal(platform.externalUnknownRuns, 0)
+    assert.equal(platform.costMicroUsd, 1400)
+    assert.equal(platform.unknownCalls, 1)
+    assert.equal(platform.categories?.totals.chargedMicroUsd, 900)
+    assert.equal(platform.categories?.totals.coveredMicroUsd, 400)
+    assert.equal(platform.categories?.totals.fundingUnknownMicroUsd, 100)
+    assert.equal(platform.categories?.byCategory.machine.receipts, 1)
+    assert.deepEqual(platform.memberDetail?.models, [
+      { model: 'fixture/model', costMicroUsd: 500, inputTokens: '0', outputTokens: '0', unknownCalls: 1 },
+    ])
+
+    const subscription = await run('subscription', 'e2b')
+    await receipt(subscription, machineId(), 'machine/e2b-small', 600, 0)
+    await run('api_key', 'local_device')
+    const mixed = await usage()
+    assert.equal(mixed.externalUnknownRuns, 2)
+    assert.equal(mixed.categories?.totals.chargedMicroUsd, 1500)
+    assert.deepEqual(mixed.memberDetail, platform.memberDetail)
+
+    const unverified = await run('credits', 'e2b')
+    await receipt(unverified, machineId(), 'machine/e2b-small', 300, 0, first.id)
+    await receipt(unverified, randomUUID(), 'machine/e2b-small', 200, 0)
+    await run('native_login', 'local_device')
+    const workspaceUsage = ((await (await get(second.id, {}, query)).json()) as BillingManagementView).usage
+    assert.equal(workspaceUsage.externalUnknownRuns, 4)
+    assert.equal(workspaceUsage.categories?.byCategory.machine.costMicroUsd, 1500)
+    assert.equal((await usage()).externalUnknownRuns, 4)
+    assert.deepEqual((await usage()).memberDetail?.models.map(row => row.model), ['fixture/model', 'machine/e2b-small'])
+  })
+
   await t.test('historical ?month=YYYY-MM queries that exact UTC month while rejecting malformed month values', async () => {
     actor = owner
     const pastMonth = '2026-08'

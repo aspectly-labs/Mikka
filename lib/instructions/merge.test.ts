@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { instructionsWithWorkspace } from '@/lib/coordinator/context'
-import { runPromptParts } from '@/lib/run-prompt'
+import { workerInstructions } from '@/lib/run-prompt'
 import {
   composeLayeredStandingInstructions,
   formatInstructionLayerSection,
@@ -95,8 +95,8 @@ test('composeLayeredStandingInstructions preserves host framing in workspace -> 
   assert.equal(prompt.match(/<thread_instructions>/g)?.length, 1)
 })
 
-test('runPromptParts wires 4-layer merge and rejects cross-thread thread_instruction leakage', () => {
-  const { prompt } = runPromptParts('Fix bug', 'Body', 'Agent role', 'Note', {
+test('workerInstructions wires 4-layer merge and rejects cross-thread thread_instruction leakage', () => {
+  const blocks = workerInstructions({ instructions: 'Agent role' }, {
     threadId: 'thread-a',
     targetThreadId: 'thread-a',
     scopedLayers: [
@@ -104,10 +104,12 @@ test('runPromptParts wires 4-layer merge and rejects cross-thread thread_instruc
       { layer: 'workspace', content: 'Workspace rule' },
     ],
   })
-  assert.ok(prompt.indexOf('<workspace_instructions>\nWorkspace rule') < prompt.indexOf('<thread_instructions>\nThread A only'))
+  assert.equal(blocks.at(-3)?.text, 'Agent role')
+  assert.match(blocks.at(-2)!.text, /<workspace_instructions>\nWorkspace rule/)
+  assert.match(blocks.at(-1)!.text, /<thread_instructions>\nThread A only/)
 
   assert.throws(
-    () => runPromptParts('Fix bug', 'Body', 'Agent role', 'Note', {
+    () => workerInstructions({ instructions: 'Agent role' }, {
       threadId: 'thread-a',
       targetThreadId: 'thread-b',
       scopedLayers: [{ layer: 'thread', content: 'Leaked' }],

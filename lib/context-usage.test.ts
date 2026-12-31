@@ -78,7 +78,7 @@ test('the harness owns segments this host never stores, so they are unmeasured',
 
 test('the budget is the brief cap in the same unit, not a context window', () => {
   const usage = contextUsageFromCounts({ ...empty, prompt: task, task })
-  // lib/run-prompt.ts caps the brief at 100_000 characters.
+  // The device protocol caps the last user block at 100_000 characters.
   assert.equal(usage.promptBudget, PROMPT_BUDGET_TOKENS)
   assert.equal(usage.promptBudget, Math.ceil(100_000 / 4))
   // A brief at the cap reads as exactly the budget.

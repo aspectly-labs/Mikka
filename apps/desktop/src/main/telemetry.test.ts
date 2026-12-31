@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DesktopTelemetry, RENDERER_EVENT_BYTES, rendererEventWithinLimit, type TelemetryConfig } from './telemetry'
+import { accountFile } from './server-policy'
 import { bundledProtocol } from './bundled-protocol'
 import { RENDERER_URL } from './bundled-policy'
 
@@ -16,10 +17,10 @@ async function harness(t: { after(fn: () => unknown): void }, overrides: { confi
   t.after(() => rm(directory, { recursive: true, force: true }))
   const sent: { url: string; body: { api_key: string; batch: { event: string; properties: Record<string, unknown> }[] } }[] = []
   let now = 1_000_000
-  const make = () => latest = new DesktopTelemetry({ ...config, ...overrides.config }, {
-    userId: () => (overrides.userId === undefined ? 'user-1' : overrides.userId),
-    cloud: () => overrides.cloud ?? true,
-  }, {
+  const make = () => latest = new DesktopTelemetry({ ...config, ...overrides.config }, () => overrides.userId === null ? null : ({
+    ownerId: overrides.userId ?? 'user-1',
+    serverUrl: overrides.cloud === false ? 'https://self.example/mikka' : 'https://app.aspectlylabs.com/mikka',
+  }), {
     file: join(directory, 'telemetry.json'),
     now: () => now,
     send: async (url, init) => { sent.push({ url, body: JSON.parse(String(init.body)) }); return new Response(null, { status: 200 }) },
@@ -212,9 +213,9 @@ test('the Settings choice is remembered, and turning it off sends nothing more',
   assert.deepEqual(await first.setEnabled(false), { available: true, enabled: false })
   await first.flush()
   assert.equal(sent.length, 0, 'what was queued is dropped')
-  const stored = JSON.parse(await readFile(join(directory, 'telemetry.json'), 'utf8'))
+  const stored = JSON.parse(await readFile(accountFile(join(directory, 'telemetry.json'), { serverUrl: 'https://app.aspectlylabs.com/mikka', ownerId: 'user-1' }), 'utf8'))
   assert.equal(stored.enabled, false)
-  assert.equal(Object.keys(stored).sort().join(), 'anonymousId,enabled')
+  assert.equal(Object.keys(stored).sort().join(), 'enabled')
   const restarted = make()
   assert.deepEqual(await restarted.state(), { available: true, enabled: false })
   restarted.capture('$pageview', {})
@@ -223,6 +224,26 @@ test('the Settings choice is remembered, and turning it off sends nothing more',
   await restarted.flush()
   assert.equal(sent.length, 0)
   await assert.rejects(restarted.setEnabled('yes'))
+})
+
+test('an installation opt-out survives the upgrade until an official account explicitly opts in', async t => {
+  const identity = { cloud: true, userId: 'alice' }
+  const { make, directory, sent } = await harness(t, identity)
+  const file = join(directory, 'telemetry.json')
+  await writeFile(file, '{"enabled":false}')
+  const upgraded = make()
+  upgraded.capture('$pageview')
+  await settle()
+  await upgraded.flush()
+  assert.equal(sent.length, 0)
+  assert.deepEqual(await upgraded.state(), { available: true, enabled: false })
+  assert.deepEqual(await upgraded.setEnabled(true), { available: true, enabled: true })
+  assert.equal((await make().state()).enabled, true)
+  identity.userId = 'bob'
+  assert.equal((await upgraded.state()).enabled, false)
+  identity.cloud = false
+  assert.deepEqual(await upgraded.setEnabled(true), { available: false, enabled: false })
+  assert.equal(await readFile(file, 'utf8'), '{"enabled":false}')
 })
 
 test('a build without a PostHog key, or an account on a self-hosted server, sends nothing', async t => {
@@ -238,13 +259,36 @@ test('a build without a PostHog key, or an account on a self-hosted server, send
   }
 })
 
-test('signed out, events use the anonymous id and create no person profile', async t => {
+test('signed out, nothing is sent', async t => {
   const { make, events } = await harness(t, { userId: null })
   const telemetry = make()
   telemetry.capture('$pageview', {})
   await settle()
   await telemetry.flush()
-  const [event] = events()
-  assert.match(String(event!.properties.distinct_id), /^[0-9a-f-]{36}$/)
-  assert.equal(event!.properties.$process_person_profile, false)
+  assert.deepEqual(events(), [])
+})
+
+test('switching issuer discards pending events and never applies another owner’s choice', async t => {
+  const identity = { cloud: true, userId: 'alice' }
+  const { make, sent } = await harness(t, identity)
+  const telemetry = make()
+  telemetry.capture('$pageview')
+  await settle()
+  identity.cloud = false
+  await telemetry.flush()
+  assert.equal(sent.length, 0)
+  assert.deepEqual(await telemetry.setEnabled(true), { available: false, enabled: false })
+  identity.cloud = true
+  await telemetry.setEnabled(false)
+  identity.userId = 'bob'
+  assert.equal((await telemetry.state()).enabled, true)
+  telemetry.capture('$pageview')
+  identity.cloud = false
+  telemetry.scopeChanged()
+  await settle()
+  await telemetry.flush()
+  assert.equal(sent.length, 0)
+  identity.cloud = true
+  identity.userId = 'alice'
+  assert.equal((await telemetry.state()).enabled, false)
 })

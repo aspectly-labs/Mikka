@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canReadThread, projectIssueThreads, threadName, threadQuestionRunId, withRunChain } from './issue-threads'
+import { canReadThread, isReadOnlyForHuman, isThreadRun, projectIssueThreads, threadName, threadQuestionRunId, withRunChain } from './issue-threads'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import type { RunChain } from './threads/read'
 
 const make = (id: string, userId = 'teammate', issueId = 'issue') => ({
   id, issueId, userId, status: 'running', prompt: 'Route group replies\nthen run e2e', report: { summary: 'Done' }, error: null,
   createdAt: new Date('2026-01-01'), finishedAt: null, agentName: 'Mikka Backend', harness: 'codex', agentId: 'agent-codex', ownerName: userId === 'viewer' ? 'Me' : 'Lin',
+})
+
+test('retired forks are read-only and cannot supply a primary task execution', () => {
+  const run = { kind: 'implement' }
+  assert.equal(isThreadRun({ ...run, threadRelation: 'fork' }), false)
+  assert.equal(isReadOnlyForHuman({ ...run, threadRelation: 'fork' }), true)
+  assert.equal(isReadOnlyForHuman({ ...run, threadRelation: 'side' }), false)
+  assert.equal(isReadOnlyForHuman({ ...run, independentCheck: true }), true)
+  assert.equal(isReadOnlyForHuman({ ...run, threadRelation: 'subagent' }), true)
+  assert.equal(isThreadRun(run), true)
 })
 
 test('a teammate thread shows whose it is, its status and time, never its content', () => {
@@ -23,6 +33,16 @@ test('the owner reads their own thread in full', () => {
   const [mine] = projectIssueThreads([make('mine', 'viewer')], 'issue', 'viewer', new Set(['teammate', 'viewer']))
   assert.equal(mine.ownerName, null)
   assert.deepEqual(mine.detail, { name: 'Route group replies', agentName: 'Mikka Backend', harness: 'codex', agentId: 'agent-codex', summary: 'Done', summarySource: 'report', bot: null })
+})
+
+test('a stored private title keeps the directory display bounds and stays out of a teammate’s row', () => {
+  const row = { ...make('named', 'viewer'), title: 'Triage checkout…' }
+  const members = new Set(['viewer', 'teammate'])
+  const [owner] = projectIssueThreads([row], 'issue', 'viewer', members)
+  assert.equal(owner.detail?.name, 'Triage checkout')
+  const [peer] = projectIssueThreads([row], 'issue', 'teammate', members)
+  assert.equal(peer.detail, null)
+  assert.ok(!JSON.stringify(peer).includes('Triage checkout'))
 })
 
 test('the full owner detail identifies an error fallback without exposing private details to teammates', () => {
@@ -163,6 +183,8 @@ test('only an authorized thread owner sees the runtime-observed model in the tas
   assert.equal(projectIssueThreads([{ ...row, observedModel: null }], 'issue', 'owner', members)[0].detail?.observedModel, null)
   const [peer] = projectIssueThreads([row], 'issue', 'peer', members)
   assert.equal(peer.detail, null)
-  assert.equal(JSON.stringify(peer).includes('served-v2'), false)
+  const chain: RunChain = { threadId: 'work', rootRunId: 'root', latestRunId: 'root',
+    attempts: [{ ...peer.attempts[0], stopRequestedAt: null, modelLabel: 'served-v2' }] }
+  assert.equal(JSON.stringify(withRunChain(peer, chain)).includes('served-v2'), false)
   assert.deepEqual(projectIssueThreads([row], 'issue', 'owner', new Set(['peer'])), [])
 })

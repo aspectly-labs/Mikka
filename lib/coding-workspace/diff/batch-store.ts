@@ -19,7 +19,8 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/)
 export const frozenReviewBatch = z.strictObject({
   version: z.literal(1), sourceVersion: digest, runId: z.uuid(), repoId: z.uuid(), commentIds: z.array(z.uuid()).max(50),
   native: z.strictObject({ githubAccountId: z.string().regex(/^[1-9]\d{0,39}$/), write: nativeReviewWrite }).optional(),
-  agent: z.strictObject({ text: z.string().min(1).max(10_000),
+  // Frozen rows are immutable. Read only the structured fields we deliver.
+  agent: z.object({
     comments: z.array(z.strictObject({ id: z.uuid(), anchor: reviewAnchor, body: z.string().max(4000) })).max(50),
     note: z.string().max(4000), failedCheckRefs: z.array(z.string().max(2000)).max(100), failedChecks: z.array(reviewAttachedCheck).max(100).optional(), factory: z.strictObject({ taskId: z.uuid(),
     revision: z.number().int().positive(), attemptId: z.uuid(), candidateId: z.uuid().nullable(), sourceEventId: z.uuid(),

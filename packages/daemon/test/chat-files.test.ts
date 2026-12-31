@@ -61,7 +61,6 @@ it('the daemon downloads a continuation attachment once at launch and again for 
       prompt: `完整任务\n\n${followUp}`,
       followUp,
       continuesRunId: 'missing-prior-run',
-      resumeSessionId: 'missing-prior-session',
       fixture: 'files',
     })
     await daemon.syncWithServer()

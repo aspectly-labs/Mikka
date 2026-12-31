@@ -27,16 +27,13 @@ export function factoryWatchdogDecision(value: Progress, now: Date) {
   // Explicit human control and input waits are owned by their existing paths.
   if (value.runStatus === 'paused' || value.runStatus === 'waiting_input') return 'wait' as const
   if (value.uncertainEffect) return 'external_effect' as const
-  // The dedicated provider recovery pass below owns this durable intent. A
-  // racing observation must not spend transport/watchdog repair attempts.
-  if (value.providerPending && value.task.status === 'running') return 'wait' as const
   if (value.task.status === 'blocked' && value.watchdog?.reasonCode === 'task_stalled' && value.watchdog.requestEpoch === value.task.sourceEventId) {
     if (!value.activeRun && (!value.runStatus || TERMINAL.includes(value.runStatus))) return 'recover_stall' as const
     if (value.watchdog.stoppedAt && now.getTime() - Date.parse(value.watchdog.stoppedAt) >= 5 * 60_000) return 'stop_timeout' as const
     return 'wait' as const
   }
   if (value.runStatus && TERMINAL.includes(value.runStatus) && value.task.status === 'running') return 'reconcile' as const
-  if (value.task.status === 'pending' && !value.activeRun && ['execute', 'review', 'verify'].includes(value.task.stage)) return 'dispatch' as const
+  if (value.task.status === 'pending' && !value.activeRun && ['execute', 'review'].includes(value.task.stage)) return 'dispatch' as const
   if (['pending', 'running'].includes(value.task.status) && now.getTime() >= factoryProgressDeadline(value.task.stage, value.progressAt)) return 'stalled' as const
   return 'wait' as const
 }
@@ -46,8 +43,6 @@ type Dispatch = (tx: PoolClient, store: ReturnType<typeof createFactoryStore>, t
 export type WatchdogDependencies = { runtime(botId: string | null): Runtime; dispatch: Dispatch; wake(userId: string, botId: string | null): Promise<unknown>
   /** Host/test transaction boundary; never accepted from a watchdog request. */
   withWorkspace?: FactoryWorkspaceBoundary
-  /** Recover outside task locks, then launch only after reconciliation adopts it. */
-  recoverProvider?(userId: string, runId: string): Promise<(() => Promise<void>) | undefined>
   recoverQuestion?(userId: string, runId: string, now: Date): Promise<{ handled: boolean; launched: boolean }>
 }
 
@@ -89,24 +84,14 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
     : sql`t."userId"=${completed.userId} AND a."runId"=${completed.runId ?? null}::uuid`
   const { rows: candidates } = await drizzle(pool).execute<{
     id: string; userId: string; botId: string | null; runId: string
-    questionPending: boolean; providerPending: boolean; providerRunId: string
+    questionPending: boolean
   }>(sql`SELECT t.id,t."userId",t."botId",a."runId",
     (t.status='running' AND t.stage='execute' AND live.status='queued' AND live."stopRequestedAt" IS NULL
       AND live."questionContinuation"->>'requireSessionResume'='true'
       AND EXISTS(SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."continuationRunId"=live.id
-        AND q."userId"=t."userId" AND q.status='resuming' AND (q."expiresAt" IS NULL OR q."expiresAt">clock_timestamp()))) AS "questionPending",
-    (t.status='running' AND live."stopRequestedAt" IS NULL AND (
-      (live.status='failed' AND live."stopReason"='provider_failure' AND live.report->'modelFallback'->>'state'='pending')
-      OR (live.status='queued' AND previous.status='failed' AND previous."stopReason"='provider_failure' AND previous."stopRequestedAt" IS NULL
-        AND previous.report->'modelFallback'->>'state'='switched' AND previous.report->'modelFallback'->>'retryRunId'=live.id::text
-        AND previous.report->'modelFallback'->>'nextDefinitionDigest'=live."agentDefinition"->>'definitionDigest'))) AS "providerPending",
-    CASE WHEN live.status='queued' THEN previous.id ELSE live.id END AS "providerRunId"
+        AND q."userId"=t."userId" AND q.status='resuming' AND (q."expiresAt" IS NULL OR q."expiresAt">clock_timestamp()))) AS "questionPending"
     FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
     LEFT JOIN ${agentRuns} live ON live.id=a."runId"
-    LEFT JOIN LATERAL (SELECT source.id FROM factory_events e JOIN ${agentRuns} source ON source.id::text=e.request->>'priorRunId'
-      WHERE e."taskId"=t.id AND e.result->>'runId'=live.id::text AND t.stage IN ('review','verify','monitor')
-        AND source.report->'modelFallback'->>'retryRunId'=live.id::text LIMIT 1) provider_check ON live."retryOf" IS NULL
-    LEFT JOIN ${agentRuns} previous ON previous.id=COALESCE(live."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
     WHERE ${sql.raw(FACTORY_WATCHDOG_ELIGIBLE_SQL)} AND ${candidateFilter}
       ORDER BY t."updatedAt",t.id LIMIT 40`)
   for (const candidate of candidates) {
@@ -128,24 +113,6 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         // Lost machine/custody/authority is not managed wake work. Leave the
         // existing stall/stop path responsible instead of deferring forever.
       } catch { counts.failed++; continue }
-    }
-    if (candidate.providerPending) {
-      // A crash between completion and handoff must heal even when no worker
-      // replays completion. The recovery path re-locks and reauthorizes the
-      // current task itself; this pass holds no DB connection or task lock.
-      try {
-        let launch: (() => Promise<void>) | undefined
-        if (host.recoverProvider) launch = await host.recoverProvider(candidate.userId, candidate.providerRunId)
-        else {
-          const { recoverProviderFailure, launchProviderContinuation } = await import('../run-provider-fallback')
-          const continuation = await recoverProviderFailure(pool, candidate.userId, candidate.providerRunId)
-          launch = () => launchProviderContinuation(candidate.userId, continuation)
-        }
-        await runtime.reconcile.run(candidate.userId, candidate.providerRunId)
-        await launch?.()
-        counts.recovered++
-      } catch { counts.failed++ }
-      continue
     }
     const { factoryAuthorizationCheckpoint, withFactoryTransaction } = await import('./transaction')
     let wake = false, recovered = false
@@ -189,7 +156,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       const recoveryTries = (previous?.result?.recoveryTries ?? 0) + (action === 'recover_stall' ? 1 : 0)
       const handoff = await persistFactoryHandoff(tx, task)
       const exhausted = tries > WATCHDOG_MAX_RECOVERIES || (action === 'recover_stall' && budget.count >= WATCHDOG_MAX_RECOVERIES)
-      const recoverable = action === 'stalled' && !preservedRunId && !state.originalSessionOnly && ['execute','review','verify'].includes(task.stage)
+      const recoverable = action === 'stalled' && !preservedRunId && !state.originalSessionOnly && ['execute','review'].includes(task.stage)
       const blocked = action === 'stalled' || action === 'external_effect' || action === 'stop_timeout' || exhausted
       const reason = action === 'external_effect' ? 'An external action has an uncertain receipt. Reconcile it before any replay.'
         : preservedRunId ? 'The task machine may still hold the workspace. Finish restoring it before resuming.'

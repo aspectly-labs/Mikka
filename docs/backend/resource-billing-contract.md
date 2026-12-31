@@ -204,7 +204,7 @@ Stripe 的 [幂等请求](https://docs.stripe.com/api/idempotent_requests) 明�
 2. **预付分片唤醒追踪与暂停/销毁退还**：
    - 迁移 `20261127021336_e2b_awake_second_metering.sql` 在 `e2b_compute_leases` 新增 `activeChunkStartedAt`、`previousActiveChunkStartedAt` 与 `lastSettledChunkIndex`。
    - 创建（`recordE2BComputeSandbox`）、续期/唤醒（`paidTimeout`）及未使用续期回滚（`refundUnusedRenewal`）同步维护当前活跃分片的起始时间戳。
-   - 当 E2B 沙箱暂停（`parkThreadMachine`、`thread-lifecycle` 观测到 `paused`、`retained-deliverable` 暂停）或销毁（`threadMachines` Stop/`end`、`killComputer`）时，幂等调用 `settleE2BAwakeInterval()` 按实际唤醒秒数精确结算未结清分片，并通过 `HostedUsageStore.adjustSettledMachineCost()` LIFO 回退未消耗秒数至工作区余额与月度超额上限，同时将 `paidUntil` 封顶至暂停时刻，确保后续唤醒重新申请分片而非继续占用未付费窗口。
+   - 当 E2B 沙箱暂停（`parkThreadMachine`、`thread-lifecycle` 观测到 `paused`）或销毁（`threadMachines` Stop/`end`、`killComputer`）时，幂等调用 `settleE2BAwakeInterval()` 按实际唤醒秒数精确结算未结清分片，并通过 `HostedUsageStore.adjustSettledMachineCost()` LIFO 回退未消耗秒数至工作区余额与月度超额上限，同时将 `paidUntil` 封顶至暂停时刻，确保后续唤醒重新申请分片而非继续占用未付费窗口。
 3. **Cloud E2B BYO Key 禁用与连接型订阅机器计费**：
    - `byoE2BKeyEnabled()` 在 `MIKKA_EDITION = 'cloud'` 时始终返回 `false`，Cloud 版强制走平台按活跃秒计费（连接已有 Claude/Codex 订阅节省的是模型 API 费用，E2B 沙箱机时仍按 `credits` 扣费）。
 

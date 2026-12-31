@@ -15,7 +15,7 @@ import { daemonPaths } from '../src/paths'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { createLogger } from '../src/log'
-import { cleanupTempDirs, tempDir, makeRepo, waitFor } from './helpers'
+import { blueprintGrant, cleanupTempDirs, gatewayCredential, tempDir, makeRepo, waitFor } from './helpers'
 
 const issuer = 'http://127.0.0.1:19723/mikka'
 const {privateKey,publicKey} = generateKeyPairSync('ed25519')
@@ -25,7 +25,7 @@ function fixture(now=Date.now()) {
   const policy={...defaultRunPolicy(),readOnly:true,permissions:{...defaultRunPolicy().permissions,git_push:'deny' as const,computer_use:'deny' as const}}
   const payload: PolicySnapshotPayload={version:1,issuer,ownerId:context.ownerId,deviceId:context.deviceId,runId:context.runId,revision:context.revision,policyHash:policySnapshotHash(policy),scope:context.scope,policy,issuedAt:now,expiresAt:now+POLICY_SNAPSHOT_TTL_MS}
   const snapshot={algorithm:'Ed25519' as const,keyId:context.keyId,payload,signature:sign(null,policySnapshotMessage(payload),privateKey).toString('base64url')}
-  return {runId:'run-1',issueId:'issue-1',deviceId:'dev-1',repoId:'repo-1',baseBranch:'main',harness:'codex' as const,prompt:'p',leaseExpiresAt:new Date(now+600_000).toISOString(),policy,policyRevision:context.revision,policySnapshotRequired:true,policySnapshot:snapshot}
+  return {runId:'run-1',issueId:'issue-1',deviceId:'dev-1',repoId:'repo-1',baseBranch:'main',blueprint:blueprintGrant(),harness:'codex' as const,prompt:'p',leaseExpiresAt:new Date(now+600_000).toISOString(),policy,policyRevision:context.revision,policySnapshotRequired:true,policySnapshot:snapshot}
 }
 const json=(body:unknown,status=200)=>Response.json(body,{status})
 afterEach(()=>{vi.useRealTimers();cleanupTempDirs()})
@@ -88,7 +88,7 @@ describe('signed policy distribution',()=>{
 })
 
 it.each([false,true])('rejects an invalid snapshot before repository, setup or adapter effects (resume=%s)',async resumed=>{
-  const root=tempDir(),run=fixture(),journal=new RunJournal(join(root,'runs.json'))
+  const root=tempDir(),run={...fixture(),modelCredential:gatewayCredential('openai')},journal=new RunJournal(join(root,'runs.json'))
   const prepareRepository=vi.fn(),create=vi.fn(),bootstrap=vi.fn(),start=vi.fn(),resume=vi.fn()
   const deps={journal,adapterStateDir:join(root,'adapters'),log:createLogger({level:'silent'}),
     adapters:new Map([['codex',{harness:'codex',capabilities:{supportsResume:true,supportsInterject:false},envAllow:[],start,resume}]]),
@@ -107,13 +107,13 @@ it.each([false,true])('rejects an invalid snapshot before repository, setup or a
 it('registers the saved device session before verifying a signed active journal during real daemon startup',async()=>{
   const dataDir=tempDir(),repo=await makeRepo(),paths=daemonPaths(dataDir)
   const run={...fixture(),harness:'mock' as const,fixture:'stall',remoteUrl:pathToFileURL(repo).href}
-  writeJsonAtomic(paths.device,{credential:'isolated-device-session',deviceId:run.deviceId})
+  writeJsonAtomic(paths.device,{credential:'isolated-device-session',deviceId:run.deviceId,serverUrl:issuer,ownerId:context.ownerId})
   const journal=new RunJournal(paths.journal)
   journal.put({assignment:run,state:'queued',sessionId:null,worktree:null,lastSeq:0,error:null,updatedAt:new Date().toISOString()})
   const pathsSeen:string[]=[],headersSeen:(string|null)[]=[]
   const link=new HttpServerLink(issuer,async(url,init)=>{
     const path=new URL(String(url)).pathname;pathsSeen.push(path);headersSeen.push(new Headers(init?.headers).get('authorization'))
-    if(path.endsWith('/register'))return json({deviceId:run.deviceId,workspaceId:'adfb4aa9-5ff8-42cf-a300-80aebbf2b1d8'})
+    if(path.endsWith('/register'))return json({deviceId:run.deviceId,ownerId:context.ownerId,workspaceId:'adfb4aa9-5ff8-42cf-a300-80aebbf2b1d8'})
     if(path.endsWith('/policy-snapshot'))return json(context)
     if(path.endsWith('/report'))return json({})
     if(path.endsWith('/repos'))return json({repos:[]})

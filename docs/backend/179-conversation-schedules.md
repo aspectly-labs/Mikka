@@ -111,9 +111,9 @@ Decision [2026-11-15-1337](../design/decisions/2026-11-15-1337-automations-v1.md
   pause, cancel, update and resume keep the rules above.
 - **`dispatch_task`** (`botId` or null for the Coordinator, `prompt`, optional
   `title`, `destination`, `profileId`) runs as its creator. At each run the host
-  records the creator's user message to that Bot with the same
-  `create_and_dispatch` task command the 新建任务 form sends, keyed by the
-  occurrence ID (`submissionId` and task `requestId`), creates the Task through
+  records the creator's user message to that Bot with a host-issued
+  `create_and_dispatch` command. Chat rejects that field from clients. The host
+  uses the occurrence ID for `submissionId` and task `requestId`, creates the Task through
   `createIssueFromRequest`, and wakes the creator's chats; the Bot dispatches it
   with the existing Machine, Profile, approval and resource checks. A retried run
   finds the same event and Task. The event carries `payload.schedule`, and the Bot

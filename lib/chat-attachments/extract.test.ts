@@ -17,6 +17,23 @@ import {
   withChatFiles,
 } from '@mikka/protocol/chat-attachments'
 import { boundedChatFileBytes, extractChatFile } from './extract'
+import { referencesRunFile } from './run-reference'
+
+test('only complete attachment references in materialized user content authorize a download', () => {
+  const file = { id: 'abe1af18-2e11-48e7-b287-3884577d4620', name: '项目说明.md' }
+  const text = withChatFiles('Read the attachment.', [file])
+  const prompt = 'Continue the task.'
+  assert.ok(referencesRunFile(file, { prompt: text }, []))
+  assert.ok(referencesRunFile(file, { prompt }, [text]))
+  for (const kind of ['request', 'message', 'task'] as const) {
+    assert.ok(referencesRunFile(file, { prompt, inputContext: [{ kind, text }] }, []))
+    assert.ok(referencesRunFile(file, { prompt, followUpContext: [{ kind, text }] }, []))
+  }
+  for (const kind of ['plan', 'evidence', 'brief', 'instructions', 'recovery'] as const)
+    assert.equal(referencesRunFile(file, { prompt, inputContext: [{ kind, text }] }, []), false)
+  for (const marker of [`[mikka-file:${file.id}:`, `[mikka-file:${file.id}:%ZZ]`, `[mikka-file:${file.id}:other.md]`])
+    assert.equal(referencesRunFile(file, { prompt: marker }, []), false)
+})
 
 test('raster images have their own size limit before decoding', async () => {
   await assert.rejects(extractChatFile('large.png', 'image/png', new Uint8Array(21 * 1024 * 1024)), {

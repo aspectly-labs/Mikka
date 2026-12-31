@@ -9,6 +9,7 @@ import { workspaceEntitlements } from '@/lib/db/team-entitlements-schema'
 import { resolveEntitlements } from '@/lib/governance/policy'
 import { deploymentMode } from '@/lib/governance/edition'
 import { getRuntimeConfig } from '@/lib/runtime-config'
+import { jsonbTextSql } from '@/lib/primitives/jsonb-predicates'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { requireOrganizationAdmin } from '@/lib/governance/organizations'
 import type { EnterprisePrincipal } from '@/lib/enterprise/principal'
@@ -26,7 +27,8 @@ import { withBasePath } from '@/lib/base-path'
 import { ensureLegacyVerification } from '@/lib/abuse/runtime'
 import { withBillingAuthority } from './authority'
 import type { BillingManagementOperation, BillingManagementView, BillingScope } from './management-contract'
-import { readBillingManagementUsageCategories } from './usage-categories-query'
+import { classifyUsageReceipt } from './usage-categories'
+import { BILLING_MANAGEMENT_RECEIPTS_SQL, readBillingManagementUsageCategories, USAGE_BUCKET_ID_SQL } from './usage-categories-query'
 import { runtimeEnv } from '@/lib/env/server'
 import { BYOK_WEB_SEARCH_USAGE_LABEL } from '@/lib/search/types'
 
@@ -109,6 +111,29 @@ async function resolveBillingManagementContext(
   }
 }
 
+type MemberModel = NonNullable<BillingManagementView['usage']['memberDetail']>['models'][number]
+
+// Frozen credits use the native login identity. A managed machine receipt resolves
+// only the runtime lane, so a connected subscription or key still counts once.
+const identity = `r."agentDefinition"->'executionIdentity'`
+const modelAccount = `${identity}->'billingAccount'->'model'`
+const runtimeAccount = `${identity}->'billingAccount'->'runtime'`
+const externalUnknownRunsSql = `select count(*)::int count from agent_runs r
+  where r."workspaceId"=any($5::uuid[]) and r."createdAt">=$1 and r."createdAt"<$2
+  and ${jsonbTextSql(identity, 'version')} in ('1','2') and (
+    (${jsonbTextSql(modelAccount, 'amount')}='provider_unknown' and (
+      ${jsonbTextSql(modelAccount, 'kind')} is distinct from 'native_login'
+      or jsonb_typeof(r."agentDefinition"->'credits'->'model') is distinct from 'string'
+      or trim(${jsonbTextSql(`r."agentDefinition"->'credits'`, 'model')})=''))
+    or (${jsonbTextSql(runtimeAccount, 'amount')}='provider_unknown' and (
+      ${jsonbTextSql(runtimeAccount, 'kind')} is distinct from 'e2b' or not exists (
+        select 1 from hosted_usage u where ${BILLING_MANAGEMENT_RECEIPTS_SQL}
+        and u."usageRunId"=r.id and coalesce(u."usageWorkspaceId",u."workspaceId")=r."workspaceId"
+        and (u."executionOwnerId" is null or u."executionOwnerId"=r."userId")
+        and u.id like 'machine:e2b:%' and u.model like 'machine/e2b-_%'
+      )))
+  )`
+
 async function readBillingManagementSummary(
   target: BillingScope,
   context: Awaited<ReturnType<typeof resolveBillingManagementContext>>,
@@ -123,7 +148,6 @@ async function readBillingManagementSummary(
   const usageIds = available.map(row => row.id)
   const dayExpression = `to_char("createdAt" at time zone 'UTC','YYYY-MM-DD')`
   const usageGrouping = effective.usageExport ? `grouping sets (("actorId"), (${dayExpression}))` : '"actorId"'
-  const payerFilter = `($3::boolean and "workspaceId"=$4::uuid or not $3::boolean and coalesce("usageWorkspaceId","workspaceId")=any($5::uuid[]))`
   const usageParams = [start, end, target.kind === 'organization', accountId, usageIds]
   const [billing, credits, budgets, totals, external, policies, memberModels, categories] = await Promise.all([
     accountId ? readBillingAccount(accountId, runtimeEnv(), memberCount) : null,
@@ -134,25 +158,20 @@ async function readBillingManagementSummary(
       coalesce(sum("costMicroUsd") filter(where state='settled'),0)::float8 cost,
       coalesce(sum(coalesce("costMicroUsd","holdMicroUsd")) filter(where state in ('pending','unknown')),0)::float8 held,
       count(*) filter(where state='unknown' or (state='settled' and "costMicroUsd" is null))::int unknown
-      from hosted_usage where "createdAt">=$1 and "createdAt"<$2 and state<>'failed'
-      and COALESCE("billingSource",'credits')='credits' and ${payerFilter}
+      from hosted_usage where ${BILLING_MANAGEMENT_RECEIPTS_SQL}
       group by ${usageGrouping}
       order by cost desc, id asc nulls last`,
       usageParams),
-    pool.query<{ count: number }>(`select count(*)::int count from agent_runs where "workspaceId"=any($1::uuid[]) and "createdAt">=$2 and "createdAt"<$3
-      and "agentDefinition"->'executionIdentity'->>'version' in ('1','2') and (
-      "agentDefinition"->'executionIdentity'->'billingAccount'->'model'->>'amount'='provider_unknown'
-      or "agentDefinition"->'executionIdentity'->'billingAccount'->'runtime'->>'amount'='provider_unknown')`, [usageIds, start, end]),
+    pool.query<{ count: number }>(externalUnknownRunsSql, usageParams),
     pool.query<{ available: boolean }>(`select to_regclass('resource_access_policies') is not null available`),
     usageMemberId && effective.usageExport
-      ? pool.query<NonNullable<BillingManagementView['usage']['memberDetail']>['models'][number]>(`select
+      ? pool.query<MemberModel & { id: string }>(`select ${USAGE_BUCKET_ID_SQL} as id,
         case when to_jsonb(u)->>'byokWebSearch'='true' then $7::text else model end as model,
         coalesce(sum("costMicroUsd"),0)::float8 as "costMicroUsd",
         coalesce(sum("inputTokens"),0)::text as "inputTokens", coalesce(sum("outputTokens"),0)::text as "outputTokens",
         count(*) filter (where "costMicroUsd" is null)::int as "unknownCalls"
-        from hosted_usage u where "createdAt">=$1 and "createdAt"<$2 and ${payerFilter} and "actorId"=$6 and state='settled'
-        and COALESCE("billingSource",'credits')='credits'
-        group by 1 order by "costMicroUsd" desc, model`, [...usageParams, usageMemberId, BYOK_WEB_SEARCH_USAGE_LABEL])
+        from hosted_usage u where ${BILLING_MANAGEMENT_RECEIPTS_SQL} and "actorId"=$6 and state='settled'
+        group by 1, 2 order by "costMicroUsd" desc, model`, [...usageParams, usageMemberId, BYOK_WEB_SEARCH_USAGE_LABEL])
       : null,
     readBillingManagementUsageCategories(pool, {
       start,
@@ -180,7 +199,9 @@ async function readBillingManagementSummary(
         const row = byDay.get(date)
         return { date, costMicroUsd: row?.cost ?? 0, reservedMicroUsd: row?.held ?? 0, unknownCalls: row?.unknown ?? 0 }
       }) : undefined,
-      memberDetail: usageMemberId && memberModels ? { id: usageMemberId, models: memberModels.rows } : undefined,
+      memberDetail: usageMemberId && memberModels ? { id: usageMemberId,
+        models: memberModels.rows.flatMap(({ id, ...row }) => classifyUsageReceipt({ id, model: row.model }) === 'model' ? [row] : []),
+      } : undefined,
       members: byMember.map(row => ({ id: row.id, name: row.id ? names.get(row.id) ?? null : null, costMicroUsd: row.cost, unknownCalls: row.unknown })) } }
 }
 

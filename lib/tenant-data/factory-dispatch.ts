@@ -1,9 +1,68 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
+import type { WorkerDefinitionSnapshot } from '../agent-kit/worker'
 import type { TaskDispatchCommand } from '../factory/profile-request'
-import { jsonbSafeUuid } from '../primitives/jsonb-predicates'
-import { agents, agentRuns, devices, factoryAttempts, factoryTasks, threads } from '../db/schema'
+import { agents, agentRuns, deviceRepos, devices, factoryAttempts, factoryEvents, factoryTasks, threads } from '../db/schema'
+
+import { pgStatement } from './pg-statement'
+
+type QueuedTask = { userId: string; issueId: string; workspaceId?: string | null }
+
+function queuedWorker(task: QueuedTask, id: string) {
+  return sql`r.id=${id} AND r."userId"=${task.userId} AND r."issueId"=${task.issueId}
+    AND r.status='queued' AND r."stopRequestedAt" IS NULL
+    ${task.workspaceId ? sql`AND r."workspaceId"=${task.workspaceId}` : sql``}`
+}
+
+export function lockAdmittedWorker(task: QueuedTask, runId: string) {
+  return pgStatement(sql`SELECT r.id,r."userId",r."issueId",r."botId",r."workspaceId",r."agentId",r."deviceId",r."deviceRepoId",
+      r.status,r."stopRequestedAt",r."continuesRunId",r."agentDefinition"
+    FROM ${agentRuns} r WHERE r.id=${runId} AND r."userId"=${task.userId} AND r."issueId"=${task.issueId}
+      ${task.workspaceId ? sql`AND r."workspaceId"=${task.workspaceId}` : sql``} FOR UPDATE`)
+}
+
+export function lockAuthorizedRetry(task: QueuedTask, runId: string) {
+  return pgStatement(sql`SELECT r.*,repo."remoteUrl",repo."repoPath" FROM ${agentRuns} r
+    LEFT JOIN ${deviceRepos} repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
+    WHERE r."retryOf"=${runId} AND r."userId"=${task.userId} AND r."issueId"=${task.issueId}
+    ${task.workspaceId ? sql`AND r."workspaceId"=${task.workspaceId}` : sql``}
+    ORDER BY r."createdAt" LIMIT 1 FOR UPDATE OF r`)
+}
+
+export function lockWorkerForDispatch(task: QueuedTask, id: string) {
+  return pgStatement(sql`SELECT r.prompt,r."agentDefinition",a.harness,a.instructions
+    FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."userId"
+    WHERE ${queuedWorker(task, id)} FOR UPDATE OF r FOR SHARE OF a`)
+}
+
+export function saveFrozenWorker(task: QueuedTask, id: string, definition: WorkerDefinitionSnapshot) {
+  return pgStatement(sql`UPDATE ${agentRuns} r SET "agentDefinition"=${JSON.stringify(definition)}::jsonb
+    WHERE ${queuedWorker(task, id)}`)
+}
+
+export function bindWorkerReview(task: QueuedTask, id: string, review: NonNullable<WorkerDefinitionSnapshot['workspaceReview']>) {
+  return pgStatement(sql`UPDATE ${agentRuns} r
+    SET "agentDefinition"=jsonb_set(r."agentDefinition",'{workspaceReview}',${JSON.stringify(review)}::jsonb)
+    WHERE ${queuedWorker(task, id)} AND r."agentDefinition" IS NOT NULL`)
+}
+
+export function bindWorkerInput(taskId: string, userId: string, runId: string, hash: string) {
+  return pgStatement(sql`UPDATE ${agentRuns} r
+    SET "agentDefinition"=jsonb_set(r."agentDefinition",'{inputDigest}',to_jsonb(${hash}::text))
+    FROM ${factoryTasks} t
+    WHERE t.id=${taskId} AND t."userId"=${userId}
+      AND r.id=${runId} AND r."userId"=t."userId" AND r.status='queued'
+      AND r."issueId" IS NOT DISTINCT FROM t."issueId"
+      AND (t."workspaceId" IS NULL OR r."workspaceId"=t."workspaceId")
+      AND r."agentDefinition" IS NOT NULL AND r."stopRequestedAt" IS NULL`)
+}
+
+export function configureReviewRun(userId: string, issueId: string, runId: string, sha: string) {
+  return pgStatement(sql`UPDATE ${agentRuns} SET kind='acceptance',"baseBranch"=${sha}
+    WHERE id=${runId} AND "userId"=${userId} AND "issueId"=${issueId}
+      AND status='queued' AND "stopRequestedAt" IS NULL`)
+}
 
 const dialect = new PgDialect()
 const selection = sql`COALESCE(r."agentDefinition"->>'harness', ag.harness) AS harness,
@@ -32,25 +91,23 @@ export function lockResumableDispatches(tx: PoolClient, userId: string, deviceId
   return tx.query(query.sql, query.params)
 }
 
-/** Older continuations put the parent in the physical host key. Resolve that
- * parent from the recorded run, never from a matching tool-call suffix. */
 export async function readHostReceipt(tx: Pick<PoolClient, 'query'>, userId: string, issueId: string, botId: string | null,
-  ids: string[], command?: TaskDispatchCommand, lookup?: TaskDispatchCommand) {
-  const key = lookup && !lookup.creation && !lookup.suggestionId ? lookup.key : null
-  const desktop = key?.startsWith('coordinator:') ? key.slice('coordinator:'.length) : null
-  const query = dialect.sqlToQuery(sql`SELECT e.result,e.request,t.id AS "taskId",p.id AS parent,
+  eventId: string, command?: TaskDispatchCommand) {
+  const query = dialect.sqlToQuery(sql`SELECT e.result,e.request,t.id AS "taskId",
       e.request->'command'=${JSON.stringify(command) ?? null}::jsonb AS "sameCommand"
-    FROM factory_events e JOIN ${factoryTasks} t ON t.id=e."taskId"
-    LEFT JOIN ${agentRuns} r ON ${Boolean(command && !command.creation)} AND r.id=${jsonbSafeUuid(sql`e.result`, 'runId')} AND r."userId"=t."userId"
-      AND r."workspaceId"=t."workspaceId" AND r."issueId"=t."issueId" AND NOT (e.request ? 'command')
-    LEFT JOIN ${agentRuns} p ON p.id=r."continuesRunId" AND p."userId"=r."userId" AND p."issueId"=r."issueId"
-      AND p."workspaceId"=r."workspaceId" AND p.thread_id=r.thread_id
+    FROM ${factoryEvents} e JOIN ${factoryTasks} t ON t.id=e."taskId"
     WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId" IS NOT DISTINCT FROM ${botId}::uuid
-      AND (e."eventId"=ANY(${sql.param(ids)}::uuid[]) OR e.request#>>'{command,key}'=${lookup?.key ?? null}
-        OR e.request->>'key' IN ('thread:'||p.id||':'||${desktop ? null : key}, 'coordinator:thread:'||p.id||':'||${desktop ?? key})
-        OR (e.request->>'sourceEventId'=${lookup?.creation ? lookup.eventId : null} AND e.request ? 'key' AND e.result ? 'runId'))
-    ORDER BY (e.request->>'key'=${lookup?.key ?? null}) DESC,e."createdAt" LIMIT 1`)
+      AND e."eventId"=${eventId}`)
   return (await tx.query(query.sql, query.params)).rows[0]
+}
+
+/** A receipt alone cannot authorize access to a removed run. */
+export async function hostDispatchRunExists(tx: PoolClient, userId: string, issueId: string, taskId: string, runId: string) {
+  const query = dialect.sqlToQuery(sql`SELECT 1 FROM ${agentRuns} r
+    JOIN ${factoryAttempts} a ON a."runId"=r.id AND a."taskId"=${taskId}
+    WHERE r.id=${runId} AND r."userId"=${userId} AND r."issueId"=${issueId}
+      AND r."deletedAt" IS NULL FOR SHARE OF r`)
+  return Boolean((await tx.query(query.sql, query.params)).rowCount)
 }
 
 /** The original turn can predate the current Factory request epoch. */

@@ -139,9 +139,10 @@ function answered(entry: Switch, answers: Answers): boolean | undefined {
 /** Whether the switch's feature is on now. Never throws, never waits. */
 export function deploymentSwitch(name: DeploymentSwitch, env: Env = runtimeEnv(), now = Date.now()): boolean {
   const entry: Switch = DEPLOYMENT_SWITCHES[name]
-  if (env === runtimeEnv()) scheduleRefresh(now)
-  return testOverrides()?.get(name) ?? answered(entry, state.answers) ?? entry.legacy?.(env)
-    ?? (!isCloudEdition(env) && !publicEnv('MIKKA_PUBLIC_POSTHOG_KEY', env) ? PRODUCTION_SWITCH_DEFAULTS[name] : entry.fallback)
+  const cloud = isCloudEdition(env)
+  if (cloud && env === runtimeEnv()) scheduleRefresh(now)
+  return testOverrides()?.get(name) ?? (cloud ? answered(entry, state.answers) : undefined) ?? entry.legacy?.(env)
+    ?? (cloud ? entry.fallback : PRODUCTION_SWITCH_DEFAULTS[name])
 }
 
 /** Kept on globalThis so every copy of this module a test loads sees the same overrides. */
@@ -202,7 +203,7 @@ async function evaluate(token: string, distinctId: string, flags: readonly strin
  * the answers before their first read.
  */
 export async function refreshDeploymentSwitches(token: string | undefined = publicEnv('MIKKA_PUBLIC_POSTHOG_KEY'), fetcher: typeof fetch = fetch, timeoutMs = SWITCH_TIMEOUT_MS): Promise<void> {
-  if (!token) return
+  if (!isCloudEdition() || !token) return
   const answers = await evaluate(token, DEPLOYMENT_DISTINCT_ID, Object.values(DEPLOYMENT_SWITCHES).map(entry => entry.flag), fetcher, timeoutMs, { deployment: deploymentName() })
   if (answers) state.answers = answers
 }

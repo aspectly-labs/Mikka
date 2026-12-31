@@ -8,7 +8,6 @@ import { withReviewTransaction } from '../diff/authority'
 import { assertBatchMaskPolicy, insertNativeReviewBatch, lockReviewBoard, maskedReviewText, readReviewBatch,
   requireNativeReviewBatch, type NativeReviewBatch } from '../diff/batch-store'
 import { assertFeedbackFactory, currentReviewFactory, freezeReviewFactory, lockReviewFeedbackTarget } from '../diff/feedback-factory'
-import { nativeReviewFeedbackText } from '../diff/feedback'
 import { readNativeFeedbackSource, assertNativeFeedbackAssociation } from '../diff/native-feedback-source'
 import { deliverNativeAgentReview } from '../diff/agent-delivery'
 import { deliverNativeGitHubReview } from '../diff/github-delivery'
@@ -69,7 +68,6 @@ export async function sendNativeTaskReview(input: TaskReviewHttpInput, submissio
         const agent = { batchId: factoryEventId('workspace-task-agent-batch', requestId),
           requestId: factoryEventId('workspace-task-agent-request', requestId), expectedRevision: revision }
         const frozenAgent: NativeReviewBatch = { ...common, agent: {
-          text: nativeReviewFeedbackText(scope, proof.source, submission.sourceVersion, comments, note, failedCheckRefs, checks),
           comments, note, failedCheckRefs, ...(checks.length ? { failedChecks: checks } : {}), ...(factory ? { factory } : {}),
         } }
         await insertNativeReviewBatch(tx, actor, scope, { id: agent.batchId, requestId: agent.requestId,

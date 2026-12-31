@@ -38,6 +38,7 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
     ...(request.headers.get(RUN_CONTROL_COMMANDS_HEADER) === '1' ? { runControlCommands: true } : {}),
     ...(request.headers.get(CODEX_GOAL_HEADER) === '1' ? { goalTokenId: caller.tokenId } : {}),
     mailboxNotices: request.headers.get(MAILBOX_NOTICE_HEADER) === '1',
+    inputTokenId: caller.tokenId,
     queued: device.enabled,
   }
   // The cheap check also refuses a revoked credential; the full read hands over work.
@@ -52,9 +53,14 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
   // another credential on the same account.
   const mcpChecks = request.headers.get(MCP_CHECK_HEADER) === '1' && await tokenActsAsDevice(caller, deviceId)
     ? await (await import('@/lib/plugins/runtime')).mcpDeviceChecks.pending(caller.userId, deviceId) : []
-  noteLogOutcome(commands.length > 0 || queued.length > 0 || workspaceRequests.length > 0 || mcpChecks.length > 0 || check.deviceCommand !== null ? 'work' : 'empty')
+  const foreman = check.foreman && device.enabled && !caller.scopeDeviceId && !caller.removingDeviceId
+    ? await (await import('@/lib/threads/device-relay')).readDeviceForemanCommand({
+        ownerId: caller.userId, tokenId: caller.tokenId, deviceId,
+      })
+    : null
+  noteLogOutcome(foreman || commands.length > 0 || queued.length > 0 || workspaceRequests.length > 0 || mcpChecks.length > 0 || check.deviceCommand !== null ? 'work' : 'empty')
   return RouteResponse.json({
-    commands,
+    commands, foreman,
     ...(workspaceRequests.length ? { workspaceRequests } : {}),
     ...(queued.length > 0 ? { queuedRuns: queued } : {}),
     ...(check.deviceCommand ? { deviceCommands: [check.deviceCommand] } : {}),

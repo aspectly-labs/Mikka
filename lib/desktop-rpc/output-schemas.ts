@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { threadModelChoice } from '../thread-model-choice'
+import { MODEL_ROUTING_EFFORTS } from '../model-routing'
 import type { DesktopActionName } from './schemas'
 import { count, object, uuid } from './output-schemas-primitives'
 import {
@@ -26,10 +28,8 @@ import {
   artifactDetail,
   artifactListItem,
   compactThreadOutput,
-  createTaskOnlyOutput,
-  dispatchedTaskReceipt,
   readThreadCostOutput,
-  sendIssueThreadReplyOutput,
+  workerReplyOutput,
   taskListViewCountsOutput,
   threadChangesOutput,
   threadCommandsOutput,
@@ -93,8 +93,6 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'bots.getBotInstructions': botInstructionsOutput,
   'bots.getBotSettings': botSettingsOutput,
   'issues.countAssignedWorkspaceTasks': object({ count }),
-  'issues.createTaskOnly': createTaskOnlyOutput,
-  'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'task-list.countTaskListViews': taskListViewCountsOutput,
   'task-list.listUnreadTaskIds': z.array(uuid),
   'list-views.listPullPins': z.array(z.string().min(1).max(500)).max(200),
@@ -103,7 +101,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
     object({ restored: z.literal(true) }), object({ error: z.enum(['runNotFound', 'restoreExpired']) }),
   ]),
   'task-runs.updateThread': z.union([
-    object({ updated: z.literal(true) }), object({ error: z.enum(['runNotFound', 'taskNotFound', 'validationGeneric']) }),
+    object({ updated: z.literal(true) }), object({ error: z.enum(['runNotFound', 'validationGeneric']) }),
   ]),
   'task-runs.shareThread': z.union([
     object({ shareId: uuid, url: z.string().regex(/^\/threads\/shared\/mkt_[A-Za-z0-9_-]{32}$/) }),
@@ -111,10 +109,18 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   ]),
   'task-runs.revokeThreadShare': z.union([object({ revoked: count }), object({ error: z.literal('runNotFound') })]),
   'team-relations.getIssueTeam': uuid.nullable(),
-  'agents.replyToThread': sendIssueThreadReplyOutput,
+  'agents.replyToThread': z.union([workerReplyOutput, object({ sent: z.literal(true), threadId: uuid, duplicate: z.boolean() })]),
+  'agents.getThreadModelMenu': object({
+    current: object({ model: z.string(), source: threadModelChoice.shape.source.nullable(), effort: z.enum(MODEL_ROUTING_EFFORTS).nullable() }),
+    options: z.array(object({
+      model: z.string(), source: threadModelChoice.shape.source, provider: z.string(), label: z.string(),
+      efforts: z.array(z.enum(MODEL_ROUTING_EFFORTS)), defaultEffort: z.enum(MODEL_ROUTING_EFFORTS).nullable(),
+    })),
+  }).nullable(),
   'agents.startThread': object({ threadId: uuid, duplicate: z.boolean() }),
-  'agents.stopThread': object({ stoppedRunIds: z.array(uuid).length(1) }),
-  'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
+  'agents.stopThread': z.union([object({ stoppedRunIds: z.array(uuid).length(1) }), object({ stoppedRunIds: z.array(uuid).length(0), stoppedTurnId: uuid })]),
+  'agents.retryQuotaPausedRun': object({ runId: uuid }),
+  'agents.resumeQuotaPausedRunOnApiKey': object({ runId: uuid }),
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.compactThread': compactThreadOutput,
   'agents.getIssueThreadContext': threadContextUsageOutput,
@@ -123,7 +129,6 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.getThreadInstructions': z.string(),
   'agents.getThreadMachine': threadMachineOutput,
   'agents.getThreadMachineOptions': threadMachineOptionsOutput,
-  'agents.moveThreadToTarget': z.boolean().nullable(),
   'agents.getThreadName': z.string().nullable(),
   'agents.getThreadSummary': threadSummaryOutput,
   'agents.getThreadChanges': threadChangesOutput,

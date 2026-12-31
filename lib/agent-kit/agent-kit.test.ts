@@ -160,33 +160,23 @@ test('worker definition and parent provenance survive retries without inventing 
   assert.throws(() => freezeWorkerDefinition({ harness:'codex',instructions:'',prompt:'',parent,executionId:null }),/ParentIncomplete/)
 })
 
-test('automatic local recovery is an explicit standing grant, preserved by retries but never inferred for legacy definitions', () => {
-  const input = { harness: 'codex' as const, instructions: 'Continue the current task', prompt: 'Task', parent: null, executionId: null }
-  const legacy = freezeWorkerDefinition(input)
-  const automatic = freezeWorkerDefinition({ ...input, allowLocalRecovery: true })
-  assert.equal(legacy.allowLocalRecovery, undefined)
-  assert.notEqual(automatic.definitionDigest, legacy.definitionDigest)
-  assert.equal(retryWorkerDefinition(automatic, 'Retry')?.allowLocalRecovery, true)
-  assert.equal(retryWorkerDefinition(legacy, 'Retry')?.allowLocalRecovery, undefined)
-  assert.equal(quotaWorkerDefinition(automatic, 'Continue', { keyId: randomUUID(), model: 'fixture-model' }).allowLocalRecovery, true)
-})
-
-test('recovery placement and shared MCP authority remain independent frozen grants through retries and credential continuation', () => {
+test('local device and MCP grants remain pinned through retries and credential continuation', () => {
   const parent = makeSnapshot(randomUUID(), 2, base(), 'host', { harness: 'codex', model: null })
   const server = { id: randomUUID(), name: 'Team resource', revision: 1, ownerId: 'resource-owner', grantId: randomUUID() }
   parent.personalPlugins = { servers: [server], skills: [], mcpAuthority: { requester: 'requester', workspaceId: randomUUID(), servers: [server] } }
   const input = { harness: 'codex' as const, instructions: 'Current request', prompt: 'Task', parent, executionId: randomUUID() }
-  const original = freezeWorkerDefinition({ ...input, allowLocalRecovery: true })
+  const pinnedDeviceId = randomUUID()
+  const original = freezeWorkerDefinition({ ...input, pinnedDeviceId })
   assert.notEqual(original.definitionDigest, freezeWorkerDefinition(input).definitionDigest, 'placement authority is part of the same standing definition')
   const changedGrant = structuredClone(parent)
   changedGrant.personalPlugins!.mcpAuthority!.servers[0].grantId = randomUUID()
-  assert.notEqual(original.definitionDigest, freezeWorkerDefinition({ ...input, parent: changedGrant, allowLocalRecovery: true }).definitionDigest,
-    're-sharing the same MCP server creates different authority even when recovery placement is unchanged')
+  assert.notEqual(original.definitionDigest, freezeWorkerDefinition({ ...input, parent: changedGrant, pinnedDeviceId }).definitionDigest,
+    're-sharing the same MCP server creates different authority even when the device is unchanged')
   const legacyParent = structuredClone(parent)
   delete legacyParent.personalPlugins
-  assert.equal(freezeWorkerDefinition({ ...input, parent: legacyParent, allowLocalRecovery: true }).customMcp, undefined)
+  assert.equal(freezeWorkerDefinition({ ...input, parent: legacyParent, pinnedDeviceId }).customMcp, undefined)
   for (const continuation of [retryWorkerDefinition(original, 'Retry')!, quotaWorkerDefinition(original, 'Continue', { keyId: randomUUID(), model: 'fixture-model' })]) {
-    assert.equal(continuation.allowLocalRecovery, true)
+    assert.equal(continuation.pinnedDeviceId, pinnedDeviceId)
     assert.deepEqual(continuation.customMcp, original.customMcp)
     assert.deepEqual(continuation.parent, original.parent)
     continuation.customMcp!.servers[0].grantId = randomUUID()
