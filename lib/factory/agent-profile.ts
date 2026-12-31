@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { digest } from '@/lib/agent-kit/definition'
 import { bindAgentToConnection, resolveModelDispatch, type ModelDispatch } from '@/lib/model-dispatch'
 import { credentialStates, orderCandidates, selectedOrderCandidates, readOrder, poolDevices } from '@/lib/model-order'
-import { entryKey, planDispatch, sameModelSource, sourceId as entrySourceId, type DispatchEntry, type OrderEntry, type RunLocation, type WorkerHarness } from '@/lib/model-order-plan'
+import { effectiveAgentHarness, entryKey, pickedModelEntries, planDispatch, sameModelSource, sourceId as entrySourceId, type DispatchEntry, type OrderEntry, type RunLocation, type WorkerHarness } from '@/lib/model-order-plan'
 import { cloudModelSupport } from '@/lib/cloud-template-models'
 import { cloudReady } from '@/lib/rule-dispatch'
 import { BUILTIN_AGENT_PROFILE_ID, BUILTIN_AGENT_PROFILE_VERSION, builtinAgentProfileDefinition, builtinAgentProfileSelection, profileFixedModel, profileHarness, AgentProfileError, agentProfileDigest, agentProfileInstructions, parseAgentProfile, profileStage, type AgentProfileScope, type AgentProfileSelection } from './agent-profile-definition'
@@ -24,6 +24,8 @@ export interface AgentProfileDispatchRequest {
   profileId?: string
   asked?: { harness: WorkerHarness; model?: string } | null
   requestedModel?: import('../task-run-settings-schema').TaskRunSettings['model']
+  /** Host-authorized direct-API execution override (`POST /api/v1/threads`) for initial stage dispatch. */
+  directOverride?: boolean
   location?: RunLocation
   deviceId?: string
   agentId?: string
@@ -232,6 +234,14 @@ async function assertFrozenModelCandidates(query: ProfileQuery, scope: AgentProf
   }
 }
 
+async function directOverrideHarness(pool: Pool, scope: DispatchScope, modelId: string): Promise<WorkerHarness> {
+  const candidates = await orderCandidates(pool, scope)
+  const stored = await readOrder(pool, scope, candidates)
+  const matched = pickedModelEntries(stored.entries, candidates, modelId)
+  const preferred = matched.find(item => item.harness === stored.preferredHarness)
+  return preferred?.harness ?? matched[0]?.harness ?? effectiveAgentHarness(stored.entries, stored.preferredHarness)
+}
+
 export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchScope, request: AgentProfileDispatchRequest, deps: DispatchDependencies = {}): Promise<AgentProfileDispatchResult> {
   validateProfileScope(scope)
   if (deps.transaction) (await import('./transaction')).assertFactoryTransaction(deps.transaction)
@@ -251,9 +261,9 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   if (row && profileStage(row.definition) !== (request.stage ?? 'execute')) throw new AgentProfileError('agentProfilePinConflict')
   if (row && !row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')
   if (row && !(await eligibleProfiles(pool, scope, [row])).eligible.length) throw new AgentProfileError('agentProfileUnavailable')
-  // Worker settings apply only at a fresh Blueprint stage. An exact retry
-  // remains bound to the original agent, credential, and reasoning options.
-  const worker = request.stage
+  // Worker settings apply only at a fresh Blueprint stage without a host-authorized
+  // direct-API override. Continuations remain bound to the original producer.
+  const worker = request.stage && !request.directOverride
     ? await (await import('./worker-route')).workerChoice(deps.transaction??pool,scope,request.stage,profileId) : undefined
   if (worker) {
     const machine = worker.machine
@@ -267,7 +277,14 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
       requestedModel:worker.model,defaultHarness:worker.harness,location,withoutCloud:!!local,
       deviceId:local?.deviceId,agentId:local?.agentId}
   }
-  const { harness, deviceId, asked } = await requestConstraints(pool, scope, request)
+  const constraints = request.directOverride && request.requestedModel && !request.agentId && !request.asked?.harness
+    ? { ...request, defaultHarness: undefined }
+    : request
+  let { harness, deviceId, asked } = await requestConstraints(pool, scope, constraints)
+  if (request.directOverride && request.requestedModel && !asked) {
+    harness = await directOverrideHarness(pool, scope, request.requestedModel.id)
+    asked = { harness, model: request.requestedModel.id }
+  }
   const selectionMode = asked ? 'picked' as const : 'preference' as const
   // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
   // points refuse one without (agentRequired) before reaching this resolver.

@@ -17,7 +17,7 @@ import { lockReviewBoard, reviewMasks } from '../diff/batch-store'
 import { diffDigest } from '../diff/patch'
 import { associatedGitHubPull, readGitHubPull } from '../diff/github'
 import { nativeReviewUserGrant } from '../diff/github-write'
-import { assertCurrentTaskReview, selectedTaskPullReview, selectedTaskReview } from './context'
+import { assertCurrentTaskReview, selectedTaskNativeReview, selectedTaskReview } from './context'
 import { readNativeReviewChecks, type ObservedReviewChecks } from './github-checks'
 import { TaskReviewDenied, type TaskReviewHttpInput, type TaskReviewHttpResult } from './http'
 
@@ -49,7 +49,7 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
   const { deps, actor, taskId, request } = input
   const selected = 'reviewRef' in value
     ? { kind: 'snapshot' as const, context: await selectedTaskReview(deps, actor, taskId, value.reviewRef, request.signal) }
-    : { kind: 'native' as const, pullRef: value.pullRef, context: await selectedTaskPullReview(deps, actor, taskId, value.pullRef, request.signal) }
+    : { kind: 'native' as const, pullRef: value.pullRef, context: await selectedTaskNativeReview(deps, actor, taskId, value.pullRef, request.signal) }
   const context = selected.context
   if (actor.credential.kind !== 'session' || actor.userId !== context.ownerId || actor.userId !== context.scope.identity.ownerId)
     throw new TaskReviewDenied('not_owner_merge')

@@ -9,7 +9,7 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits } from '../db/commit-effects'
-import { issueThreadsChanged, runChanged } from './panels'
+import { runChanged } from './panels'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 
@@ -94,18 +94,25 @@ test('an issue thread list key reaches every member who can see the issue, after
       return id
     }
     const teamIssue = await issue(team), personalIssue = await issue(null)
-    const peerRun = await run(teamIssue, 'peer'), freeRun = await run(null)
+    const peerRun = await run(teamIssue, 'peer'), personalRun = await run(personalIssue, 'owner'), freeRun = await run(null)
 
     await t.test('targets follow the issue’s visibility: active workspace members, or the owner of a personal issue', async () => {
-      await scope.run(() => issueThreadsChanged(db, teamIssue))
-      assert.deepEqual(await deliveries(), ['owner', 'peer'].map(ownerId => ({
-        scope: { ownerId, workspaceId: team }, events: [{ kind: 'issue_threads', id: teamIssue }],
-      })), 'a suspended member and an outsider get nothing')
-      await scope.run(() => issueThreadsChanged(db, personalIssue))
-      assert.deepEqual(await deliveries(), [{ scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'issue_threads', id: personalIssue }] }])
+      await scope.run(() => runChanged(db, peerRun))
+      assert.deepEqual(await deliveries(), [
+        { scope: { ownerId: 'owner', workspaceId: team }, events: [{ kind: 'issue_threads', id: teamIssue }] },
+        { scope: { ownerId: 'peer', workspaceId: team }, events: [{ kind: 'run', id: peerRun }, { kind: 'issue_threads', id: teamIssue }] },
+      ], 'a suspended member and an outsider get nothing')
+      await scope.run(() => runChanged(db, personalRun))
+      assert.deepEqual(await deliveries(), [{
+        scope: { ownerId: 'owner', workspaceId: home },
+        events: [{ kind: 'run', id: personalRun }, { kind: 'issue_threads', id: personalIssue }],
+      }])
       await database.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"deletedAt":"2026-11-05"}}}' WHERE id=$1`, [personalIssue])
-      await scope.run(() => issueThreadsChanged(db, personalIssue))
-      assert.deepEqual(await deliveries(), [], 'a deleted issue notifies nobody')
+      await scope.run(() => runChanged(db, personalRun))
+      assert.deepEqual(await deliveries(), [{
+        scope: { ownerId: 'owner', workspaceId: home },
+        events: [{ kind: 'run', id: personalRun }],
+      }], 'a deleted issue emits no issue_threads invalidation')
       await database.query(`UPDATE issues SET content='{"type":"doc","content":[]}' WHERE id=$1`, [personalIssue])
     })
 

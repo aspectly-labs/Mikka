@@ -14,6 +14,9 @@ export type StandaloneAdmission = {
   message: string
   environmentId: string
   machine: TaskDestination
+  requestedModel?: import('@/lib/task-run-settings-schema').TaskRunSettings['model']
+  /** Host-authorized direct-API execution override (`POST /api/v1/threads`) for initial delegation only. */
+  directOverride?: boolean
   repositoryKey?: string
   /** Passed by the host only after the matching Eve execution handoff. */
   foremanAttemptId?: string

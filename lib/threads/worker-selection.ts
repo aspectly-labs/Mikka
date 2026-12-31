@@ -22,6 +22,8 @@ export async function selectThreadWorker(client:PoolClient,input:StandaloneAdmis
   const selection=await resolveAgentProfileDispatch(pool,scope,{
     issueId:null,stage,profileId:assigned.defaultProfileId??undefined,
     defaultHarness:assigned.defaultAgent??undefined,
+    requestedModel:input.requestedModel,
+    directOverride:input.directOverride,
     location:local?'local':'cloud',withoutCloud:local,deviceId:local?machine.deviceId:undefined,agentId:local?machine.agentId:undefined,
     cloudPurpose:input.repositoryKey?'task':'desktop',
   },{transaction:client, resolve:(db,owner,ask,location,id,options)=>

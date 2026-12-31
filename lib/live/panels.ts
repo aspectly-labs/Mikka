@@ -148,17 +148,11 @@ async function runChangeTargets(database: Database, workspaceDatabase: Database,
   return [...merged.values()]
 }
 
-function issueChanged(executor: object, kind: 'issue_document' | 'issue_threads', id: string) {
-  return publishLiveTargets(executor, `${kind}:${id}`, (database, workspace) =>
-    issueAudienceTargets(database, workspace, [id], kind))
-}
-
 export const documentChanged = (executor: object, issueId: string) => {
   armDueTimerAfterCommit(executor, 'run-recovery')
-  return issueChanged(executor, 'issue_document', issueId)
+  return publishLiveTargets(executor, `issue_document:${issueId}`, (database, workspace) =>
+    issueAudienceTargets(database, workspace, [issueId], 'issue_document'))
 }
-/** An issue's thread list changed (for example, a thread was linked, moved or unlinked). @internal */
-export const issueThreadsChanged = (executor: object, issueId: string) => issueChanged(executor, 'issue_threads', issueId)
 /** A semantic run write also wakes the already mounted immediate parent of a new continuation,
  * and its issue's thread list for every member who can see the issue. */
 export const runChanged = (executor: object, runId: string) => {

@@ -644,30 +644,225 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
     }
   })
-  await t.test('direct threads commit one Bot Home and one message per account request', async () => {
+  await t.test('direct threads admit through unified startFactoryThread for device and cloud Bots with worker override and producer continuity', async sub => {
+    const { gatewayCatalog } = await import('../../tests/support/gateway-catalog')
+    gatewayCatalog(sub)
     const { createDirectThread } = await import('./create-thread')
+    const { readDeviceForemanCommand, relayForeman } = await import('../threads/device-relay')
+    const { replyFactoryThread } = await import('../threads/foreman-intake')
+    const { updateWorkspaceWorker } = await import('../factory/worker-service')
+    const { AgentProfileStore } = await import('../factory/agent-profile-store')
+    const { persistRunCompletion } = await import('../run-publications')
+    const { pairForeman } = await import('../../tests/support/native-thread')
     const first = await seedBoundBot(pool, team.id, teammate)
     const second = await seedBoundBot(pool, team.id, teammate)
     const requestId = randomUUID()
-    const submit = (botId: string, environmentId?: string) =>
-      createDirectThread(asTeammate, { message: 'Investigate latency', requestId, botId, environmentId, model: { id: 'gpt-5' } })
-    const { rows: [other] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [second])
-    await assert.rejects(submit(first, other.environmentId), { code: 'interop_invalid_request' })
-    await assert.rejects(submit(outsiderBot), { code: 'interop_not_found' })
-    const results = await Promise.allSettled([submit(first), submit(second)])
-    const accepted = results.find(row => row.status === 'fulfilled')?.value
-    assert.ok(accepted)
-    assert.equal(results.find(row => row.status === 'rejected')?.reason.code, 'interop_invalid_request')
-    const replay = await submit(accepted.botId)
-    assert.equal(replay.eventId, accepted.eventId)
-    assert.equal(replay.duplicate, true)
-    const { rows } = await pool.query(`SELECT e.id, t.bot_id FROM coordinator_events e
-      JOIN threads t ON t.bot_id=e."botId" AND t.kind='bot_home'
-      WHERE e."userId"=$1 AND e.payload->>'submissionId'=$2`, [teammate, requestId])
-    assert.deepEqual(rows, [{ id: accepted.eventId, bot_id: accepted.botId }])
-    assert.deepEqual((await pool.query(`SELECT f."workspaceId",f."botId",a.id,a."runId" FROM factory_tasks f
-      JOIN threads t ON t.id=f."threadId" AND t.kind='bot_home' JOIN factory_attempts a ON a."taskId"=f.id
-      WHERE f."userId"=$1 AND f."botId"=$2 AND f.reason='foreman'`, [teammate, accepted.botId])).rows,
-      [{ workspaceId: team.id, botId: accepted.botId, id: accepted.eventId, runId: null }])
+    const deviceA = randomUUID(), deviceB = randomUUID(), removedDevice = randomUUID(), foreignDevice = randomUUID()
+    const agentACodex = randomUUID(), agentBClaude = randomUUID(), foreignAgent = randomUUID()
+    const openaiKeyId = randomUUID(), anthropicKeyId = randomUUID()
+    const harnesses = JSON.stringify([{ harness: 'codex', installed: true }, { harness: 'claude_code', installed: true }])
+    await pool.query(
+      `INSERT INTO devices (id,"ownerId",name,kind,enabled,"sessionOpenedAt","removedAt",harnesses) VALUES
+        ($1,$2,'Interop laptop A','local',true,now(),NULL,$6),
+        ($3,$2,'Interop laptop B','local',true,now(),NULL,$6),
+        ($4,$2,'Removed laptop','local',true,now(),now(),$6),
+        ($5,$7,'Owner laptop','local',true,now(),NULL,$6)`,
+      [deviceA, teammate, deviceB, removedDevice, foreignDevice, harnesses, owner],
+    )
+    await pool.query(
+      `INSERT INTO agents (id,"userId","deviceId",name,harness) VALUES
+        ($1,$2,$3,'Codex A','codex'),
+        ($4,$2,$5,'Claude B','claude_code'),
+        ($6,$7,$8,'Foreign Codex','codex')`,
+      [agentACodex, teammate, deviceA, agentBClaude, deviceB, foreignAgent, owner, foreignDevice],
+    )
+    try {
+      const submit = (
+        botId: string,
+        overrides: Partial<{
+          requestId: string
+          environmentId: string
+          model: { id: string }
+          machine: { kind: 'device'; deviceId: string; agentId?: string } | { kind: 'cloud'; provider?: 'cloudflare' }
+        }> = {},
+      ) => createDirectThread(asTeammate, {
+        message: 'Investigate latency',
+        requestId,
+        botId,
+        model: { id: 'gpt-5' },
+        ...overrides,
+      })
+      const { rows: [other] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [second])
+      await assert.rejects(submit(first, { environmentId: other.environmentId }), { code: 'interop_invalid_request' })
+      await assert.rejects(submit(outsiderBot), { code: 'interop_not_found' })
+      await assert.rejects(submit(first, { machine: { kind: 'device', deviceId: randomUUID() } }), { code: 'interop_not_found' })
+      await assert.rejects(submit(first, { machine: { kind: 'device', deviceId: removedDevice } }), { code: 'interop_not_found' })
+      await assert.rejects(submit(first, { machine: { kind: 'device', deviceId: foreignDevice } }), { code: 'interop_not_found' })
+      await assert.rejects(submit(first, { machine: { kind: 'device', deviceId: deviceA, agentId: foreignAgent } }), { code: 'interop_not_found' })
+      await assert.rejects(submit(first, { machine: { kind: 'cloud', provider: 'cloudflare' } }), { code: 'interop_invalid_request' })
+      // Without a configured Foreman model or paired local Foreman, fail closed with 409.
+      await assert.rejects(submit(first), { code: 'interop_send_unavailable', detail: 'bot_unavailable' })
+
+      // Seed authorized owner API keys and pin Blueprint implementer worker to deviceB/claude-sonnet-4-6.
+      await pool.query(
+        `INSERT INTO model_api_keys (id,"ownerId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"responsesApi") VALUES
+          ($1,$2,'openai','openai','synthetic','synthetic',1,'test','["gpt-5"]',true),
+          ($3,$2,'anthropic','anthropic','synthetic','synthetic',1,'test','["claude-sonnet-4-6"]',false)`,
+        [openaiKeyId, teammate, anthropicKeyId],
+      )
+      await updateWorkspaceWorker(new AgentProfileStore(pool), { ownerId: teammate, workspaceId: team.id }, 'implementer', {
+        version: 1,
+        routing: {
+          place: 'device', deviceId: deviceB, agentId: agentBClaude,
+          harness: 'claude_code', model: 'claude-sonnet-4-6', source: { kind: 'api_key', keyId: anthropicKeyId },
+        },
+      })
+
+      // Pair a local device Foreman on deviceA: direct thread admits on device-bound Bots too.
+      const actor = await pairForeman(teammate, deviceA, 'qwen-local')
+      const machine = { kind: 'device' as const, deviceId: deviceA, agentId: agentACodex }
+      const results = await Promise.allSettled([submit(first, { machine }), submit(second, { machine })])
+      const accepted = results.find(row => row.status === 'fulfilled')?.value
+      assert.ok(accepted)
+      assert.equal(accepted.status, 'accepted')
+      assert.equal(accepted.duplicate, false)
+      assert.ok(accepted.threadId && accepted.eventId)
+      assert.deepEqual(accepted.machine, machine)
+      assert.deepEqual(accepted.model, { id: 'gpt-5' })
+      assert.equal(results.find(row => row.status === 'rejected')?.reason.code, 'interop_invalid_request')
+
+      // Uppercase UUID retry matches the lowercase submission identically (both threadId and eventId).
+      const replay = await submit(accepted.botId.toUpperCase(), {
+        requestId: requestId.toUpperCase(),
+        machine: { kind: 'device', deviceId: deviceA.toUpperCase(), agentId: agentACodex.toUpperCase() },
+      })
+      assert.equal(replay.threadId, accepted.threadId)
+      assert.equal(replay.eventId, accepted.eventId)
+      assert.equal(replay.duplicate, true)
+      await assert.rejects(submit(accepted.botId, { machine, model: { id: 'gpt-4.1' } }), { code: 'interop_invalid_request' })
+
+      const { rows: turnRows } = await pool.query(
+        `SELECT t.id AS thread_id, t.kind, t.bot_id, f.attempt_id, f.execution_device_id, f.settings
+          FROM factory_thread_turns f
+          JOIN threads t ON t.id=f.thread_id
+          WHERE f.owner_id=$1 AND f.request_id=$2`,
+        [teammate, requestId],
+      )
+      assert.equal(turnRows.length, 1)
+      assert.equal(turnRows[0].thread_id, accepted.threadId)
+      assert.equal(turnRows[0].attempt_id, accepted.eventId)
+      assert.equal(turnRows[0].kind, 'work')
+      assert.equal(turnRows[0].bot_id, accepted.botId)
+      assert.equal(turnRows[0].execution_device_id, deviceA)
+      assert.deepEqual(turnRows[0].settings.machine, machine)
+      assert.deepEqual(turnRows[0].settings.model, { id: 'gpt-5' })
+
+      const { rows: taskRows } = await pool.query(
+        `SELECT f."workspaceId", f."botId", f."threadId", a.id AS attempt_id, a."runId"
+          FROM factory_tasks f
+          JOIN factory_attempts a ON a."taskId"=f.id
+          WHERE f."userId"=$1 AND f."threadId"=$2 AND f.reason='foreman'`,
+        [teammate, accepted.threadId],
+      )
+      assert.deepEqual(taskRows, [{
+        workspaceId: team.id, botId: accepted.botId, threadId: accepted.threadId, attempt_id: accepted.eventId, runId: null,
+      }])
+
+      // Drive real Foreman delegation -> enqueueForemanWork: honors host-authorized machine/model override
+      // over the Blueprint implementer worker (deviceB/claude-sonnet-4-6).
+      const command = await readDeviceForemanCommand(actor)
+      assert.ok(command)
+      assert.equal(command.threadId, accepted.threadId)
+      assert.equal(command.attemptId, accepted.eventId)
+      assert.equal(command.botId, accepted.botId)
+      assert.equal(command.model, 'qwen-local')
+      assert.equal(command.message, 'Investigate latency')
+      assert.deepEqual(await relayForeman(actor, {
+        action: 'finish', attemptId: command.attemptId, result: { kind: 'execution', text: 'Investigate latency on deviceA' },
+      }), { accepted: true })
+      const { rows: [delegated] } = await pool.query<{ outcome: string; failure_code: string | null; worker_run_id: string | null }>(
+        'SELECT outcome, failure_code, worker_run_id FROM factory_thread_turns WHERE attempt_id=$1',
+        [command.attemptId],
+      )
+      assert.equal(delegated.outcome, 'execution', JSON.stringify(delegated))
+      assert.ok(delegated.worker_run_id)
+      const { rows: [firstRun] } = await pool.query<{
+        id: string; deviceId: string; agentId: string; agentDefinition: { harness: string; model: string }
+      }>('SELECT id, "deviceId", "agentId", "agentDefinition" FROM agent_runs WHERE id=$1', [delegated.worker_run_id])
+      assert.equal(firstRun.deviceId, deviceA)
+      assert.equal(firstRun.agentId, agentACodex)
+      assert.equal(firstRun.agentDefinition.harness, 'codex')
+      assert.equal(firstRun.agentDefinition.model, 'gpt-5')
+
+      // Complete first run, then reply: machine/model overrides are stripped and continuation keeps original producer.
+      await pool.query(`UPDATE agent_runs SET status='running', "sessionId"=$2, "startedAt"=now()-interval '1 second' WHERE id=$1`, [firstRun.id, randomUUID()])
+      await persistRunCompletion(teammate, firstRun.id, {
+        stopReason: 'submitted',
+        report: { summary: 'Latency profiled.', filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: 'Done.' },
+      })
+      const replyRequestId = randomUUID()
+      const replyReceipt = await replyFactoryThread({ ownerId: teammate, workspaceId: team.id }, {
+        expectedOwnerId: teammate, expectedWorkspaceId: team.id,
+        threadId: accepted.threadId, expectedTurnId: command.attemptId, expectedLatestRunId: firstRun.id,
+        requestId: replyRequestId, text: 'Run one more check.',
+      })
+      assert.equal(replyReceipt.threadId, accepted.threadId)
+      const { rows: [replyTurn] } = await pool.query<{ attempt_id: string; settings: Record<string, unknown> }>(
+        'SELECT attempt_id, settings FROM factory_thread_turns WHERE owner_id=$1 AND request_id=$2',
+        [teammate, replyRequestId],
+      )
+      assert.equal('machine' in replyTurn.settings, false, 'reply must strip direct-API machine override')
+      assert.equal('model' in replyTurn.settings, false, 'reply must strip direct-API model override')
+      const followUpCmd = await readDeviceForemanCommand(actor)
+      assert.ok(followUpCmd && followUpCmd.attemptId === replyTurn.attempt_id)
+      assert.deepEqual(await relayForeman(actor, {
+        action: 'finish', attemptId: followUpCmd.attemptId, result: { kind: 'execution', text: 'Run one more check.' },
+      }), { accepted: true })
+      const { rows: [continuedTurn] } = await pool.query<{ outcome: string; worker_run_id: string | null }>(
+        'SELECT outcome, worker_run_id FROM factory_thread_turns WHERE attempt_id=$1',
+        [followUpCmd.attemptId],
+      )
+      assert.equal(continuedTurn.outcome, 'execution', JSON.stringify(continuedTurn))
+      assert.ok(continuedTurn.worker_run_id)
+      const { rows: [secondRun] } = await pool.query<{
+        continuesRunId: string; deviceId: string; agentId: string; agentDefinition: { harness: string; model: string }
+      }>('SELECT "continuesRunId", "deviceId", "agentId", "agentDefinition" FROM agent_runs WHERE id=$1', [continuedTurn.worker_run_id])
+      assert.equal(secondRun.continuesRunId, firstRun.id)
+      assert.equal(secondRun.deviceId, deviceA)
+      assert.equal(secondRun.agentId, agentACodex)
+      assert.equal(secondRun.agentDefinition.harness, 'codex')
+      assert.equal(secondRun.agentDefinition.model, 'gpt-5')
+
+      // Unpair local Foreman -> cloud-bound / hosted API-key Bot admits cleanly via unified startFactoryThread.
+      assert.deepEqual(await relayForeman(actor, { action: 'configure', model: null }), { configured: false })
+      const cloudRequestId = randomUUID()
+      const cloudAccepted = await submit(first, { requestId: cloudRequestId, machine: { kind: 'cloud' } })
+      assert.equal(cloudAccepted.status, 'accepted')
+      assert.equal(cloudAccepted.duplicate, false)
+      assert.ok(cloudAccepted.threadId && cloudAccepted.eventId)
+      assert.deepEqual(cloudAccepted.machine, { kind: 'cloud' })
+      const { rows: [cloudTurn] } = await pool.query<{
+        thread_id: string; attempt_id: string; execution_device_id: string | null; runtime: { harness?: string }; settings: Record<string, unknown>
+      }>(
+        'SELECT thread_id, attempt_id, execution_device_id, runtime, settings FROM factory_thread_turns WHERE owner_id=$1 AND request_id=$2',
+        [teammate, cloudRequestId],
+      )
+      assert.equal(cloudTurn.thread_id, cloudAccepted.threadId)
+      assert.equal(cloudTurn.attempt_id, cloudAccepted.eventId)
+      assert.equal(cloudTurn.execution_device_id, null)
+      assert.equal(cloudTurn.runtime.harness, 'ai_sdk')
+      assert.deepEqual(cloudTurn.settings.machine, { kind: 'cloud' })
+      assert.deepEqual(cloudTurn.settings.model, { id: 'gpt-5' })
+    } finally {
+      await pool.query('DELETE FROM factory_thread_turns WHERE owner_id=$1', [teammate])
+      await pool.query('DELETE FROM factory_tasks WHERE "userId"=$1', [teammate])
+      await pool.query('DELETE FROM factory_agent_profiles WHERE "ownerId"=$1', [teammate])
+      await pool.query('DELETE FROM bot_model_choices WHERE "ownerId"=$1', [teammate])
+      await pool.query('DELETE FROM model_order_entries WHERE "ownerId"=$1', [teammate])
+      await pool.query('DELETE FROM model_api_keys WHERE id=ANY($1)', [[openaiKeyId, anthropicKeyId]])
+      await pool.query('DELETE FROM device_foremen WHERE device_id=ANY($1)', [[deviceA, deviceB, removedDevice, foreignDevice]])
+      await pool.query('DELETE FROM agents WHERE id=ANY($1)', [[agentACodex, agentBClaude, foreignAgent]])
+      await pool.query('DELETE FROM devices WHERE id=ANY($1)', [[deviceA, deviceB, removedDevice, foreignDevice]])
+    }
   })
 })

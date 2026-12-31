@@ -113,35 +113,6 @@ test('normalizeThreadFolder trims whitespace, collapses blank to null, and enfor
   assert.equal(normalizeThreadFolder('a'.repeat(61)), undefined)
 })
 
-test('threadItems renders host-emitted systemEvent on run_messages as system_event without touching run_chunks', async () => {
-  const { threadItems } = await import('./issue-run-conversation')
-  const items = await threadItems(
-    [],
-    [
-      {
-        id: 'evt-1',
-        text: '',
-        author: 'Owner',
-        mine: true,
-        at: '2026-11-26T00:00:00.000Z',
-        systemEvent: {
-          kind: 'command_blocked',
-          command: '/login',
-          originalText: '/login',
-          validCommands: ['compact', 'review'],
-          reason: 'dangerous_passthrough',
-        },
-      },
-    ],
-  )
-  assert.equal(items.length, 1)
-  assert.equal(items[0]?.kind, 'system_event')
-  if (items[0]?.kind === 'system_event') {
-    assert.equal(items[0].event.kind, 'command_blocked')
-    assert.equal(items[0].event.command, '/login')
-  }
-})
-
 test('projectIssueThreads redacts private tags and folder for viewers without thread read access', async () => {
   const { projectIssueThreads } = await import('./issue-threads')
   const row = {

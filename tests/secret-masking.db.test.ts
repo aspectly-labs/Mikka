@@ -291,9 +291,8 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     assert.deepEqual(await readThreadGoal(pool, admin, ws.id, [runId]), { ...goal, status: 'paused', usage: { tokensUsed: 12, timeUsedSeconds: 1 } })
   })
 
-  await t.test('mobile steps read masked tool output and source timing through a retried event batch', async () => {
+  await t.test('persisted run_chunks keep masked tool output and source timing through a retried event batch', async () => {
     const events = await import('../app/v1/runs/[runId]/events/route')
-    const { threadItems } = await import('../lib/issue-run-conversation')
     const runId = await newRun()
     const chunks = [
       { type: 'tool-input-available', toolCallId: 'command', toolName: 'bash', input: { command: 'print result' } },
@@ -304,14 +303,12 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
       const response = await events.POST(call('POST', `/v1/runs/${runId}/events`, { fromSeq: 1, chunks }), { params: Promise.resolve({ runId }) })
       assert.equal(response.status, 200)
     }
-    const { rows } = await pool.query('select chunk, "createdAt" as at from run_chunks where "runId"=$1 order by seq', [runId])
+    const { rows } = await pool.query<{ chunk: Record<string, unknown> }>('select chunk, "createdAt" as at from run_chunks where "runId"=$1 order by seq', [runId])
     assert.equal(rows.length, 2)
-    const [item] = await threadItems(rows, [])
-    assert.ok(item.kind === 'steps')
-    assert.equal(item.steps[0].ms, 1250)
-    assert.equal(item.steps[0].failed, false)
-    const output = item.steps[0].output!
-    noPlain('mobile tool output', output)
+    const outputChunk = rows[1].chunk
+    assert.equal(outputChunk.toolDurationMs, 1250)
+    const output = JSON.stringify(outputChunk.output, null, 2)
+    noPlain('persisted tool output', output)
     assert.ok(!output.includes(Buffer.from(SECRET).toString('base64')))
     assert.equal(output, '{\n  "stdout": "[secret:API_TOKEN] [secret:API_TOKEN] [secret:E2B_API_KEY]"\n}')
   })

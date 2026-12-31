@@ -38,7 +38,7 @@ Wrap HTTP handlers under `app/api/` with `defineRoute` from `lib/primitives/defi
 
 ### Layer 4: Conversation, thread & subagent protocol
 
-Use `conversationTargetInput` and `directoryInput` for directory actions and paging. A work thread has a persisted `threadId`. Its root run identifies the directory row. A chat uses its conversation ID. Bot messages come from the chat projection, thread items from `threadItems`, and read-only subagent cards from `readSubagentRuns`. Exercise those entry points when changing the contract.
+Use `conversationTargetInput` and `directoryInput` for directory actions and paging. A work thread has a persisted `threadId`. Its root run identifies the directory row. A chat uses its conversation ID. Bot messages come from the chat projection, scoped thread chunks from `chainChunks`, and read-only subagent cards from `readSubagentRuns`. Exercise those entry points when changing the contract.
 
 ### Layer 5: Safe SQL & JSONB projections
 

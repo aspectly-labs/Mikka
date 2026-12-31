@@ -55,7 +55,6 @@ mock.module(new URL('../lib/live/panels.ts', import.meta.url).href, { namedExpor
     afterDatabaseCommit(db, 'test:run:' + id, () => { effects.push('run:' + id) })
     return panels.runChanged(db, id)
   },
-  issueThreadsChanged(db: object, id: string) { effects.push('issue:' + id); return panels.issueThreadsChanged(db, id) },
 } })
 const {
   askSideQuestion, bindSlackThread, listThreadChildren, sharedThread, threadToAutomation,

@@ -66,7 +66,20 @@ test('interop PAT scopes are selectable and the read-only set holds no write sco
 
 test('a thread idempotency header supplies the request ID and must agree with the body', async () => {
   const { extractCreateThreadInput } = await import('./create-thread')
+  const second = '55555555-5555-4555-8555-555555555555'
   assert.equal(extractCreateThreadInput({ message: 'Test' }, uuid.toUpperCase()).requestId, uuid)
-  assert.throws(() => extractCreateThreadInput({ message: 'Test', requestId: uuid },
-    '55555555-5555-4555-8555-555555555555'), { code: 'interop_invalid_request' })
+  const normalized = extractCreateThreadInput({
+    message: 'Test',
+    botId: uuid.toUpperCase(),
+    environmentId: second.toUpperCase(),
+    machine: { kind: 'device', deviceId: uuid.toUpperCase(), agentId: second.toUpperCase() },
+  }, uuid.toUpperCase())
+  assert.deepEqual(normalized, {
+    message: 'Test',
+    requestId: uuid,
+    botId: uuid,
+    environmentId: second,
+    machine: { kind: 'device', deviceId: uuid, agentId: second },
+  })
+  assert.throws(() => extractCreateThreadInput({ message: 'Test', requestId: uuid }, second), { code: 'interop_invalid_request' })
 })
