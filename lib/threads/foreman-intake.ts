@@ -198,7 +198,7 @@ async function deliver(receipt: Receipt) {
 
 const threadReceipt = ({ threadId, duplicate }: { threadId: string; duplicate: boolean }) => ({ threadId, duplicate })
 
-export async function startFactoryThread(
+export async function startFactoryThreadWithAttempt(
   owner: Owner,
   input: unknown,
   options?: {
@@ -245,6 +245,14 @@ export async function startFactoryThread(
     return { threadId: receipt.input.threadId, attemptId: receipt.input.attemptId, duplicate: receipt.duplicate }
   }
   return deliver(receipt)
+}
+
+export async function startFactoryThread(
+  owner: Owner,
+  input: unknown,
+  options?: Parameters<typeof startFactoryThreadWithAttempt>[2],
+) {
+  return threadReceipt(await startFactoryThreadWithAttempt(owner, input, options))
 }
 
 function carryAutomationPolicy(settings: ForemanSettings) {

@@ -8,7 +8,7 @@ import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destinat
 import { taskRunSettingsSchema } from '@/lib/task-run-settings-schema'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
 import { readOwnedBotEnvironment } from '@/lib/tenant-data/bot-ownership'
-import { startFactoryThread } from '@/lib/threads/foreman-intake'
+import { startFactoryThreadWithAttempt } from '@/lib/threads/foreman-intake'
 import { ThreadInvariantError } from '@/lib/threads/invariants'
 import { InteropError } from './errors'
 import { admitPrincipal, type InteropPrincipal } from './principal'
@@ -112,7 +112,7 @@ export async function createDirectThread(
 
   let started: { threadId: string; attemptId: string; duplicate: boolean }
   try {
-    started = await startFactoryThread(
+    started = await startFactoryThreadWithAttempt(
       owner,
       {
         expectedOwnerId: userId,
