@@ -24,7 +24,7 @@ import { readJson, writeJsonAtomic } from "../src/fs-util"
 import { createLogger } from "../src/log"
 import { Outbox } from "../src/outbox"
 import { DAEMON_VERSION } from "../src/paths"
-import { cleanupTempDirs, tempDir } from "./helpers"
+import { blueprintGrant, cleanupTempDirs, gatewayCredential, tempDir } from "./helpers"
 
 afterEach(cleanupTempDirs)
 
@@ -101,7 +101,7 @@ describe("HttpServerLink", () => {
       expect(new Headers(init?.headers).get('x-mikka-standalone-thread')).toBe('1')
       expect(new Headers(init?.headers).get('x-mikka-standalone-prelaunch')).toBe('1')
       return json({ ...assignment('run-1'), issueId: null, threadId, baseBranch: undefined,
-        harness: 'codex', model: 'fixture-model', modelCredential, acceptsPrelaunchCancellation: true })
+        harness: 'codex', kind: 'implement', blueprint: blueprintGrant(), model: 'fixture-model', modelCredential, acceptsPrelaunchCancellation: true })
     }) as typeof fetch)
     await expect(link.claimRun('dev-1', 'run-1')).resolves.toMatchObject({ issueId: null, threadId, model: 'fixture-model', modelCredential, acceptsPrelaunchCancellation: true })
     await expect(link.claimRun('dev-2', 'run-1')).rejects.toThrow(/standalone thread/)
@@ -155,6 +155,16 @@ describe("HttpServerLink", () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('retains recovery and review when the turn would cross the 20 MiB JSON limit', async () => {
+    const patch = 'A'.repeat(11_180_000)
+    const review = { files: ['文'.repeat(500_000)], blobs: [{ base64: 'A'.repeat(5_580_000) }] }
+    const checkpoint = { baseCommit: 'a'.repeat(40), files: 1, takenAt: '2026-01-01T00:00:00.000Z', patch, review }
+    const { fetch, calls } = scripted(() => new Response(null, { status: 204 }))
+    const link = new HttpServerLink('http://server.test', fetch)
+    await link.checkpointRun('run-1', { ...checkpoint, turn: { state: 'ready', patch: 'A'.repeat(2_780_000) } })
+    expect(calls[0]!.body).toEqual({ ...checkpoint, turn: { state: 'tooLarge' } })
+  })
+
   it.each([
     ['another run', { runId: 'other-run', takenAt: '2026-01-02T03:04:05.678Z' }],
     ['missing server time', { runId: 'run-1' }],
@@ -169,7 +179,9 @@ describe("HttpServerLink", () => {
   })
 
   it('advertises strict local-worktree continuation and preserves the required assignment', async () => {
+    const inputContext = [{ kind: 'plan', text: 'Approved work' }]
     const fetcher = (async (_url, init) => {
+      expect(new Headers(init?.headers).get('x-mikka-run-input-context')).toBe('1')
       expect(new Headers(init?.headers).get('x-mikka-task-mcp')).toBe('1')
       expect(new Headers(init?.headers).get('x-mikka-task-mcp-tool-filter')).toBe('1')
       expect(new Headers(init?.headers).get(RECOVERY_WORKTREE_HEADER)).toBe('1')
@@ -178,16 +190,17 @@ describe("HttpServerLink", () => {
       expect(new Headers(init?.headers).get(TEAM_SKILL_HEADER)).toBe('1')
       expect(new Headers(init?.headers).get(MODEL_GATEWAY_LOOPBACK_HEADER)).toBe('1')
       expect(new Headers(init?.headers).get(TASK_SECRETS_HEADER)).toBe(TASK_SECRETS_VERSION)
-      return json({...assignment('run-1'),continuesRunId:'lost-run',requireWorktreeContinuation:true})
+      return json({...assignment('run-1'),inputContext,continuesRunId:'lost-run',requireWorktreeContinuation:true})
     }) as typeof fetch
     const result=await new HttpServerLink('http://server.test',fetcher).claimRun('dev-1','run-1')
+    expect(result.inputContext).toEqual(inputContext)
     expect(result.requireWorktreeContinuation).toBe(true)
   })
   it('accepts a loopback gateway assignment only for the configured server origin', async () => {
     const key = 'mkg_' + 'a'.repeat(43)
     for (const origin of ['http://127.0.0.1:3000', 'http://127.0.0.1:3001', 'http://localhost:3000']) {
       const modelCredential = { kind: 'provider', protocol: 'openai', baseUrl: origin + '/mikka/api/model-gateway/openai/v1', key }
-      const { fetch } = scripted(() => json({ ...assignment('run-1'), harness: 'codex', modelCredential }))
+      const { fetch } = scripted(() => json({ ...assignment('run-1'), harness: 'codex', kind: 'implement', blueprint: blueprintGrant(), modelCredential }))
       const claimed = new HttpServerLink('http://127.0.0.1:3000/mikka', fetch).claimRun('dev-1', 'run-1')
       if (origin === 'http://127.0.0.1:3000') expect((await claimed).modelCredential).toEqual(modelCredential)
       else await expect(claimed).rejects.toThrow('Loopback model gateway unavailable')
@@ -208,11 +221,11 @@ describe("HttpServerLink", () => {
     const grant = { name: 'VENDOR_KEY', capability: 'synthetic-opaque-initial', expiresAt: SOON(), origin: 'https://api.example.com' }
     const access = { version: 1, endpoint: 'http://server.test/v1/task-secrets/run-1', grants: [grant], unavailable: ['SIGNING_KEY'] }
     const github = { endpoint: 'http://server.test/api/runs/github-token', repository: 'owner/repo', token: 'synthetic-native-github', expiresAt: null }
-    const modelCredential = { kind: 'provider', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', key: 'synthetic-native-model' }
+    const modelCredential = gatewayCredential('openai')
     const { fetch, calls } = scripted(call => {
       if (call.path.endsWith('/register')) return json({ deviceId: 'dev-1', workspaceId: crypto.randomUUID() }, 201)
       expect(call.auth).toBe('Bearer fixture-task-device-session')
-      if (call.path.endsWith('/claim')) return json({ ...assignment('run-1'), harness: 'codex', taskSecrets: access, github, modelCredential })
+      if (call.path.endsWith('/claim')) return json({ ...assignment('run-1'), harness: 'codex', kind: 'implement', blueprint: blueprintGrant(), taskSecrets: access, github, modelCredential })
       expect(call.path).toBe('/v1/devices/dev-1/report')
       expect(call.body).toEqual({ harnesses: [], worktreeDiskBytes: 0 })
       return json({})

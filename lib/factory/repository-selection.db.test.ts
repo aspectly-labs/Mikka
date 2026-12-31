@@ -12,6 +12,7 @@ import { createFactoryDispatch as rawDispatch, factoryBinding, type FactoryQueue
 import { createFactoryReconciler as rawReconciler } from './reconcile'
 import { resourceBoundFactoryDispatch, factoryResourceWorkspace } from '../../tests/helpers/factory-resource-boundary'
 import { freezeWorkerDefinition } from '../agent-kit/worker'
+import { freezeExecutionIdentity } from '../execution-identity'
 import { repositorySelectionRuntime } from './repository-selection'
 import { factoryCheckIndependent } from './check-independence'
 import { sealSecret, userE2bKeyAad } from '../secrets/crypto'
@@ -38,19 +39,24 @@ test('Agent repository selection creates an authorized new execution, retaining 
     for (const file of orderMigrations((await readdir(dir)).filter(file => file.endsWith('.sql')))) await pool.query(await readFile(new URL(file, dir), 'utf8'))
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','Fixture','repository-selection@example.invalid',true,now(),now())`)
     const personalWorkspace = await seedFixtureWorkspace(pool, 'owner')
-    const deviceId = randomUUID(), agentId = randomUUID(), repoId = randomUUID()
+    const deviceId = randomUUID(), agentId = randomUUID(), repoId = randomUUID(), personalConnectionId = randomUUID()
     await pool.query(`INSERT INTO devices(id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Fixture',now(),'[{"harness":"codex","installed":true}]',now())`, [deviceId])
     await pool.query(`INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Fixture','codex',$2)`, [agentId, deviceId])
     await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/example/wrong','https://github.com/example/wrong.git')`, [repoId, deviceId])
-    const subscription = { id: randomUUID(), modelId: 'fixture-subscription-model', route: 'codex_cli' }
+    let subscription = { id: randomUUID(), modelId: 'fixture-subscription-model', route: 'codex_cli' }
+    await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject") VALUES ($1,'owner',$2,'codex','connected',1,'synthetic-local-credential',$3,'fixture-local-subject')`, [personalConnectionId, personalWorkspace, 'a'.repeat(64)])
+    await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,'owner',$2,$3,$4,1,'codex_cli',$5)`, [subscription.id, personalWorkspace, agentId, personalConnectionId, subscription.modelId])
     const authorize = async (userId: string, issueId: string, tx: PoolClient) => (await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [issueId, userId])).rowCount === 1
     const store = createFactoryStore(pool, authorize, null, { independent: factoryCheckIndependent })
     const frozen = (prompt: string, readOnly = true) => freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt, parent: null, executionId: null, model: subscription.modelId, subscription, readOnly })
     const queue = async (tx: PoolClient, owner: string, input: { issueId: string; agentId: string; deviceRepoId: string; note?: string }, _bot: string | null, context: FactoryQueueContext, _source?: string, selection?: { model?: string; subscriptionBindingId?: string; readOnly?: boolean }) => {
       if (selection) assert.deepEqual(selection, { model: subscription.modelId, subscriptionBindingId: subscription.id, readOnly: true })
       const id = randomUUID(), prompt = input.note ?? 'Task names example/correct'
+      const { rows: [issue] } = await tx.query<{ workspaceId: string }>('SELECT "workspaceId" FROM issues WHERE id=$1', [input.issueId])
+      const definition = frozen(prompt)
+      definition.executionIdentity = await freezeExecutionIdentity(tx, { userId: owner, botId: null, deviceId, agentDefinition: definition }, tx, issue.workspaceId)
       await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"agentDefinition",thread_id,"workspaceId","continuesRunId")
-        SELECT $1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,"workspaceId",$10 FROM issues WHERE id=$3`, [id, owner, input.issueId, input.agentId, deviceId, input.deviceRepoId, prompt, JSON.stringify(frozen(prompt)), context.repositoryThread?.threadId, context.previousRunId])
+        VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11)`, [id, owner, input.issueId, input.agentId, deviceId, input.deviceRepoId, prompt, JSON.stringify(definition), context.repositoryThread?.threadId, issue.workspaceId, context.previousRunId])
       return { runId: id }
     }
     // Native provider I/O is outside this database test. The actual host
@@ -149,6 +155,25 @@ test('Agent repository selection creates an authorized new execution, retaining 
         assert.equal((await pool.query('SELECT count(*) FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rows[0].count, '1')
       } finally { repositorySelectionRuntime.queueLocal = originalQueue }
     })
+    await t.test('ordinary local retries and mismatched repository targets cannot switch checkouts', async () => {
+      const f = await fixture()
+      const otherRepoId = randomUUID()
+      await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/example/other','https://github.com/example/other.git')`, [otherRepoId, deviceId])
+      const blocked = await store.apply('owner', factoryBinding((await store.read('owner', f.taskId)).task), randomUUID(), {
+        action: 'finish', status: 'blocked', reason: 'Ordinary execution failure without repository selection', evidence: [], output: { runId: f.runId },
+      })
+      const retried = await store.apply('owner', factoryBinding(blocked.task), randomUUID(), { action: 'retry', reason: 'Ordinary retry' })
+      await assert.rejects(dispatch('owner', { binding: factoryBinding(retried.task), agentId, deviceRepoId: otherRepoId }), { code: 'agentProfileModelUnavailable' })
+      const switched = await fixture()
+      const originalQueue = repositorySelectionRuntime.queueLocal
+      repositorySelectionRuntime.queueLocal = async (tx, owner, input, bot, context, source, selection) =>
+        originalQueue(tx, owner, { ...input, deviceRepoId: otherRepoId }, bot, context, source, selection)
+      try {
+        await sweep.run('owner', switched.runId)
+        const state = await store.read('owner', switched.taskId)
+        assert.equal(state.task.status, 'blocked'); assert.equal(state.attempts.length, 1)
+      } finally { repositorySelectionRuntime.queueLocal = originalQueue }
+    })
     await t.test('the real cloud queue reauthorizes the same subscription and defers machine handoff until commit', async child => {
       const { templateModelsFixture } = await import('../../tests/support/template-models')
       const templates = templateModelsFixture([subscription.modelId], { hostedSizes: true })
@@ -170,6 +195,7 @@ test('Agent repository selection creates an authorized new execution, retaining 
       await pool.query(`INSERT INTO cloud_machines("workspaceId","ownerId","operationId","sandboxId","deviceId",state,"runtimeReady") VALUES ($1,'owner',$2,'synthetic-no-provider',$3,'running',true)`, [workspaceId, randomUUID(), deviceId])
       await pool.query(`INSERT INTO bot_desktops("botId","workspaceId","ownerId",display) VALUES ($1,$2,'owner',1)`, [botId, workspaceId])
       await pool.query(`INSERT INTO bot_cloud_runtimes("botId","workspaceId","ownerId",harness,"agentId","repoId") VALUES ($1,$2,'owner','codex',$3,$4)`, [botId, workspaceId, agentId, repoId])
+      subscription = { ...subscription, id: randomUUID() }
       await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject") VALUES ($1,'owner',$2,'codex','connected',1,'synthetic-no-credential',$3,'fixture-provider-subject')`, [connectionId, workspaceId, 'a'.repeat(64)])
       await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,'owner',$2,$3,$4,1,'codex_cli',$5)`, [subscription.id, workspaceId, agentId, connectionId, subscription.modelId])
       const f = await fixture('example/correct', workspaceId)

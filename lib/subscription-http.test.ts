@@ -9,16 +9,21 @@ import type { SubscriptionService } from './subscription-service'
 const workspaceId = randomUUID(), connectionId = randomUUID()
 function connect(failure: Error, oauth = true) {
   const lines: string[] = [], calls: string[] = [], removed: string[] = []
+  const row = { id: connectionId, ownerId: 'user-1', workspaceId, provider: 'codex', epoch: '1', state: 'pending' }
   const service = {
     capabilities: { oauth: { codex: oauth, claude: oauth } },
     repository: {
       pool: { query: async () => ({ rows: [] }) },
       acquire: async () => ({ connectionId, created: true }),
-      connection: async () => ({ id: connectionId, workspaceId, provider: 'codex', epoch: '1' }),
+      connection: async () => row,
       scope: () => ({}),
       remove: async (_owner: string, id: string) => { removed.push(id) },
     },
-    worker: () => ({ call: async (method: string) => { calls.push(method); if (method === 'oauthStart') throw failure; return {} } }),
+    worker: () => ({ call: async (method: string) => {
+      calls.push(method)
+      if (method === 'oauthStart') { row.state = 'reconnect_required'; throw failure }
+      return {}
+    } }),
   } as unknown as SubscriptionService
   const deps: SubscriptionHTTPDependencies = {
     session: async () => ({ userId: 'user-1', sessionId: 'session-secret-value' }),
@@ -120,10 +125,13 @@ test('pause reaches the repository with the owner and needs no provider call', a
 const authorization = { flow: 'device', state: 's'.repeat(43), authorizationUrl: 'https://auth.openai.com/codex/device', userCode: 'ABCD-EFGH', interval: 5, expiresAt: '2099-01-01T00:00:00Z', revision: 2 }
 function lifecycle() {
   const calls: { method: string; params: Record<string, unknown>; signal?: AbortSignal }[] = [], lines: string[] = []
-  const row = { id: connectionId, ownerId: 'alice', workspaceId, provider: 'codex' as const, state: 'pending', epoch: '2', quota: null }
+  const row = { id: connectionId, ownerId: 'alice', workspaceId, provider: 'codex' as const, state: 'pending', epoch: '2', quota: null, removedAt: null as Date | null }
+  const replacement = { ...row, id: randomUUID(), epoch: '1' }
+  const operations: Array<[string, string]> = []
   let acquireCount = 0, removed = false
   let invoke = async (method: string, _params: Record<string, unknown>, _signal?: AbortSignal): Promise<unknown> => {
-    if (method === 'disconnect') { row.state = 'disconnected'; row.epoch = '3'; return { state: row.state, revision: 3 } }
+    if (method === 'disconnect') { row.state = 'disconnected'; row.epoch = '3'; return { id: row.id, provider: row.provider, state: row.state, revision: 3 } }
+    if (method === 'oauthStart') replacement.epoch = '2'
     return authorization
   }
   const service = {
@@ -132,17 +140,28 @@ function lifecycle() {
       pool: { query: async (sql: string) => ({ rows: sql.startsWith('select id,') ? [row] : [] }) },
       acquire: async () => { acquireCount++; return { connectionId, created: false } },
       connection: async (owner: string, id: string) => { assert.equal(owner, 'alice'); assert.equal(id, connectionId); return row },
-      scope: () => ({ ownerId: row.ownerId, workspaceId, connectionId, provider: row.provider }),
+      replacement: async (prior: typeof row, revision: number) => {
+        assert.equal(prior.id, connectionId)
+        assert.equal(prior.state, 'disconnected')
+        assert.equal(revision, 2)
+        row.removedAt = new Date()
+        return replacement
+      },
+      scope: (current: typeof row) => ({ ownerId: current.ownerId, workspaceId, connectionId: current.id, provider: current.provider }),
       connectionBots: async () => [],
       remove: async () => { removed = true },
     },
-    worker: () => ({ call: async (method: string, params: Record<string, unknown>, signal?: AbortSignal) => { calls.push({ method, params, signal }); return invoke(method, params, signal) } }),
+    worker: (scope: { connectionId: string }) => ({ call: async (method: string, params: Record<string, unknown>, signal?: AbortSignal) => {
+      operations.push([scope.connectionId, method])
+      calls.push({ method, params, signal })
+      return invoke(method, params, signal)
+    } }),
     status: async (_owner: string, _id: string, signal?: AbortSignal) => { assert.equal(signal?.aborted, false); return { id: connectionId, state: row.state, revision: Number(row.epoch) } },
   } as unknown as SubscriptionService
   const deps: SubscriptionHTTPDependencies = {
     session: async () => ({ userId: 'alice', sessionId: 'owner-session' }), workspace: async () => undefined, service: () => service, log: line => { lines.push(line) },
   }
-  return { calls, lines, row, deps, service, acquisitions: () => acquireCount, removed: () => removed, invoke: (call: typeof invoke) => { invoke = call },
+  return { calls, lines, row, replacement, operations, deps, service, acquisitions: () => acquireCount, removed: () => removed, invoke: (call: typeof invoke) => { invoke = call },
     send: (body: unknown, signal?: AbortSignal) => subscriptionHTTP(deps)(new Request('https://mikka.test/api/subscriptions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal })),
   }
 }
@@ -185,7 +204,7 @@ test('resume and repeated Connect use the existing pending connection', async ()
   assert.deepEqual(await resumed.json(), { connectionId, ...authorization })
   const connected = await fixture.send({ action: 'connect', workspaceId, provider: 'codex' })
   assert.deepEqual(await connected.json(), { connectionId, ...authorization })
-  assert.deepEqual(fixture.calls.map(call => call.method), ['oauthResume', 'oauthStart'])
+  assert.deepEqual(fixture.calls.map(call => call.method), ['oauthResume', 'oauthResume'])
   assert.equal(fixture.acquisitions(), 1)
   assert.equal(fixture.removed(), false)
 })
@@ -247,7 +266,7 @@ test('the web asks for Claude Code\'s code page; the worker gets that, and nothi
   const fixture = lifecycle()
   const response = await fixture.send({ action: 'reconnect', connectionId, revision: 2, redirect: 'code' })
   assert.equal(response.status, 200)
-  assert.deepEqual(fixture.calls.map(call => [call.method, call.params]), [['disconnect', { revision: 2 }], ['oauthStart', { revision: 3, sessionId: 'owner-session', redirect: 'code' }]])
+  assert.deepEqual(fixture.calls.map(call => [call.method, call.params]), [['disconnect', { revision: 2 }], ['oauthStart', { revision: 1, sessionId: 'owner-session', redirect: 'code' }]])
   const refused = await lifecycle().send({ action: 'reconnect', connectionId, revision: 2, redirect: 'https://evil.test/' })
   assert.equal(refused.status, 409)
 })
@@ -256,18 +275,97 @@ test('explicit reconnect fences a legacy or previous-session pending attempt bef
   const fixture = lifecycle()
   const response = await fixture.send({ action: 'reconnect', connectionId, revision: 2 })
   assert.equal(response.status, 200)
-  assert.deepEqual(fixture.calls.map(call => [call.method, call.params]), [['disconnect', { revision: 2 }], ['oauthStart', { revision: 3, sessionId: 'owner-session' }]])
-  assert.deepEqual(await response.json(), { connectionId, ...authorization })
+  assert.deepEqual(fixture.calls.map(call => [call.method, call.params]), [['disconnect', { revision: 2 }], ['oauthStart', { revision: 1, sessionId: 'owner-session' }]])
+  assert.deepEqual(await response.json(), { connectionId: fixture.replacement.id, ...authorization })
+  const replay = await fixture.send({ action: 'reconnect', connectionId, revision: 2 })
+  assert.equal(replay.status, 200)
+  assert.deepEqual(await replay.json(), { connectionId: fixture.replacement.id, ...authorization })
+  assert.deepEqual(fixture.operations, [[connectionId, 'disconnect'], [fixture.replacement.id, 'oauthStart'], [fixture.replacement.id, 'oauthResume']])
+  assert.equal(fixture.acquisitions(), 0)
+})
+
+test('only the owner of the current revision can replace a subscription', async () => {
+  const body = { action: 'reconnect', connectionId, revision: 2 }
+  const stale = lifecycle()
+  assert.equal((await stale.send({ ...body, revision: 1 })).status, 409)
+  assert.equal((await stale.send({ ...body, revision: 3 })).status, 409)
+  assert.deepEqual(stale.operations, [])
+  const otherWorkspace = lifecycle()
+  otherWorkspace.deps.session = async () => ({ userId: 'alice', sessionId: 'session', tokenWorkspaceId: randomUUID() })
+  assert.equal((await otherWorkspace.send(body)).status, 403)
+  assert.deepEqual(otherWorkspace.operations, [])
+  const foreign = lifecycle()
+  foreign.deps.session = async () => ({ userId: 'bob', sessionId: 'other-session' })
+  foreign.service.repository.connection = async owner => {
+    assert.equal(owner, 'bob')
+    throw new SubscriptionRefusal('account_unavailable')
+  }
+  assert.equal((await foreign.send(body)).status, 409)
+  assert.deepEqual(foreign.operations, [])
+})
+
+test('an unsuccessful or unconfirmed revocation cannot start OAuth', async () => {
+  for (const fail of [true, false]) {
+    const fixture = lifecycle()
+    fixture.row.state = 'connected'
+    fixture.invoke(async () => {
+      if (fail) throw new WorkerRefusal('stale_operation')
+      return { id: randomUUID(), provider: 'codex', state: 'disconnected', revision: 3 }
+    })
+    assert.equal((await fixture.send({ action: 'reconnect', connectionId, revision: 2 })).status, 409)
+    assert.deepEqual(fixture.operations, [[connectionId, 'disconnect']])
+    assert.equal(fixture.row.removedAt, null)
+  }
+})
+
+test('a different session cannot resume a replacement or reopen the retired connection', async () => {
+  const fixture = lifecycle()
+  fixture.row.state = 'connected'
+  const body = { action: 'reconnect', connectionId, revision: 2 }
+  assert.equal((await fixture.send(body)).status, 200)
+  fixture.deps.session = async () => ({ userId: 'alice', sessionId: 'other-session' })
+  fixture.invoke(async (method, params) => {
+    assert.equal(method, 'oauthResume')
+    assert.deepEqual(params, { sessionId: 'other-session' })
+    throw new WorkerRefusal('stale_operation')
+  })
+  assert.deepEqual(await (await fixture.send(body)).json(), { error: 'stale_operation' })
+  assert.equal((await fixture.send({ ...body, revision: 3 })).status, 409)
+  assert.equal((await fixture.send({ action: 'poll', connectionId, state: authorization.state })).status, 409)
+  assert.deepEqual(fixture.operations, [[connectionId, 'disconnect'], [fixture.replacement.id, 'oauthStart'], [fixture.replacement.id, 'oauthResume']])
+})
+
+test('Connect cannot restart a pending row that changed while its reservation was loaded', async () => {
+  for (const state of ['connected', 'disconnected', 'refreshing']) {
+    const fixture = lifecycle()
+    fixture.row.state = state
+    assert.equal((await fixture.send({ action: 'connect', workspaceId, provider: 'codex' })).status, 409)
+    assert.deepEqual(fixture.operations, [])
+  }
 })
 
 test('an overlapping or uncertain start remains available instead of being disconnected by error cleanup', async () => {
   const fixture = lifecycle()
   fixture.service.repository.acquire = async () => ({ connectionId, created: true })
+  fixture.row.epoch = '1'
   fixture.invoke(async () => { throw new WorkerRefusal('credential_busy') })
   const response = await fixture.send({ action: 'connect', workspaceId, provider: 'codex' })
   assert.equal(response.status, 409)
   assert.deepEqual(await response.json(), { error: 'credential_busy' })
   assert.equal(fixture.row.state, 'pending')
   assert.deepEqual(fixture.calls.map(call => call.method), ['oauthStart'])
+  assert.equal(fixture.removed(), false)
+})
+
+test('a late start refusal leaves the replacement and its retired predecessor untouched', async () => {
+  const fixture = lifecycle()
+  fixture.row.epoch = '1'
+  fixture.service.repository.acquire = async () => ({ connectionId, created: true })
+  fixture.invoke(async () => {
+    Object.assign(fixture.row, { state: 'disconnected', epoch: '3', removedAt: new Date() })
+    throw new WorkerRefusal('stale_operation')
+  })
+  assert.equal((await fixture.send({ action: 'connect', workspaceId, provider: 'codex' })).status, 409)
+  assert.deepEqual(fixture.operations, [[connectionId, 'oauthStart']])
   assert.equal(fixture.removed(), false)
 })

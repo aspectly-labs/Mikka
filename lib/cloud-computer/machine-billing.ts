@@ -4,8 +4,6 @@ import { machineLedgerLabel, prepaidMachineMicroUsd, type MachineSize, type E2BM
 import { executionBillingScope } from '@/lib/billing/execution-scope'
 import { runtimeEnv } from '@/lib/env/server'
 
-const FUNDING_REFUSALS = new Set(['verification_required', 'free_allowance_used', 'points_exhausted', 'usage_budget_exhausted', 'billing_authorization_revoked', 'platform_paused', 'billing_scope_missing', 'billing_owner_missing'])
-
 interface MachineChunkIdentity {
   ownerId: string
   workspaceId: string
@@ -32,9 +30,9 @@ const loadBillingRuntime = () => Promise.all([
 
 /** Five minutes on a verified E2B SKU. Its receipt namespace cannot consume
  * a Cloudflare reservation for the same machine or run. */
-export async function fundE2BChunk(chunk: E2BMachineChunk): Promise<boolean> {
+export async function fundE2BChunk(chunk: E2BMachineChunk): Promise<void> {
   const [{ pool }, { hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await loadBillingRuntime()
-  if (!hostedUsage.metered) return false
+  if (!hostedUsage.metered) throw new PaidResourceError('platform_paused')
   const id = machineChunkId(chunk)
   const cost = prepaidMachineMicroUsd(chunk.hourlyMicroUsd)
   const model = machineLedgerLabel(chunk)
@@ -45,24 +43,29 @@ export async function fundE2BChunk(chunk: E2BMachineChunk): Promise<boolean> {
       AND "inputTokens"=0 AND "outputTokens"=0`, [id, model, cost, chunk.workspaceId, chunk.ownerId])
     return row?.state
   }
+  const prior = await receipt()
+  if (prior === 'settled') return
+  if (prior) throw new PaidResourceError('usage_in_progress')
+  const scope = chunk.runId
+    ? await executionBillingScope(pool, { ...chunk, runId: chunk.runId })
+    : { workspaceId: chunk.workspaceId, ownerId: chunk.ownerId, actorId: chunk.ownerId,
+        billingSource: 'credits' as const, attributionComplete: true }
+  if (!scope) throw new PaidResourceError('billing_scope_missing')
+  await reserveMachineUsage(
+    () => hostedBillingScope.run(scope, () => withSharedCredits(chunk.workspaceId,
+      payer => hostedUsage.reserve(payer, model, id, runtimeEnv(), cost, true))),
+    async () => await receipt() === 'settled',
+  )
+}
+
+/** A duplicate reservation can race a successful commit. Only the provider's
+ * exact, scoped receipt authorizes a start, including after that race. */
+export async function reserveMachineUsage(reserve: () => Promise<unknown>, confirmed: () => Promise<boolean>) {
   try {
-    const prior = await receipt()
-    if (prior === 'settled') return true
-    if (prior) return false
-    const scope = chunk.runId
-      ? await executionBillingScope(pool, { ...chunk, runId: chunk.runId })
-      : { workspaceId: chunk.workspaceId, ownerId: chunk.ownerId, actorId: chunk.ownerId,
-          billingSource: 'credits' as const, attributionComplete: true }
-    if (!scope) return false
-    try {
-      await hostedBillingScope.run(scope,
-      () => withSharedCredits(chunk.workspaceId, payer => hostedUsage.reserve(payer, model, id, runtimeEnv(), cost, true)))
-    } catch (error) {
-      if (!(error instanceof PaidResourceError) || error.code !== 'usage_in_progress') throw error
-    }
-    return await receipt() === 'settled'
+    await reserve()
   } catch (error) {
-    if (error instanceof PaidResourceError && FUNDING_REFUSALS.has(error.code)) return false
+    if (error instanceof PaidResourceError && error.code === 'usage_in_progress' && await confirmed()) return
     throw error
   }
+  if (!await confirmed()) throw new PaidResourceError('usage_cost_unavailable')
 }

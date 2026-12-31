@@ -86,7 +86,21 @@ test('protected task Secret claims and use-time checks against PostgreSQL', { sk
     const definition = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: 'Synthetic secret fixture', parent: null, executionId: null, subscription })
     if (projectExecution) definition.projectExecution = projectExecution
     if (!options.legacy) definition.executionIdentity = await freezeExecutionIdentity(pool, { userId: owner, botId: null, deviceId, agentDefinition: definition }, pool, workspaceId)
-    await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","deviceTokenId","agentDefinition",status,"leaseExpiresAt",attempt,"workspaceId") values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,1,$11)', [runId, owner, issueId, agentId, deviceId, repoId, tokenId, definition, options.status ?? 'running', lease, workspaceId])
+    await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","deviceTokenId","agentDefinition",kind,status,"leaseExpiresAt",attempt,"workspaceId") values ($1,$2,$3,$4,$5,$6,$7,$8,\'implement\',$9,$10,1,$11)', [runId, owner, issueId, agentId, deviceId, repoId, tokenId, definition, options.status ?? 'running', lease, workspaceId])
+    const { blueprintDigest, CORE_FACTORY_BLUEPRINT } = await import('../lib/factory/blueprint-spec')
+    const { resolveBlueprintIntake } = await import('../lib/factory/blueprint-engine')
+    const { stage, transitionIds } = resolveBlueprintIntake(CORE_FACTORY_BLUEPRINT, { needsSpec: false })
+    const taskId = randomUUID(), attemptId = randomUUID(), sourceEventId = randomUUID()
+    const tx = await pool.connect()
+    try {
+      await tx.query('BEGIN')
+      await tx.query(`insert into factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
+        values ($1,$2,$3,$4,$5,'{}',$6,'running',$7,'Secret access fixture')`, [taskId, owner, workspaceId, issueId, sourceEventId, stage, attemptId])
+      await tx.query(`insert into factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason,output)
+        values ($1,$2,$3,1,1,'running',$4,'Secret access fixture',$5)`,
+      [attemptId, taskId, stage, runId, JSON.stringify({ requestEpoch: sourceEventId, blueprint: { digest: blueprintDigest(CORE_FACTORY_BLUEPRINT), transitionIds } })])
+      await tx.query('COMMIT')
+    } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
     const caller: DeviceCaller = { userId: owner, tokenId, ...(kind === 'cloud' ? { scopeDeviceId: deviceId, scopeWorkspaceId: workspaceId } : {}) }
     const injection = projectExecution?.environment
       ? await runtime.environmentSecretInjection(ws.id, 'acme/secret-fixture', projectExecution.environment, env, owner)

@@ -1,10 +1,10 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { AuthResult } from 'eve/channels/auth'
 
 export const eveScopeSchema = z.object({
   ownerId: z.string().min(1), botId: z.uuid(), workspaceId: z.uuid(),
-  /** 'factory' is the #3082 Software Factory role surface: sessions opened by
-   * /eve/v1/mikka/factory-attempts for a bound Factory run, never chat. */
+  // The internal Factory channel is reserved for the thread Foreman.
   surface: z.enum(['web','slack','factory']).default('web'),
 })
 export type EveScope = z.infer<typeof eveScopeSchema>
@@ -15,22 +15,30 @@ export function evePlanIssuer(sourceEventId: string) {
   return `urn:mikka:bot:plan:${sourceEventId}`
 }
 
+/** Queued deliveries may share one Eve turn only when they selected the
+ * same account and model. Keep the route id out of delivery metadata. */
+export function eveModelIssuer(expectedModelId?: string | null) {
+  if (expectedModelId === null) return 'urn:mikka:bot:no-model'
+  return expectedModelId ? 'urn:mikka:bot:model:' + createHash('sha256').update(expectedModelId).digest('base64url') : undefined
+}
+
 export function scopeAuth(scope: EveScope): AuthResult {
   return { authenticator: 'mikka', principalType: 'user', principalId: scope.ownerId,
     attributes: { botId: scope.botId, workspaceId: scope.workspaceId, surface: scope.surface } }
 }
 
-export function eveEventAuth(scope: EveScope, sourceEventId: string, planMode = false): AuthResult {
+export function eveEventAuth(scope: EveScope, sourceEventId: string, planMode = false, expectedModelId?: string | null): AuthResult {
   const auth = scopeAuth(scope)
+  const issuer = planMode ? evePlanIssuer(sourceEventId) : eveModelIssuer(expectedModelId)
   return {
     ...auth,
-    ...(planMode ? { issuer: evePlanIssuer(sourceEventId) } : {}),
+    ...(issuer ? { issuer } : {}),
     attributes: { ...auth.attributes, sourceEventId },
   }
 }
 
 export function scopeFromAuth(auth: AuthResult | null | undefined): EveScope {
-  if (auth?.authenticator !== 'mikka' || auth.principalType !== 'user') throw new Error('authRequired')
+  if (auth?.authenticator !== 'mikka' || auth.principalType !== 'user' || auth.attributes?.surface === 'factory') throw new Error('authRequired')
   return eveScopeSchema.parse({ ownerId: auth.principalId, ...auth.attributes })
 }
 

@@ -6,6 +6,8 @@ import { officialRendererFiles, rendererRoot } from './official-ui-tree.mjs'
 /** Files allowed to listen for focus, visibility or app state, and why. */
 export const focusListenerAllowlist = {
   ...(rendererRoot && {
+    [rendererRoot + '/apps/web/src/main.tsx']: 'discard a signed-out page restored from the browser back-forward cache',
+    [rendererRoot + '/packages/patterns/src/useWorkThread.ts']: 'acknowledge a visible thread once it has been read to the bottom',
     [rendererRoot + '/packages/patterns/src/controls.tsx']: 'reports a changed local time zone only when visible, without refetching on plain focus',
   }),
 }

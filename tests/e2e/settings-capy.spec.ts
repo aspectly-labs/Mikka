@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { Pool } from 'pg'
-import { test, expect, register } from './fixtures'
+import { app, test, expect, register } from './fixtures'
 
 // Real compiled official UI and server actions against an isolated PostgreSQL.
 // Only the provider's catalogue is synthetic; this is not a provider OAuth test.
@@ -33,14 +33,10 @@ test('Capy settings hierarchy keeps connected credentials truthful and saves the
   await expect(page.getByText('还没有添加 API Key', { exact: true })).toBeVisible()
   await expect(page.getByText('还没有订阅或 API Key', { exact: true })).toHaveCount(0)
   await filter.getByRole('radio', { name: '全部', exact: true }).click()
-  await expect(page.getByText('需要先添加支持同一模型的 API Key，才会按服务商价格继续运行', { exact: true })).toBeVisible()
-  const fallback = page.getByRole('switch', { name: '订阅额度用完后，自动改用 API Key', exact: true })
-  const before = await fallback.getAttribute('aria-checked')
-  await fallback.click()
-  await expect(fallback).toHaveAttribute('aria-checked', before === 'true' ? 'false' : 'true')
-  await expect.poll(async () => (await db().query('SELECT "apiKeyAfterQuota" FROM "user" WHERE id=$1', [owner.id])).rows[0].apiKeyAfterQuota).toBe(before !== 'true')
-  await page.reload()
-  await expect(fallback).toHaveAttribute('aria-checked', before === 'true' ? 'false' : 'true')
+  await expect(page.getByRole('switch', { name: '订阅额度用完后，自动改用 API Key', exact: true })).toHaveCount(0)
+  const capability = await page.request.get(app(`/api/settings/api-keys?workspace=${workspace.id}`))
+  expect(capability.ok()).toBe(true)
+  expect((await capability.json()).quotaRecovery).toBe('owner_choice')
 
   const evidence = resolve('.hosted-ui/evidence/settings-capy')
   await mkdir(evidence, { recursive: true })

@@ -215,15 +215,19 @@ function fixture({ candidate = false, badEvidence = false, badBot = false, failD
         }
         assert.fail(`unexpected RPC ${action}`)
       }
-      if (path === '/api/factory/agent-profiles') {
+      if (path === '/api/factory/workers') {
         const body = JSON.parse(init.body)
-        // The product saves an Agent 配置 as content only (decision 2026-11-15-1630).
-        assert.equal(body.workspaceId, caseWorkspace)
-        assert.equal(body.profile.model, undefined); assert.equal(body.profile.harness, undefined)
-        const profile = { ...body.profile, roles: [], harness: 'auto', model: { mode: 'inherit' }, id: id(500 + ++profileCount), version: 1, digest: 'e'.repeat(64) }
-        profiles.set(profile.id, profile); return json({ profile })
+        assert.equal(url.searchParams.get('workspaceId'), caseWorkspace)
+        assert.equal(body.workspaceId, undefined)
+        assert.equal(body.profile, undefined)
+        assert.equal(body.routing.place, candidate ? 'device' : 'cloud')
+        assert.equal(body.routing.deviceId, candidate ? deviceId : undefined)
+        assert.equal(body.routing.agentId, candidate ? agentId : undefined)
+        assert.equal(body.routing.model, models[body.routing.harness])
+        const worker = { ...body, kind: 'custom', capabilityRole: 'implementer', id: id(500 + ++profileCount), version: 1, digest: 'e'.repeat(64) }
+        profiles.set(worker.id, worker); return json({ worker })
       }
-      if (path.startsWith('/api/factory/agent-profiles/')) { assert.equal(init.method, 'DELETE'); return json({ archived: true }) }
+      if (path.startsWith('/api/factory/workers/')) { assert.equal(init.method, 'DELETE'); return json({ archived: true }) }
       if (path === '/api/agents/eve/v1/session') {
         const body = JSON.parse(init.body)
         if (body.message !== undefined) {
@@ -340,7 +344,7 @@ test('the explicitly authorized Codex actor uses its own model and personal work
   assert.equal(sample.execution.ownedScope.access, 'owner'); assert.equal(sample.execution.ownedScope.verified, true)
   assert.equal(sample.execution.ownedScope.requesterHash, sample.execution.ownedScope.payerHash)
   assert.equal(sample.cleanup.status, 'passed'); assert.equal(report.cleanup.workspaceRestored, true)
-  assert.equal(io.calls.filter(call => call.path === '/api/factory/agent-profiles' && call.init.method === 'POST').length, 1)
+  assert.equal(io.calls.filter(call => call.path === '/api/factory/workers' && call.init.method === 'POST').length, 1)
   assert.deepEqual(fixtures.map(row => row.kind), ['bot', 'profile', 'issue', 'run'])
   assert.equal(fixtures.at(-1).id, sample.runId); assert.equal(fixtures.at(-1).issueId, sample.issueId)
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE|alexjiang|SMOKE_OWNER|workspace_share/)
@@ -361,7 +365,7 @@ test('the owned actor never invokes Claude or accepts another credential owner, 
 test('an owned native profile does not authorize a Coordinator call through a shared-only model', async () => {
   const io = fixture({ ownedCodex: true, ownedChatMenu: 'shared' })
   const report = await runCloudStartup(ownedCase, { env: ownedEnv, ...io })
-  assert.equal(io.calls.filter(call => call.path === '/api/factory/agent-profiles' && call.init.method === 'POST').length, 1, 'the native profile already selected an owned source')
+  assert.equal(io.calls.filter(call => call.path === '/api/factory/workers' && call.init.method === 'POST').length, 1, 'the native profile already selected an owned source')
   assert.equal(report.status, 'failed')
   assert.equal(report.samples[0].error, 'startup_own_chat_model_ambiguous')
   assert.equal(report.samples[0].phase, 'chat_model_selection')
@@ -442,7 +446,7 @@ test('a fetch timeout wrapped by the session client preserves the coordinator-su
 test('fixed pre-execution entry phases distinguish HTTP, API, RPC and action refusal without copying response bodies', async () => {
   const cases = [
     { action: 'model-order.getModelOrder', phase: 'profile_selection', status: 503, code: 'startup_http_error' },
-    { path: '/api/factory/agent-profiles', phase: 'profile_create', status: 429, code: 'startup_http_error' },
+    { path: '/api/factory/workers', phase: 'profile_create', status: 429, code: 'startup_http_error' },
     { action: 'execution-settings.getBotModelMenu', phase: 'chat_model_selection', body: { error: 'PRIVATE_API_REFUSAL' }, code: 'startup_api_refused' },
     { action: 'execution-settings.getBotModelMenu', phase: 'chat_model_selection', body: { version: 1, ok: false }, code: 'startup_rpc_refused' },
     { action: 'execution-settings.getBotModelMenu', phase: 'chat_model_selection', body: { version: 1, ok: true, result: { error: 'PRIVATE_ACTION_REFUSAL' } }, code: 'startup_action_refused' },
@@ -493,13 +497,13 @@ test('profile validation and pre-sample build pin keep their own stage instead o
   const io = fixture({ candidate: true, runtime: true }), original = io.fetchImpl
   io.fetchImpl = async (url, init) => {
     const response = await original(url, init)
-    if (!url.pathname.endsWith('/api/factory/agent-profiles')) return response
-    const value = await response.json(); value.profile.digest = 'PRIVATE_INVALID_PROFILE'
-    value.profile.subscriptionSelectionFailure = 'PRIVATE_UNTRUSTED_REASON'
+    if (!url.pathname.endsWith('/api/factory/workers')) return response
+    const value = await response.json(); value.worker.digest = 'PRIVATE_INVALID_PROFILE'
+    value.worker.subscriptionSelectionFailure = 'PRIVATE_UNTRUSTED_REASON'
     return Response.json(value)
   }
   const report = await runCloudStartup(oneCodexCandidate(), { env, ...io })
-  assert.deepEqual(report.samples[0].failure, { phase: 'profile_validation', code: 'startup_profile_not_content_only' })
+  assert.deepEqual(report.samples[0].failure, { phase: 'profile_validation', code: 'startup_profile_source_mismatch' })
   assert.equal(Object.hasOwn(report.samples[0], 'subscriptionSelectionFailure'), false)
   assert.equal(io.samples.length, 0)
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE_INVALID_PROFILE|PRIVATE_UNTRUSTED_REASON/)
@@ -788,7 +792,7 @@ test('subscription selection failures distinguish missing, ambiguous and foreign
       assert.deepEqual(sample.cleanup, { status: 'passed', errors: [] })
       assert.equal(report.cleanup.workspaceRestored, true)
       assert.equal(io.samples.length, 0, 'selection failure cannot dispatch a run')
-      assert.equal(io.calls.filter(call => call.path === '/api/factory/agent-profiles' && call.init.method === 'POST').length, 0)
+      assert.equal(io.calls.filter(call => call.path === '/api/factory/workers' && call.init.method === 'POST').length, 0)
       assert.ok(io.calls.filter(call => call.init.body?.includes('model-order.')).every(call => JSON.parse(call.init.body).action === 'model-order.getModelOrder'))
       assert.equal(io.calls.at(-1).path, '/api/auth/sign-out')
       assert.doesNotMatch(JSON.stringify(sample), /PRIVATE|credentialOwnerId|connectionId/)
@@ -824,7 +828,7 @@ test('workspace restore failure is visible but never suppresses profile cleanup 
   const io = fixture({ failRestore: true }), report = await runCloudStartup(options(), { env, ...io })
   assert.equal(report.status, 'failed')
   assert.deepEqual(report.cleanup.errors.map(row => row.step), ['workspace_restore'])
-  assert.equal(io.calls.filter(call => call.init.method === 'DELETE' && call.path.startsWith('/api/factory/agent-profiles/')).length, 2)
+  assert.equal(io.calls.filter(call => call.init.method === 'DELETE' && call.path.startsWith('/api/factory/workers/')).length, 2)
   assert.equal(io.calls.at(-1).path, '/api/auth/sign-out')
 })
 
@@ -1141,7 +1145,7 @@ test('formal cloud diagnostics require the prepared dedicated Bot before creatin
   assert.deepEqual(report.failure, { phase: 'timing_configuration', code: 'startup_diagnostic_bot_required' })
   assert.equal(report.status, 'failed')
   assert.equal(io.samples.length, 0)
-  assert.equal(io.calls.some(call => call.path === '/api/factory/agent-profiles' || call.init.body?.includes('bots.createBot') || call.init.body?.includes('workspace-secrets.')), false)
+  assert.equal(io.calls.some(call => call.path === '/api/factory/workers' || call.init.body?.includes('bots.createBot') || call.init.body?.includes('workspace-secrets.')), false)
   assert.equal(io.calls.at(-1).path, '/api/auth/sign-out')
 })
 
@@ -1203,7 +1207,7 @@ test('member cloud diagnostics fail before creating any variable they cannot del
   assert.equal(report.error, 'startup_timing_variable_cleanup_forbidden')
   assert.equal(io.calls.filter(call => call.init.body?.includes('workspace-secrets.listSecrets')).length, 1)
   assert.equal(io.calls.some(call => /workspace-secrets\.(create|replace|delete)Secret/.test(call.init.body ?? '')), false)
-  assert.equal(io.calls.some(call => call.init.body?.includes('bots.createBot') || call.path === '/api/factory/agent-profiles'), false)
+  assert.equal(io.calls.some(call => call.init.body?.includes('bots.createBot') || call.path === '/api/factory/workers'), false)
   assert.equal(report.cleanup.workspaceRestored, true)
   assert.equal(io.calls.at(-1).path, '/api/auth/sign-out')
 })

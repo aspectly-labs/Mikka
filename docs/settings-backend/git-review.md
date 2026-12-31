@@ -84,7 +84,6 @@ Use the provider's existing PR controls to cancel such a request.
 
 | Key | Allowed value | Product default |
 | --- | --- | --- |
-| `codeReviewModel` | Model identifier, or empty to use the actor's authorized preference | `""` |
 | `codeReviewSeverity` | `low`, `medium`, `high`, `critical` | `medium` |
 | `codeReviewIgnoredPaths` | Up to 100 repository-relative globs | `[]` |
 | `codeReviewOutput` | `comments` or `summary` | `comments` |
@@ -96,8 +95,9 @@ PATCH route and the `code-review` reset group. They return the same
 
 These preferences shape existing Factory review prompts and automatic PR
 review tasks. Severity and ignored paths never waive task acceptance
-criteria, security findings or evidence requirements. Model selection uses
-the existing authorization and model-routing path.
+criteria, security findings or evidence requirements. The Worker assigned to each Factory stage
+provides its model, reasoning effort, account and execution environment.
+The Reviewer Worker supplies those choices for independent review.
 
 Repository automation has a dedicated list because it identifies installed
 repositories and their existing durable schedules:

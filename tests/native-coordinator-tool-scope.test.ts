@@ -27,7 +27,11 @@ const readRunResult = mock.fn(async (userId: string, _runId: string) => {
 const publicTaskView = { contractVersion: 2, task: { version: 2, id: 'task', revision: 99, stage: 'handoff', needsYou: { kind: 'pr_review', since: '2026-11-05T00:00:00Z' } },
   binding: { taskId: 'task', issueId: 'issue', attemptId: 'attempt', candidateId: 'candidate', revision: 99 }, attempts: [], candidates: [] }
 const readPublicTask = mock.fn(async (..._args: unknown[]) => publicTaskView)
-const scopedFactoryStore = { read: async () => assert.fail('scoped Coordinator must use the public reader') }
+const scopedFactoryStore = { read: async () => assert.fail('scoped Coordinator must use the public reader'), listPublicForIssue: async () => [] }
+const issueBody = 'a'.repeat(8000) + '只提交草稿，不要发布。'
+const issueForUser = mock.fn(async () => ({ id: 'issue', title: 'Draft',
+  content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: issueBody }] }] } }))
+const visibleRuns = mock.fn(async () => [])
 const factoryForBot = mock.fn((_botId: string | null) => scopedFactoryStore)
 const hostQuestionReference = {
   questionId:'question',questionRevision:4,
@@ -53,7 +57,7 @@ stub('../lib/coordinator/issue-team.ts', { coordinatorTaskWorkspace: async (owne
 stub('../lib/issue-visibility.ts',{issueVisibility:effect})
 stub('../lib/factory/queue-local.ts',{queueTaskRun:effect})
 stub('../lib/factory/queue-cloud.ts',{queueFactoryCloudRun:effect})
-stub('../lib/agent-runs.ts',{addRunMessage:effect,queueRun:effect,readRun:readRunResult,requestRunStop:effect,visibleRuns:effect})
+stub('../lib/agent-runs.ts',{addRunMessage:effect,queueRun:effect,readRun:readRunResult,requestRunStop:effect,visibleRuns})
 stub('../lib/db/index.ts', { db: {}, pool: null })
 stub('../lib/mcp/actions.ts',{listAgents:effect})
 stub('../lib/search/index.ts',{webSearch:effect})
@@ -63,7 +67,8 @@ stub('../lib/app-policy/store.ts',{botMayUseApp:policyChecks})
 stub('../workflows/coordinator/agent-kit-steps.ts', { beforeAgentTool: async () => {}, afterAgentTool: async () => {} })
 stub('../lib/operations/write-runtime.ts',{personalWriteFromRun:effect})
 stub('../lib/pending-action-store.ts',{writeAccountAction:effect,proposeRepositoryPush:effect})
-stub('../lib/issue-access.ts',{issueForUser:effect})
+stub('../lib/issue-access.ts',{issueForUser})
+stub('../lib/thread-dispatch.ts',{latestTaskRun:async()=>null})
 stub('../lib/telegram/client.ts',{postTelegramText:effect})
 stub('../lib/attention/store.ts',{recordDecision:effect})
 stub('../lib/factory/server.ts', { factoryForBot, factoryRequestSource: effect })
@@ -91,7 +96,7 @@ beforeEach(()=>{
   appAllowed=true;policyChecks.mock.resetCalls()
   projectExecutionActive=true;projectExecutionMissing=false;projectDecisionWrite.mock.resetCalls()
   revoked=false;uncertain=false;runDetail=null
-  for (const fn of [checks,effect,readRunResult,readPublicTask,factoryForBot,factoryRuntimeForBot,...Object.values(questions)]) fn.mock.resetCalls()
+  for (const fn of [checks,effect,issueForUser,visibleRuns,readRunResult,readPublicTask,factoryForBot,factoryRuntimeForBot,...Object.values(questions)]) fn.mock.resetCalls()
 })
 
 test('an unavailable interactive Eve search returns without calling the legacy search provider', async () => {
@@ -144,13 +149,13 @@ const calls = {
   findRepository:()=>steps.findRepository(user,{name:'repo'},scope),
   githubTools:()=>steps.githubMcp(user,{},scope),
   githubCall:()=>steps.githubMcp(user,{name:'get_me',arguments:{}},scope),
-  dispatchRun:()=>steps.dispatchRun(user,{issueId:'issue',agentId:'agent',repo:'owner/repo'},scope,COORDINATOR_BOT),
+  dispatchRun:()=>steps.dispatchRun(user,{issueId:'issue',repo:'owner/repo'},scope,COORDINATOR_BOT),
   listComputerWorkspaces:()=>steps.listComputerWorkspaces(user,scope),
   createComputerBot:()=>steps.createComputerBot(user,{workspaceId:'workspace',name:'Bot'},'tool-call',scope),
   listComputerBots:()=>steps.listComputerBots(user,scope),
   wakeComputerBot:()=>steps.wakeComputerBot(user,{botId:'bot'},scope),
   listBotSubscriptions:()=>steps.listBotSubscriptions(user,{botId:'bot'},scope),
-  bindComputerSubscription:()=>steps.bindComputerSubscription(user,{botId:'bot',connectionId:'connection',revision:1,harness:'codex',modelId:'model'},'tool-call',scope),
+
   dispatchComputerTask:()=>steps.dispatchComputerTask(user,{botId:'bot',issueId:'issue',harness:'codex',model:'model'},'tool-call',scope),
   listRuns:()=>steps.listRuns(user,{},scope,COORDINATOR_BOT),
   getRun:()=>steps.getRun(user,{runId:'run'},scope,COORDINATOR_BOT),
@@ -165,6 +170,8 @@ for (const [name,call] of Object.entries(calls)) {
     await assert.rejects(call(),/coordinatorExpiredOrLeaseLost/)
     assert.deepEqual(checks.mock.calls.map(call=>call.arguments),[[user,scope.holder,scope.turnId,scope.callId]])
     assert.equal(effect.mock.callCount(),0)
+    assert.equal(issueForUser.mock.callCount(),0)
+    assert.equal(visibleRuns.mock.callCount(),0)
     assert.equal(readRunResult.mock.callCount(),0)
     assert.equal(readPublicTask.mock.callCount(),0)
   })
@@ -229,14 +236,23 @@ const hostReport = {
   privateExtra:'do not expose the whole report',
 }
 
+test('getIssue preserves the final constraint in a long task description',async()=>{
+  const result=await steps.getIssue(user,{issueId:'issue'},scope,COORDINATOR_BOT)
+  assert.ok('body' in result)
+  assert.equal(result.body,issueBody)
+})
+
 test('getRun exposes exact persisted host evidence for a stopped owned run',async()=>{
-  runDetail={run:{...stoppedRun,report:hostReport},chunks:[],messages:[]}
+  const chunks=[{type:'text-delta',id:'text-1',delta:'a'.repeat(1000)+'\nBuild failed'},
+    {type:'tool-output-available',toolCallId:'build',output:{exitCode:1}}]
+  runDetail={run:{...stoppedRun,report:hostReport},chunks,messages:[]}
   const result=await steps.getRun(user,{runId:'run'},scope,COORDINATOR_BOT)
   assert.ok('id' in result)
   assert.deepEqual({sourceCommit:result.sourceCommit,skillMount:result.skillMount,runtime:result.runtime,verify:result.verify},
     {sourceCommit:hostReport.sourceCommit,skillMount:hostReport.skillMount,runtime:hostReport.runtime,verify:hostReport.verify})
   assert.equal(result.status,'stopped')
   assert.equal(result.summary,hostReport.summary)
+  assert.deepEqual(result.recentEvents,chunks)
   assert.equal('privateExtra' in result,false)
   assert.deepEqual(readRunResult.mock.calls.map(call=>call.arguments),[[user,'run','latest-events']])
 })
@@ -255,6 +271,7 @@ test('getRun preserves the restricted teammate projection with no host evidence'
   const result=await steps.getRun(user,{runId:'run'},undefined,COORDINATOR_BOT)
   assert.ok('id' in result)
   assert.deepEqual([result.summary,result.sourceCommit,result.skillMount,result.runtime,result.verify],[null,null,null,null,null])
+  assert.deepEqual(result.recentEvents,[])
   assert.equal(JSON.stringify(result).includes('requested-model'),false)
 })
 

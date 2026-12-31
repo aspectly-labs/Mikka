@@ -141,7 +141,6 @@ test('Wave 2, Wave 8 & Wave 12 anti-regression: removed fake stubs, dead shells,
 test('Wave 2 unified Warp Factory execution entrypoints declare Stripe defineRoute guards, real Idempotency-Key forwarding, and capability-sealing enforcement', () => {
   const guardedRoutes = [
     'app/api/threads/[runId]/side-threads/route.ts',
-    'app/api/threads/[runId]/fork/route.ts',
     'app/api/threads/[runId]/automation/route.ts',
     'app/api/conversations/[id]/messages/route.ts',
     'app/api/bots/[botId]/subagents/route.ts',
@@ -154,7 +153,7 @@ test('Wave 2 unified Warp Factory execution entrypoints declare Stripe defineRou
   }
 
   for (const [file, symbol] of [
-    ['lib/thread-lifecycle.ts', 'buildFactoryExecutionEnvelope'],
+    ['lib/thread-lifecycle.ts', 'startFactoryThread'],
     ['lib/coordinator/group-turns.ts', 'buildFactoryExecutionEnvelope'],
     ['lib/coordinator/group-factory.ts', 'buildFactoryExecutionEnvelope'],
     ['lib/schedules/runtime.ts', 'buildFactoryExecutionEnvelope'],

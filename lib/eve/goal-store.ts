@@ -58,6 +58,20 @@ export async function eveGoalTurnAuthority(tx: Executor, scope: EveScope, bindin
   return !row ? 'ordinary' : row.current ? 'active' : row.stopping ? 'stopping' : 'stale'
 }
 
+/** Resume, continuation and their child turns have no new user message.
+ * Recover only the payer from the active Goal's original submission. */
+export async function eveGoalModelId(scope: EveScope, binding: TurnBinding) {
+  const { rows: [source] } = await db.execute<{ model: string | null }>(sql`
+    SELECT e.payload->>'expectedModelId' AS model
+    FROM eve_bot_goal_turns t JOIN eve_sessions s USING(session_id)
+    JOIN eve_bot_goals g ON g.session_id=t.session_id AND g.id=t.goal_id AND g.generation=t.generation
+    JOIN eve_bot_goal_operations o ON o.session_id=t.session_id AND o.goal_id=t.goal_id AND o.kind='start'
+    JOIN coordinator_events e ON e.id=o.source_event_id AND e."userId"=s.owner_id AND e."botId"=s.bot_id
+    WHERE ${sessionBinding(scope, binding.sessionId)} AND t.turn_id=${binding.turnId}
+      AND g.status='active' AND g.active_turn_id=t.turn_id AND e.kind='user_message'`)
+  return source?.model || null
+}
+
 export async function assertEveGoalCanExecute(scope: EveScope, binding: TurnBinding) {
   if (scope.surface !== 'web') return
   const authority = await eveGoalTurnAuthority(db, scope, binding)

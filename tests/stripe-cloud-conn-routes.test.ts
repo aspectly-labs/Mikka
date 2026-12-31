@@ -50,7 +50,7 @@ let serverSession: { user: { id: string }; session: { id: string } } | null = nu
 let serverSessionThrows: Error | null = null
 
 let sessionReads = 0
-const authorize = 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize'
+const authorize = `${ORIGIN}/mikka/cloud/oauth/authorize`
 const cloudClient = {
   view: mock.fn(async () => makeCloudView({ serverSecret: SECRET_CANARY, accessToken: SECRET_CANARY })),
   beginBinding: mock.fn(async () => ({ url: authorize + '?state=abc', verifier: SECRET_CANARY })),
@@ -82,7 +82,7 @@ function makeCloudView(extra: Record<string, unknown> = {}) {
   return {
     registered: true,
     serverId: '88888888-8888-4888-8888-888888888888',
-    serviceUrl: 'https://app.aspectlylabs.com/mikka/cloud',
+    serviceUrl: `${ORIGIN}/mikka/cloud`,
     administrator: true,
     team: { connected: true, scopes: ['github', 'models'] },
     personal: { connected: false, revoked: false, scopes: [] },
@@ -485,7 +485,7 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
   assertStripeHeaders(bindRes, 'req-bind-1')
   const bindText = await bindRes.text()
   assert.equal(bindText.includes(SECRET_CANARY), false)
-  assert.deepEqual(JSON.parse(bindText), { url: 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=abc' })
+  assert.deepEqual(JSON.parse(bindText), { url: `${authorize}?state=abc` })
 
   assert.deepEqual(cloudClient.beginBinding.mock.calls[0].arguments, ['user-1', 'sess-1', ['github', 'models']])
   assert.equal(settingsChanged.mock.callCount(), 0)
@@ -509,9 +509,10 @@ test('POST /api/cloud/connect enforces auth, edition, PAT, CSRF, Zod schemas, 41
 
   const untrustedAuthorizeUrls = [
     `${EVIL_ORIGIN}/oauth/authorize?state=xyz`,
-    'https://app.aspectlylabs.com/mikka/cloud/other?state=xyz',
+    'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=xyz',
+    `${ORIGIN}/mikka/cloud/other?state=xyz`,
     'http://127.0.0.1:9999/mikka/cloud/oauth/authorize?state=xyz',
-    'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=xyz#frag',
+    `${authorize}?state=xyz#frag`,
     'javascript:alert(1)',
   ]
   for (const badUrl of untrustedAuthorizeUrls) {
@@ -568,7 +569,7 @@ test('POST /api/cloud/connect stays 100% stateless and does not falsely echo Ide
   assert.equal(first.status, 200)
   // Incoming Idempotency-Key header is accepted cleanly, but never echoed as a false replay guarantee.
   assertStripeHeaders(first, undefined, null)
-  assert.deepEqual(await first.json(), { url: 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=st_1' })
+  assert.deepEqual(await first.json(), { url: `${authorize}?state=st_1` })
 
   const second = await cloudConnectRoute.POST(makeReq('/api/cloud/connect', {
     method: 'POST',
@@ -577,7 +578,7 @@ test('POST /api/cloud/connect stays 100% stateless and does not falsely echo Ide
   }))
   assert.equal(second.status, 200)
   assertStripeHeaders(second, undefined, null)
-  assert.deepEqual(await second.json(), { url: 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize?state=st_2' })
+  assert.deepEqual(await second.json(), { url: `${authorize}?state=st_2` })
   assert.equal(cloudClient.beginBinding.mock.callCount(), 2)
 })
 

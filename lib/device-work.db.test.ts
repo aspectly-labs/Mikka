@@ -1,6 +1,5 @@
 import { measured } from '../tests/helpers/read-metrics'
 import { seedFixtureWorkspace } from '../tests/helpers/task-workspace'
-import { runMessagePrompt } from './run-message-prompt'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -42,20 +41,35 @@ dbTest('one read of a device\'s runs finds its stops, messages and queued runs',
     const workspaceId = await seedFixtureWorkspace(pool, owner)
     const run = (id: string, deviceId: string, status: string, stop = false) => pool.query(
       `insert into agent_runs (id, "agentId", "userId", "deviceId", "workspaceId", status, "stopRequestedAt") values ($1, $2, $3, $4, $6, $5, ${stop ? 'now()' : 'null'})`, [id, agent, owner, deviceId, status, workspaceId])
-    await run(ids.queued, device, 'queued')
-    await run(ids.skippedQueued, device, 'queued')
+    // The two competing claims need independent, current Blueprint attempts.
+    const { seedBoundBot, seedIssue, seedWorkRun } = await import('../tests/support/workspace-admin-db')
+    const { bindCloudWorkerFixture } = await import('../tests/support/cloud-worker-admission')
+    const botId = await seedBoundBot(pool, workspaceId, owner)
+    for (const id of [ids.queued, ids.skippedQueued]) {
+      const issueId = await seedIssue(pool, owner, workspaceId, { registered: true })
+      await seedWorkRun(pool, { id, userId: owner, workspaceId, issueId, botId, agentId: agent, deviceId: device, status: 'queued' })
+      await bindCloudWorkerFixture(pool, { userId: owner, issueId, botId, runId: id, needsSpec: false })
+    }
     await run(ids.stopping, device, 'running', true)
     await run(ids.running, device, 'running')
     await run(ids.finished, device, 'succeeded', true)
     await run(ids.elsewhere, other, 'queued')
-    await pool.query(`insert into run_messages (id, "runId", "userId", text) values ($1, $2, $3, 'please also add a test')`, [message, ids.running, owner])
+    const url = 'https://github.com/acme/mikka/pull/2837'
+    const text = `  /compact\n\nSee ${url}  `
+    await pool.query(`insert into run_messages (id, "runId", "userId", text) values ($1, $2, $3, $4)`, [message, ids.running, owner, text])
 
     const work = await deviceWork(device, [ids.skippedQueued], { queued: true })
     assert.deepEqual(work.queuedRuns, [ids.queued], 'queued runs of this device, without skipped ones')
-    assert.deepEqual(work.commands, [
-      { kind: 'stop', runId: ids.stopping },
-      { kind: 'input', runId: ids.running, messageId: message, text: runMessagePrompt({ id: message, runId: ids.running, origin: 'owner', text: 'please also add a test' }) },
-    ])
+    assert.equal(work.commands.length, 2)
+    assert.deepEqual(work.commands[0], { kind: 'stop', runId: ids.stopping })
+    const input = work.commands[1]
+    assert.ok(input.kind === 'input')
+    const { inputContext, ...command } = input
+    assert.deepEqual(command, { kind: 'input', runId: ids.running, messageId: message, text })
+    assert.deepEqual(inputContext?.map(block => block.kind), ['evidence', 'evidence'])
+    assert.deepEqual(JSON.parse(inputContext![0].text).source, { type: 'run_message', id: message, runId: ids.running })
+    assert.deepEqual(JSON.parse(inputContext![1].text).references,
+      [{ type: 'pr', id: url, offset: text.indexOf(url), length: url.length }])
     assert.deepEqual((await deviceWork(device, [], { queued: false })).queuedRuns, [], 'a device with scheduling off is offered no runs')
     await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [ids.queued])
     assert.deepEqual((await deviceWork(device, [], { queued: true })).queuedRuns, [ids.skippedQueued], 'a deleted queued offer never consumes a device slot')

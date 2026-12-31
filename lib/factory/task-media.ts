@@ -6,6 +6,7 @@ import { withBasePath } from '../base-path'
 import { writeTransaction } from '../operations/write-transaction'
 import { tokenWorkspace } from '../tokens/principal'
 import { FactoryError } from './contract'
+import { factoryStagesSql } from './public-flow'
 import { maskFactoryNote } from './note-mask'
 import type { createFactoryStore, FactoryTask } from './store'
 
@@ -37,7 +38,7 @@ export async function readFactoryTaskMedia(tx: Pick<PoolClient, 'query'>, task: 
   const { rows } = await tx.query<MediaRow>(`SELECT c.id AS "captureId",c."runId",c.kind,c."contentType",c.source,c.title,c.size,c."durationMs",c."createdAt"
     FROM run_captures c JOIN agent_runs r ON r.id=c."runId" AND r."userId"=c."userId"
     WHERE c."userId"=$2 AND r."issueId"=$3 AND r."workspaceId"=$4 AND (c."issueId" IS NULL OR c."issueId"=$3) AND c.status='ready'
-      AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=$1 AND a."runId"=r.id)
+      AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=$1 AND a."runId"=r.id AND a.stage IN (${factoryStagesSql}))
     ORDER BY c."createdAt",c.id`, [task.id,task.userId,task.issueId,task.workspaceId ?? null])
   const reader=tokenReader(task.userId)
   // readFactoryActivity keeps this helper inside withDatabaseClient(tx), so
@@ -60,7 +61,7 @@ export async function authorizeFactoryTaskCapture(pool: Pool, store: Pick<Return
     const { rows:[capture] } = await tx.query<{runId:string}>(`SELECT c."runId" FROM run_captures c
       JOIN agent_runs r ON r.id=c."runId" AND r."userId"=c."userId"
       WHERE c.id=$1 AND c."userId"=$2 AND r."issueId"=$3 AND r."workspaceId"=$5 AND (c."issueId" IS NULL OR c."issueId"=$3) AND c.status='ready'
-        AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=$4 AND a."runId"=r.id)`,
+        AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=$4 AND a."runId"=r.id AND a.stage IN (${factoryStagesSql}))`,
     [captureId,task.userId,task.issueId,task.id,task.workspaceId ?? null])
     if (!capture) throw new FactoryError('factoryNotFound')
     const reader=tokenReader(task.userId)

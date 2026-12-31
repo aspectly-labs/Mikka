@@ -1,19 +1,18 @@
 import 'server-only'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, exists, isNull } from 'drizzle-orm'
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { codexGoalBindingSchema, codexGoalIntentSchema, codexGoalProgressSchema, type CodexGoalIntent } from '@mikka/protocol/run'
 import { pool } from '@/lib/db'
-import { agentRuns, coordinatorEvents, runGoalProgress } from '@/lib/db/schema'
+import { agentRuns, agents, coordinatorEvents, runGoalProgress } from '@/lib/db/schema'
 import { queueFactoryRun, type queueRun, type RunDispatchOrigin } from '@/lib/agent-runs'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { ActionFailureError } from '@/lib/action-error'
-import { queueFactoryTask } from './task-dispatch'
-import type { ThreadReplacement } from '../thread-dispatch'
+import { queueFactoryTask, type FactoryTaskTransaction } from './task-dispatch'
 import type { TaskDispatchCommand } from './profile-request'
 import { continuedRunPolicyCeiling } from '@/lib/computer/run-model'
 
-export async function queueTaskRun(userId: string, input: Parameters<typeof queueRun>[1] & { command?: TaskDispatchCommand; replacement?: ThreadReplacement; needsSpec?: boolean; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; codexGoal?: CodexGoalIntent }, botId: string | null = null,
-  execution?: Parameters<typeof queueRun>[3], sourceEventId?: string, dispatch: RunDispatchOrigin = {}) {
+export async function queueTaskRun(userId: string, input: Parameters<typeof queueRun>[1] & { command?: TaskDispatchCommand; needsSpec?: boolean; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; codexGoal?: CodexGoalIntent }, botId: string | null = null,
+  execution?: Parameters<typeof queueRun>[3], sourceEventId?: string, dispatch: RunDispatchOrigin = {}, existing?: FactoryTaskTransaction) {
   // Entry provenance never enters the selection digest: a retry from another
   // entry is the same work, not a conflict. Production callers pass `origin`;
   // lib/run-origin-writes.test.ts enumerates them so a new caller cannot rely
@@ -22,19 +21,30 @@ export async function queueTaskRun(userId: string, input: Parameters<typeof queu
   const origin = dispatch.origin ?? 'web'
   if (await (await import('@/lib/code-review/request-authority')).requestedCodeReviewReadOnly(userId, sourceEventId)) input = { ...input, readOnly: true }
   input = { ...input, policyCeiling: await continuedRunPolicyCeiling(pool, userId, input.issueId, input.threadRunId, input.policyCeiling) }
-  const { rows: [agent] } = await pool.query('SELECT "deviceId" FROM agents WHERE id=$1 AND "userId"=$2', [input.agentId, userId])
-  if (!agent?.deviceId) throw new ActionFailureError('agentNoDevice')
-  const repo = await ensureDeviceRepository(userId, agent.deviceId, input.repo)
+  // Check the old computer before registering a repository on the new one.
+  // Reattaching an Agent does not move its previous tasks with it.
+  const priorRunId = input.threadRunId
+  const db = drizzle(existing?.client ?? pool)
+  const [agent] = await db.select({ deviceId: agents.deviceId }).from(agents).where(and(
+    eq(agents.id, input.agentId), eq(agents.userId, userId),
+    priorRunId ? exists(db.select({ id: agentRuns.id }).from(agentRuns).where(and(
+      eq(agentRuns.id, priorRunId), eq(agentRuns.userId, userId), eq(agentRuns.issueId, input.issueId),
+      eq(agentRuns.agentId, agents.id), eq(agentRuns.deviceId, agents.deviceId), isNull(agentRuns.deletedAt),
+    ))) : undefined,
+  ))
+  if (!agent?.deviceId) throw new ActionFailureError(input.threadRunId ? 'threadCannotContinue' : 'agentNoDevice')
+  const pinnedDeviceId = input.pinnedDeviceId ?? (priorRunId ? agent.deviceId : undefined)
+  const repo = await ensureDeviceRepository(userId, agent.deviceId, input.repo, existing?.client)
   const previous = input.threadRunId ? (await pool.query(`SELECT t."botId",t.status FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 ORDER BY a.position DESC LIMIT 1`, [input.threadRunId, userId])).rows[0] : undefined
   if (previous && !['cancelled','revoked'].includes(previous.status)) botId = previous.botId
   return queueFactoryTask(pool, userId, {
     command: input.command, issueId: input.issueId, botId, agentId: input.agentId, deviceRepoId: repo.id, note: input.note,
-    ownerRequested: Boolean(sourceEventId) && source !== 'mcp',
-    key: input.requestKey, sourceEventId, previousRunId: input.threadRunId, replacement: input.replacement, needsSpec: input.needsSpec,
+    readOnly: input.readOnly, ownerRequested: Boolean(sourceEventId) && source !== 'mcp',
+    key: input.requestKey, sourceEventId, previousRunId: input.threadRunId, needsSpec: input.needsSpec,
     selection: [input.model, input.apiKeyId, input.subscriptionBindingId, input.pinnedDeviceId, Boolean(input.readOnly), execution?.id, source, ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : []), ...(input.codexGoal ? [{ codexGoal: input.codexGoal }] : [])],
     queue: async (tx, owner, request, scopeBot, context) => {
       const result = await queueFactoryRun(tx, owner, request, scopeBot, context, undefined, { threadRunId: input.threadRunId, model: input.model, apiKeyId: input.apiKeyId,
-        subscriptionBindingId: input.subscriptionBindingId, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId: input.pinnedDeviceId, readOnly: context.stage === 'spec' || Boolean(input.readOnly) || Boolean(context.readOnly), execution, origin, originRef: dispatch.originRef ?? null })
+        subscriptionBindingId: input.subscriptionBindingId, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId, readOnly: context.stage === 'spec' || Boolean(input.readOnly) || Boolean(context.readOnly), execution, origin, originRef: dispatch.originRef ?? null })
       if (input.codexGoal) {
         const { resume, ...goal } = codexGoalIntentSchema.parse(input.codexGoal)
         if (context.stage !== 'execute' || !input.threadRunId || !input.pinnedDeviceId || !sourceEventId ||
@@ -73,7 +83,7 @@ export async function queueTaskRun(userId: string, input: Parameters<typeof queu
       }
       return result
     },
-  })
+  }, existing)
 }
 
 async function readPausedGoalUsage(executor: NodePgDatabase, input: {

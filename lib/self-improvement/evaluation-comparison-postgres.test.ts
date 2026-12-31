@@ -266,12 +266,11 @@ test('retained PG17/HTTP handler: actual evaluation snapshots, pending, immutabl
       const historical = { passed: true, evaluationId: newer }
       await tx.query('INSERT INTO improvement_evaluation_results VALUES($1,$2,$3)', [newer, historical, digest(historical)])
       await assert.rejects(activateSkill(tx, skills, task, input, beforeWrite), /notFound/)
-      await assert.rejects(activateSkill(tx, skills, task, input, "inspect"), /notFound/)
       assert.equal(fences, 1)
     } finally { await tx.query('ROLLBACK'); tx.release() }
   })
 
-  for (const environment of ["preview","production"]) await t.test(`activate and reconcile current evidence in ${environment}`, async () => {
+  for (const environment of ["preview","production"] as const) await t.test(`activate with current evidence in ${environment}`, async () => {
     const tx = await pool.connect()
     let fences = 0
     const input = activationInput(c, environment)
@@ -281,7 +280,6 @@ test('retained PG17/HTTP handler: actual evaluation snapshots, pending, immutabl
       input.authorization.binding.revision++
       await assert.rejects(activateSkill(tx, skills, task, input, beforeWrite), /factorySkillActivation/)
       input.authorization.binding.revision--
-      await assert.rejects(activateSkill(tx, skills, task, input, "inspect"), /factorySkillActivation/)
       await assert.rejects(activateSkill(tx, skills, task, { ...input, candidate: { ...input.candidate, sha:'f'.repeat(40) } }, beforeWrite), /factorySkillActivation/)
       allowed = false
       await assert.rejects(activateSkill(tx, skills, task, input, beforeWrite), /notFound/)
@@ -290,10 +288,8 @@ test('retained PG17/HTTP handler: actual evaluation snapshots, pending, immutabl
       checkedSkillReceipt(receipt, input)
       assert.equal(receipt.verifiedTarget.skill.sha256, c.candidateVersion.artifact.sha256)
       assert.equal(receipt.verifiedTarget.skill.evaluationId, evaluationId)
-      assert.deepEqual((await activateSkill(tx, skills, task, input, "inspect")).reference, receipt.reference)
       assert.equal((await tx.query('SELECT * FROM improvement_skill_lifecycle')).rowCount, 1)
       await tx.query(`INSERT INTO improvement_skill_lifecycle(id,"versionId","userId",operation) VALUES($1,$2,$3,'withdraw')`, [randomUUID(), c.candidateVersionId, userId])
-      await assert.rejects(activateSkill(tx, skills, task, input, "inspect"), /runUnavailable/)
       await assert.rejects(activateSkill(tx, skills, task, input, beforeWrite), /runUnavailable/)
       assert.equal(fences, 1)
     } finally { await tx.query('ROLLBACK'); tx.release() }

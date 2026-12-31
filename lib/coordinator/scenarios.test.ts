@@ -80,7 +80,7 @@ async function play(userText: string, turn: Recorded[], options: { computerEnabl
 test('「在 Mikka_test 里加 README」: the account is known, the bare name goes to dispatch, nobody is asked which account', async () => {
   const { system, reply } = await play('在 Mikka_test 里加一个 README', [
     { tool: 'get_issue', input: { issueId: ISSUE } },
-    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'Mikka_test', model: { harness: 'claude_code' } } },
+    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'Mikka_test' } },
     { text: '已经派给 Agent 在 Alex 的 MacBook 上做了。' },
   ])
   assert.match(system, /connected GitHub account is @alexj11324/)
@@ -91,31 +91,31 @@ test('「在 Mikka_test 里加 README」: the account is known, the bare name go
 })
 
 test('Mikka 默认 out of points: the model is told, threads never claim to run on it, and dispatch rules point at the card', async () => {
-  const { system, tools } = await play('帮我修一下类型错误', [{ tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/Mikka', model: { harness: 'claude_code' } } }])
+  const { system, tools } = await play('帮我修一下类型错误', [{ tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/Mikka' } }])
   assert.match(system, /Mikka 默认 \(the model for Bot chats\) cannot answer right now: points_exhausted/)
   assert.doesNotMatch(system, /the run uses Mikka's default model/, 'the rule decision 2026-11-02-1400 replaced is gone')
-  assert.match(system, /Threads never run on Mikka 默认/)
-  assert.match(String(tools.dispatch_run.description), /Threads never run on Mikka 默认/)
+  assert.match(system, /saved machine, Agent, account, model and reasoning effort/)
+  assert.match(String(tools.dispatch_run.description), /If unavailable, do not pick a substitute/)
   assert.match(String(tools.dispatch_run.description), /adding a subscription or key/)
 })
 
-test('「派给 Codex」: the Agent alone is a valid choice; no model id is asked for', async () => {
-  const { system } = await play('这个派给 Codex', [{ tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/Mikka', model: { harness: 'codex' } } }])
-  assert.match(system, /pass model with harness only; never ask them for a model id/)
-  assert.deepEqual((calls[0].input as { model: unknown }).model, { harness: 'codex' })
+test('a request naming an Agent cannot override Worker settings through Bot tool input', async () => {
+  const { system } = await play('这个派给 Codex', [{ tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/Mikka' } }])
+  assert.match(system, /explicit Worker selection or their configured default/)
+  assert.equal('model' in (calls[0].input as object), false)
   const schema = registry.coordinatorTools(OWNER, COORDINATOR_BOT).dispatch_run.inputSchema as unknown as { safeParse: (value: unknown) => { success: boolean } }
-  assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x', model: { harness: 'codex' } }).success, true)
+  assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x', model: { harness: 'codex' } }).success, false)
   assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x', model: { harness: 'gemini' } }).success, false)
-  // Decision 2026-11-17-1800: the Agent is a required parameter, so the model must name it.
-  assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x' }).success, false, 'a dispatch without an Agent is refused')
-  assert.match(system, /when they named none, ask which Agent should run it before dispatching, and never choose one yourself/)
-  assert.match(system, /a retry or more work never moves to the other Agent/)
+  assert.equal(schema.safeParse({ issueId: ISSUE, repo: 'x' }).success, true, 'the stage Worker can supply a saved Agent')
+  assert.match(system, /Report an incomplete assignment/)
+  assert.match(system, /Never guess a computer, Agent, credential/)
+  assert.match(system, /retry the original work on its admitted target/)
 })
 
 test('work that needs a screen goes to the Bot computer; everything else to an Agent, without asking which', async () => {
   const screen = await play('打开预览，看着前端登录流程的测试跑一遍', [
     { tool: 'wake_bot_computer', input: { botId: COORDINATOR_BOT } },
-    { tool: 'dispatch_bot_computer', input: { botId: COORDINATOR_BOT, issueId: ISSUE, harness: 'claude_code' } },
+    { tool: 'dispatch_bot_computer', input: { botId: COORDINATOR_BOT, issueId: ISSUE } },
   ], { computerEnabled: true })
   assert.match(screen.system, /work that needs a screen \(computer use, or watching a front-end flow or test run as it happens\) goes to your own computer/)
   assert.match(screen.system, /Decide this yourself; do not ask the person which/)
@@ -124,27 +124,25 @@ test('work that needs a screen goes to the Bot computer; everything else to an A
   assert.deepEqual(calls.map(call => call.step), ['wakeComputerBot', 'dispatchComputerThread'])
 
   calls.length = 0
-  await play('修复 lib/foo.ts 的类型错误', [{ tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/Mikka', model: { harness: 'claude_code' } } }], { computerEnabled: true })
+  await play('修复 lib/foo.ts 的类型错误', [{ tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/Mikka' } }], { computerEnabled: true })
   assert.deepEqual(calls.map(call => call.step), ['dispatchRun'])
 })
 
-test('standalone file work on the Bot computer has a repositoryless route for either subscribed Agent', async () => {
-  for (const harness of ['claude_code', 'codex'] as const) {
-    calls.length = 0
-    const { system, tools } = await play('在你自己的云端电脑上创建一份纯文本交付，不需要 GitHub 仓库', [
-      { tool: 'dispatch_bot_computer', input: { botId: COORDINATOR_BOT, issueId: ISSUE, harness } },
-    ], { computerEnabled: true })
-    assert.deepEqual(calls.map(call => call.step), ['dispatchComputerThread'])
-    assert.deepEqual(calls[0].input, { botId: COORDINATOR_BOT, issueId: ISSUE, harness })
-    assert.match(system, /standalone file or report.*dispatch_bot_computer/i)
-    assert.doesNotMatch(system, /Everything else goes to an Agent with dispatch_run/)
-    assert.match(String(tools.dispatch_bot_computer.description), /no repository/i)
-    assert.doesNotMatch(String(tools.dispatch_bot_computer.description), /must be awake/i)
-    assert.doesNotMatch(String(tools.dispatch_bot_computer.description), /Work that needs no screen goes to dispatch_run/)
-    assert.match(String(tools.dispatch_run.description), /standalone file or report.*dispatch_bot_computer/i)
-    assert.match(String(tools.dispatch_factory_task.description), /registered device repository/i)
-    assert.match(String(tools.dispatch_factory_task.description), /dispatch_bot_computer/)
-  }
+test('standalone file work on the Bot computer has a repositoryless route through the assigned Worker', async () => {
+  calls.length = 0
+  const { system, tools } = await play('在你自己的云端电脑上创建一份纯文本交付，不需要 GitHub 仓库', [
+    { tool: 'dispatch_bot_computer', input: { botId: COORDINATOR_BOT, issueId: ISSUE } },
+  ], { computerEnabled: true })
+  assert.deepEqual(calls.map(call => call.step), ['dispatchComputerThread'])
+  assert.deepEqual(calls[0].input, { botId: COORDINATOR_BOT, issueId: ISSUE })
+  assert.match(system, /standalone file or report.*dispatch_bot_computer/i)
+  assert.doesNotMatch(system, /Everything else goes to an Agent with dispatch_run/)
+  assert.match(String(tools.dispatch_bot_computer.description), /no repository/i)
+  assert.doesNotMatch(String(tools.dispatch_bot_computer.description), /must be awake/i)
+  assert.doesNotMatch(String(tools.dispatch_bot_computer.description), /Work that needs no screen goes to dispatch_run/)
+  assert.match(String(tools.dispatch_run.description), /standalone file or report.*dispatch_bot_computer/i)
+  assert.match(String(tools.dispatch_factory_task.description), /registered device repository/i)
+  assert.match(String(tools.dispatch_factory_task.description), /dispatch_bot_computer/)
 })
 
 test('no rule left that asks for what is already known', () => {
@@ -169,20 +167,16 @@ test('how to present choice cards is said once, in the prompt; tools and events 
   assert.equal((instructions.match(/R-46/g) ?? []).length, 1, 'the secretary tone rule is stated once')
 })
 
-test('more work on a task goes to its thread; a new thread only when the person asked for one', async () => {
-  const { system, tools } = await play('README 里再加一节安装说明', [{ tool: 'get_issue', input: { issueId: ISSUE } }, { tool: 'dispatch_run', input: { issueId: ISSUE, note: '再加一节安装说明', model: { harness: 'claude_code' } } }])
-  assert.match(system, /To retry a task, or to give its thread more information, call dispatch_run .* for the same task again: it goes to the existing thread/)
-  assert.match(system, /Never dispatch a second thread for it\. A new thread is needed when the person explicitly asked, in their own words/)
-  assert.match(String(tools.dispatch_run.description), /A task has one thread at a time\. When the task already has one, this goes to that thread/)
-  assert.match(system, /When it shows a thread, more work for the task goes to that thread: call dispatch_run without repo .* the thread keeps its repository, as long as the person has not named another one/)
+test('a follow-up keeps its task and repository', async () => {
+  const { system, tools } = await play('README 里再加一节安装说明', [{ tool: 'get_issue', input: { issueId: ISSUE } }, { tool: 'dispatch_run', input: { issueId: ISSUE, note: '再加一节安装说明' } }])
+  assert.match(system, /Use the same issue to supply information or retry/)
+  assert.match(system, /Never dispatch a second thread for it to replace a machine or Agent/)
+  assert.match(String(tools.dispatch_run.description), /One task has one thread/)
+  assert.match(system, /Use send_to_run for an active run and dispatch_run without repo to continue an ended run/)
   assert.match(String(tools.get_issue.description), /its thread \(runId, status, repository, agent: the Agent it keeps for life\)/)
   assert.deepEqual(calls.map(call => call.step), ['getIssue', 'dispatchRun'], 'no repository lookup for a task with a thread')
-  const followUp = calls[1].input as { repo?: string; newThread?: boolean; note?: string }
-  assert.deepEqual([followUp.repo, followUp.newThread, followUp.note], [undefined, undefined, '再加一节安装说明'], 'no repo and no new thread: the host keeps the thread and its repository')
-
-  calls.length = 0
-  await play('另开一个线程，用 Codex 重新做', [{ tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/Mikka_test', newThread: true, model: { harness: 'codex' } } }])
-  assert.equal((calls[0].input as { newThread?: boolean }).newThread, true, 'asked in the person\'s own words; the host still checks those words (lib/thread-switch.ts)')
+  const followUp = calls[1].input as { repo?: string; note?: string }
+  assert.deepEqual([followUp.repo, followUp.note], [undefined, '再加一节安装说明'])
 })
 
 // Alex's own words, from the Acme production thread (2026-11-03). Recorded turns: these check what the model is told
@@ -198,7 +192,7 @@ test(`「${MIKKA_SITE}」: every Mikka repository comes back described; the site
   results.findRepository = { match: 'several', candidates: acmeCandidates, card: { title: '多个仓库匹配 Mikka site', options: acmeCandidates.map(item => ({ value: item.fullName, label: item.fullName })) } }
   const { system, tools } = await play(MIKKA_SITE, [
     { tool: 'find_repository', input: { name: 'Mikka site' } },
-    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/mikka-web', model: { harness: 'claude_code' } } },
+    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'alexj11324/mikka-web' } },
   ])
   assert.match(system, /every word as they said it \(e\.g\. acme_tools, the Acme docs\)/)
   assert.match(system, /Choose by judging them against the person's own words \(a site, an app, a page or a product they named\), each repository's description and homepage, and the task/)
@@ -222,21 +216,16 @@ test(`「${MIKKA_SITE}」 when the candidates do not settle it: one choice quest
   assert.doesNotMatch(reply, /BeQuestions/)
 })
 
-test('「It\'s in the mikka-web repo」 on a thread working in alexj11324/Mikka: the repository is passed, so the work moves to a new thread there', async () => {
-  results.getIssue = { id: ISSUE, title: 'How it works is cut off on phones', thread: { runId: 'run-old', status: 'completed', repository: 'alexj11324/Mikka' } }
-  results.dispatchRun = { runId: 'run-new', thread: 'new', threadId: 'run-new', replacedThreadId: 'run-old', placement: { kind: 'cloud' } }
+test('a different repository needs a separate task', async () => {
+  results.getIssue = { id: ISSUE, title: 'Layout', thread: { runId: 'run-old', status: 'completed', repository: 'alexj11324/Mikka' } }
   const { system, tools } = await play("It's in the mikka-web repo", [
     { tool: 'get_issue', input: { issueId: ISSUE } },
-    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'mikka-web', model: { harness: 'claude_code' } } },
-    { text: '旧线程在 alexj11324/Mikka 上，已经停掉；改在 mikka-web 上开了新线程。' },
+    { text: '原任务在 Mikka 中完成。这个修改需要在 mikka-web 中另建任务。' },
   ])
-  assert.match(system, /and also when the repository or the Agent they name for the work is not the thread's own/)
-  assert.match(system, /the thread keeps its repository, as long as the person has not named another one/)
-  assert.match(system, /you tell the person that the old thread was stopped/)
-  assert.doesNotMatch(system, /the thread already has its repository, so never look one up or ask the person for one/)
-  assert.match(String(tools.dispatch_run.description), /pass repo only when the person named a repository that is not the thread's/)
-  assert.deepEqual(calls.map(call => call.step), ['getIssue', 'dispatchRun'])
-  assert.equal((calls[1].input as { repo?: string }).repo, 'mikka-web')
+  assert.match(system, /A different repository needs a separate task/)
+  assert.match(system, /until get_run or a completion event confirms termination/)
+  assert.match(String(tools.dispatch_run.description), /omit repo or name the same repository/)
+  assert.deepEqual(calls.map(call => call.step), ['getIssue'])
 })
 
 test(`screen work on a named site still names it to the sub-agent: 「${MIKKA_SITE}」 watched on a phone-sized browser`, async () => {
@@ -251,7 +240,7 @@ test(`screen work on a named site still names it to the sub-agent: 「${MIKKA_SI
 test('the prompt teaches judgment with neutral names; it never contains the eval\'s sentences or the real repositories', async () => {
   const tools = registry.coordinatorTools(OWNER, COORDINATOR_BOT, undefined, { computerEnabled: true })
   const text = [instructions, ...Object.values(tools).map(tool => String(tool.description ?? '')), JSON.stringify(Object.fromEntries(await Promise.all(Object.entries(tools).map(async ([name, tool]) => [name, await asSchema(tool.inputSchema).jsonSchema]))))].join('\n')
-  assert.match(text, /every word kept \(e\.g\. acme_tools, the Acme docs\)/, 'the parameter descriptions are read too')
+  assert.match(text, /GitHub owner\/repo, Git URL, or the repository name the person used/, 'the parameter descriptions are read too')
   for (const leaked of [/Mikka site/i, /mikka-web/i, /mikka-enterprise/i, /How it works/i, /It's in the/i, /Mikka_test/, /alexj11324\/Mikka/i, /octo-web|octo-api/i, /landing page|docs site/i]) assert.doesNotMatch(text, leaked)
 })
 
@@ -269,7 +258,7 @@ test('「Octo 官网的导航栏在手机上错位了」 with the authorized lis
   assert.match(instructions, /Choose by the person's own words, each description and homepage and the task, asking which one only when that does not settle it/)
   assert.match(listed, /^- octo\/octo-web · "The public marketing website" · homepage "https:\/\/octo\.example"$/m)
   const { system, reply } = await play('Octo 官网的导航栏在手机上错位了，修一下', [
-    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'octo/octo-web', model: { harness: 'claude_code' } } },
+    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'octo/octo-web' } },
     { text: '已经派给 Agent 在 octo/octo-web 上修。' },
   ], { githubContext: listed })
   assert.ok(system.includes(listed), 'the supplied repository facts reach the actual model system prompt')
@@ -296,7 +285,7 @@ test('「Octo 官网的导航栏在手机上错位了」 without repository fact
   ] }
   const { system, reply } = await play('Octo 官网的导航栏在手机上错位了，修一下', [
     { tool: 'find_repository', input: {} },
-    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'octo/octo-web', model: { harness: 'claude_code' } } },
+    { tool: 'dispatch_run', input: { issueId: ISSUE, repo: 'octo/octo-web' } },
     { text: '已经派给 Agent 在 octo/octo-web 上修。' },
   ], { githubContext: context })
   assert.ok(system.includes(context), 'the real lazy context reaches the actual model system prompt')

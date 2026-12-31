@@ -9,16 +9,19 @@ const exec = promisify(execFile)
 const label = 'com.aspectlylabs.mikka.daemon'
 const xml = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const unitQuote = (s: string) => `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('$', () => '$$')}"`
-export function serviceDefinition(input: { platform: string; node: string; entry: string; server: string; home: string; path: string; deviceType: string; dataDir?: string; dev?: boolean; autoUpdate?: boolean }) {
+type ServiceOptions = { dataDir?: string; dev?: boolean; autoUpdate?: boolean; ownerId?: string; localResources?: string }
+export function serviceDefinition(input: ServiceOptions & { platform: string; node: string; entry: string; server: string; home: string; path: string; deviceType: string }) {
   const args = [input.node, input.entry, 'daemon', '--server', input.server]
   if (input.dataDir) args.push('--data-dir', resolve(input.dataDir))
+  if (input.ownerId) args.push('--owner-id', input.ownerId)
+  if (input.localResources) args.push('--local-resources', resolve(input.localResources))
   if (input.dev) args.push('--dev')
   if (input.autoUpdate === false) args.push('--no-auto-update')
   if (input.platform === 'linux') return `[Unit]\nDescription=Mikka daemon\nAfter=network-online.target\n\n[Service]\nExecStart=${args.map(unitQuote).join(' ')}\nRestart=on-failure\nRestartSec=5\nEnvironment=${unitQuote(`PATH=${input.path}`)}\nEnvironment=MIKKA_SERVICE=systemd\nEnvironment=MIKKA_DEVICE_TYPE=${input.deviceType === 'server' ? 'server' : 'laptop'}\n\n[Install]\nWantedBy=default.target\n`
   if (input.platform !== 'darwin') throw new Error('Services require Linux or macOS')
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array>${args.map(arg => `<string>${xml(arg)}</string>`).join('')}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(input.path)}</string><key>MIKKA_SERVICE</key><string>launchd</string><key>MIKKA_DEVICE_TYPE</key><string>${input.deviceType === 'server' ? 'server' : 'laptop'}</string></dict><key>StandardErrorPath</key><string>${xml(join(input.home, 'Library/Logs/mikka-daemon.log'))}</string></dict></plist>\n`
 }
-export async function installService(server: string, deviceType = 'server', options: { dataDir?: string; dev?: boolean; autoUpdate?: boolean } = {}) {
+export async function installService(server: string, deviceType = 'server', options: ServiceOptions = {}) {
   const url = new URL(server)
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid server URL')
   const home = homedir()

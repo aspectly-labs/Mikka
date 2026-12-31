@@ -28,18 +28,6 @@ function tokenScope(user: ApiUser): Scope | null {
   }
 }
 
-/** Whether a record whose links name these workspaces (nulls: no link) is outside the token's workspace. */
-async function outside(scope: Scope, named: readonly (string | null | undefined)[]) {
-  const workspaces = named.filter((id): id is string => Boolean(id))
-  return workspaces.length ? workspaces.some(id => id !== scope.workspaceId) : !await scope.personal()
-}
-
-/** Same check for callers holding a user instead of a scope; nothing is outside without a scoped token. */
-export async function namedOutsideToken(user: ApiUser, named: readonly (string | null | undefined)[]) {
-  const scope = tokenScope(user)
-  return scope ? outside(scope, named) : false
-}
-
 /** An SQL predicate restricting a workspaceId column to the token's scope, for
  * queries whose LIMIT must apply after the filter. Empty for an unscoped
  * caller; a personal-scoped token also keeps the unlinked (null) rows. */

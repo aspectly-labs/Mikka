@@ -1,12 +1,14 @@
 import { defineAgent, defineDynamic } from 'eve'
 import { SCHEDULE_CLOCK_AUTH } from '../../../lib/eve/scheduled-occurrence'
 import { subscriptionCommand } from '../../../lib/eve/subscription-command'
+import { threadForeman } from '../../../lib/eve/foreman/session'
 import { readEnv } from '../../../lib/env/server'
 
 const workflowTargetWorld = readEnv('WORKFLOW_TARGET_WORLD')
 
 export default defineAgent({
   async approval(ctx) {
+    if (threadForeman(ctx.session.auth.current)) return ctx.toolName === 'eve__reply' ? 'not-applicable' : 'denied'
     if (ctx.toolName === 'deliver_schedule_occurrence')
       return ctx.session.auth.current?.authenticator === SCHEDULE_CLOCK_AUTH ? 'not-applicable' : 'denied'
     const command = subscriptionCommand(ctx.session.auth.current)

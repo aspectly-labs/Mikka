@@ -8,7 +8,7 @@ import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTra
 import { workspaceDb } from '@/lib/workspace-db'
 
 /** The workspace DB owns membership; the APP DB owns public assignee details. */
-export async function workspaceAssigneeChoices(workspaceId: string, app: Pick<typeof db, 'select'>, membership: Pick<typeof workspaceDb, 'select'>) {
+async function workspaceAssigneeChoices(workspaceId: string, app: Pick<typeof db, 'select'>, membership: Pick<typeof workspaceDb, 'select'>) {
   const active = await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)
     .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.status, 'active')))
   return active.length ? app.select({ id: users.id, name: users.name, image: users.image }).from(users)

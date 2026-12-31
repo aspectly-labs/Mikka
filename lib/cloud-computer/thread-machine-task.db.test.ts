@@ -1,3 +1,4 @@
+import { bindCloudWorkerFixture } from '../../tests/support/cloud-worker-admission'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 import { templateModelsFixture } from '../../tests/support/template-models'
@@ -76,10 +77,16 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority,scope) VALUES ($1,$2,$5,'Fixture task',jsonb_build_object('type','doc','attrs',jsonb_build_object('mikka',jsonb_build_object('number',$4::int)),'content','[]'::jsonb),$3,'normal','personal')`, [id, owner, status, ++number, workspaceId]);
       return id;
     };
-    const run = async (issueId: string | null, opts: { bot?: string; repo?: string; status?: string } = {}) => {
+    const run = async (issueId: string | null, opts: { bot?: string; repo?: string; status?: string; taskBot?: string; needsSpec?: boolean; review?: boolean; unbound?: boolean } = {}) => {
       const runId = randomUUID();
-      await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","botId","issueId","deviceId","deviceRepoId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Fixture')`, [runId, owner, agentId, opts.bot ?? botId, issueId, botDevice, opts.repo ?? repoId, opts.status ?? "queued"]);
+      await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","botId","issueId","deviceId","deviceRepoId",status,prompt,origin) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Fixture','factory')`, [runId, owner, agentId, opts.bot ?? botId, issueId, botDevice, opts.repo ?? repoId, opts.status ?? "queued"]);
       await pool.query(`INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)`, [runId, opts.bot ?? botId, workspaceId, owner]);
+      if (issueId && !opts.unbound && (!opts.status || ['queued', 'running', 'preparing'].includes(opts.status))) {
+        if (opts.needsSpec) await pool.query("UPDATE agent_runs SET kind='plan' WHERE id=$1", [runId])
+        if (opts.review) await pool.query("UPDATE agent_runs SET kind='acceptance' WHERE id=$1", [runId])
+        await bindCloudWorkerFixture(pool, { userId: owner, issueId, runId, botId: opts.taskBot ?? opts.bot ?? botId,
+          needsSpec: opts.needsSpec, review: opts.review ? { agentId, workspaceId, deviceId: botDevice } : undefined })
+      }
       return runId;
     };
     // A finished run whose machine the lifecycle parked: paused, with its own device and repo.
@@ -105,6 +112,15 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       return { calls, sources, provider };
     };
     const machine = async (runId: string) => (await pool.query('SELECT state,"sandboxId","deviceId","issueId" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
+
+    await t.test('an unbound queued worker never creates a machine or receives a device token', async () => {
+      const runId = await run(await task(), { unbound: true })
+      const { calls, provider } = fake()
+      await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), /Factory handoff is no longer available/)
+      assert.deepEqual(calls, [])
+      assert.equal(await machine(runId), undefined)
+      assert.equal((await pool.query('SELECT 1 FROM device_tokens WHERE "userId"=$1', [owner])).rowCount, 0)
+    })
 
     for (const outcome of ['ready', 'missing', 'uncertain'] as const) {
       await t.test(`fresh task retries its pinned environment snapshot allocation: ${outcome}`, async () => {
@@ -144,9 +160,11 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       })
     }
 
-    const questionMachine = async (state = 'paused') => {
+    const questionMachine = async (state = 'paused', taskBot = botId, needsSpec = false, review = false) => {
       const issueId = await task(), prior = await parked(issueId, { status: 'stopped' });
-      const next = await run(issueId), q = randomUUID(), taskId = randomUUID(), attemptId = randomUUID();
+      const next = await run(issueId, { taskBot, needsSpec, review }), q = randomUUID();
+      const { rows: [{ taskId, attemptId }] } = await pool.query<{ taskId: string; attemptId: string }>(
+        'SELECT "taskId",id AS "attemptId" FROM factory_attempts WHERE "runId"=$1', [next])
       const originMachine = (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1',[prior.runId])).rows[0];
       const continuation = { questionId:q, originRunId:prior.runId,originSessionId:'original-native-session',followUp:'owner answer',requireSessionResume:true,requiredSandboxId:prior.sandboxId };
       await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,"sessionId"=$4 WHERE id=$1`,[prior.runId,prior.device,originMachine.repoId,continuation.originSessionId]);
@@ -157,8 +175,6 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       const tx = await pool.connect();
       try {
         await tx.query('BEGIN');
-        await tx.query(`INSERT INTO factory_tasks(id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES ($1,$2,$3,$4,'{}','execute','running',$5,'fixture')`,[taskId,owner,issueId,randomUUID(),attemptId]);
-        await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason) VALUES ($1,$2,'execute',1,1,'running',$3,'fixture')`,[attemptId,taskId,next]);
         await tx.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,"sourceEventId","continuationRunId") VALUES ($1,$2,$3,$4,$5,'execute',$6,$7,1,'{}','context','fixture','{}','resuming','fixture',$8,$9)`,[q,owner,issueId,taskId,attemptId,prior.runId,continuation.originSessionId,randomUUID(),next]);
         await tx.query('COMMIT');
       } finally { tx.release(); }
@@ -350,7 +366,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     });
 
     await t.test('required question wake refuses a machine without authoritative question provenance', async () => {
-      const prior = await parked(await task());
+      const prior = await parked(await task(), { status: 'queued' });
       await pool.query(`UPDATE agent_runs r SET status='queued',"deviceId"=m."deviceId","deviceRepoId"=m."repoId" FROM thread_machines m WHERE r.id=$1 AND m."runId"=r.id`, [prior.runId]);
       await pool.query(`UPDATE agent_runs SET "questionContinuation"='{"requireSessionResume":true}' WHERE id=$1`,[prior.runId]);
       const fixture = fake();
@@ -470,26 +486,21 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     // The retained runtime can outlive a Web/worker release. Keep a real,
     // immutable answer receipt so the upgrade must recheck its current task.
     const upgradingQuestion = async (stage: 'spec' | 'execute' | 'review' | 'verify' = 'execute', taskBot = botId) => {
-      const f = await questionMachine(), originAttemptId = randomUUID(), answerId = randomUUID();
+      const f = await questionMachine('paused', taskBot, stage === 'spec', stage === 'review'), originAttemptId = randomUUID(), answerId = randomUUID();
       const { factoryEventId } = await import('../factory/event-id');
       const { questionFingerprint } = await import('../factory/questions/contract');
       const { freezeWorkerDefinition, retryWorkerDefinition } = await import('../agent-kit/worker');
-      const candidateId = stage === 'spec' || stage === 'execute' ? null : randomUUID();
-      if (candidateId) await pool.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId")
-        VALUES($1,$2,$3,'fixture/repo','fixture','fixture',$4)`, [candidateId, f.taskId, 'd'.repeat(40), f.prior.runId]);
-      await pool.query(`UPDATE factory_attempts SET stage=$2,ordinal=2,position=2,"candidateId"=$3 WHERE id=$1`, [f.attemptId, stage, candidateId]);
+      const { rows: [{ candidateId, position }] } = await pool.query('SELECT "candidateId",position FROM factory_attempts WHERE id=$1', [f.attemptId]);
+      if (stage === 'review') await pool.query("UPDATE agent_runs SET kind='acceptance' WHERE id=$1", [f.prior.runId]);
+      await pool.query(`UPDATE factory_attempts SET stage=$2,ordinal=2,position=position+1 WHERE id=$1`, [f.attemptId, stage]);
       await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","candidateId",reason)
-        VALUES($1,$2,$3,1,1,'waiting',$4,$5,'Original question')`, [originAttemptId, f.taskId, stage, f.prior.runId, candidateId]);
+        VALUES($1,$2,$3,1,$6,'waiting',$4,$5,'Original question')`, [originAttemptId, f.taskId, stage, f.prior.runId, candidateId, position]);
       const binding = { taskId: f.taskId, issueId: f.issueId, attemptId: originAttemptId, revision: 1, candidateId };
       const input = { reference: { questionId: f.q, questionRevision: 1, originRunId: f.prior.runId,
         originSessionId: f.continuation.originSessionId, binding }, answerId, text: 'Continue the original saved task.' };
       const answer = { source: 'human', userId: owner, input }, fingerprint = questionFingerprint(answer);
       await pool.query(`UPDATE factory_tasks SET stage=$2,"candidateId"=$3,"botId"=$4,revision=2 WHERE id=$1`, [f.taskId, stage, candidateId, taskBot]);
       const current = (await pool.query('SELECT * FROM factory_tasks WHERE id=$1', [f.taskId])).rows[0];
-      // The real claim service requires the task's owned, same-Bot user request.
-      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey","issueId",payload)
-        VALUES($1::uuid,$2,$3,'user_message',$1::text,$4,'{"text":"Continue the fixture task"}')`,
-      [current.sourceEventId, owner, taskBot, f.issueId]);
       const result = { questionId: f.q, continuationRunId: f.next, task: current, replayed: false };
       await pool.query(`UPDATE factory_questions SET stage=$2,"candidateId"=$3,"attemptId"=$4,"waitingBinding"=$5,
         "answerId"=$6,"answerSource"='human',answer=$7,"answerFingerprint"=$8,"answeredAt"=now(),revision=2,result=$9 WHERE id=$1`,
@@ -527,7 +538,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       await pool.query(`INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)`, [f.prior.runId, bindingId]);
       await pool.query(`UPDATE agent_runs SET thread_id=$3,kind='plan',"agentDefinition"=$2,status='failed',"stopReason"='blocked',
         "finishedAt"=now(),error='Synthetic Profile refusal before claim' WHERE id=$1`, [f.next, definition, threadId]);
-      await pool.query(`UPDATE factory_tasks SET status='blocked',revision=3,route='{"flowVersion":2}' WHERE id=$1`, [f.taskId]);
+      await pool.query(`UPDATE factory_tasks SET status='blocked',revision=3,route='{}' WHERE id=$1`, [f.taskId]);
       await pool.query(`UPDATE factory_attempts SET status='blocked',"finishedAt"=now() WHERE id=$1`, [f.attemptId]);
       await pool.query(`UPDATE factory_attempts SET output=output || jsonb_build_object('requestEpoch',t."sourceEventId")
         FROM factory_tasks t WHERE "taskId"=t.id AND t.id=$1`, [f.taskId]);
@@ -636,8 +647,11 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         assert.equal(metadata.resumeSessionId, f.continuation.originSessionId);
         assert.equal(metadata.continuesRunId, f.prior.runId, 'native resume uses the actual original history');
         assert.equal(metadata.requireSessionResume, true); assert.equal(metadata.preserveQuestionWorktree, true);
-        assert.match(String(metadata.followUp), /Continue the original saved task\./);
-        assert.ok(String(metadata.followUp).includes(f.answerId), 'the previously unclaimed answer keeps its source ID');
+        assert.equal(metadata.followUp, 'Continue the original saved task.');
+        assert.ok(Array.isArray(metadata.followUpContext));
+        assert.equal(metadata.followUpContext[0].kind, 'evidence');
+        assert.deepEqual(JSON.parse(metadata.followUpContext[0].text).source,
+          { type: 'answer', id: f.q, answerId: f.answerId });
         const child = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [recovered.continuationRunId])).rows[0];
         assert.equal(child.status, 'preparing'); assert.ok(child.startedAt);
         assert.equal(child.continuesRunId, f.next, 'the database preserves the immediate failed-child audit edge');
@@ -646,7 +660,9 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         assert.deepEqual(child.agentDefinition.subscription, f.definition.subscription);
         assert.deepEqual((await pool.query('SELECT * FROM agent_runs WHERE id=ANY($1::uuid[]) ORDER BY id', [[f.prior.runId, f.next]])).rows, before.runs);
         assert.deepEqual((await pool.query('SELECT * FROM run_messages WHERE "runId"=$1 ORDER BY id', [f.prior.runId])).rows, before.messages);
-        assert.deepEqual((await pool.query(`SELECT * FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='question_resume' ORDER BY "eventId"`, [f.taskId])).rows, before.receipts);
+        assert.deepEqual((await pool.query(`SELECT * FROM factory_events WHERE "taskId"=$1
+          AND ("eventId"=ANY($2::uuid[]) OR request->>'kind'='question_resume') ORDER BY "eventId"`,
+        [f.taskId, before.receipts.map(event => event.eventId)])).rows, before.receipts);
         assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rows[0].n, 3);
         assert.deepEqual((await pool.query('SELECT "runId","bindingId" FROM byos_native_runs WHERE "runId"=$1', [child.id])).rows, [{ runId: child.id, bindingId: f.bindingId }]);
         assert.equal((await machine(child.id)).sandboxId, f.prior.sandboxId);
@@ -813,7 +829,14 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       }));
     }
 
-    for (const stage of ['execute', 'review', 'verify'] as const) {
+    await t.test('a queued verify question cannot start an external worker', () => withRefreshWorker(async () => {
+      const f = await upgradingQuestion('verify'), fixture = refreshFake(f, 'paused'), before = await questionHistory(f);
+      await assert.rejects(ensureThreadMachine(pool, actor, f.next, fixture.provider), /Factory handoff is no longer available/);
+      assert.deepEqual(fixture.calls, []);
+      assert.deepEqual(await questionHistory(f), before);
+    }));
+
+    for (const stage of ['execute', 'review'] as const) {
       await t.test(`a queued ${stage} question upgrades the old worker on its original VM without changing the answer or native session`, () => withRefreshWorker(async () => {
         const f = await upgradingQuestion(stage), fixture = refreshFake(f, 'paused'), before = await questionHistory(f);
         assert.deepEqual(await ensureThreadMachine(pool, actor, f.next, fixture.provider), { runId: f.next, state: 'running' });
@@ -1334,7 +1357,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     });
 
 
-    for (const mode of ['success', 'upload_failure', 'lease_cancel_after_attestation', 'revoked_before_finish', 'legacy'] as const) await t.test('fresh worker broker transaction and publication boundary: ' + mode, async () => {
+    for (const mode of ['success', 'upload_failure', 'lease_cancel_after_attestation', 'lease_cancel_at_upload', 'revoked_at_upload', 'revoked_before_finish', 'legacy'] as const) await t.test('fresh worker broker transaction and publication boundary: ' + mode, async () => {
       const savedWorker = { url: process.env.MIKKA_CLOUD_WORKER_URL, sha: process.env.MIKKA_CLOUD_WORKER_SHA };
       process.env.MIKKA_CLOUD_WORKER_URL = 'https://worker.example.invalid/mikka';
       process.env.MIKKA_CLOUD_WORKER_SHA = 'a'.repeat(40);
@@ -1365,6 +1388,14 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
               const row = await pool.query('SELECT 1 FROM device_tokens WHERE "boundDeviceId"=$1 AND "tokenHash"=$2', [bootstrap.deviceId, createHash('sha256').update(bootstrap.credential).digest('hex')]);
               assert.equal(row.rowCount, 1, 'a separate PG connection can read the committed credential at upload');
               if (mode === 'upload_failure') throw Error('upload response lost after provider writes');
+              if (mode === 'lease_cancel_at_upload') {
+                await pool.query(`UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1`, [runId]);
+              }
+              if (mode === 'revoked_at_upload') {
+                const revoked = await pool.query(`UPDATE factory_tasks SET status='revoked'
+                  WHERE "attemptId" IN (SELECT id FROM factory_attempts WHERE "runId"=$1)`, [runId]);
+                assert.equal(revoked.rowCount, 1);
+              }
               uploadCompleted = true;
             },
           },
@@ -1405,6 +1436,12 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
           await assert.rejects(ensureThreadMachine(pool, actor, runId, fixture.provider),
             mode === 'upload_failure' ? /upload response lost/ : /provisioning cancelled/);
           assert.notEqual((await machine(runId)).state, 'running', 'the original final fresh fence still controls success');
+          if (mode === 'revoked_at_upload' || mode === 'lease_cancel_at_upload' || mode === 'upload_failure') {
+            assert.ok(bootstrap);
+            const token = await pool.query('SELECT "revokedAt" FROM device_tokens WHERE "boundDeviceId"=$1 AND "tokenHash"=$2',
+              [bootstrap.deviceId, createHash('sha256').update(bootstrap.credential).digest('hex')]);
+            assert.ok(token.rows[0]?.revokedAt, 'an unpublished worker cannot use its credential');
+          }
         }
         assert.equal(reads, 0, 'the live broker replaces the independent marker files.read');
         assert.equal(commands, mode === 'legacy' ? 2 : 1, 'only an explicitly unsupported release uses the original command');
@@ -2441,41 +2478,39 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.equal((await machine(next)).sandboxId, before.sandboxId);
     });
 
-    await t.test('cloud fork and side retries adopt their own thread VM and never hijack the primary thread VM', async () => {
+    await t.test('cloud side thread retries adopt their own thread VM and never hijack the primary thread VM', async () => {
       const admit = (issueId: string) => admitWorkThread(db.db, { workspaceId, ownerId: owner, botId, issueId, environmentId: null })
-      const pair = async (relation: 'fork' | 'side', parkSibling: boolean) => {
+      const pair = async (parkSibling: boolean) => {
         const issueId = await task(), [primaryThread, siblingThread] = await Promise.all([admit(issueId), admit(issueId)])
         const primary = await parked(issueId, { status: 'succeeded' })
         const sibling = parkSibling ? await parked(issueId, { status: 'failed' }) : { runId: await run(issueId, { status: 'failed' }), sandboxId: null }
         await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [primary.runId, primaryThread])
-        await pool.query('UPDATE agent_runs SET thread_id=$2,"parentRunId"=$3,"threadRelation"=$4 WHERE id=$1', [sibling.runId, siblingThread, primary.runId, relation])
+        await pool.query('UPDATE agent_runs SET thread_id=$2,"parentRunId"=$3,"threadRelation"=$4 WHERE id=$1', [sibling.runId, siblingThread, primary.runId, 'side'])
         return { issueId, primary, sibling, siblingThread }
       }
-      const retryOf = async (p: Awaited<ReturnType<typeof pair>>, relation: 'fork' | 'side') => {
+      const retryOf = async (p: Awaited<ReturnType<typeof pair>>) => {
         const id = await run(p.issueId)
-        await pool.query('UPDATE agent_runs SET thread_id=$2,"retryOf"=$3,"threadRelation"=$4 WHERE id=$1', [id, p.siblingThread, p.sibling.runId, relation])
+        await pool.query('UPDATE agent_runs SET thread_id=$2,"retryOf"=$3,"threadRelation"=$4 WHERE id=$1', [id, p.siblingThread, p.sibling.runId, 'side'])
         return id
       }
-      for (const relation of ['fork', 'side'] as const) {
-        const own = await pair(relation, true)
-        await pool.query(`UPDATE thread_machines SET "lastActiveAt"=now()+interval '10 seconds' WHERE "runId"=$1`, [own.primary.runId])
-        const retry = await retryOf(own, relation), ownFixture = fake()
-        await assert.rejects(ensureThreadMachine(pool, actor, retry, ownFixture.provider))
-        assert.deepEqual([ownFixture.calls, (await machine(retry)).sandboxId, (await machine(own.primary.runId)).sandboxId], [[`connect:${own.sibling.sandboxId}`], own.sibling.sandboxId, own.primary.sandboxId])
+      const own = await pair(true)
+      await pool.query(`UPDATE thread_machines SET "lastActiveAt"=now()+interval '10 seconds' WHERE "runId"=$1`, [own.primary.runId])
+      const retry = await retryOf(own), ownFixture = fake()
+      await assert.rejects(ensureThreadMachine(pool, actor, retry, ownFixture.provider))
+      assert.deepEqual([ownFixture.calls, (await machine(retry)).sandboxId, (await machine(own.primary.runId)).sandboxId], [[`connect:${own.sibling.sandboxId}`], own.sibling.sandboxId, own.primary.sandboxId])
 
-        const noVm = await pair(relation, false), freshRetry = await retryOf(noVm, relation), freshFixture = fake()
-        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '5 minutes' WHERE "runId"=$1`, [noVm.primary.runId])
-        await assert.rejects(ensureThreadMachine(pool, actor, freshRetry, freshFixture.provider))
-        assert.deepEqual(freshFixture.calls, ['create'])
-        assert.notEqual((await machine(freshRetry)).sandboxId, noVm.primary.sandboxId)
+      const noVm = await pair(false), freshRetry = await retryOf(noVm), freshFixture = fake()
+      await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '5 minutes' WHERE "runId"=$1`, [noVm.primary.runId])
+      await assert.rejects(ensureThreadMachine(pool, actor, freshRetry, freshFixture.provider))
+      assert.deepEqual(freshFixture.calls, ['create'])
+      assert.notEqual((await machine(freshRetry)).sandboxId, noVm.primary.sandboxId)
 
-        const ho = await pair(relation, true), ids = [ho.primary.runId, ho.sibling.runId]
-        await pool.query(`UPDATE agent_runs SET report='{"safePoint":{"session":"exited","checkpoint":"unavailable"}}'::jsonb WHERE id=ANY($1::uuid[])`, [ids])
-        await pool.query(`UPDATE thread_machines SET state='running',"runningSince"=now() WHERE "runId"=ANY($1::uuid[])`, [ids])
-        const freshRoot = await run(ho.issueId), hoRetry = await retryOf(ho, relation)
-        await pool.query('UPDATE agent_runs SET thread_id=$2,"parentRunId"=$3,"threadRelation"=$4 WHERE id=$1', [freshRoot, await admit(ho.issueId), ho.primary.runId, relation])
-        assert.deepEqual([await retainThreadMachineForHandoff(pool, actor, ho.primary.runId, freshRoot), await retainThreadMachineForHandoff(pool, actor, ho.primary.runId, hoRetry), await retainThreadMachineForHandoff(pool, actor, ho.sibling.runId, hoRetry)], [false, false, true])
-      }
+      const ho = await pair(true), ids = [ho.primary.runId, ho.sibling.runId]
+      await pool.query(`UPDATE agent_runs SET report='{"safePoint":{"session":"exited","checkpoint":"unavailable"}}'::jsonb WHERE id=ANY($1::uuid[])`, [ids])
+      await pool.query(`UPDATE thread_machines SET state='running',"runningSince"=now() WHERE "runId"=ANY($1::uuid[])`, [ids])
+      const freshRoot = await run(ho.issueId, { unbound: true }), hoRetry = await retryOf(ho)
+      await pool.query('UPDATE agent_runs SET thread_id=$2,"parentRunId"=$3,"threadRelation"=$4 WHERE id=$1', [freshRoot, await admit(ho.issueId), ho.primary.runId, 'side'])
+      assert.deepEqual([await retainThreadMachineForHandoff(pool, actor, ho.primary.runId, freshRoot), await retainThreadMachineForHandoff(pool, actor, ho.primary.runId, hoRetry), await retainThreadMachineForHandoff(pool, actor, ho.sibling.runId, hoRetry)], [false, false, true])
     });
   } finally {
     await closeWorkspace?.();

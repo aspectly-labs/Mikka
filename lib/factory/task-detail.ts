@@ -1,3 +1,5 @@
+import { taskDelivery } from '../tenant-data/factory-publication'
+import { taskReviews } from '../tenant-data/factory-attempts'
 import type { PoolClient } from "pg";
 import { factoryDecisionWarnings, type ProjectDecisionWarning } from "../project-decision-warnings";
 import { VERIFY_STATUSES, criterionVerificationStatus, runCriterion, type CriterionStatus, type VerifyStatus } from "@mikka/protocol/run";
@@ -5,7 +7,7 @@ import { redactFactoryCheckText } from "./checks";
 import { FACTORY_STATUSES, type FactoryStatus } from "./contract";
 import { citedQuestionCommandSources, type QuestionCommandOrigin } from "./question-command-sources";
 
-/** B8/B9 (Figma 357:4750): one row per review/verify/monitor attempt. Read-only. */
+/** B8/B9 (Figma 357:4750): one row per review attempt. Read-only. */
 interface FactoryCheckCriterion {
   criterionId: string | null;
   text: string | null;
@@ -18,7 +20,7 @@ interface FactoryCheckCriterion {
 }
 interface FactoryCheckResult {
   attemptId: string;
-  stage: "review" | "verify" | "monitor";
+  stage: "review";
   /** Closed union, same values as the factory_attempts CHECK constraint. Rows with any other value are dropped. */
   status: FactoryStatus;
   /** The candidate this check ran against (factory_attempts.candidateId); null = not bound to a candidate. */
@@ -41,21 +43,6 @@ interface FactoryDelivery {
   repository: string | null;
   /** factory_candidates.environment: where the candidate was built (e.g. "device:<id>"), not a deploy target. */
   environment: string | null;
-  /**
-   * Same row as deploymentEnvironment: the newest succeeded publication of the current candidate.
-   * previewUrl is that row's receipt.verifiedTarget.reference (provider-confirmed), kept only when it
-   * is https; otherwise null (no fallback to an older row).
-   * Despite the name, this is the URL of the latest successful publication, which may be a preview
-   * or a production deployment; deploymentEnvironment tells them apart. The name is kept because
-   * Frontend already reads it.
-   */
-  previewUrl: string | null;
-  /**
-   * Vercel's deployment target as recorded in receipt.verifiedTarget.provider.environment (provider
-   * name "vercel") of the same row as previewUrl: the newest succeeded publication of the current candidate. Any other value, a
-   * receipt without a Vercel provider, or no receipt gives null. Never inferred from branch names.
-   */
-  deploymentEnvironment: "preview" | "production" | null;
   /** The PR's head and base branch, as the publication recorded them; null before there is one. */
   branch: { head: string; base: string | null } | null;
   /** The owner's connected GitHub login: the account 批准并合并 merges as. null when none is connected. */
@@ -104,15 +91,7 @@ export async function factoryTaskDetail(
   task: Task,
 ): Promise<FactoryTaskDetail> {
   const { rows } = await tx.query<{ id: string; stage: FactoryCheckResult["stage"]; status: string; candidateId: string | null; candidateSha: string | null; runId: string | null; report: unknown; check: unknown }>(
-    `SELECT a.id,a.stage,a.status,a."candidateId",c.sha AS "candidateSha",a."runId",
-            jsonb_build_object('criteria',r.report->'criteria','verify',jsonb_build_object(
-              'status',r.report#>'{verify,status}','command',r.report#>'{verify,command}',
-              'exitCode',r.report#>'{verify,exitCode}')) AS report,
-            a.output->'check' AS check FROM factory_attempts a
-       LEFT JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
-       LEFT JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$2
-      WHERE a."taskId"=$1 AND a.stage IN ('review','verify','monitor') ORDER BY a.position`,
-    [task.id, task.userId],
+    ...taskReviews(task),
   );
   const checks: FactoryCheckResult[] = [];
   for (const row of rows) {
@@ -131,23 +110,9 @@ export async function factoryTaskDetail(
       verify: verifyOf(row.report),
     });
   }
-  const { rows: [d] } = await tx.query<{ sha: string | null; repository: string | null; environment: string | null; previewDatabaseBranch: string | null; machineName: string | null; pullRequest: FactoryDelivery["pullRequest"]; head: string | null; base: string | null; mergeAs: string | null; summary: string | null; previewUrl: string | null; deploymentEnvironment: string | null }>(
-    `SELECT c.sha,c.repository,c.environment,c."previewDatabaseBranch",c."machineName",
-       p."pullRequest",p.branch AS head,p."baseBranch" AS base,left(r.report->>'summary',2000) AS summary,
-       (SELECT g."githubLogin" FROM github_connections g WHERE g."userId"=$3) AS "mergeAs",
-       f.receipt->'verifiedTarget'->>'reference' AS "previewUrl",
-       CASE WHEN f.receipt->'verifiedTarget'->'provider'->>'name'='vercel'
-            THEN f.receipt->'verifiedTarget'->'provider'->>'environment' END AS "deploymentEnvironment"
-     FROM factory_candidates c
-     LEFT JOIN run_publications p ON p."runId"=c."runId" AND p."userId"=$3
-     LEFT JOIN agent_runs r ON r.id=c."runId" AND r."userId"=$3
-     LEFT JOIN LATERAL (SELECT receipt FROM factory_publications f
-         WHERE f."taskId"=$1 AND f."candidateId"=c.id AND f.status='succeeded'
-         ORDER BY f."finishedAt" DESC NULLS LAST, f.id DESC LIMIT 1) f ON true
-     WHERE c.id=$2 AND c."taskId"=$1`,
-    [task.id, task.candidateId, task.userId],
+  const { rows: [d] } = await tx.query<{ sha: string | null; repository: string | null; environment: string | null; previewDatabaseBranch: string | null; machineName: string | null; pullRequest: FactoryDelivery["pullRequest"]; head: string | null; base: string | null; mergeAs: string | null; summary: string | null }>(
+    ...taskDelivery(task),
   );
-  const url = d?.previewUrl && d.previewUrl.startsWith("https://") ? d.previewUrl : null;
   return {
     checks,
     decisionWarnings: await factoryDecisionWarnings(tx, task),
@@ -158,8 +123,6 @@ export async function factoryTaskDetail(
       repository: d?.repository ?? null,
       environment: d?.environment ?? null,
       pullRequest: d?.pullRequest ?? null,
-      previewUrl: url,
-      deploymentEnvironment: d?.deploymentEnvironment === "preview" || d?.deploymentEnvironment === "production" ? d.deploymentEnvironment : null,
       branch: d?.head ? { head: d.head, base: d.base ?? null } : null,
       mergeAs: d?.mergeAs ?? null,
       summary: text(d?.summary),

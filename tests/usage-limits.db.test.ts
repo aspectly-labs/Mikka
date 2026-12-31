@@ -25,7 +25,7 @@ test('usage limits: owner-only projection of quota-paused runs', { skip: !dbUrl 
   const paused = async (userId: string, workspaceId: string, from: { provider: 'claude' | 'codex'; connectionId: string | null }, resetsAt: string | null, status = 'paused') => {
     const run = await seedRun(pool, { userId, agentId: await seedAgent(pool, userId), workspaceId, status })
     await pool.query(`UPDATE agent_runs SET "pauseReason"=$2,"quotaResetsAt"=$3 WHERE id=$1`, [run, status === 'paused' ? 'quota_exhausted' : null, resetsAt])
-    const event = runQuotaPausedEvent({ id: run, userId, issueId: null }, from, resetsAt, 'noApiKey')
+    const event = runQuotaPausedEvent({ id: run, userId, issueId: null }, from, resetsAt)
     await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey","runId",payload) VALUES (gen_random_uuid(),$1,$2,$3,$4,$5)`,
       [event.userId, event.kind, event.dedupeKey, event.runId, JSON.stringify(event.payload)])
     return run

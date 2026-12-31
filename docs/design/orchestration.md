@@ -40,62 +40,43 @@ Never write 「Mikka Cloud」 for the hosted model, and never write
 
 ## 2. Model resolution
 
-A run's model and credential are decided when the run is created and frozen
-for that run. Three things are decided independently: the model (this
-section), the machine (§4) and concurrency (§5).
+The [Blueprint](decisions/2026-12-30-0524-blueprint-worker-authority.md) determines the stage and its assigned worker.
+Keep the human login, model billing source and execution machine distinct.
 
 ```mermaid
 flowchart TD
-  start([New run: bot B, owner O, workspace W]) --> own{One of O's credentials<br/>valid, and allowed in W?}
-  own -- yes --> mine[Use O's credential]
-  own -- no --> hosted[Mikka 默认<br/>W's credits]
-  mine --> freeze[[Frozen for the whole run]]
-  hosted --> freeze
+  start([Admit stage]) --> route{Explicit Worker route?}
+  route -- yes --> check[Validate the configured source, model and effort]
+  route -- no --> prior{Existing task selection?}
+  prior -- yes --> reuse[Validate the task account and requested model]
+  prior -- no --> first[Resolve the first eligible task selection]
+  check --> valid{Authorized and usable?}
+  reuse --> valid
+  first --> valid
+  valid -- yes --> freeze[[Freeze this assignment and its exact source]]
+  valid -- no --> wait[Stop and request a decision]
 ```
 
-1. **The bot owner's own credential**, when it is valid (connected, not
-   revoked or paused, quota left). It is allowed in every workspace the owner
-   belongs to, with no switch and no admin limit ([2026-11-01-2240-own-credentials-always-usable](decisions/2026-11-01-2240-own-credentials-always-usable.md)). If several qualify, the bot's saved choice wins;
-   after that a subscription comes before an API key, and Claude comes before
-   ChatGPT/Codex.
-   In a team workspace, the owner's own subscriptions and API keys are used
-   only while the admin switch 团队权限 › 订阅与 API Key is on (the default);
-   off, runs there skip to the workspace's keys and Mikka 默认.
-2. **Then the workspace's own API keys** (工作区连接), which a team
-   workspace's admins add and manage, and every active member's runs there
-   use. A person's API key is never shared into a workspace, and no other
-   member's personal key is ever used; personal and workspace keys are added
-   separately ([2026-11-27-1740-model-keys-personal-or-workspace](decisions/2026-11-27-1740-model-keys-personal-or-workspace.md)).
-3. **Otherwise Mikka 默认**, through the usual hosted admission (§7). A
-   subscription serves its owner only; no other member's subscription is ever
-   used ([2026-11-17-1400-subscriptions-owner-only](decisions/2026-11-17-1400-subscriptions-owner-only.md)).
-
-Rules that hold everywhere:
-
-- Never refuse with 「未连接账号」 or `binding_required`. A person with no
-  credential gets Mikka 默认.
-- **No switch mid-run.** A run frozen on a credential that disappears stops,
-  with the subscription line and 重试. A credential disappears when it is
-  disconnected, revoked or paused, or its owner leaves the workspace.
-- **Quota exhausted.** The run that hit the limit stops; it never switches.
-  - When 「订阅额度用完后，自动改用 API Key」 is on (the default) and the owner has
-    a compatible API key for the same frozen model, the next run uses that API key. The chat says so
-    in one line before the reply: 「Claude Max 额度用完，已改用 Claude API Key
-    继续（按 token 计费）· 改回」; 改回 opens the model picker. Before sending,
-    the composer names the used-up subscription and the key the next message
-    moves to, or when the quota resets.
-  - When nothing is left, the stopped run opens a popup. The person picks the
-    model or credential themselves, and 重试 runs the turn on that choice.
-    重试 never re-resolves on its own.
+- **Intake.** Eve uses the selected Bot or thread model. A direct answer goes
+  through handoff. A clarification waits for input. Neither launches a coding CLI.
+- **Execution.** A worker can use its own explicit route. Otherwise, select
+  an eligible default for an unbound task and preserve the task's account
+  for inherited stages. Honor ownership and workspace policy at dispatch and
+  use. Subscriptions serve only their owners. A new computer does not authorize
+  another payer. Reordering preferences cannot change an admitted account.
+- **Missing or revoked source.** Stop. A matching model, label or email on
+  another account grants no authority. Replacing a key or reconnecting a
+  subscription requires choosing the new source.
+- **Quota exhausted.** Pause that run. Its owner can retry the original
+  subscription or select and confirm a compatible paid source. Recheck that
+  source at admission. No saved flag, background job or model may authorize
+  the switch. Reuse the task and stage without carrying a session across accounts.
 - **Allowance observation.** Unknown, stale or scope-ambiguous quota is 待检查,
   not available or exhausted. Dispatch refreshes it without requiring a visit
   to Settings. A failed check offers retry and never silently moves to a paid
   API key. Model-specific windows affect only the requested model.
 - Conversation compaction uses the same frozen model and credential as the
   turn.
-- This order serves bot chats. A thread uses the person's **优先使用的模型**
-  (Preferred models). The bot itself runs on Mikka's own AI SDK on Vercel.
-  A thread goes through the daemon to the entry's Agent (§3).
 
 Before the person edits the list, each Agent takes the first eligible model
 in the subscription catalogue's order. If no subscription offers an eligible
@@ -126,8 +107,9 @@ one protocol the person picked. Nothing picks an Agent from a model's name
 ([1400](decisions/2026-11-02-1400-model-order-dispatch.md),
 [1620](decisions/2026-11-02-1620-preset-keys-speak-both-protocols.md)).
 
-「Bot 本身走我们自己的 AI SDK，跑在 Vercel 上。Bot 需要干活时，通过 daemon 把任务派给
-Claude Code 或 Codex。」 (Alex, R-05)
+Eve runs intake on the selected server or enrolled device. The selected
+server relays device work. The coding harness launches only for an authorized
+worker assignment.
 
 **A user's computer or server is a runner, just like E2B.** Each runner
 receives the task's resolved authority, the selected native CLI/GitHub
@@ -198,13 +180,9 @@ not report the model ([1400](decisions/2026-11-02-1400-model-order-dispatch.md),
 
 1. A machine the run asks for is used as asked: a thread continuing in its
    environment, a device-only source event, or a device the person picked.
-2. Every dispatch names its Agent (Claude Code or Codex); one that does not is
-   refused with `agentRequired` and creates no run, and nothing picks a default
-   Agent ([2026-11-17-1800](decisions/2026-11-17-1800-one-agent-per-thread.md)).
-   A thread keeps that Agent for life. The model is the one the person picked;
-   else that Agent's 优先使用的模型 in order, never the other Agent's. An Agent
-   配置 never sets the model. There is no automatic routing
-   ([2026-11-15-1630](decisions/2026-11-15-1630-agent-profile-is-a-role.md)).
+2. Each stage uses its authorized harness and credential (§2). The worker
+   configuration can specify its own model and reasoning effort. A selected
+   machine must support that route.
    运行位置 decides where, trying places in order and moving on only when
    no allowed model runs in the one before
    ([2330](decisions/2026-11-02-2330-cloud-first-dispatch.md)): 云端 (the
@@ -227,14 +205,11 @@ not report the model ([1400](decisions/2026-11-02-1400-model-order-dispatch.md),
 **Runtime provider failure (#1225).** A thread dispatched from 优先使用的模型
 can discover an empty balance, refused credentials or a provider outage only
 after a real model request; a successful model-list request does not prove it
-can run. That run ends with its original model frozen. The host creates a new
-run from the latest allowed preferences of the thread's own Agent, excluding
-entries already tried for this task and rechecking credential and machine
-authority. It never moves the thread to the other Agent: with nothing left on
-its Agent the run stops with the coded reason
-([2026-11-17-1800](decisions/2026-11-17-1800-one-agent-per-thread.md)). An explicitly
-selected model stays selected and gets the unavailable card. Older quota-only
-runs keep the quota recovery in §2.
+can run. That run ends with its original model frozen. Only a preference-based
+selection may try another allowed model on the **same account and harness**.
+Exclude entries already tried for this task and recheck authority. If the
+source is gone, no model is eligible or the model was explicit, stop with the
+coded reason. A quota pause follows §2.
 
 The sanitized failure in the run report also informs the chooser and later
 tasks, scoped to the requester, workspace and frozen credential. Only an
@@ -332,7 +307,7 @@ continues to distinguish progress from a healthy heartbeat.
 | Claimed execution, including an offline person's long command | Keep the running provider VM alive under its execution lease and budget. |
 | Created/resumed but unclaimed, with no live bootstrap lease | Pause after two minutes. |
 | Native `ask_human`, successful, failed or stopped completion | Wait for final worker evidence, then pause; revoke the device token and retain the filesystem/native session. |
-| Quota wait after confirmed native exit | Pause without cancelling the waiting run; its existing quota/recovery event authorizes the next dispatch. |
+| Quota wait after confirmed native exit | Pause the run. Only a validated owner decision can authorize the next dispatch. |
 | Adjacent admitted Factory stage, compatible repository and harness | Transfer the same running VM and rotate authority within a 45-second window. An incompatible stage parks the previous VM. |
 | Stop or revoked execution that does not acknowledge within 30 seconds | Freeze the full VM state and revoke runtime tokens; keep the sole filesystem, and do not invent a native completion receipt. Automatic adoption stays blocked until native exit is confirmed. |
 | Closed task | Pause first; after one hour, retire only with the final exited/ready receipt and its exact uploaded checkpoint. Recheck task closure and epoch under locks. |

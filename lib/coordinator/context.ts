@@ -1,11 +1,12 @@
-import { modelMessage, summaryMessage, type SwitchNotice, type SourcedMessage, type SummaryTrust } from './message-safety'
+import { modelMessage, summaryMessage, type SourcedMessage, type SummaryTrust } from './message-safety'
 import { pruneMessages, type ModelMessage, type ToolResultPart } from 'ai'
 import { HANDOFF_PREFIX, QUIET_REPLY } from '@/lib/attention/handoff'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
-import { splitQuote, type ArtifactQuote } from '@/lib/artifacts/quote'
-import { splitBrowserNotes, type BrowserNote } from '@/lib/browser/note'
-import { splitSuggestion, type SuggestionCard } from '@/lib/suggestions/card'
+import type { ArtifactQuote } from '@/lib/artifacts/quote'
+import type { BrowserNote } from '@/lib/browser/note'
+import type { SuggestionCard } from '@/lib/suggestions/card'
 import { chatFailure, type ChatFailure } from '@/lib/chat-failure'
+import { historyModelLabel } from '@/lib/history-model'
 import { eventLine, type EventLine } from './event-line'
 import { projectedToolResult, toolCallMetadata, type ProjectedToolMetadata } from './tool-metadata'
 import { quotePreview } from './tool-quote'
@@ -131,6 +132,7 @@ export interface ChatItem {
   id?: string
   position: number
   from: 'person' | 'coordinator' | 'event'
+  modelLabel?: string
   text: string
   /** Tools the Coordinator used for this reply, in order. */
   tools: string[]
@@ -151,9 +153,7 @@ export interface ChatItem {
   images?: number
   /** Artifacts shown as cards under this entry, in order. */
   artifacts: string[]
-  /** An event line the chat draws in the person's language: the turn moved to their API key after the subscription ran out. */
-  notice?: SwitchNotice
-  /** Any other event, as the line the chat draws in the person's language; its `text` is for the model only (review C1). */
+  /** Event lines are localized by the chat. Their text is for the model only. */
   line?: EventLine
   /** The live stream this reply was first shown from, so the chat keeps that row in place when it is stored. */
   streamId?: string
@@ -239,12 +239,12 @@ function appendUserMessageItem(
   // The triage line is for the Coordinator, not the person.
   if (event) {
     state.items.push({ ...base, from: 'event', text: '',
-      ...(source.mikkaEvent?.notice ? { notice: source.mikkaEvent.notice } : { line: eventLine(source.mikkaEvent?.eventKind, raw, source.mikkaEvent?.observedState ?? null) }) })
+      line: eventLine(source.mikkaEvent?.eventKind, raw, source.mikkaEvent?.observedState ?? null) })
     return
   }
-  const { quote, text: unquoted } = splitQuote(raw)
-  const { notes, text: rest } = splitBrowserNotes(unquoted)
-  const { suggestion, text } = splitSuggestion(rest)
+  const personal = display?.kind === 'person' ? display : null
+  const quote = personal?.quote, notes = personal?.notes ?? [], suggestion = personal?.suggestion
+  const text = suggestion ? '' : raw
   const images = typeof message.content === 'string' ? 0 : message.content.filter(part => part.type === 'file' && part.mediaType.startsWith('image/')).length
   // The turn that answered this message failed (store.failTurn): the reason stays under it.
   const reason = (message as { mikkaFailure?: unknown }).mikkaFailure
@@ -254,7 +254,7 @@ function appendUserMessageItem(
 
 function appendAssistantMessageItem(
   state: ChatProjectionState,
-  row: { id?: string; position: number; createdAt: Date },
+  row: StoredMessage & { createdAt: Date },
   message: Extract<ModelMessage, { role: 'assistant' }>,
   display: MessageDisplay | null,
 ) {
@@ -289,12 +289,15 @@ function appendAssistantMessageItem(
   // The stream that first showed this reply: its first text, tool or thinking.
   const stream = (message as { mikkaStreamId?: unknown }).mikkaStreamId
   const streamId = typeof stream === 'string' ? stream : undefined
-  const shows = Boolean(cited.text || steps.length || thought || stopped)
+  const modelLabel = row.message.role === 'assistant' ? historyModelLabel((row.message as SourcedMessage).mikkaModel) : undefined
+  const handoff = (message as { mikkaFactoryRunId?: unknown }).mikkaFactoryRunId
+  const runs = typeof handoff === 'string' && /^[0-9a-f-]{36}$/i.test(handoff) ? [handoff] : []
+  const shows = Boolean(cited.text || steps.length || thought || stopped || runs.length)
   // Native Eve stream IDs identify whole turns. Legacy streams can span several rounds of one reply.
   const nextEveTurn = streamId?.startsWith('eve:') && last?.streamId?.startsWith('eve:') && last.streamId !== streamId
   // A stopped-only round must keep its own identity and position, even after an older reply.
   const merges = last?.from === 'coordinator' && !state.waiting.ids.length && !state.briefingBoundary
-    && !nextEveTurn && !(stopped && streamId && last.streamId !== streamId)
+    && last.modelLabel === modelLabel && !nextEveTurn && !(stopped && streamId && last.streamId !== streamId)
   // A step's tools run after its words: they sit after the reply's text so far, this step's included.
   const at = (merges ? [last.text, cited.text].filter(Boolean).join('\n\n') : cited.text).length
   for (const step of steps) step.at = at
@@ -304,10 +307,14 @@ function appendAssistantMessageItem(
       ...(last.activity?.reasoningAt || readable ? { reasoningAt: [...last.activity?.reasoningAt ?? [], ...(readable ? [row.position] : [])] } : {}) }
     last.text = [last.text, cited.text].filter(Boolean).join('\n\n')
     last.tools.push(...tools)
+    for (const id of runs) if (!last.threads.includes(id)) last.threads.push(id)
     last.artifacts = [...new Set([...last.artifacts, ...cited.ids])]
     if (stopped) last.stopped = true
-  } else if (cited.text || tools.length || shown.length || stopped || thought) {
-    state.items.push({ ...(row.id ? { id: row.id } : {}), position: row.position, from: 'coordinator', text: cited.text, tools, threads: [], createdAt: row.createdAt.toISOString(), artifacts: [...new Set(shown)], ...(stopped ? { stopped } : {}), ...(streamId && shows ? { streamId } : {}), ...(steps.length || thought ? { activity: { tools: steps, thought, ...(readable ? { reasoningAt: [row.position] } : {}) } } : {}) })
+  } else if (shows || shown.length) {
+    state.items.push({ ...(row.id ? { id: row.id } : {}), position: row.position, from: 'coordinator', text: cited.text,
+      ...(modelLabel ? { modelLabel } : {}), tools, threads: runs, createdAt: row.createdAt.toISOString(), artifacts: [...new Set(shown)],
+      ...(stopped ? { stopped } : {}), ...(streamId && shows ? { streamId } : {}),
+      ...(steps.length || thought ? { activity: { tools: steps, thought, ...(readable ? { reasoningAt: [row.position] } : {}) } } : {}) })
     state.waiting.ids = []
     // Only a reply that shows ends the boundary; hidden tool-only steps do not.
     state.briefingBoundary = false
@@ -363,9 +370,8 @@ export function chatItems(rows: readonly (StoredMessage & { createdAt: Date; pen
         continue
       }
       flushWaitingArtifacts(state)
-      const source = message as SourcedMessage
       state.items.push({ ...(id ? { id } : {}), position, from: 'event', text: '', tools: [], threads: [], createdAt: createdAt.toISOString(), artifacts: [],
-        ...(source.mikkaEvent?.notice ? { notice: source.mikkaEvent.notice } : { line: display.line }) })
+        line: display.line })
       continue
     }
     if (message.role === 'user') appendUserMessageItem(state, row, message, display)

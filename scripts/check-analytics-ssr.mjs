@@ -17,10 +17,23 @@ import { publicEnv } from '../lib/public-env.mjs'
 
 export const analyticsKey = 'phc_synthetic_ssr_regression'
 export const analyticsPaths = ['/mikka', '/mikka/sign-in', '/mikka/en/sign-in']
+const rendererOrigin = 'https://app.aspectlylabs.com'
+
+// Present the production renderer origin to the document without allowing a
+// real network connection to it. Never follow a redirect outside interception.
+export function analyticsFixtureUrl(value, origin) {
+  const url = new URL(value)
+  if (url.username || url.password || url.origin !== rendererOrigin) return null
+  return origin + url.pathname + url.search
+}
+export function analyticsFixtureRedirect(value, origin) {
+  const url = URL.parse(value, origin)
+  if (!url || url.username || url.password || url.origin !== origin) return null
+  return rendererOrigin + url.pathname + url.search + url.hash
+}
 export const requiredRuntimeResources = [
   'packages/daemon/scripts/official-e2b-instance-bootstrap.sh',
   'packages/daemon/scripts/refresh-cloud-worker.py',
-  'scripts/e2b/inspect-retained-deliverable.mjs',
 ]
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const decompress = promisify(gunzip)
@@ -204,6 +217,48 @@ async function closeApplication(child, ended) {
   }
 }
 
+function parseCookiePairs(response) {
+  return response.headersArray()
+    .filter(header => header.name.toLowerCase() === 'set-cookie')
+    .map(header => header.value.split(';', 1)[0]?.trim() ?? '')
+    .filter(pair => pair.includes('='))
+    .map(pair => {
+      const index = pair.indexOf('=')
+      return { name: pair.slice(0, index).trim(), value: pair.slice(index + 1).trim() }
+    })
+    .filter(cookie => cookie.name.length > 0)
+}
+
+async function fetchAnalyticsFixture(context, route, request, fixture, origin) {
+  const baseHeaders = request.resourceType() === 'document'
+    ? { ...request.headers(), 'sec-fetch-dest': request.headers()['sec-fetch-dest'] ?? 'document' }
+    : undefined
+  let target = fixture
+  let headers = baseHeaders
+  const cookies = new Map()
+  for (const part of (request.headers().cookie ?? '').split(';')) {
+    const index = part.indexOf('=')
+    if (index > 0) cookies.set(part.slice(0, index).trim(), part.slice(index + 1).trim())
+  }
+  for (let hop = 0; hop < 5; hop++) {
+    const response = await route.fetch({ url: target, ...(headers ? { headers } : {}), maxRedirects: 0 })
+    const location = response.headers().location
+    if (response.status() < 300 || response.status() >= 400 || !location) return response
+    const redirected = analyticsFixtureRedirect(location, origin)
+    const next = redirected ? analyticsFixtureUrl(redirected, origin) : null
+    if (!next) throw new Error('ANALYTICS_FIXTURE_REDIRECT_BLOCKED')
+    const added = parseCookiePairs(response)
+    await response.dispose()
+    if (added.length) {
+      for (const cookie of added) cookies.set(cookie.name, cookie.value)
+      await context.addCookies(added.map(cookie => ({ name: cookie.name, value: cookie.value, url: rendererOrigin })))
+    }
+    target = next
+    headers = { ...(baseHeaders ?? request.headers()), ...(cookies.size ? { cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') } : {}) }
+  }
+  throw new Error('ANALYTICS_FIXTURE_REDIRECT_LIMIT')
+}
+
 export async function checkAnalytics({ root = process.cwd(), env = process.env } = {}) {
   root = await realpath(root)
   const database = analyticsEnvironment(env)
@@ -244,6 +299,17 @@ export async function checkAnalytics({ root = process.cwd(), env = process.env }
       try {
         await context.route('**/*', async route => {
           const request = route.request()
+          const fixture = analyticsFixtureUrl(request.url(), origin)
+          if (fixture) {
+            try {
+              const response = await fetchAnalyticsFixture(context, route, request, fixture, origin)
+              await route.fulfill({ response })
+            } catch (error) {
+              await route.abort('blockedbyclient')
+              throw error
+            }
+            return
+          }
           if (localAnalyticsRequest(request.url(), origin)) { await route.continue(); return }
           blocked++
           if (syntheticPostHogRequest(request)) analytics.resolve()
@@ -257,7 +323,7 @@ export async function checkAnalytics({ root = process.cwd(), env = process.env }
         page.on('pageerror', () => { pageErrors++ })
         page.on('response', response => {
           const url = new URL(response.url())
-          if (url.origin !== origin || !build.assets.has(url.pathname)) return
+          if (url.origin !== rendererOrigin || !build.assets.has(url.pathname)) return
           const verified = (async () => {
             assert.equal(response.status(), 200)
             const bytes = await response.body()
@@ -267,7 +333,7 @@ export async function checkAnalytics({ root = process.cwd(), env = process.env }
           verified.catch(() => {})
           pending.push(verified)
         })
-        const response = await page.goto(origin + path, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+        const response = await page.goto(rendererOrigin + path, { waitUntil: 'domcontentloaded', timeout: 30_000 })
         assert.equal(response?.status(), 200, 'The actual anonymous page must load')
         const app = page.locator('#root')
         await expect(page.locator('html')).toHaveAttribute('lang', locale)

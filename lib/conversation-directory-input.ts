@@ -1,5 +1,8 @@
 import { z } from 'zod'
+import type { FactoryNeedsYou, FactoryPublicStage } from './factory/public-flow'
 import { pullRequestSchema } from './issue-metadata'
+import type { UserWorkStatus } from './user-work-status'
+import type { WorkAttentionKind } from './work-attention'
 
 export const archiveIdleDays = [0, 3, 7, 14, 30, 90] as const
 
@@ -9,6 +12,8 @@ export type ConversationTarget = z.infer<typeof conversationTargetInput>
 
 export const directoryInput = z.strictObject({
   search: z.string().trim().max(120).default(''),
+  /** Current work across a directory that spans several pages. */
+  activity: z.literal(true).optional(),
   state: z.enum(['all', 'working', 'waiting', 'idle', 'failed']).default('all'),
   archived: z.union([z.boolean(), z.literal('any')]).default(false),
   pullState: z.enum(['all', 'linked', 'open', 'draft', 'merged', 'closed']).default('all'),
@@ -42,7 +47,9 @@ export interface ConversationDirectoryPage {
     threadId?: string
     botId?: string | null
     linkedTasks?: DirectoryTaskLink[]
-    state: DirectoryState; at: string; pinned: boolean; unread?: boolean
+    state: DirectoryState; workStatus: UserWorkStatus; attentionKind: WorkAttentionKind | null
+    needsYouKind?: FactoryNeedsYou['kind'] | null; factoryStage?: FactoryPublicStage | null
+    at: string; pinned: boolean; unread?: boolean
     folder?: string | null; tags?: string[]
   }[]
   cursor: NonNullable<DirectoryInput['cursor']> | null

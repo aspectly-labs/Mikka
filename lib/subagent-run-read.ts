@@ -4,7 +4,7 @@ import type { SubagentFacts } from './subagent-card'
 
 /**
  * Sub-agents as child runs (#2939, Figma "Chat+右栏" section 22). A child points at the run that dispatched it
- * (agent_runs."parentRunId"). Local admission checks the parent's owner and Workspace before inserting the child.
+ * (agent_runs."parentRunId").
  * Cards show the frozen Profile name, current icon and color, the run's model and status, and the dispatcher's brief.
  */
 

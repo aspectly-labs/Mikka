@@ -155,7 +155,7 @@ function safeRealpath(path: string) {
 export type Git = (
   args: string[],
   env?: Record<string, string>,
-  options?: { buffer?: boolean }
+  options?: { buffer?: boolean; maxBuffer?: number }
 ) => ReturnType<typeof execa>
 
 export async function pinnedGit(
@@ -176,6 +176,7 @@ export async function pinnedGit(
       stdin: "ignore",
       cancelSignal: signal,
       killDescendants: true,
+      maxBuffer: options?.maxBuffer,
       ...(options?.buffer
         ? { encoding: "buffer" as const, stripFinalNewline: false }
         : {}),

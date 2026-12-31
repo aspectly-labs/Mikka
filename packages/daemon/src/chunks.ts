@@ -1,7 +1,7 @@
 import type { RepositoryGitTiming } from './repository-git-timing'
 // Run output format: Vercel AI SDK `UIMessageChunk`s (types only, the `ai`
-// package is never used to call a model). AI Elements and `useChat` render
-// them directly; Mikka-specific facts travel as `data-*` parts.
+// package is never used to call a model). AI Elements renders the parts.
+// Mikka-specific facts travel as `data-*` parts.
 import type { RunPublish, RunState, StopReason } from "@mikka/protocol"
 import type { PlanSection } from "@mikka/protocol/plan"
 import type { AvailableCommandsChunkData, SystemEventData } from "@mikka/protocol/slash-commands"
@@ -12,6 +12,8 @@ import type { DaemonPreparationTiming, DaemonStartupTiming } from "./tracing"
 export type RunStage = "repository" | "worktree" | "agent_start"
 
 type MikkaDataTypes = {
+  /** Proposed Codex plan text. The completed item owns the durable answer. */
+  "plan-delta": string
   /** A file the agent changed, path relative to the worktree root. */
   "file-change": { path: string; change: "added" | "modified" | "deleted" }
   /** Usage as reported by the harness; `source` says where it came from. */
@@ -116,4 +118,27 @@ export function isRunChunk(value: unknown): value is RunChunk {
     value !== null &&
     typeof (value as { type?: unknown }).type === "string"
   )
+}
+
+/** Keeps `open` to the text, reasoning and tool-call ids not yet closed. */
+export function trackParts(open: Set<string>, chunk: RunChunk) {
+  switch (chunk.type) {
+    case "text-start":
+    case "reasoning-start":
+      open.add(`${chunk.type.split("-")[0]}:${chunk.id}`)
+      break
+    case "text-end":
+    case "reasoning-end":
+      open.delete(`${chunk.type.split("-")[0]}:${chunk.id}`)
+      break
+    case "tool-input-start":
+    case "tool-input-available":
+      open.add(`tool:${chunk.toolCallId}`)
+      break
+    case "tool-output-available":
+    case "tool-output-error":
+    case "tool-output-denied":
+      open.delete(`tool:${chunk.toolCallId}`)
+      break
+  }
 }

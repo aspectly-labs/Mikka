@@ -18,9 +18,9 @@ test('the target and locked task must match before any Skill evidence read', asy
     { binding: { ...input.authorization.binding, candidateId: null } },
     { binding: { ...input.authorization.binding, issueId: 'other' } },
   ]) {
-    const invalid = { ...input, authorization: { ...input.authorization, ...change } }
+    const invalid = structuredClone(input)
+    Object.assign(invalid.authorization, change)
     const denied = { code: 'factorySkillActivationEvidenceRequired' }
     await assert.rejects(activateSkill(tx, skills, task, invalid, async () => assert.fail('unauthorized write')), denied)
-    await assert.rejects(activateSkill(tx, skills, task, invalid, 'inspect'), denied)
   }
 })

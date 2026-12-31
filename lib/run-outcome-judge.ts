@@ -83,9 +83,18 @@ export async function judgeRunOutcome(runId: string, judges: OutcomeJudges = def
   if (!found) return null
   const verdict = await judges.decision(found.evidence, found)
   if (!verdict) return null
-  const [changed] = await db.update(agentRuns).set({ outcome: verdict.outcome, outcomeDecidedBy: verdict.decidedBy, outcomeReason: verdict.reason.slice(0, 500), outcomeAt: new Date() })
-    .where(and(eq(agentRuns.id, runId), sql`${agentRuns.outcome} IS NULL`)).returning({ id: agentRuns.id })
-  if (changed) { await runListChanged(db, changed.id); await runChanged(db, changed.id) }
+  await db.transaction(async tx => {
+    const [changed] = await tx.update(agentRuns).set({ outcome: verdict.outcome, outcomeDecidedBy: verdict.decidedBy, outcomeReason: verdict.reason.slice(0, 500), outcomeAt: new Date() })
+      .where(and(eq(agentRuns.id, runId), sql`${agentRuns.outcome} IS NULL`))
+      .returning({ id: agentRuns.id, userId: agentRuns.userId, issueId: agentRuns.issueId })
+    if (!changed) return
+    if (!changed.issueId) {
+      const { syncDirectTurn } = await import('./factory/direct-turn-store')
+      await syncDirectTurn(tx, changed.id, changed.userId)
+    }
+    await runListChanged(tx, changed.id)
+    await runChanged(tx, changed.id)
+  })
   return verdict.outcome
 }
 

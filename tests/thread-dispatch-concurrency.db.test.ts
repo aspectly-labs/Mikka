@@ -81,7 +81,7 @@ test('task dispatch locks preserve concurrency, serialization and database owner
       await assertUntouched(runId, status, null)
     }
   })
-  await t.test('a root must belong to the caller and task, and an unbound replacement leaves the primary intact', async () => {
+  await t.test('a root must belong to the caller and task, and a stale reply cannot reach a new attempt', async () => {
     const issueId = await seedIssue(pool, userId, workspaceId)
     const task = { userId, agentId, workspaceId, issueId }
     const { id: threadId } = await createThread(db, { workspaceId, ownerId: userId, issueId })
@@ -92,42 +92,14 @@ test('task dispatch locks preserve concurrency, serialization and database owner
       await assert.rejects(dispatchToTask(owner, issue, { start: async () => ({ runId }) }), { code: 'runNotFound' })
     const runId = await seedWorkRun(pool, { ...task, threadId, continuesRunId: rootRunId, status: 'running' })
     await assert.rejects(dispatchToTask(userId, issueId, {
-      newThread: true, explicit: async () => { assert.equal(await lockFree(issueId), true); return true },
-      start: async (previous, _note, replaces) => {
-        assert.equal(await lockFree(issueId), true)
-        assert.equal(previous, null)
-        assert.deepEqual(replaces?.primary, { runId, rootRunId, threadId })
-        return { runId: await seedRun(pool, { ...task, threadId: null }) }
-      },
-    }), { code: 'runNotFound' })
+      expectedRunId: rootRunId, note: 'stale input', start: rejectStart,
+    }), { code: 'threadReplaced' })
+    assert.deepEqual(await dispatchToTask(userId, issueId, { note: 'duplicate', start: rejectStart }),
+      { thread: 'working', status: 'alreadyWorking', runId, threadId })
     await assertUntouched(rootRunId, 'succeeded', threadId)
     await assertUntouched(runId, 'running', threadId)
   })
-  await t.test('a changed binding or ambiguous root aborts replacement before stopping or starting work', async t => {
-    const issueId = await seedIssue(pool, userId, workspaceId)
-    const task = { userId, agentId, workspaceId, issueId }
-    const runId = await seedWorkRun(pool, { ...task, status: 'running' })
-    const other = await createThread(db, { workspaceId, ownerId: userId, issueId })
-    const client = await pool.connect()
-    t.after(() => client.release())
-    const explicit = async () => {
-      // Rebind after the primary is rechecked, before the chain is read.
-      const query = client.query
-      t.mock.method(client, 'query', async (...args: unknown[]) => {
-        const result = await Reflect.apply(query, client, args)
-        await client.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [runId, other.id])
-        return result
-      }, { times: 1 })
-      return true
-    }
-    await assert.rejects(withDatabaseClient(client, () => dispatchToTask(userId, issueId, { newThread: true, explicit, start: rejectStart })), { code: 'threadCannotContinue' })
-    await assertUntouched(runId, 'running', other.id)
-    const second = await seedWorkRun(pool, { ...task, threadId: other.id, status: 'running' })
-    await assert.rejects(dispatchToTask(userId, issueId, { newThread: true, explicit: async () => true, start: rejectStart }), { code: 'threadCannotContinue' })
-    await assertUntouched(runId, 'running', other.id)
-    await assertUntouched(second, 'running', other.id)
-  })
-  await t.test('coordinator replay follows the committed request when the primary changes', async t => {
+  await t.test('coordinator replay follows the committed request on the same thread', async t => {
     const { seedFactoryDevice } = await import('./helpers/factory-resource-boundary')
     const { githubAppStub, connectGitHub } = await import('./support/github-app-stub')
     const { workspacePool } = await import('../lib/workspace-db')
@@ -140,21 +112,14 @@ test('task dispatch locks preserve concurrency, serialization and database owner
       else process.env.MIKKA_BYOS_ENABLED = byos
       await workspacePool.end()
     })
-    let duringDecision: (() => Promise<void>) | undefined
-    t.mock.module(new URL('../lib/coordinator/decide.ts', import.meta.url).href, { namedExports: {
-      invokeDecision: async () => {
-        await duringDecision?.()
-        return { answers: new Map([['new_thread', { type: 'predicate', name: 'new_thread', probability: 1 }]]), execution: {} }
-      },
-    } })
     const { dispatchRun } = await import('../workflows/coordinator/steps')
     const botId = await seedBoundBot(pool, workspaceId, userId)
-    const { deviceId, repoId } = await seedFactoryDevice(pool, userId, workspaceId)
+    const { deviceId, repoId } = await seedFactoryDevice(pool, userId, workspaceId, { configureWorkers: true })
     const repo = `mikka-ci/factory-${repoId}`
     await connectGitHub(github, userId, '9860083', [repo])
     const begin = async () => {
       const issueId = await seedIssue(pool, userId, workspaceId)
-      const input = { issueId, target: { deviceId }, repo, readOnly: true, model: { harness: 'codex' as const } }
+      const input = { issueId, repo, readOnly: true }
       const result = await dispatchRun(userId, { ...input, requestKey: randomUUID() }, undefined, botId)
       assert.ok('runId' in result && 'threadId' in result, JSON.stringify(result))
       const sourceEventId = randomUUID()
@@ -172,18 +137,15 @@ test('task dispatch locks preserve concurrency, serialization and database owner
       assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [request.issueId])).rowCount, 1)
       assert.partialDeepStrictEqual(await deliver(botId), { thread: 'continued', continuesRunId: parent.runId })
     })
-    await t.test('a legacy continuation replay delivers no duplicate message and queues no third run', async () => {
+    await t.test('a continuation replay delivers no duplicate message and queues no third run', async () => {
       const { result: parent, request } = await begin()
       const deliver = () => dispatchRun(userId, request, undefined, botId)
       await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [parent.runId])
       const next = await deliver()
       assert.ok('runId' in next && 'continuesRunId' in next && next.continuesRunId === parent.runId, JSON.stringify(next))
-      const legacy = await pool.query(`UPDATE factory_events SET request=request-'command'
-        WHERE request->>'key'=$1 AND result->>'runId'=$2`, [`thread:${parent.runId}:${request.requestKey}`, next.runId])
-      assert.equal(legacy.rowCount, 1)
       const suffix = request.requestKey.slice('dispatch:'.length)
       assert.partialDeepStrictEqual(await dispatchRun(userId, { ...request, requestKey: suffix, note: undefined }, undefined, botId),
-        { thread: 'message', status: 'alreadyWorking' })
+        { thread: 'working', status: 'alreadyWorking' })
       assert.partialDeepStrictEqual(await dispatchRun(userId, { ...request, sourceEventId: undefined }, undefined, botId),
         { error: 'factoryReplayMismatch' })
       const replay = { thread: 'existing', runId: next.runId, threadId: parent.threadId }
@@ -193,20 +155,12 @@ test('task dispatch locks preserve concurrency, serialization and database owner
       assert.partialDeepStrictEqual(await deliver(), replay)
       assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [request.issueId])).rowCount, 2)
     })
-    await t.test('an approved duplicate sees its winner before reconsidering a now-offline device', async () => {
+    await t.test('an active duplicate cannot replace its parent after the device goes offline', async () => {
       const { result: parent, request } = await begin()
-      const deliver = () => dispatchRun(userId, { ...request, newThread: true }, undefined, botId)
-      duringDecision = async () => {
-        duringDecision = undefined
-        assert.partialDeepStrictEqual(await deliver(), { thread: 'new', replacedThreadId: parent.threadId })
-        await pool.query('UPDATE devices SET "sessionClosedAt"=clock_timestamp() WHERE id=$1', [deviceId])
-        assert.deepEqual(await (await import('../lib/dispatch-target')).targetDevice(pool, userId, deviceId), { error: 'unavailable' })
-      }
-      const replay = await deliver()
-      const { rows } = await pool.query('SELECT id,status,"stopRequestedAt" FROM agent_runs WHERE "issueId"=$1 ORDER BY "createdAt"', [request.issueId])
-      assert.deepEqual(rows.map(row => row.status), ['stopped', 'queued'])
-      assert.equal(rows[1].stopRequestedAt, null)
-      assert.partialDeepStrictEqual(replay, { thread: 'existing', runId: rows[1].id })
+      await pool.query('UPDATE devices SET "sessionClosedAt"=clock_timestamp() WHERE id=$1', [deviceId])
+      const replay = await dispatchRun(userId, request, undefined, botId)
+      assert.partialDeepStrictEqual(replay, { thread: 'working', runId: parent.runId, threadId: parent.threadId })
+      await assertUntouched(parent.runId, 'queued', parent.threadId)
     })
   })
   await t.test('request database routing owns the lock and closes both pools', async () => {

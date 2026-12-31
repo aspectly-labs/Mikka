@@ -118,15 +118,20 @@ test('actual structured generation distinguishes public/private output and valid
   const { groupRuntime } = await import('./group-runtime')
   for (const privateTo of [null, b]) {
     groupReply = { text: 'synthetic group reply', mentions: [], privateTo }
-    const result = await groupRuntime.generate(members[0], { message: { text: 'source group', mentions: [] }, earlier: [], followUp: '', members, privatePeer: members[1] })
+    const result = await groupRuntime.generate(members[0], { message: { text: 'source group', mentions: [] }, earlier: [{author:'Peer', text:'replied once'}], members, privatePeer: members[1] })
     assert.deepEqual(result, groupReply)
     const request = generationInputs.at(-1) as { responseFormat: { schema: { required: string[] } }; prompt: Array<{ role: string; content: Array<{ text: string }> }> }
     assert.ok(request.responseFormat.schema.required.includes('privateTo'))
     const input = JSON.parse(request.prompt.find(entry => entry.role === 'user')!.content[0].text)
     assert.equal(input.privatePeer.id, b)
+    const turns = request.prompt.filter(entry => entry.role !== 'system')
+    assert.deepEqual(turns.map(turn => turn.role), ['user','assistant','user'])
+    assert.equal(turns.at(-1)!.content[0].text, 'source group')
+    assert.deepEqual(JSON.parse(turns[1].content[0].text), { author: 'Peer', text: 'replied once' })
+    assert.doesNotMatch(turns[0].content[0].text, /source group|replied once/)
   }
   groupReply = { text: 'invalid private peer', mentions: [], privateTo: 'not-an-agent-id' }
-  await assert.rejects(groupRuntime.generate(members[0], { message: { text: 'source group', mentions: [] }, earlier: [], followUp: '', members }))
+  await assert.rejects(groupRuntime.generate(members[0], { message: { text: 'source group', mentions: [] }, earlier: [], members }))
 })
 
 test('Bot group streams use the frozen subscription or API key and its effort, without a paid-default fallback', async t => {
@@ -172,7 +177,7 @@ test('Bot group streams use the frozen subscription or API key and its effort, w
   const bot = { ...members[0], memberType: 'bot' as const }
   const client = { query: () => { throw Error('No unbound database query in model fixture') } } as unknown as import('pg').PoolClient
   const prepare = () => groupRuntime.prepareBot!(bot, billingScope, client)
-  const input = { message: { text: 'source group', mentions: [] }, earlier: [], followUp: '', members }
+  const input = { message: { text: 'source group', mentions: [] }, earlier: [], members }
   const frozen = await prepare()
   assert.deepEqual(frozen, { harness: 'ai_sdk', model: identity.modelId, modelSelection: subscription, effort: 'xhigh' })
   selection = key

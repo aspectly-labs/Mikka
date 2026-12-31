@@ -1,9 +1,11 @@
 import type { PoolClient } from 'pg'
 import { factoryRunBotMatches } from './run-scope'
 
+export const botWorkspacePrefix = '/home/user/.mikka/bot-workspaces/'
+
 /** Host repository and frozen policy determine purpose; a model report cannot select it. */
 export function factoryExecutionKind(repo: { remoteUrl?: string | null; repoPath?: string | null } | undefined, readOnly: boolean | undefined) {
-  return !repo?.remoteUrl && repo?.repoPath?.startsWith('/home/user/.mikka/bot-workspaces/')
+  return !repo?.remoteUrl && repo?.repoPath?.startsWith(botWorkspacePrefix)
     ? 'deliverable' as const : readOnly ? 'report' as const : 'repository' as const
 }
 

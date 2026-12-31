@@ -11,7 +11,6 @@ import { SubagentStore } from './subagents'
 import { wakeTokens, wakeTransport } from '@/lib/workflow-wake'
 import { setTimeout as delay } from 'node:timers/promises'
 import { nativeRunBinding } from '@/lib/computer/native-run-binding'
-import { claimCloudRun } from '@/lib/computer/claim'
 import { recordCancelledSandbox, recordThreadSandbox, threadMachineAction } from './thread-machines'
 const databaseURL = process.env.COMPUTER_TEST_DATABASE_URL ?? process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1' && !databaseURL) throw new Error('Isolated database required')
@@ -28,7 +27,7 @@ function isolatedTarget(value: string) {
   } catch { return false }
 }
 if (databaseURL && !isolatedTarget(databaseURL)) throw new Error('backend DB test requires a loopback *_e2e (or legacy computer_test/subagent_test) database without URL options')
-test('real DB: additive migration, subagent owner isolation and separate thread claims', { skip: !databaseURL }, async () => {
+test('real DB: additive migration, subagent owner isolation and native subscription bindings', { skip: !databaseURL }, async () => {
   assert.ok(isolatedTarget(databaseURL!))
   const schema = `subagent_${randomUUID().replaceAll('-', '')}`
   const admin = new Pool({ connectionString: databaseURL })
@@ -45,7 +44,7 @@ test('real DB: additive migration, subagent owner isolation and separate thread 
     await seedFixtureWorkspace(pool, stranger.userId, 'team', stranger.workspaceId)
     await pool.query(`INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,'bob','Bob','bob@example.invalid','member','active')`, [alice.workspaceId])
     await pool.query(`CREATE TABLE "user"(id text PRIMARY KEY);INSERT INTO "user" VALUES('alice'),('bob');
-      CREATE TABLE agent_runs(id uuid PRIMARY KEY,"userId" text,"agentId" uuid,"deviceId" uuid,"botId" uuid,"agentDefinition" jsonb,"workspaceId" uuid,status text,"pauseReason" text,report jsonb,"stopRequestedAt" timestamptz,"deletedAt" timestamptz,"finishedAt" timestamptz,"startedAt" timestamptz,"leaseExpiresAt" timestamptz,"updatedAt" timestamptz);
+      CREATE TABLE agent_runs(id uuid PRIMARY KEY,"userId" text,"agentId" uuid,"deviceId" uuid,"botId" uuid,"agentDefinition" jsonb,"workspaceId" uuid,status text,"stopReason" text,"pauseReason" text,report jsonb,"stopRequestedAt" timestamptz,"deletedAt" timestamptz,"finishedAt" timestamptz,"startedAt" timestamptz,"leaseExpiresAt" timestamptz,"updatedAt" timestamptz);
       CREATE TABLE agents(id uuid PRIMARY KEY,"userId" text NOT NULL,harness text NOT NULL);
       CREATE TABLE devices(id uuid PRIMARY KEY,"ownerId" text,kind text,enabled boolean DEFAULT true,"removedAt" timestamptz,"maxConcurrentRuns" integer NOT NULL DEFAULT 3);
       CREATE TABLE device_tokens("boundDeviceId" uuid,"revokedAt" timestamptz);
@@ -102,9 +101,8 @@ test('real DB: additive migration, subagent owner isolation and separate thread 
       await delay(50)
       assert.ok(!woken.includes(wakeTokens.subagent(queued.id)), 'the task\'s own workflow re-reads without a wake')
     } finally { wakeTransport.resume = undefined }
-    const runA = randomUUID(), runB = randomUUID(), deviceA = randomUUID(), deviceB = randomUUID(), botDevice = randomUUID(), agentId = randomUUID(), bindingId = randomUUID()
+    const agentId = randomUUID(), bindingId = randomUUID()
     await pool.query(`INSERT INTO agents(id,"userId",harness) VALUES ($1,'alice','codex')`, [agentId])
-    for (const device of [deviceA, deviceB, botDevice]) await pool.query('INSERT INTO devices(id,"ownerId",kind) VALUES ($1,\'alice\',\'cloud\')', [device])
     const cancelledRun = randomUUID(), cancelledDevice = randomUUID(), lease = randomUUID(), operation = randomUUID()
     await pool.query('INSERT INTO devices(id,"ownerId",kind) VALUES ($1,\'alice\',\'cloud\')', [cancelledDevice])
     await pool.query('INSERT INTO agent_runs(id,"userId",status,"workspaceId") VALUES ($1,\'alice\',\'queued\',$2)', [cancelledRun, alice.workspaceId])
@@ -120,12 +118,6 @@ test('real DB: additive migration, subagent owner isolation and separate thread 
     assert.ok((await pool.query('SELECT "removedAt" FROM devices WHERE id=$1', [cancelledDevice])).rows[0].removedAt, 'ended thread device is retired')
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM devices WHERE "removedAt" IS NOT NULL')).rows[0].n, 1, 'no other device is retired')
     assert.equal(await recordCancelledSandbox(pool, cancelledRun, 'late-sandbox', operation), true, 'late resource remains discoverable for cleanup retry')
-    await pool.query('INSERT INTO cloud_machines("workspaceId","ownerId","operationId","deviceId") VALUES ($1,\'alice\',$2,$3)', [alice.workspaceId, randomUUID(), botDevice])
-    for (const [runId, deviceId] of [[runA, deviceA], [runB, deviceB]]) {
-      await pool.query('INSERT INTO agent_runs(id,"userId","agentId","deviceId",status,"workspaceId") VALUES ($1,\'alice\',$2,$3,\'queued\',$4)', [runId, agentId, deviceId, alice.workspaceId])
-      await pool.query('INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,\'alice\')', [runId, botA, alice.workspaceId])
-      await pool.query('INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","sandboxId","snapshotId","operationId",state,"deviceId") VALUES ($1,$2,\'alice\',$3,$4,\'snapshot-owner-alice\',$5,\'running\',$6)', [runId, alice.workspaceId, botA, `sandbox-${runId}`, randomUUID(), deviceId])
-    }
     await pool.query('INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId") VALUES ($1,\'alice\',$2,$3)', [bindingId, alice.workspaceId, agentId])
     const connectionId = randomUUID()
     await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch) VALUES ($1,'alice',$2,'codex','connected',1)`, [connectionId, alice.workspaceId])
@@ -142,24 +134,6 @@ test('real DB: additive migration, subagent owner isolation and separate thread 
     await pool.query("UPDATE byos_connections SET epoch=1,state='disconnected' WHERE id=$1", [connectionId])
     assert.equal(await nativeRunBinding(pool, 'alice', agentId, 'codex', alice.workspaceId), null)
     await pool.query("UPDATE byos_connections SET state='connected' WHERE id=$1", [connectionId])
-    const expires = new Date(Date.now() + 90_000)
-    assert.equal(await claimCloudRun(pool, alice, runA, botDevice, expires, bindingId), null, 'Bot worker cannot claim a thread')
-    assert.equal(await claimCloudRun(pool, alice, runA, deviceB, expires, bindingId), null, 'another thread cannot claim it')
-    assert.equal(await claimCloudRun(pool, bob, runA, deviceA, expires, bindingId), null, 'another owner cannot claim it')
-    assert.equal(await claimCloudRun(pool, stranger, runA, deviceA, expires, bindingId), null, 'another workspace cannot claim it')
-    assert.equal(await claimCloudRun(pool, alice, runA, deviceA, expires, randomUUID()), null, 'unbound subscription denied')
-    await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [alice.workspaceId, alice.userId])
-    try {
-      assert.equal(await claimCloudRun(pool, alice, runA, deviceA, expires, bindingId), null, 'membership revocation denies a correctly bound cloud run')
-      assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [runA])).rows[0].status, 'queued')
-      assert.equal((await pool.query('SELECT 1 FROM byos_native_runs WHERE "runId"=$1', [runA])).rowCount, 0)
-    } finally { await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [alice.workspaceId, alice.userId]) }
-    await pool.query('INSERT INTO workspace_computer_policies VALUES ($1,\'deny\',1)', [alice.workspaceId])
-    assert.equal(await claimCloudRun(pool, alice, runA, deviceA, expires, bindingId), null)
-    await pool.query('DELETE FROM workspace_computer_policies')
-    assert.equal((await claimCloudRun(pool, alice, runA, deviceA, expires, bindingId))?.display, ':1')
-    assert.equal((await claimCloudRun(pool, alice, runB, deviceB, expires, bindingId))?.botId, botA)
-    assert.equal(await claimCloudRun(pool, alice, runA, deviceA, expires, bindingId), null, 'one claim only')
   } finally {
     await closeWorkspace(); await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end()
   }

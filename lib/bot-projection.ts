@@ -22,6 +22,7 @@ const FORBIDDEN_BOT_ROLE_KEYS = new Set([
 
 interface RawOwnerBotRow {
   id: string
+  factoryName: string | null
   name: string
   color: string
   shape: string
@@ -36,6 +37,7 @@ interface OwnedBotSettings {
   crewTarget: TaskDestination | null
   defaultAgent: BotDefaultAgent | null
   defaultProfileId: string | null
+  defaultPlannerId: string | null
   runsOn: BotRunsOn | null
   instructions?: string
   effort: ModelRoutingEffort | null
@@ -84,6 +86,7 @@ export function assertCaptainOnlyBotInput(input: unknown): void {
  */
 export function projectOwnerBotRow(row: RawOwnerBotRow): {
   id: string
+  factoryName: string | null
   name: string
   color: string
   shape: string
@@ -94,6 +97,7 @@ export function projectOwnerBotRow(row: RawOwnerBotRow): {
   return {
     id: row.id,
     name: row.name,
+    factoryName: row.factoryName,
     color: row.color,
     shape: row.shape,
     coordinator: Boolean(row.coordinator),
@@ -113,6 +117,7 @@ export function projectOwnedBotSettings(row: OwnedBotSettings & { coordinator?: 
     crewTarget: row.crewTarget ?? null,
     defaultAgent: row.defaultAgent ?? null,
     defaultProfileId: row.defaultProfileId ?? null,
+    defaultPlannerId: row.defaultPlannerId ?? null,
     runsOn: row.runsOn ?? null,
     effort: row.effort ?? null,
   }

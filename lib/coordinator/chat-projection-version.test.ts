@@ -14,6 +14,7 @@ const botRead = 'select "workspaceId" from "bots" where ("bots"."id" = $1 and "b
 const prefixHash = 'a'.repeat(32)
 const storedHash = 'b'.repeat(32)
 const createdAt = '2026-11-08T00:00:00.000Z'
+const foreman = { stage: 'approval', visited: ['clarify', 'approval'], status: 'passed', outcome: 'answer', createdAt, finishedAt: createdAt }
 const messages = [
   { id: 'row-1', position: 1, message: { role: 'user', content: 'First question' }, createdAt },
   { id: 'row-2', position: 2, message: { role: 'assistant', content: '', mikkaStopped: true, mikkaStreamId: 'stopped:0' }, createdAt },
@@ -33,19 +34,14 @@ const database = drizzle(async (query, params) => {
     assert.deepEqual(params, [botId, owner, 1])
     return { rows: [[workspaceId]] }
   }
-  if (query.includes('"chat_prefix"')) {
-    assert.doesNotMatch(query, /jsonb_agg/, 'the continuation proof never projects stored tool payloads')
-    return { rows: [[prefixHash]] }
-  }
   if (query.includes('"chat_messages"')) {
     const after = query.match(/"coordinator_messages"\."position" > \$(\d+)/)
     const rows = messages.filter(row => !after || row.position > Number(params[Number(after[1]) - 1])).toReversed()
-    // Native pending is false for this historical fixture, followed by five
-    // session fields, the fold summary/cursor, rows and waiting inbox.
-    return { rows: [[false, null, null, null, null, null, null, null, rows, []]] }
+    // Native state, session, fold, compact rows, latest/prior/custom digests, failure, inbox and latest turn.
+    return { rows: [[false, null, null, null, null, null, null, null, rows, storedHash, after ? storedHash : null, null, null, [], foreman]] }
   }
   if (query.includes('"latest"')) {
-    return { rows: [[false, null, null, null, null, null, 4, storedHash, 'assistant', 'latest:0', createdAt, []]] }
+    return { rows: [[false, null, null, null, null, null, null, 4, storedHash, 'assistant', 'latest:0', createdAt, foreman, []]] }
   }
   throw new Error('unexpected_projection_version_query')
 })
@@ -92,6 +88,9 @@ test('unchanged rows invalidate the pre-projection chat version while current re
   assert.notEqual(current.version, legacyVersion, 'an old known version must trigger a body read')
   const joinedTurnsVersion = createHash('sha256').update(`coordinator-chat:3|200|${storedHash}||`).digest('hex').slice(0, 32)
   assert.notEqual(current.version, joinedTurnsVersion, 'a client that cached joined Eve turns must read the corrected body')
+  const preFactoryFlowVersion = createHash('sha256').update(`coordinator-chat:5|200|${storedHash}||`).digest('hex').slice(0, 32)
+  assert.notEqual(current.version, preFactoryFlowVersion, 'a client cached before factoryFlow must resnapshot once')
+  assert.deepEqual(current.factoryFlow, { stage: 'completed', stages: ['triage', 'handoff', 'completed'], completion: 'answered', workStatus: 'done' })
   assert.equal((await store.chatVersionState(owner, 200, botId)).version, current.version)
 })
 
@@ -110,7 +109,22 @@ test('a current prefix still reads only the tail', async () => {
   assert.ok('after' in update)
   assert.equal(update.after, full.continuation!.after)
   assert.deepEqual(update.items.map(item => item.position), [4])
-  assert.ok(reads.slice(before).some(query => /"coordinator_messages"\."position" > \$\d+/.test(query)))
+  assert.deepEqual(update.factoryFlow, full.factoryFlow)
+  const snapshots = reads.slice(before).filter(query => query.includes('"coordinator_messages"'))
+  assert.equal(snapshots.length, 1, 'a tail validates and renews its proof in the transcript statement')
+  assert.match(snapshots[0], /"coordinator_messages"\."position" > \$\d+/)
+  assert.match(snapshots[0], /"coordinator_messages"\."position" <= \$\d+/)
+  assert.equal(snapshots[0].match(/md5\("version_messages"\."message"::text\)/g)?.length, 2, 'both proofs use hashes, never raw tool payloads')
+})
+
+test('a continuation binds the replay boundary and cursor even when the stored digest is unchanged', async () => {
+  const { continuation } = await store.chatView(owner, 200, botId)
+  assert.ok(continuation)
+  for (const changed of [{ ...continuation, after: 2 }, { ...continuation, cursor: 3 }]) {
+    const update = await store.chatUpdate(owner, botId, changed)
+    assert.ok(!('after' in update))
+    assert.deepEqual(update.items.map(item => item.position), [1, 2, 3, 4])
+  }
 })
 
 test('revoking membership rejects fresh chat body and version reads before projection', async () => {

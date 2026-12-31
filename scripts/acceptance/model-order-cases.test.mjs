@@ -135,10 +135,13 @@ test('frozen execution evidence must match owner, workspace, bot, model and offi
   assert.throws(() => assertRunEvidence(wrongBinding, scope()), /run_identity/)
 })
 
-test('passed review and verify receipts still require selected model, own-source and native-route evidence', async () => {
-  const checks = [{ stage: 'review', runId: RUN }, { stage: 'verify', runId: KEY }]
+test('a passed review still requires selected model, own-source and native-route evidence', async () => {
+  const checks = [{ stage: 'review', runId: RUN }]
   for (const item of CASES.slice(1)) {
     const read = async runId => { const found = evidence(item); found.run.id = runId; return found }
+    for (const invalid of [[], [...checks, ...checks], [{ stage: 'execute', runId: RUN }]]) {
+      await assert.rejects(verifyCheckRuns(invalid, scope(item), read))
+    }
     const accepted = await verifyCheckRuns(checks, scope(item), read)
     assert.deepEqual(accepted.map(check => [check.stage, check.model, check.subscriptionRoute]),
       checks.map(check => [check.stage, item.model, item.harness === 'codex' ? 'codex_cli' : 'claude_code_cli']))
@@ -151,7 +154,7 @@ test('passed review and verify receipts still require selected model, own-source
       found => { found.run.executionIdentity.workspaceId = CODEX },
     ]) await assert.rejects(verifyCheckRuns(checks, scope(item), async runId => {
       const found = await read(runId)
-      if (runId === KEY) mutate(found)
+      mutate(found)
       return found
     }))
   }

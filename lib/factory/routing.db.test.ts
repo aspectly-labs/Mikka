@@ -1,5 +1,6 @@
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database';
+import { overrideDeploymentSwitch } from "../deployment-switches";
 import { lifecycleCases } from "./lifecycle.db-cases";
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
 import assert from "node:assert/strict";
@@ -133,6 +134,34 @@ test(
         assert.equal(calls.filter(sql => /INSERT INTO "?factory_(tasks|attempts)/i.test(sql)).length, 1,
           'the task and its first attempt are inserted in one round trip')
       })
+      await t.test('Bot intake validates the route and masks rationale and clarification text before persisting or replaying it', async () => {
+        const botId = randomUUID();
+        await pool.query(`INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES ($1,$2,'owner','Intake Bot')`, [botId, workspaceId]);
+        const scoped = createFactoryStore(pool, authorize, botId);
+        const token = "ghp_fixtureFixture1234";
+        const input = { ...await fixture(), sourceEventId: await event("user_message", botId), rationale: `Task requested, token=${token}`,
+          missingInformation: [`Which ${token}?`], missingPermissions: [`Where ${token}?`] };
+        await denies(() => scoped.route("other", input), "factoryNotFound");
+        await denies(() => scoped.route("owner", { ...input, extra: 1 }), "factoryInvalid");
+        await denies(() => scoped.route("owner", { ...input, missingInformation: [3] }), "factoryInvalid");
+        const created = await scoped.route("owner", input);
+        assert.deepEqual(await scoped.route("owner", input), created);
+        const { rows: [stored] } = await pool.query(`SELECT t.route,t.reason,e.request,e.result
+          FROM factory_tasks t JOIN factory_events e ON e."taskId"=t.id WHERE t.id=$1 AND e."eventId"=$2`, [created.task.id, input.eventId]);
+        for (const text of [stored.reason, stored.route.rationale, ...stored.route.missingInformation, ...stored.route.missingPermissions])
+          assert.match(text, /REDACTED/);
+        assert.ok(!JSON.stringify(stored).includes(token));
+      })
+      await t.test('distinct events competing for the same source have one winner', async () => {
+        const input = { ...await fixture(), needsSpec: true };
+        const results = await Promise.allSettled(Array.from({ length: 8 }, () => store.route("owner", { ...input, eventId: randomUUID() })));
+        const winners = results.filter(result => result.status === "fulfilled");
+        assert.equal(winners.length, 1);
+        assert.equal(winners[0].value.task.stage, "spec");
+        for (const result of results) if (result.status === "rejected")
+          assert.ok(result.reason instanceof FactoryError && result.reason.code === "factoryRouteExists");
+        assert.deepEqual((await pool.query('SELECT id FROM factory_tasks WHERE "issueId"=$1', [input.issueId])).rows, [{ id: winners[0].value.task.id }]);
+      })
       await t.test('malformed snapshot results roll back the task, attempt and event writes', async () => {
         const one = { command: 'SELECT', rows: [] }
         for (const malformed of [one, [one], [one, one, one], [{ command: 'UPDATE', rows: [] }, one], [{ command: 'SELECT', rows: null }, one], [{ command: 'SELECT', rows: [null] }, one]]) {
@@ -187,7 +216,8 @@ test(
           const results = await Promise.all(
             Array.from({ length: 10 }, () => store.route("owner", input)),
           );
-          assert.equal(new Set(results.map((r) => r.task.id)).size, 1);
+          for (const result of results) assert.deepEqual(result, results[0]);
+          assert.deepEqual(await store.route("owner", input), results[0]);
           assert.equal(results[0].task.stage, "execute");
           assert.equal(results[0].task.status, "pending");
           assert.equal(results[0].attempts.length, 1);
@@ -351,7 +381,12 @@ test(
           );
         },
       );
-      await lifecycleCases(t,pool,authorize,fixture);
+      overrideDeploymentSwitch("byos", true);
+      try {
+        await lifecycleCases(t, pool, authorize, fixture);
+      } finally {
+        overrideDeploymentSwitch("byos", undefined);
+      }
     } finally {
       await closeWorkspace();
       await pool.end();

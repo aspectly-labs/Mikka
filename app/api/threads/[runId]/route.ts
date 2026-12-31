@@ -6,7 +6,6 @@ import { deleteThread, normalizeThreadFolder, patchThread, THREAD_RESTORE_DAYS }
 export const maxDuration = 60
 
 const patchSchema = z.object({
-  taskId: z.uuid().nullable().optional(),
   tags: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
   folder: z.string().trim().max(60).nullable().transform(normalizeThreadFolder).pipe(z.string().nullable()).optional(),
 }).strict()
@@ -24,7 +23,6 @@ export const PATCH = defineRoute<'session', 'pat-scoped', { runId: string }>(spe
     const runId = z.uuid().parse(params.runId)
     const input = patchSchema.parse(await request.json())
     const run = await patchThread(user, runId, input)
-    if (run === 'forbidden') return respond({ error: 'taskNotFound' }, 403)
     if (!run) return respond({ error: 'threadNotFound' }, 404)
     return respond({ run }, 200)
   } catch (error) {

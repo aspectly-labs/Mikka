@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import test from 'node:test'
-import {Pool} from 'pg'
+import {getTableColumns,is,SQL} from 'drizzle-orm'
+import {PgDialect} from 'drizzle-orm/pg-core'
+import {escapeIdentifier,escapeLiteral,Pool} from 'pg'
+import {agentRuns} from '../db/schema'
+import {blueprintDigest,CORE_FACTORY_BLUEPRINT} from '../factory/blueprint-spec'
+import {resolveBlueprintIntake} from '../factory/blueprint-engine'
 import {bindFixtureWorkspaceDatabase,createFixtureWorkspaceTables} from '../../tests/helpers/workspace-database'
 import {seedFixtureWorkspace} from '../../tests/helpers/task-workspace'
 import {claimCloudRun,claimLocalRun} from '../computer/claim'
@@ -24,41 +29,55 @@ test('retained PG claim composition: Factory terminal/lineage fence and native b
  await createFixtureWorkspaceTables(pool)
  for(const sql of [
   'CREATE TABLE devices(id uuid PRIMARY KEY,"ownerId" text NOT NULL,"maxConcurrentRuns" integer not null default 3)',
-  'CREATE TABLE agent_runs(id uuid PRIMARY KEY,"userId" text,"deviceId" uuid,"issueId" uuid,"agentId" uuid,"botId" uuid,"agentDefinition" jsonb,"retryOf" uuid,"workspaceId" uuid,status text,"stopRequestedAt" timestamptz,"deletedAt" timestamptz,"pauseReason" text,"startedAt" timestamptz,"leaseExpiresAt" timestamptz,"updatedAt" timestamptz)',
-  'CREATE TABLE factory_tasks(id uuid PRIMARY KEY,"userId" text,"issueId" uuid,status text,stage text,"attemptId" uuid)',
-  'CREATE TABLE factory_attempts(id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text,status text)',
-  'CREATE TABLE computer_run_bindings("runId" uuid PRIMARY KEY)',
+  'CREATE TABLE bots(id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz)',
+  'CREATE TABLE threads(id uuid PRIMARY KEY,owner_id text,workspace_id uuid,bot_id uuid,kind text,archived_at timestamptz)',
+  'CREATE TABLE agent_runs(id uuid PRIMARY KEY)',
+  'CREATE TABLE factory_tasks(id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"botId" uuid,"issueId" uuid,"threadId" uuid,"sourceEventId" uuid,status text,stage text,"attemptId" uuid,"candidateId" uuid,reason text)',
+  'CREATE TABLE factory_attempts(id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text,status text,"candidateId" uuid,output jsonb,position integer)',
+  'CREATE TABLE computer_run_bindings("runId" uuid PRIMARY KEY,"botId" uuid,"workspaceId" uuid,"ownerId" text)',
   'CREATE TABLE byos_native_runs("runId" uuid PRIMARY KEY,"bindingId" uuid)',
   'CREATE TABLE workspace_computer_policies("workspaceId" text PRIMARY KEY,permission text,version integer)',
  ])await pool.query(sql)
+ const dialect=new PgDialect()
+ const missing=Object.values(getTableColumns(agentRuns)).filter(column=>column.name!=='id')
+ await pool.query(`ALTER TABLE agent_runs ${missing.map(column=>{
+  const value=column.default
+  const provision=value===undefined?'':` DEFAULT ${is(value,SQL)?dialect.sqlToQuery(value).sql:typeof value==='string'?escapeLiteral(value):typeof value==='object'&&value!==null?escapeLiteral(JSON.stringify(value)):String(value)}`
+  return `ADD COLUMN ${escapeIdentifier(column.name)} ${column.getSQLType()}${provision}`
+ }).join(', ')}`)
  const owner='synthetic-owner',device=randomUUID(),issue=randomUUID(),binding=randomUUID(),workspace=randomUUID()
+ const {stage,transitionIds}=resolveBlueprintIntake(CORE_FACTORY_BLUEPRINT,{needsSpec:false})
+ const blueprintReceipt={digest:blueprintDigest(CORE_FACTORY_BLUEPRINT),transitionIds}
  await seedFixtureWorkspace(pool,owner,'team',workspace)
  await pool.query('INSERT INTO devices(id,"ownerId") VALUES($1,$2)',[device,owner])
  async function run(mode:'ordinary'|'current'|'cancelled'|'retry-unadopted'|'stopped'|'computer'){
   const id=randomUUID(),parent=mode==='retry-unadopted'?randomUUID():null
-  await pool.query('INSERT INTO agent_runs(id,"userId","deviceId","issueId","agentId","retryOf",status,"stopRequestedAt","workspaceId") VALUES($1,$2,$3,$4,$5,$6,\'queued\',$7,$8)',[id,owner,device,issue,randomUUID(),parent,mode==='stopped'?new Date():null,workspace])
-  if(parent)await pool.query('INSERT INTO agent_runs(id,"userId","deviceId","issueId",status,"workspaceId") VALUES($1,$2,$3,$4,\'failed\',$5)',[parent,owner,device,issue,workspace])
-  if(['current','cancelled','retry-unadopted'].includes(mode)){
-   const task=randomUUID(),attempt=randomUUID()
-   await pool.query('INSERT INTO factory_tasks(id,"userId","issueId",status,stage,"attemptId") VALUES($1,$2,$3,$4,\'execute\',$5)',[task,owner,issue,mode==='cancelled'?'cancelled':'running',attempt])
-   await pool.query('INSERT INTO factory_attempts(id,"taskId","runId",stage,status) VALUES($1,$2,$3,\'execute\',\'running\')',[attempt,task,parent??id])
+  const definition={harness:'codex',subscription:{bindingId:binding,modelId:'fixture-model',route:'codex_cli'}}
+  await pool.query('INSERT INTO agent_runs(id,"userId","deviceId","issueId","agentId","agentDefinition",kind,"retryOf",status,"stopRequestedAt","workspaceId") VALUES($1,$2,$3,$4,$5,$6,\'implement\',$7,\'queued\',$8,$9)',
+   [id,owner,device,issue,randomUUID(),definition,parent,mode==='stopped'?new Date():null,workspace])
+  if(parent)await pool.query('INSERT INTO agent_runs(id,"userId","deviceId","issueId",kind,status,"workspaceId") VALUES($1,$2,$3,$4,\'implement\',\'failed\',$5)',[parent,owner,device,issue,workspace])
+  if(['current','cancelled','retry-unadopted','stopped','computer'].includes(mode)){
+   const task=randomUUID(),attempt=randomUUID(),sourceEventId=randomUUID()
+   await pool.query('INSERT INTO factory_tasks(id,"userId","workspaceId","issueId","sourceEventId",status,stage,"attemptId") VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+    [task,owner,workspace,issue,sourceEventId,mode==='cancelled'?'cancelled':'running',stage,attempt])
+   await pool.query('INSERT INTO factory_attempts(id,"taskId","runId",stage,status,output,position) VALUES($1,$2,$3,$4,\'running\',$5,1)',
+    [attempt,task,parent??id,stage,{requestEpoch:sourceEventId,blueprint:blueprintReceipt}])
   }
-  if(mode==='computer')await pool.query('INSERT INTO computer_run_bindings("runId") VALUES($1)',[id])
+  if(mode==='computer')await pool.query('INSERT INTO computer_run_bindings("runId","workspaceId","ownerId") VALUES($1,$2,$3)',[id,workspace,owner])
   return id
  }
  const guard=createExecutionClaimGuard(async(user,requested)=>user===owner&&requested===issue)
  const lease=new Date(Date.now()+60000)
  for(const mode of ['ordinary','current','cancelled','retry-unadopted','stopped','computer'] as const){
   const id=await run(mode),claim=()=>claimLocalRun(pool,id,device,lease,binding,tx=>guard(tx,owner,id))
-  if(['cancelled','retry-unadopted'].includes(mode))await assert.rejects(claim,/factoryStopped|factoryRunMismatch/)
-  else assert.equal(await claim(),mode==='computer'?'cloud-required':mode==='stopped'?'unavailable':'claimed')
+  assert.equal(await claim(),mode==='current'?'claimed':mode==='computer'?'cloud-required':'unavailable',mode)
   const {rows:[record]}=await pool.query('SELECT status FROM agent_runs WHERE id=$1',[id])
   const {rowCount}=await pool.query('SELECT 1 FROM byos_native_runs WHERE "runId"=$1',[id])
-  const claimed=mode==='ordinary'||mode==='current'
+  const claimed=mode==='current'
   assert.equal(record.status,claimed?'preparing':'queued');assert.equal(rowCount,claimed?1:0)
  }
  // The new Workspace boundary is the real database guard, not a test callback.
- const revokedId=await run('ordinary')
+ const revokedId=await run('current')
  await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2',[workspace,owner])
  try {
   assert.equal(await claimLocalRun(pool,revokedId,device,lease,binding,tx=>guard(tx,owner,revokedId)),'unavailable')

@@ -136,22 +136,26 @@ function stepDetail(input: unknown): string | null {
  * idempotent. A chunk with no id of its own (a stage, an error, a data part) gets `<runId>:#<seq>`, which also tells
  * the fold which run it belongs to.
  */
-export function chainChunks<T extends { runId: string; chunk: Record<string, unknown>; at: Date | string; seq?: number }>(rows: readonly T[]): { chunk: Record<string, unknown>; at: T['at'] }[] {
+export function chainChunks<T extends { runId: string; chunk: Record<string, unknown>; at: Date | string; seq?: number }>(rows: readonly T[]): { chunk: Record<string, unknown>; at: T['at']; copied?: true }[] {
   const seen = new Map<string, number>()
   return rows.map(({ runId, chunk, at, seq }) => {
     const index = seen.get(runId) ?? 0
     seen.set(runId, index + 1)
-    const scoped: Record<string, unknown> = { ...chunk }
+    const scoped: Record<string, unknown> = chunk.type === 'data-plan-delta'
+      ? { type: chunk.type, id: chunk.id, delta: chunk.data }
+      : { ...chunk }
     if (chunk.toolCallId !== undefined) scoped.toolCallId = runScoped(runId, String(chunk.toolCallId))
     if (chunk.id !== undefined) scoped.id = runScoped(runId, String(chunk.id))
     else if (chunk.toolCallId === undefined) scoped.id = runScoped(runId, `#${seq ?? index}`)
-    return { at, chunk: scoped }
+    // A fork scopes inherited chunks to its new run, but its model did not
+    // write that text. Only the host-assigned sequence establishes the copy.
+    return { at, chunk: scoped, ...(seq !== undefined && seq < 0 ? { copied: true as const } : {}) }
   })
 }
 
 export type ThreadQuestionAnswer = { id: string; question: string }
 
-export type ThreadItem =
+type ThreadItem =
   | { kind: 'agent'; id: string; text: string; at: number }
   | { kind: 'steps'; id: string; count: number; steps: ThreadStep[]; at: number }
   | { kind: 'error'; id: string; text: string; at: number }
@@ -161,7 +165,7 @@ export type ThreadItem =
   | { kind: 'person'; id: string; text: string; author: string; image?: string | null; mine: boolean; at: number; answer?: ThreadQuestionAnswer }
 
 /** A person's message in a thread (`run_messages`): keyed by the id the client minted when it sent it, else its own. */
-export type ThreadPersonMessage = { id: string; submissionId?: string | null; text: string; author: string; image?: string | null; mine: boolean; at: Date | string; answer?: ThreadQuestionAnswer; systemEvent?: import('@mikka/protocol/slash-commands').SystemEventData }
+type ThreadPersonMessage = { id: string; submissionId?: string | null; text: string; author: string; image?: string | null; mine: boolean; at: Date | string; answer?: ThreadQuestionAnswer; systemEvent?: import('@mikka/protocol/slash-commands').SystemEventData }
 
 /** The people's messages as the conversation layer orders them: the id their unsent bubble had, so nothing remounts. */
 function threadPeople(messages: readonly ThreadPersonMessage[]): PersonMessage[] {
@@ -173,6 +177,7 @@ function threadPeople(messages: readonly ThreadPersonMessage[]): PersonMessage[]
  * A thread as one conversation: the runs' chunks folded by the conversation layer (lib/conversation/fold.ts), people's
  * messages put in their place (lib/conversation/interleave.ts), consecutive tool calls folded into one "N steps" line.
  * The server's reads (the phone's thread, a fork's context) and the page's live updates go through the same fold.
+ * @internal
  */
 export async function threadItems(
   chunks: readonly { chunk: Record<string, unknown>; at: Date | string; runId?: string }[],

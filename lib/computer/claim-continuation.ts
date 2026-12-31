@@ -3,14 +3,14 @@ import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import { isDeepStrictEqual } from 'node:util'
 import { isClaudeGoalControl } from '@mikka/protocol/slash-commands'
 import { workerDefinitionDigest } from '@/lib/agent-kit/worker-digest'
-import { db, pool } from '@/lib/db'
+import { db } from '@/lib/db'
 import { agentRuns } from '@/lib/db/schema'
 import { profileNativeSessionMatches } from '@/lib/factory/profile-native-session'
 import { latestCheckpoint } from '@/lib/run-leases'
 import { checkpointRecoveryError } from '@/lib/run-retry'
 
 type Run = typeof agentRuns.$inferSelect
-type Claim = { run: Run; agent: { harness: string }; harness: string; standalone: boolean }
+type Claim = { run: Run; harness: string; standalone: boolean }
 
 const sourceFields = {
   id: agentRuns.id, baseBranch: agentRuns.baseBranch, sessionId: agentRuns.sessionId, deviceId: agentRuns.deviceId,
@@ -20,28 +20,27 @@ const sourceFields = {
 }
 
 function sourceScope(run: Run) {
-  return and(eq(agentRuns.userId, run.userId), run.issueId ? eq(agentRuns.issueId, run.issueId) : and(
-    isNull(agentRuns.issueId), eq(agentRuns.threadId, run.threadId!), eq(agentRuns.workspaceId, run.workspaceId!), isNull(agentRuns.deletedAt)))
+  return and(eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, run.workspaceId!),
+    eq(agentRuns.threadId, run.threadId!), isNull(agentRuns.deletedAt),
+    run.issueId ? eq(agentRuns.issueId, run.issueId) : isNull(agentRuns.issueId))
 }
 
-function nativeSession({ run, agent, harness, standalone }: Claim, source?: Pick<Run, 'sessionId' | 'agentDefinition' | 'agentId'>) {
-  if (!source?.sessionId) return
+function nativeSession({ run, harness, standalone }: Claim, source?: Pick<Run, 'sessionId' | 'agentDefinition' | 'agentId' | 'deviceRepoId'>) {
+  if (!source?.sessionId || source.agentId !== run.agentId || source.deviceRepoId !== run.deviceRepoId) return
   const previous = source.agentDefinition, definition = run.agentDefinition
-  const priorHarness = previous?.harness ?? (previous == null && source.agentId === run.agentId ? agent.harness : undefined)
-  if (priorHarness !== harness) return
-  const matches = standalone
-    ? previous?.executionIdentity && definition?.executionIdentity &&
-      isDeepStrictEqual(previous.executionIdentity, definition.executionIdentity) &&
-      workerDefinitionDigest(previous) === workerDefinitionDigest(definition)
-    : profileNativeSessionMatches(previous, definition)
-  return matches ? source.sessionId : undefined
+  if (!previous || !definition || previous.harness !== harness || definition.harness !== harness) return
+  if (!profileNativeSessionMatches(previous, definition) || previous.model !== definition.model ||
+      previous.modelDispatch?.effort !== definition.modelDispatch?.effort ||
+      previous.modelDispatch?.serviceTier !== definition.modelDispatch?.serviceTier) return
+  if (standalone && (!previous.executionIdentity || !definition.executionIdentity ||
+      !isDeepStrictEqual(previous.executionIdentity, definition.executionIdentity) ||
+      workerDefinitionDigest(previous) !== workerDefinitionDigest(definition))) return
+  return source.sessionId
 }
 
 export async function readClaimContinuation(claim: Claim) {
   const { run, standalone } = claim
   const projectEnvironment = run.agentDefinition?.projectExecution?.environment
-  const version = !run.retryOf && run.continuesRunId && (await pool.query(
-    'SELECT 1 FROM thread_reply_versions WHERE "resultRunId"=$1 AND "userId"=$2 AND "workspaceId"=$3', [run.id, run.userId, run.workspaceId])).rowCount
   // #4072. Claim timestamps already exist before a workspace is prepared.
   // Only an acknowledged cancellation can supersede that evidence.
   const prelaunchWorkspace = sql<string | null>`CASE WHEN
@@ -50,7 +49,7 @@ export async function readClaimContinuation(claim: Claim) {
     AND ${agentRuns.report} #>> '{safePoint,session}' = 'not_started'
     AND ${agentRuns.report} #>> '{safePoint,checkpoint}' = 'unavailable'
     THEN ${agentRuns.report} #>> '{safePoint,workspace}' END`
-  const [parent] = !version && !run.retryOf && run.continuesRunId
+  const [parent] = !run.retryOf && run.continuesRunId
     ? await db.select({ ...sourceFields, prelaunchWorkspace }).from(agentRuns)
       .where(and(eq(agentRuns.id, run.continuesRunId), sourceScope(run))).limit(1)
     : []
@@ -86,17 +85,15 @@ export async function readClaimContinuation(claim: Claim) {
 export async function readClaimRetry(claim: Claim) {
   const { run, standalone } = claim
   const [lost] = run.retryOf
-    ? await db.select({ ...sourceFields, stopReason: agentRuns.stopReason, report: agentRuns.report }).from(agentRuns)
+    ? await db.select({ ...sourceFields, stopReason: agentRuns.stopReason }).from(agentRuns)
       .where(and(eq(agentRuns.id, run.retryOf), sourceScope(run))).limit(1)
     : []
   if (standalone && run.retryOf && !lost) return { error: 'Retry source unavailable.' }
   const lostControl = lost?.agentDefinition?.followUpControl
   if (isClaudeGoalControl(lost?.agentDefinition?.harness, lostControl)) return { claudeGoal: true as const }
-  const providerCheckpointUnavailable = lost?.stopReason === 'provider_failure' && lost.report?.providerCheckpoint === 'unavailable'
-  const resumeFrom = run.retryOf && !providerCheckpointUnavailable ? await latestCheckpoint(run.retryOf) : null
+  const resumeFrom = run.retryOf ? await latestCheckpoint(run.retryOf) : null
   const recoveryError = run.retryOf
-    ? providerCheckpointUnavailable ? 'A usable final recovery snapshot is unavailable. Continue in the original worktree.'
-      : checkpointRecoveryError(resumeFrom) ?? (!resumeFrom ? 'No uploaded recovery snapshot is available.' : null)
+    ? checkpointRecoveryError(resumeFrom) ?? (!resumeFrom ? 'No uploaded recovery snapshot is available.' : null)
     : null
   const sameWorkspace = lost?.deviceId === run.deviceId && (!standalone ||
     (lost.deviceRepoId === run.deviceRepoId && lost.baseBranch === run.baseBranch &&

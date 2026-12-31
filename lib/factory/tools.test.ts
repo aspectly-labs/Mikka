@@ -8,17 +8,19 @@ mock.module('@/workflows/coordinator/agent-kit-steps',{namedExports:{}})
 mock.module('@/lib/composio-actions',{namedExports:{createComposioAITools:()=>({}),createGoogleAITools:()=>({})}})
 let registry:typeof import('@/workflows/coordinator/tools')
 before(async()=>{registry=await import('@/workflows/coordinator/tools')})
-test('normal Coordinator dispatch tools carry the closed task Profile reference, never defaultOnly',()=>{
+test('Bot dispatch tools describe work only. Workers and subscriptions are controlled by the owner',()=>{
  const tools=registry.coordinatorTools('owner',randomUUID(),undefined,{computerEnabled:true,switches:{issueTools:true,factoryRouting:true,factoryLifecycle:true}})
- for(const name of ['dispatch_run','dispatch_bot_computer']){
-  const schema=tools[name]!.inputSchema as unknown as {safeParse:(value:unknown)=>{success:boolean;data?:Record<string,unknown>}}
-  const input=name==='dispatch_run'?{issueId:randomUUID(),model:{harness:'codex'}}:{issueId:randomUUID()}
-  for(const profileId of ['default',randomUUID()]){
-   const result=schema.safeParse({...input,profileId,defaultOnly:true})
-   assert.equal(result.success,true,name);assert.equal(result.data?.profileId,profileId)
-   assert.equal(Object.hasOwn(result.data!,'defaultOnly'),false)
-  }
-  for(const profileId of ['Default','auto','legacy','not-a-profile'])assert.equal(schema.safeParse({...input,profileId}).success,false,name)
+ assert.equal(tools.bind_bot_subscription,undefined)
+ const issueId=randomUUID()
+ for(const name of ['dispatch_run','dispatch_bot_computer','dispatch_factory_task']){
+  const schema=tools[name]!.inputSchema as unknown as {safeParse:(value:unknown)=>{success:boolean}}
+  const input=name==='dispatch_factory_task'
+   ? {binding:{taskId:randomUUID(),issueId,attemptId:randomUUID(),revision:1,candidateId:null},deviceRepoId:randomUUID()}
+   : {issueId,needsSpec:true}
+  assert.equal(schema.safeParse(input).success,true,name)
+  for(const override of [{profileId:randomUUID()},{plannerId:'default'},{agentId:randomUUID()},{target:'cloud'},
+    {harness:'codex'},{model:{harness:'codex'}},{connectionId:randomUUID()},{defaultOnly:true}])
+   assert.equal(schema.safeParse({...input,...override}).success,false,name)
  }
 })
 test('actual tool adapter keeps host owner/Bot/scope and requires both rollout flags',async()=>{

@@ -21,7 +21,7 @@ const commandSchema = z.discriminatedUnion('action',[
 const scopeId = z.union([z.literal('coordinator'),z.uuid()])
 const response = (body: unknown,status=200) => Response.json(body,{ status,headers:{ 'Cache-Control':'private, no-store' } })
 
-export async function boundedJSON(request: Request): Promise<unknown> {
+async function boundedJSON(request: Request): Promise<unknown> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) throw new AgentKitError('agentJSONRequired',415)
   const limit=MAX_DEFINITION_BYTES+4096
   const declared=request.headers.get('content-length')

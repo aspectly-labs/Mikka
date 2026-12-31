@@ -5,6 +5,7 @@ import type { PoolClient } from 'pg'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { diffSnapshot, reviewAnchor, taskReviewRef, WorkspaceReviewError, type DiffSnapshot } from '@mikka/protocol/coding-workspace-review'
 import { UNFINISHED_RUN_STATUSES } from '../../agent-run-statuses'
+import { taskReviewFacts } from '../../tenant-data/task-review'
 import { reviewMasks } from '../diff/batch-store'
 import { jsonbSafeUuidSql } from '../../primitives/jsonb-predicates'
 import { associatedGitHubPull } from '../diff/github'
@@ -13,7 +14,7 @@ import { latestDiffSnapshot, readDiffFilePage, readDiffSnapshot, readStoredDiffF
 import type { ReviewActor, ReviewScope } from '../diff/authority'
 import { assertCurrentTaskReview, currentTaskReview, selectedTaskReview } from './context'
 import type { TaskReviewHttpInput, TaskReviewHttpResult } from './http'
-import { projectTaskReviewSummary, reviewReference, taskReviewDiff, taskReviewFile, type TaskSummaryFacts } from './projection'
+import { projectTaskReviewSummary, reviewReference, taskReviewDiff, taskReviewFile } from './projection'
 import { latestTaskReviewChecks } from './checks'
 import { retainTaskPullState } from './pull-state'
 import type { GitHubPullSummary } from '../diff/github-state'
@@ -44,22 +45,7 @@ async function optionalTaskPull(database: Parameters<typeof associatedGitHubPull
 export async function taskReviewSummary(tx: Pick<PoolClient, 'query'>, actor: ReviewActor, scope: ReviewScope, snapshot: DiffSnapshot | null,
   currentPull?: GitHubPullSummary, currentFactory?: DiffSnapshot['factory']) {
   const factory = currentPull ? currentFactory : snapshot?.factory
-  const { rows: [facts] } = await tx.query<TaskSummaryFacts>(`SELECT p.branch,ps.observation AS "pullObservation",
-    coalesce(m.state='ended' AND m."sandboxId" IS NULL,false) AS reclaimed,
-    EXISTS(SELECT 1 FROM factory_tasks t JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
-      WHERE t.id=$5::uuid AND t."issueId"=$3 AND t."userId"=$2 AND c.id=$6::uuid
-        AND c.sha=$7 AND c."runId"=$8::uuid AND t.stage='approval' AND t.status IN ('pending','waiting')
-        AND NOT EXISTS(SELECT 1 FROM factory_merges fm WHERE fm."taskId"=t.id AND fm.status IN ('merging','merged'))) AS "canMerge"
-    ,EXISTS(SELECT 1 FROM factory_merges fm WHERE fm."taskId"=$5::uuid AND fm."candidateId"=$6::uuid AND fm.status IN ('merging','merged')) AS merging
-    ,(SELECT jsonb_build_object('taskId',t.id,'issueId',t."issueId",'attemptId',t."attemptId",'revision',t.revision,'candidateId',t."candidateId")
-      FROM factory_tasks t WHERE t.id=$5::uuid AND t."issueId"=$3 AND t."userId"=$2 AND t."candidateId"=$6::uuid) AS "mergeBinding"
-    FROM agent_runs r LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId"
-      AND p."issueId"=r."issueId" AND p."remoteKey"=$4
-    LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=$9
-    LEFT JOIN coding_workspace_pull_states ps ON ps."snapshotId"=$10 AND ps."userId"=$11 AND ps."workspaceId"=$9
-    WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3`,
-  [scope.identity.runId, scope.identity.ownerId, scope.taskId, scope.identity.repositoryKey, factory?.taskId ?? null,
-    factory?.candidateId ?? null, factory?.sha ?? null, factory?.producerRunId ?? null, actor.workspaceId, snapshot?.id ?? null, actor.userId])
+  const facts = await taskReviewFacts(tx, actor, scope, snapshot, factory)
   const checks = !currentPull && snapshot && snapshot.availability !== 'unavailable'
     ? await latestTaskReviewChecks(tx, actor, scope, snapshot, await reviewMasks(actor, scope)) : null
   return projectTaskReviewSummary(actor, scope, snapshot, facts, checks, currentPull, currentFactory)

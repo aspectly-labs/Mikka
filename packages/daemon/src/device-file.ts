@@ -1,4 +1,9 @@
-import { writeJsonAtomic } from "./fs-util"
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { DAEMON_RPC_ERRORS } from '@mikka/protocol'
+import { DaemonError } from './errors'
+import { readJson, writeJsonAtomic } from "./fs-util"
+import type { DaemonPaths } from './paths'
 import type { DeviceRepo } from "./server-link"
 
 /** Persisted in `device.json` (mode 0600). */
@@ -6,12 +11,15 @@ export interface DeviceFile {
   completedDeviceCommands?: string[]
   failedDeviceCommands?: { id: string; error: string }[]
   credential?: string
+  /** The issuer and account bound to this installation's private state. */
+  serverUrl?: string
+  ownerId?: string
   /**
    * This machine's one device id, the same in every workspace it joins
    * (ADR ORV-284). Kept across sign-outs and workspace switches.
    */
   deviceId?: string
-  /** Set by `mikka daemon login --workspace` for multi-workspace users. */
+  /** Assigned by hosted worker bootstrap. Local devices serve jobs in each authorized workspace. */
   workspaceId?: string
   /** Last repository settings from the server; paths are logical keys locally. */
   repos?: DeviceRepo[]
@@ -34,6 +42,24 @@ export function loadDeviceFile(raw: unknown): DeviceFile {
     if (first) file.deviceId = first
   }
   return file
+}
+
+/** Check the issuer under the daemon lock before login or replaying any work.
+ * A lost device file does not make the old journal or pending uploads public. */
+export function readBoundDevice(paths: DaemonPaths, serverUrl: string, ownerId?: string): DeviceFile {
+  if (!existsSync(paths.device)) {
+    const state = [paths.journal, paths.outbox, paths.deviceStatus, paths.worktrees, paths.repos, paths.adapterState, join(paths.dataDir, 'capture-pending')]
+    if (!state.some(path => existsSync(path))) return { serverUrl, ownerId }
+  } else {
+    const device = loadDeviceFile(readJson(paths.device))
+    const assigned = device.credential || device.deviceId || device.workspaceId
+    if (device.serverUrl === serverUrl && (!assigned || device.ownerId) &&
+      (!ownerId || !device.ownerId || ownerId === device.ownerId)) {
+      delete device.workspaceId
+      return device
+    }
+  }
+  throw new DaemonError(DAEMON_RPC_ERRORS.unauthorized, 'localDeviceMismatch')
 }
 
 /** Non-secret device identity the desktop may read while the daemon is offline. */

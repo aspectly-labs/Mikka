@@ -26,7 +26,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
   if (!container || !/^mikka-491-[a-z0-9-]+$/.test(container)) throw new Error('Disposable SSH fixture required')
   const home = await mkdtemp(join(tmpdir(), 'mikka-ssh-e2e-'))
   const key = join(home, 'id_ed25519')
-  const deviceId = randomUUID(), workspaceId = randomUUID()
+  const deviceId = randomUUID(), workspaceId = randomUUID(), ownerId = randomUUID()
   const grant = `orv_${'g'.repeat(43)}`
   const credential = `orv_${'t'.repeat(43)}`
   let enrollments = 0, registrations = 0, reports = 0, tickets = 0, commandReads = 0, deviceRequests = 0
@@ -79,13 +79,16 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     deviceRequests++
     // A removed device's credential reaches only its report, which carries the uninstall.
     if (revoked || (removed && !route.endsWith('/report'))) { response.writeHead(401).end('{}'); return }
+    if (route === '/mikka/v1/devices/session' && request.method === 'GET') {
+      response.end(JSON.stringify({ ownerId })); return
+    }
     if (route.endsWith('/gateway')) {
       tickets++
       response.end(JSON.stringify({ url: 'ws://127.0.0.1:34991/socket', protocol: `mikka-ticket-1-${'0'.repeat(64)}` })); return
     }
     if (route.endsWith('/register')) {
       assert.equal(body.deviceType, 'server'); registrations++; reportedVersion = body.daemonVersion
-      response.end(JSON.stringify({ deviceId, workspaceId })); return
+      response.end(JSON.stringify({ deviceId, workspaceId, ownerId })); return
     }
     if (route.endsWith('/report')) {
       reports++
@@ -132,16 +135,18 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
       once(tunnel.stdout!, 'data'),
       once(tunnel, 'exit').then(([code]) => { throw new Error(`SSH tunnel exited before forwarding (${code})`) }),
     ])
-    const installService = "mikka daemon service install --server 'http://127.0.0.1:34991/mikka' --device-type server"
+    const binding = `--server 'http://127.0.0.1:34991/mikka' --owner-id '${ownerId}' --data-dir '/root/.config/Mikka/accounts/ssh-fixture'`
+    const installService = `mikka daemon service install ${binding} --device-type server`
     const cache = process.env.MIKKA_SSH_TEST_NPM_CACHE ? ' --offline --cache /tmp/cache' : ''
     await ssh(`npm install --global${cache} /tmp/mikka.tgz`, undefined, 300_000)
     await ssh(installService)
     assert.equal(enrollments, 0)
-    await ssh("mikka daemon login --server 'http://127.0.0.1:34991/mikka' --registration-token-stdin", `${grant}\n`)
+    await ssh(`mikka daemon login ${binding} --registration-token-stdin`, `${grant}\n`)
     await waitUntil(() => registrations >= 1 && tickets >= 1 && reports >= 1, 150_000)
-    const status = JSON.parse(await ssh('mikka daemon status'))
+    const status = JSON.parse(await ssh(`mikka daemon status ${binding}`))
     assert.equal(status.server, 'online')
     assert.equal(status.deviceId, deviceId)
+    assert.equal(status.ownerId, ownerId)
     assert.equal(enrollments, 1)
     const ticketsBeforeReinstall = tickets
     const pidBefore = await runProcess('docker', ['exec', container, 'systemctl', '--user', '--machine=root@.host', 'show', 'mikka-daemon.service', '--property=MainPID', '--value'])
@@ -151,7 +156,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     assert.notEqual(pidBefore, reinstalledPid)
     const service = (...args: string[]) => runProcess('docker', ['exec', container, 'systemctl', '--user', '--machine=root@.host', ...args])
     const pid = () => service('show', 'mikka-daemon.service', '--property=MainPID', '--value')
-    const savedDevice = await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/device.json'])
+    const savedDevice = await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/accounts/ssh-fixture/device.json'])
     const savedUnit = await runProcess('docker', ['exec', container, 'cat', '/root/.config/systemd/user/mikka-daemon.service'])
     assert.equal(reportedVersion, '1.0.0')
     // The reinstalled daemon opens its own session, reports and reads once.
@@ -175,7 +180,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     const updatedPid = await pid()
     assert.notEqual(updatedPid, reinstalledPid)
     assert.equal((await ssh('node -p "require(\'$(npm root -g)/@aspectlylabs/mikka/package.json\').version"')).trim(), '1.0.1')
-    assert.ok(await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/device.json']) === savedDevice, 'automatic update must preserve device identity/configuration')
+    assert.ok(await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/accounts/ssh-fixture/device.json']) === savedDevice, 'automatic update must preserve device identity/configuration')
     assert.equal(await runProcess('docker', ['exec', container, 'cat', '/root/.config/systemd/user/mikka-daemon.service']), savedUnit)
     assert.equal(enrollments, 1)
     const queriesAfterUpdate = registryQueries, downloadsAfterUpdate = downloads, readsAfterUpdate = commandReads
@@ -199,8 +204,8 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     await waitUntil(() => updateFailure !== null, 40_000)
     assert.equal(await pid(), failedPid, 'failed npm install must not restart the service')
     assert.equal(reportedVersion, '1.0.1')
-    assert.ok(await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/device.json']) === savedDevice, 'failed update must preserve device identity/configuration')
-    const failedAttempt = JSON.parse(await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/auto-update.json']))
+    assert.ok(await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/accounts/ssh-fixture/device.json']) === savedDevice, 'failed update must preserve device identity/configuration')
+    const failedAttempt = JSON.parse(await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/accounts/ssh-fixture/auto-update.json']))
     assert.deepEqual({ version: failedAttempt.failure?.version, code: failedAttempt.failure?.code }, { version: '1.0.2', code: 'install_failed' })
     assert.ok(failedAttempt.failure.at > Date.now() - 120_000)
     assert.deepEqual({ ...(updateFailure as object), at: undefined }, { version: '1.0.2', code: 'install_failed', at: undefined }, 'the failure is reported once, on a report')
@@ -221,7 +226,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     const pidAfter = await runProcess('docker', ['exec', container, 'systemctl', '--user', '--machine=root@.host', 'show', 'mikka-daemon.service', '--property=MainPID', '--value'])
     assert.notEqual(failedPid, pidAfter)
     assert.ok(registrations >= 2)
-    await runProcess('docker', ['exec', container, 'sh', '-c', 'mkdir -p /root/keep-repository /root/.config/Mikka/worktrees; echo keep > /root/keep-repository/file; echo keep > /root/.config/Mikka/worktrees/keep'])
+    await runProcess('docker', ['exec', container, 'sh', '-c', 'mkdir -p /root/keep-repository /root/.config/Mikka/accounts/ssh-fixture/worktrees; echo keep > /root/keep-repository/file; echo keep > /root/.config/Mikka/accounts/ssh-fixture/worktrees/keep'])
     removed = true
     command = { id: randomUUID(), kind: 'uninstall' }
     push()
@@ -235,9 +240,9 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
         return true
       } catch { return false }
     }, 45_000)
-    const device = JSON.parse(await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/device.json']))
+    const device = JSON.parse(await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/accounts/ssh-fixture/device.json']))
     assert.equal(device.credential, undefined)
-    await runProcess('docker', ['exec', container, 'sh', '-c', 'test ! -e /root/.config/Mikka/daemon.secret; command -v mikka; test "$(cat /root/keep-repository/file)" = keep; test "$(cat /root/.config/Mikka/worktrees/keep)" = keep'])
+    await runProcess('docker', ['exec', container, 'sh', '-c', 'test ! -e /root/.config/Mikka/accounts/ssh-fixture/daemon.secret; command -v mikka; test "$(cat /root/keep-repository/file)" = keep; test "$(cat /root/.config/Mikka/accounts/ssh-fixture/worktrees/keep)" = keep'])
   } finally {
     tunnel?.kill()
     for (const socket of sockets.clients) socket.terminate()

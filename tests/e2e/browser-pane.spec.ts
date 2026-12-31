@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
-import { splitBrowserNotes } from '../../lib/browser/note'
+import { browserNotesSchema } from '../../lib/browser/note'
 import { test, expect, register, app, browserClientHeaders, expectItems } from './fixtures'
 
 // The app-wide browser (Figma 412:8066): the top bar's globe opens it in place
@@ -108,10 +108,10 @@ test('The globe opens the browser in place of the right panel; notes on a page g
     // The Coordinator is an ordinary bot (#757): the message lands in its chat, keyed by its bot row.
     const { rows: [coordinator] } = await pool.query('SELECT "botId" FROM coordinator_bots WHERE "ownerId" = $1', [owner.id])
     expect(rows[0].botId).toBe(coordinator.botId)
-    const stored = splitBrowserNotes(rows[0].payload.text)
-    expect(stored.text).toBe(message)
-    expect(stored.notes.map(note => note.n)).toEqual([1, 2])
-    expect(stored.notes[1]).toMatchObject({ n: 2, kind: 'region', url: 'https://example.com/pricing', note: '价格不对' })
+    expect(rows[0].payload.text).toBe(message)
+    const notes = browserNotesSchema.parse(rows[0].payload.notes)
+    expect(notes.map(note => note.n)).toEqual([1, 2])
+    expect(notes[1]).toMatchObject({ n: 2, kind: 'region', url: 'https://example.com/pricing', note: '价格不对' })
   } finally { await pool.end() }
   await page.reload()
   await expect(page.locator('[data-slot="browser-note"]')).toHaveCount(2)

@@ -23,17 +23,9 @@ test("human reject sends the candidate back to execute", { skip: !db, timeout: 1
     const { actor, pool, service } = f;
     await pool.query('INSERT INTO "user" (id,name) VALUES ($1,$2) ON CONFLICT DO NOTHING', [actor.userId, "Alex"]);
 
-    await t.test("reject revokes open grants, repairs to execute and is idempotent", async () => {
+    await t.test("reject repairs to execute and is idempotent", async () => {
       const x = await f.prepare();
       const binding = x.approval.binding;
-      // Revoke an unconsumed grant that predates atomic skill activation.
-      await pool.query(
-        `INSERT INTO factory_approvals (id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId",
-          "eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
-         VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,'deploy_preview',$10,'[]',$11,$3,$11,$12)`,
-        [binding.taskId, binding.candidateId, binding.attemptId, actor.userId, `session:${actor.sessionId}`, actor.sessionId,
-          x.approval.eventId, x.approval, x.candidate, x.approval.target, binding.revision, x.approval.expiresAt],
-      );
       const req = {
         binding,
         eventId: randomUUID(),
@@ -48,9 +40,8 @@ test("human reject sends the candidate back to execute", { skip: !db, timeout: 1
       await rejects(() => service.reject(actor, { ...req, note: "x" }), "factoryReplayMismatch");
       const { rows: [after] } = await pool.query("SELECT stage,status FROM factory_tasks WHERE id=$1", [binding.taskId]);
       assert.deepEqual(after, { stage: "execute", status: "pending" });
-      const { rows: open } = await pool.query('SELECT id FROM factory_approvals WHERE "taskId"=$1 AND "revokedAt" IS NULL', [binding.taskId]);
-      assert.equal(open.length, 0);
       const ledger = await service.ledger(actor, binding.taskId);
+      assert.deepEqual(ledger.approvals, []);
       assert.equal(ledger.rejections.length, 1);
       assert.equal(ledger.rejections[0].note, "按钮颜色不对");
       assert.equal(ledger.rejections[0].actor.name, "Alex");
@@ -126,7 +117,9 @@ test("human reject sends the candidate back to execute", { skip: !db, timeout: 1
       const binding = x.approval.binding;
       // The fixture already includes the initial execution.
       for (let i = 0; i < 3; i++)
-        await pool.query(`INSERT INTO factory_attempts (id,"taskId","candidateId",stage,position,status,evidence,output) VALUES ($1,$2,NULL,'execute',$3,'failed','[]','{}')`, [randomUUID(), binding.taskId, 100 + i]);
+        await pool.query(`INSERT INTO factory_attempts (id,"taskId","candidateId",stage,position,status,evidence,output)
+          SELECT $1,id,NULL,'execute',$3,'failed','[]',jsonb_build_object('requestEpoch',"sourceEventId")
+          FROM factory_tasks WHERE id=$2`, [randomUUID(), binding.taskId, 100 + i]);
       const out = await service.reject(actor, { binding, eventId: randomUUID(), candidateId: binding.candidateId! });
       assert.equal((out as { repairBudgetExhausted?: boolean }).repairBudgetExhausted, true);
       const { rows: [after] } = await pool.query("SELECT stage,status FROM factory_tasks WHERE id=$1", [binding.taskId]);

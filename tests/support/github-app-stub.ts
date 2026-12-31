@@ -94,3 +94,17 @@ export async function connectGitHub(stub: ReturnType<typeof githubAppStub>, user
   stub.authorize(token, githubAccountId, repositories)
   return token
 }
+
+/** Supply the live repository list a new owner instruction must revalidate. */
+export async function connectFixtureRepository(test: import('node:test').TestContext, pool: import('pg').Pool,
+  userId: string, remote: string) {
+  const { normalizeRepository } = await import('@mikka/protocol/repository')
+  const stub = githubAppStub()
+  test.after(() => stub.restore())
+  const key = normalizeRepository(remote).key
+  const account = await recordPushGrant(pool, userId, key)
+  const name = key.slice('v2/github.com/'.length)
+  stub.install(name, { contents: 'write', pull_requests: 'write' })
+  stub.allowWriter(name, account)
+  await connectGitHub(stub, userId, account, [name])
+}

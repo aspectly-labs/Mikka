@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, exists, inArray, or, sql, type SQL } from 'drizzle-orm'
 import type { JSONContent } from '@tiptap/core'
 import { ActionFailureError } from '@/lib/action-error'
 import { actingContext } from '@/lib/activity-actor'
@@ -17,7 +17,7 @@ import { ownerListRead } from '@/lib/live/list-read-server'
 import { beginOwnerListRead } from '@/lib/live/revision-read'
 import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
 import { singleFlight } from '@/lib/single-flight'
-import { dispatchedByBot } from '@/lib/task-dispatches'
+import { dispatchedByBot, taskFactories } from '@/lib/task-dispatches'
 import { taskAssignees, taskIdentifiers } from '@/lib/task-identifier-server'
 import { taskListFilterPredicate } from '@/lib/task-list-filters'
 import { TASK_LIST_PAGE_SIZE, type TaskListPageInput } from '@/lib/task-list-page'
@@ -61,7 +61,8 @@ async function resolveFilterPredicates(args: {
   findAccessibleProject: IssueSnapshotProjectDeps['findAccessibleProject']
 }) {
   const { userId, workspaceId, teams, visibility, filters, after, findAccessibleProject } = args
-  const { dispatchedBy, projectId, teamId, parentId, ...listFilters } = filters
+  const { botId, dispatchedBy, projectId, teamId, parentId, ...listFilters } = filters
+  const inFactory = botId ? exists(taskFactories(userId, botId)) : undefined
   // Membership survives a later Run by a different Bot. Ask only about
   // the reader's own authorized dispatch history in this exact workspace.
   const dispatched = dispatchedBy ? dispatchedByBot(userId, workspaceId, dispatchedBy) : undefined
@@ -86,7 +87,7 @@ async function resolveFilterPredicates(args: {
     sql`${issues.userId} = (${readParent})`,
   ) : undefined
   // The list filters and views (Capy's task list) narrow before LIMIT, like the Team scope above.
-  const matches = and(visibility, dispatched, inProject, inTeam, inParent, taskListFilterPredicate(listFilters, userId))
+  const matches = and(visibility, inFactory, dispatched, inProject, inTeam, inParent, taskListFilterPredicate(listFilters, userId))
   let continuation
   if (after) {
     // JavaScript timestamps carry milliseconds; PostgreSQL orders the exact

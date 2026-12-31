@@ -12,10 +12,30 @@ import { seedBoundBot, seedIssue, seedUser, seedWorkspace } from './workspace-ad
 
 type ListedModel = string | { id: string; capabilities: unknown }
 
+const models = (listed: ListedModel[]) => async () => Response.json({
+  data: listed.map(model => typeof model === 'string' ? { id: model } : model),
+})
+
+export async function seedLocalRunKey(pool: Pool, ownerId: string, provider: ApiKeyPreset, listed: ListedModel[]) {
+  const { addApiKey } = await import('../../lib/model-api-keys')
+  const env = { ...process.env, WORKSPACE_SECRETS_KEY: process.env.WORKSPACE_SECRETS_KEY ?? randomBytes(32).toString('hex') }
+  return addApiKey(pool, ownerId, { provider, apiKey: `sk-${randomBytes(16).toString('hex')}` }, { env, fetch: models(listed) })
+}
+
+export async function seedNativeSubscription(pool: Pool, ownerId: string, workspaceId: string, agentId: string, harness: ApiKeyHarness, model: string) {
+  const connection = randomUUID()
+  const provider = harness === 'codex' ? 'codex' : 'claude'
+  await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject")
+    VALUES ($1,$2,$3,$4,'connected',1,$5,$6,'synthetic-subject')`, [connection, ownerId, workspaceId, provider, `synthetic-${connection}`, 'a'.repeat(64)])
+  const binding = randomUUID()
+  await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+    VALUES ($1,$2,$3,$4,$5,1,$6,$7)`, [binding, ownerId, workspaceId, agentId, connection, `${harness}_cli`, model])
+  return { connection, binding }
+}
+
 /** One online laptop with both Agents. The suite owns workspace entitlements. */
 export async function localRunFixture(pool: Pool, users: string[], repoPrefix: string) {
   const { hashDeviceToken } = await import('../../lib/device-link')
-  const { addApiKey } = await import('../../lib/model-api-keys')
 
   const person = async (label: string) => {
     const id = await seedUser(pool, label)
@@ -42,21 +62,10 @@ export async function localRunFixture(pool: Pool, users: string[], repoPrefix: s
   // assign_issue_number allocates the owner's next number on insert.
   const task = (ownerId: string, workspaceId: string) => seedIssue(pool, ownerId, workspaceId)
 
-  const subscribe = async (p: { id: string; workspaceId: string; agents: { claude_code: string } }) => {
-    const connection = randomUUID()
-    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject")
-      VALUES ($1,$2,$3,'claude','connected',1,$4,$5,'synthetic-subject')`, [connection, p.id, p.workspaceId, `synthetic-${connection}`, 'a'.repeat(64)])
-    const binding = randomUUID()
-    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
-      VALUES ($1,$2,$3,$4,$5,1,'claude_code_cli','subscription-model')`, [binding, p.id, p.workspaceId, p.agents.claude_code, connection])
-    return { connection, binding }
-  }
-
-  const models = (listed: ListedModel[]) => async () => Response.json({
-    data: listed.map(model => typeof model === 'string' ? { id: model } : model),
-  })
+  const subscribe = (p: { id: string; workspaceId: string; agents: { claude_code: string } }) =>
+    seedNativeSubscription(pool, p.id, p.workspaceId, p.agents.claude_code, 'claude_code', 'subscription-model')
   const addKey = (ownerId: string, provider: ApiKeyPreset, listed: ListedModel[]) =>
-    addApiKey(pool, ownerId, { provider, apiKey: `sk-${randomBytes(16).toString('hex')}` }, { env: process.env, fetch: models(listed) })
+    seedLocalRunKey(pool, ownerId, provider, listed)
 
   return { person, task, subscribe, models, addKey }
 }

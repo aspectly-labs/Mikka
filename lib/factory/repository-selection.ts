@@ -35,7 +35,7 @@ export async function switchFactoryRepository(pool: Pool, tx: PoolClient, store:
     return undefined
   }
   const request = runRepositorySelection.safeParse(run.report?.repositorySelection)
-  if (!request.success || task.stage !== 'execute' || task.status !== 'running' || run.stopRequestedAt || run.stopReason !== 'blocked' || !['failed', 'stopped'].includes(run.status) || !run.sessionId || !run.thread_id)
+  if (!request.success || run.threadRelation === 'fork' || task.stage !== 'execute' || task.status !== 'running' || run.stopRequestedAt || run.stopReason !== 'blocked' || !['failed', 'stopped'].includes(run.status) || !run.sessionId || !run.thread_id)
     return refuse('Repository selection requires the current, unstopped execution and a completed Agent handoff.')
   let target: string
   try {
@@ -66,6 +66,7 @@ export async function switchFactoryRepository(pool: Pool, tx: PoolClient, store:
   const repositoryThread = {
     threadId: run.thread_id,
     environmentId: run.agentDefinition?.projectExecution?.environment?.id ?? null,
+    threadRelation: run.threadRelation === 'side' ? 'side' as const : null,
   }
   // GitHub access is necessary but cannot enlarge tenant/project policy.
   try {

@@ -18,13 +18,13 @@ export interface MikkaMcpResponse {
 }
 export interface MikkaMcpContext {
   handoffFile: string
+  nativeInput?: boolean
   capturesDir?: string | null
   captureRoots?: string[]
   /** The run's pinned Profile Skills manifest, written by the daemon. */
   profileSkillsDir?: string | null
   repositoryRoot?: string | null
   artifactRoot?: string | null
-  factoryVerify?: Record<string, unknown> | null
   decisionUrl?: string
   decisionToken?: string
   decisionCatalogue?: string
@@ -34,10 +34,10 @@ export interface MikkaMcpContext {
   env?: Record<string, string | undefined>
 }
 export interface MikkaMcpProfile {
+  nativeInput?: boolean
   decisionCatalogue?: string
   repositorySelection?: boolean
   captures?: boolean
-  factoryVerify?: boolean
   artifactInspection?: boolean
   /** Advertise `load_skill`; the bound context must carry profileSkillsDir. */
   profileSkills?: boolean

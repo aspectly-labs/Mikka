@@ -79,7 +79,7 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
   await t.test('the Coordinator and a Bot both get the whole list, in the cached prefix, byte for byte the same on the next turn', async () => {
     for (const botId of [coordinator, bot]) {
       const instructions = await composeEveInstructions(userId, botId)
-      const head = instructions.indexOf('Allowed models (优先使用的模型), in order; a new thread tries only the entries of the Agent it was dispatched to')
+      const head = instructions.indexOf('Allowed models (优先使用的模型), for reference only.')
       assert.ok(head >= 0, `the list reaches ${botId === bot ? 'the Bot' : 'the Coordinator'}`)
       const lines = instructions.slice(head).split('\n').slice(1, 6)
       assert.deepEqual(lines.map(line => line.replace(/^\d+\. \S+(?: \S+)? \((\w+)\) (\S+) .*$/, '$1:$2')), listed, 'every entry, in order')
@@ -93,98 +93,62 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
   })
 
   const runs = async () => (await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [userId])).rows[0].n as number
-
   const { db } = await import('../lib/db')
   const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
-  const pick = (id: string) => recordPersonalSubmission(db, userId, 'Use my selection.', { botId: coordinator,
-    submissionId: randomUUID(), threadRunSettings: { model: { id } } })
-  const dispatchByAgent = async (issueId: string, id: string, agent = agentId) =>
-    steps.dispatchRun(userId, { issueId, repo: 'octo/repo', agentId: agent, sourceEventId: (await pick(id)).eventId }, undefined, coordinator)
+  const { saveWorkerRoute } = await import('../lib/factory/worker-route')
+  const { writeTransaction } = await import('../lib/operations/write-transaction')
+  const configure = (model: string) => writeTransaction(pool, tx => saveWorkerRoute(tx, scope, 'implementer', {
+    place: 'device', deviceId, agentId, harness: 'codex', model, effort: null, provider: null,
+    source: { kind: 'subscription', connectionId: codex },
+  }))
+  const dispatch = (issueId: string) => steps.dispatchRun(userId, { issueId, repo: 'octo/repo', requestKey: randomUUID() }, undefined, coordinator)
 
-  const refuseModel = async (issueId: string, ownerPick: string, toolPick: string, expected: string) => {
-    const { eventId: sourceEventId } = await pick(ownerPick)
-    const model = { harness: 'codex', model: toolPick } as const
-    const repository = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, sourceEventId }, undefined, coordinator)
-    const desktop = await steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...model, sourceEventId }, randomUUID())
-    for (const result of [repository, desktop]) {
-      assert.equal('error' in result && result.error, 'modelNotAllowed')
-      assert.deepEqual('asked' in result && result.asked, { harness: 'codex', model: expected })
-    }
-  }
-
-  await t.test('dispatch_run: a model outside the list, even one an account offers, is refused and nothing is queued', async () => {
+  await t.test('a connected account is no substitute for a Worker and an unlisted model cannot be saved', async () => {
     const issueId = await seedIssue(pool, userId, ws.id)
-    // A numbered task, so its thread gets a publication branch.
-    await pool.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"number":7}}}' WHERE id=$1`, [issueId])
-    const dispatch = (model: { harness: 'codex' | 'claude_code'; model?: string }) => steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, requestKey: `dispatch:${randomUUID()}` }, undefined, coordinator)
-    await refuseModel(issueId, 'fx-not-offered', 'fx-codex-a', 'fx-not-offered')
-    const unknown = await dispatch({ harness: 'codex', model: 'fx-not-offered' }) as { error: string; allowed: { harness: string; model: string }[] }
-    assert.equal(unknown.error, 'modelNotAllowed')
-    assert.deepEqual(unknown.allowed.map(item => `${item.harness}:${item.model}`), listed)
-    // Removed from the list, still offered by the account: refused all the same.
-    const view = await order.orderView(pool, scope)
-    await order.changeOrder(pool, scope, { kind: 'remove', id: view.entries.find(entry => entry.model === 'fx-codex-b')!.id })
-    assert.equal((await dispatch({ harness: 'codex', model: 'fx-codex-b' }) as { error: string }).error, 'modelNotAllowed')
-    const removed = await dispatchByAgent(issueId, 'fx-codex-b')
-    assert.equal('error' in removed && removed.error, 'modelNotAllowed')
-    assert.deepEqual('asked' in removed && removed.asked, { harness: 'codex', model: 'fx-codex-b' })
-    assert.equal(await runs(), 0, 'nothing is queued')
-    // A listed model runs.
-    const queued = await dispatch({ harness: 'codex', model: 'fx-codex-a' }) as { status?: string; error?: string }
-    assert.equal(queued.status, 'queued', JSON.stringify(queued))
-    assert.deepEqual((await pool.query('SELECT "agentDefinition"->>\'model\' AS model,"deviceId" FROM agent_runs WHERE "userId"=$1', [userId])).rows, [{ model: 'fx-codex-a', deviceId }], 'only the computer with subscription injection')
-    // Run settings only apply to a new root. On a continuation the explicit replacement must itself be listed.
-    await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE "issueId"=$1`, [issueId])
-    await refuseModel(issueId, 'fx-codex-a', 'fx-codex-b', 'fx-codex-b')
-    // An allowed model absent from CLI shortcuts runs exactly as selected.
-    const other = await seedIssue(pool, userId, ws.id)
-    await pool.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"number":8}}}' WHERE id=$1`, [other])
-    const unreported = await steps.dispatchRun(userId, { issueId: other, repo: 'octo/repo', model: { harness: 'codex', model: 'fx-codex-c' }, requestKey: `dispatch:${randomUUID()}` }, undefined, coordinator) as { status?: string; runId?: string; error?: string }
-    assert.equal(unreported.status, 'queued', JSON.stringify(unreported))
-    const admitted = (await pool.query(`SELECT "agentDefinition"->>'model' AS model,"deviceId" FROM agent_runs WHERE id=$1`, [unreported.runId])).rows[0]
-    assert.deepEqual(admitted, { model: 'fx-codex-c', deviceId })
+    assert.partialDeepStrictEqual(await dispatch(issueId), { error: 'workerSetupRequired' })
+    await assert.rejects(configure('fx-not-offered'), { code: 'agentProfileModelUnavailable' })
+    assert.equal(await runs(), 0)
+  })
+
+  await t.test('the saved Worker determines the Agent and exact account even for models outside CLI shortcuts', async () => {
+    for (const model of ['fx-codex-a', 'fx-codex-c']) {
+      await configure(model)
+      const queued = await dispatch(await seedIssue(pool, userId, ws.id))
+      assert.ok('runId' in queued, JSON.stringify(queued))
+      const { rows: [run] } = await pool.query('SELECT "agentId","deviceId","agentDefinition" FROM agent_runs WHERE id=$1', [queued.runId])
+      assert.deepEqual([run.agentId, run.deviceId, run.agentDefinition.model, run.agentDefinition.modelDispatch.entry.source],
+        [agentId, deviceId, model, { kind: 'subscription', connectionId: codex }])
+    }
     assert.equal(await runs(), 2)
   })
 
-  for (const route of ['repository', 'desktop']) await t.test(`${route} checks a named model before messaging an active thread`, async () => {
+  for (const route of ['repository', 'desktop']) await t.test(route + ' checks the authenticated model before messaging an active thread', async () => {
+    await configure('fx-codex-a')
     const issueId = await seedIssue(pool, userId, ws.id)
-    const model = { harness: 'codex', model: 'fx-codex-a' } as const
-    const first = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model }, undefined, coordinator)
+    const first = await dispatch(issueId)
     assert.ok('runId' in first, JSON.stringify(first))
     const note = 'Also cover the empty input.'
-    const send = (asked: { harness: 'codex' | 'claude_code'; model?: string }, sourceEventId?: string) => route === 'desktop'
-      ? steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...asked, note, sourceEventId }, randomUUID())
-      : steps.dispatchRun(userId, { issueId, model: asked, note, sourceEventId, requestKey: randomUUID() }, undefined, coordinator)
-    const { eventId } = await pick(model.model)
-    const asked = { ...model, model: 'fx-not-offered' }
-    assert.partialDeepStrictEqual(await send(asked, eventId), { error: 'modelNotAllowed', asked, issueId, allowed: [model] })
-    const mismatch = { error: 'threadProfileMismatch', issueId, threadRunId: first.runId }
-    assert.deepEqual(await send({ ...model, model: 'fx-codex-c' }, eventId), mismatch)
-    assert.deepEqual(await send({ harness: 'claude_code' }, eventId), mismatch)
+    const send = async (id: string) => {
+      const { eventId: sourceEventId } = await recordPersonalSubmission(db, userId, note, { botId: coordinator,
+        submissionId: randomUUID(), threadRunSettings: { model: { id } } })
+      return route === 'desktop'
+        ? steps.dispatchComputerThread(userId, { issueId, botId: coordinator, note, sourceEventId }, randomUUID())
+        : steps.dispatchRun(userId, { issueId, note, sourceEventId, requestKey: randomUUID() }, undefined, coordinator)
+    }
+    assert.partialDeepStrictEqual(await send('fx-not-offered'), { error: 'modelNotAllowed', asked: { harness: 'codex', model: 'fx-not-offered' }, issueId })
+    assert.deepEqual(await send('fx-codex-c'), { error: 'threadProfileMismatch', issueId, threadRunId: first.runId })
     assert.equal((await pool.query(`SELECT 1 FROM factory_events e JOIN factory_tasks t ON t.id=e."taskId"
       WHERE t."issueId"=$1 AND e.request->>'kind'='request_epoch'`, [issueId])).rowCount, 0)
-    assert.partialDeepStrictEqual(await send(model), { status: 'messageSent', runId: first.runId })
-    assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows, [{ text: note }])
+    assert.partialDeepStrictEqual(await send('fx-codex-a'), { thread: 'working', status: 'alreadyWorking', runId: first.runId })
+    assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows, [])
   })
 
-  await t.test('an Agent ID without a tool model keeps the authenticated thread pick ahead of preferences', async () => {
-    const issueId = await seedIssue(pool, userId, ws.id)
-    const missing = await dispatchByAgent(issueId, 'fx-codex-c', randomUUID())
-    assert.equal('error' in missing && missing.error, 'agentProfileUnavailable')
-    const result = await dispatchByAgent(issueId, 'fx-codex-c')
-    assert.ok('runId' in result, JSON.stringify(result))
-    const { rows: [run] } = await pool.query('SELECT "agentId","agentDefinition" FROM agent_runs WHERE id=$1', [result.runId])
-    const { model, modelDispatch } = run.agentDefinition
-    assert.deepEqual([run.agentId, model, modelDispatch.mode, modelDispatch.entry.source],
-      [agentId, 'fx-codex-c', 'picked', { kind: 'subscription', connectionId: codex }])
-  })
-
-  await t.test('dispatch_bot_computer: a model outside the list is refused before anything is queued', async () => {
+  await t.test('a desktop dispatch cannot move the assigned Worker to another device', async () => {
     const before = await runs()
+    await configure('fx-codex-a')
     const issueId = await seedIssue(pool, userId, ws.id)
-    const refused = await steps.dispatchComputerThread(userId, { botId: bot, issueId, harness: 'codex', model: 'fx-not-offered' }, `call-${randomUUID()}`) as { error: string; allowed: unknown[] }
-    assert.equal(refused.error, 'modelNotAllowed')
-    assert.ok(refused.allowed.length > 0)
+    const refused = await steps.dispatchComputerThread(userId, { botId: bot, issueId }, randomUUID())
+    assert.partialDeepStrictEqual(refused, { error: 'agentProfilePinConflict' })
     assert.equal(await runs(), before)
   })
 })

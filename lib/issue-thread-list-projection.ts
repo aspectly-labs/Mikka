@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import { agentRuns } from '@/lib/db/schema'
 import { runFailureBrief } from './run-failure-projection'
 import { runBotName, runTaskPrompt } from '@/lib/run-bot-name'
+import { jsonbPath, jsonbText } from './primitives/jsonb-predicates'
 
 // The same whitespace set as JavaScript trim/\s, including NBSP and BOM.
 // PostgreSQL's default btrim and locale-dependent \s are not that contract.
@@ -29,13 +30,18 @@ const summary = sql<string | null>`coalesce(
     where btrim(raw.line, ${whitespace})<>'' order by raw.position limit 1)
 )`
 
+// A running session can report its actual model before a final report exists.
+// The selected agent definition alone is never evidence of an observation.
+const runtime = jsonbPath(agentRuns.report, 'runtime')
+export const observedRunModel = sql<string | null>`coalesce(${agentRuns.observedModel},
+  case when jsonb_typeof(${jsonbPath(runtime, 'observedModel')})='string'
+    then nullif(left(${jsonbText(runtime, 'observedModel')},500),'') end)`
+
 /** List-only text; teammate rows never transfer their private prompt, report or error. */
 export function issueThreadListText(viewerId: string) {
   return {
     failureDetails: runFailureBrief,
-    observedModel: sql<string | null>`case when ${agentRuns.userId}=${viewerId}
-      then coalesce(${agentRuns.observedModel}, case when jsonb_typeof(${agentRuns.report}#>'{runtime,observedModel}')='string'
-        then nullif(left(${agentRuns.report}#>>'{runtime,observedModel}',500),'') end) end`,
+    observedModel: sql<string | null>`case when ${agentRuns.userId}=${viewerId} then ${observedRunModel} end`,
     name: sql<string>`case when ${agentRuns.userId}=${viewerId} then coalesce(${agentRuns.title}, ${title}, ${runBotName}) else '' end`,
     summary: sql<string | null>`case when ${agentRuns.userId}=${viewerId} then ${summary} end`,
   }

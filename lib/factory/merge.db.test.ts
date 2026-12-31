@@ -53,30 +53,24 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
   const f = await factory194Fixture(db!);
   const { pool, actor } = f;
   try {
-    // The candidate's run opened the PR (run_publications); skill candidates have their own table.
-    await pool.query(`
-      CREATE TABLE improvement_skill_candidates ("factoryTaskId" uuid,"candidateId" uuid,"userId" text);
-    `);
-    await pool.query(await readFile(new URL("../../drizzle/20261101121000_factory_merges.sql", import.meta.url), "utf8"));
-
-    await pool.query(await readFile(new URL("../../drizzle/20261103060000_factory_deliverables.sql",import.meta.url),"utf8"));
+    for (const name of ['20261101121000_factory_merges.sql', '20261103060000_factory_deliverables.sql', '20261105170000_live_revisions.sql'])
+      await pool.query(await readFile(new URL(`../../drizzle/${name}`, import.meta.url), 'utf8'));
     await pool.query(`
       ALTER TABLE issues ADD COLUMN priority text NOT NULL DEFAULT 'normal', ADD COLUMN "updatedAt" timestamptz NOT NULL DEFAULT now();
-      ALTER TABLE factory_tasks ADD COLUMN "createdAt" timestamptz NOT NULL DEFAULT now(), ADD COLUMN route jsonb;
-      ALTER TABLE factory_attempts ADD COLUMN reason text;
+      ALTER TABLE factory_tasks ADD COLUMN "createdAt" timestamptz NOT NULL DEFAULT now();
       CREATE TABLE issue_versions (id uuid PRIMARY KEY,"issueId" uuid NOT NULL,"userId" text NOT NULL,
         revision integer NOT NULL,title text,content jsonb,status text,priority text,actor_type text,actor_id text,"createdAt" timestamptz NOT NULL DEFAULT now());
     `);
 
     let nextPull = 418;
-    async function prepared(pr = `https://github.com/alexj11324/Mikka/pull/${nextPull++}`) {
-      const x = await f.prepare();
-      await pool.query(`UPDATE run_publications SET "pullRequest"="pullRequest"||$2::jsonb
-        WHERE "runId"=(SELECT "runId" FROM factory_candidates WHERE id=$1)`, [x.task.candidateId,JSON.stringify({url:pr,state:'open'})]);
+    async function prepared(pr = `https://github.com/alexj11324/Mikka/pull/${nextPull++}`, kind: 'repository' | 'report' | 'deliverable' = 'repository') {
+      const x = await f.prepare({ kind, url: pr });
       const github = fakeGitHub();
       github.setHead(x.candidate.sha);
       const merges = createFactoryMerges(pool, f.authorize, f.store, github.port);
-      const accept = (eventId = randomUUID(), token: string | null = TOKEN) => merges.accept(actor, { binding: x.approval.binding, eventId }, token);
+      const accept = (eventId = randomUUID(), token: string | null = TOKEN) => kind === 'repository'
+        ? merges.merge(actor, { binding: x.approval.binding, eventId }, token)
+        : merges.accept(actor, { binding: x.approval.binding, eventId });
       const task = async () => (await pool.query('SELECT stage,status FROM factory_tasks WHERE id=$1', [x.task.id])).rows[0];
       const rows = async () => (await pool.query('SELECT status,source,code,sha,"headSha","mergeCommitSha" FROM factory_merges WHERE "taskId"=$1 ORDER BY "createdAt"', [x.task.id])).rows;
       return { ...x, pr, github, merges, accept, taskState: task, rows };
@@ -91,7 +85,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
           SELECT c.id FROM run_captures c JOIN factory_candidates candidate ON candidate."runId"=c."runId" WHERE candidate.id=$1)`,[x.task.candidateId]);
         else await pool.query(`UPDATE run_publications SET status='failed' WHERE "runId"=(SELECT "runId" FROM factory_candidates WHERE id=$1)`,[x.task.candidateId]);
         let credentialReads=0;
-        await assert.rejects(x.merges.accept(actor,{binding:x.approval.binding,eventId:randomUUID()},async()=>{credentialReads++;return TOKEN;}),
+        await assert.rejects(x.merges.merge(actor,{binding:x.approval.binding,eventId:randomUUID()},async()=>{credentialReads++;return TOKEN;}),
           (error:unknown)=>error instanceof FactoryError && error.code===(missing==='visual'?'factory_visual_evidence_required':'factory_public_evidence_required'));
         assert.deepEqual(await x.taskState(),{stage:'approval',status:'blocked'});
         assert.equal(credentialReads,0);
@@ -101,19 +95,10 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
     });
 
     async function preparedDeliverable(kind: 'report' | 'deliverable' = 'report') {
-      const x = await prepared();
-      // Production's one independent review flow. These are persisted synthetic
-      // reports and receipts, never claims of live Harness/model acceptance.
+      const x = await prepared(undefined, kind);
       await pool.query(`UPDATE issues SET status='review' WHERE id=$1`, [x.task.issueId]);
-      await pool.query(`UPDATE factory_tasks SET route='{"flowVersion":2}' WHERE id=$1`, [x.task.id]);
-      const removed = await pool.query(`DELETE FROM factory_attempts WHERE "taskId"=$1 AND stage='verify' RETURNING "runId"`, [x.task.id]);
-      await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [removed.rows.map(row => row.runId)]);
-      await pool.query('UPDATE factory_candidates SET kind=$2,sha=$3 WHERE id=$1', [x.task.candidateId, kind, kind === 'deliverable' ? null : x.candidate.sha]);
-      await pool.query(`UPDATE agent_runs SET report=report || jsonb_build_object('sourceCommit',$2::text)
-        WHERE "issueId"=$1`, [x.task.issueId, x.candidate.sha]);
-      if (kind === 'deliverable') await pool.query(`UPDATE factory_attempts SET evidence=(
-        SELECT jsonb_agg(ref || '{"sha":null}'::jsonb) FROM jsonb_array_elements(evidence) ref)
-        WHERE "taskId"=$1 AND stage IN ('execute','review')`, [x.task.id]);
+      assert.equal((await pool.query(`SELECT 1 FROM run_publications p JOIN factory_candidates c ON c."runId"=p."runId" WHERE c.id=$1`,
+        [x.task.candidateId])).rowCount, 0, 'direct delivery has no GitHub publication');
       const issue = async () => (await pool.query('SELECT status,revision,title,content,priority FROM issues WHERE id=$1', [x.task.issueId])).rows[0];
       const history = async () => (await pool.query('SELECT revision,status,title,content,priority,actor_type,actor_id FROM issue_versions WHERE "issueId"=$1 ORDER BY revision', [x.task.issueId])).rows;
       const receipts = async () => (await pool.query('SELECT id FROM factory_deliverable_acceptances WHERE "taskId"=$1', [x.task.id])).rows;
@@ -121,6 +106,28 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
         { status: (await issue()).status, metadata: { pullRequests: [] } });
       return { ...x, issue, history, receipts, group };
     }
+
+    await t.test('acceptance and merge never execute one another, including on replay', async () => {
+      for (const kind of ['repository', 'report', 'deliverable'] as const) {
+        const x = await prepared(undefined, kind);
+        const eventId = randomUUID();
+        const wrongDecision = () => handleFactoryApproval(f.service, {
+          actor, method: 'POST', taskId: x.task.id, authorization: null,
+          origin: 'https://mikka.test', url: `https://mikka.test/api/factory/tasks/${x.task.id}/approval`,
+          githubToken: async () => assert.fail('wrong decision must not read a GitHub credential'),
+          body: { operation: kind === 'repository' ? 'accept' : 'merge', input: { binding: x.approval.binding, eventId } },
+        }, x.merges);
+        const before = await x.taskState();
+        assert.deepEqual(await wrongDecision(), { status: 409, body: { error: 'factoryTransition' } });
+        assert.deepEqual(await x.taskState(), before);
+        assert.deepEqual(await x.rows(), []);
+        assert.equal(x.github.calls.length, 0);
+        assert.equal((await x.accept(eventId)).status, kind === 'repository' ? 'merged' : 'accepted');
+        const calls = x.github.calls.length;
+        assert.equal((await wrongDecision()).status, 409);
+        assert.equal(x.github.calls.length, calls);
+      }
+    });
 
     for (const kind of ['report', 'deliverable'] as const) await t.test(`${kind} acceptance commits issue completion and human history, resolving the waiting thread`, async () => {
       const x = await preparedDeliverable(kind);
@@ -193,7 +200,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       [task.id, randomUUID(), randomUUID()]);
     }
 
-    await t.test('accepted deliverables refresh connected panels only after COMMIT, with no replay, rollback or unchanged-status notification', async () => {
+    await t.test('accepted deliverables refresh connected panels only after COMMIT, with no replay, rollback or unchanged-status notification', async workerTest => {
       const pending: (() => Promise<void>)[] = [];
       const sent: { scope: LiveScope; events: LiveInvalidation[] }[] = [];
       const notify = await import('../live/notify');
@@ -208,6 +215,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
         mock.module(new URL('../workspace-db.ts', import.meta.url).href, { namedExports: { ...workspace, workspacePool: pool } }),
       ];
       const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET };
+      workerTest.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' });
       process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid';
       process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-factory-relations-fixture';
       observePoolCommits(pool);
@@ -363,13 +371,12 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
           beforeInsert: async () => {},
           existing: async () => {},
           effect: (_id, _pull, invoke) => invoke(),
-          preserveUnknown: true,
           ...overrides,
         };
         return { boundary, state };
       }
       const accept = (x: Prepared, boundary: FactoryMergeBoundary, eventId = randomUUID()) =>
-        x.merges.accept(actor, { binding: x.approval.binding, eventId }, TOKEN, boundary);
+        x.merges.merge(actor, { binding: x.approval.binding, eventId }, TOKEN, boundary);
       const ledger = async (x: Prepared, reader: Pick<PoolClient, 'query'> = pool) =>
         (await reader.query('SELECT * FROM factory_merges WHERE "taskId"=$1 ORDER BY "createdAt"', [x.task.id])).rows;
       async function pending(x: Prepared, mergeId: string, eventId: string) {
@@ -507,6 +514,11 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
           assert.equal(result.status, 'merging');
           if (result.status !== 'merging') assert.fail('the provider outcome is still unknown');
           await pending(x, result.mergeId, eventId);
+          const pendingProof = await f.service.evidence(actor, x.task.id);
+          assert.deepEqual(pendingProof.mergeTarget, { url: x.pr, sha: x.candidate.sha, status: 'merging' });
+          assert.equal((await f.service.ledger(actor, x.task.id)).capabilities.reject, false);
+          await assert.rejects(f.service.reject(actor, { binding: x.approval.binding, candidateId: x.task.candidateId, eventId: randomUUID(), note: 'stale browser' }),
+            (error: unknown) => error instanceof FactoryError && error.code === 'factoryTransition');
           assert.deepEqual(x.github.calls.map(call => call.op), ['pull', 'methods', 'merge', 'pull']);
           const calls = x.github.calls.length;
           for (const replayId of [eventId, randomUUID()]) assert.deepEqual(await accept(x, g.boundary, replayId), result);
@@ -578,7 +590,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
             else assert.notEqual(row.sha, 'b'.repeat(40));
             throw denial;
           };
-          await assert.rejects(x.merges.accept(actor, { binding, eventId: route === 'event replay' ? eventId : randomUUID() }, TOKEN, g.boundary),
+          await assert.rejects(x.merges.merge(actor, { binding, eventId: route === 'event replay' ? eventId : randomUUID() }, TOKEN, g.boundary),
             error => error === denial);
           assert.equal(seen, 1);
           assert.deepEqual(await ledger(x), before);
@@ -642,6 +654,30 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       assert.equal((await x.rows()).length, 1);
     });
 
+    await t.test('checking status never reserves a new merge and only observes the existing candidate', async () => {
+      const x = await prepared()
+      const check = () => handleFactoryApproval(f.service, {
+        actor, authorization: null, method: 'POST', taskId: x.task.id,
+        origin: 'https://mikka.test', url: `https://mikka.test/api/factory/tasks/${x.task.id}/approval`,
+        body: { operation: 'check_merge', input: { binding: x.approval.binding, eventId: randomUUID() } },
+        githubToken: async () => TOKEN,
+      }, x.merges)
+      assert.equal((await check()).status, 409)
+      assert.equal(x.github.calls.length, 0)
+      assert.deepEqual(await x.rows(), [])
+      x.github.state.merge = async () => { throw new FactoryMergeRefused('githubUnavailable', x.pr) }
+      const pending = await x.accept()
+      assert.equal(pending.status, 'merging')
+      assert.deepEqual(await check(), { status: 202, body: pending })
+      await pool.query(`UPDATE factory_merges SET "createdAt" = now() - interval '90 seconds' WHERE "taskId"=$1`, [x.task.id])
+      x.github.state.view = () => ({ state: 'closed', merged: true, headSha: x.candidate.sha, mergeableState: null, mergeCommitSha: 'e'.repeat(40) })
+      const checked = await check()
+      assert.equal(checked.status, 200)
+      assert.equal((checked.body as {status: string}).status, 'merged')
+      assert.deepEqual(await check(), checked)
+      assert.equal(x.github.calls.filter(call => call.op === 'merge').length, 1)
+    })
+
     await t.test("merged webhook completes a merge whose outcome was unknown", async () => {
       const x = await prepared();
       x.github.state.merge = async () => { throw new FactoryMergeRefused("githubUnavailable", null); };
@@ -663,6 +699,54 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       assert.equal((await x.merges.pullRequestMerged({ url: x.pr, headSha: x.candidate.sha, mergeCommitSha: null })).completed, 0, "a redelivered webhook changes nothing");
     });
 
+    for (const headSha of [null, 'd'.repeat(40)]) {
+      await t.test(`webhook with ${headSha ? 'a different' : 'no'} head cannot accept a pending claim or be replayed as success`, async () => {
+        const x = await prepared(), event = randomUUID();
+        assert.notEqual(headSha, x.candidate.sha);
+        x.github.state.merge = async () => ({ merged: false, status: 503 });
+        const pending = await x.accept(event);
+        assert.equal(pending.status, 'merging');
+        await x.merges.pullRequestMerged({ url: x.pr, headSha, mergeCommitSha: 'e'.repeat(40) });
+        await assert.rejects(x.accept(event), refused('githubMergeHeadMoved'));
+        await assert.rejects(x.accept(), refused('githubMergeHeadMoved'));
+        assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
+        assert.deepEqual((await x.rows()).map(r => [r.status, r.source, r.headSha]), [['merged', 'github', headSha]]);
+        assert.equal(x.github.calls.filter(c => c.op === 'merge').length, 1);
+      });
+    }
+
+    await t.test('a GitHub merge of another revision before the click preserves history without user acceptance', async () => {
+      const x = await prepared();
+      x.github.state.view = () => ({ state: 'closed', merged: true, headSha: 'd'.repeat(40), mergeableState: null, mergeCommitSha: 'e'.repeat(40) });
+      await assert.rejects(x.accept(), refused('githubMergeHeadMoved'));
+      assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
+      assert.deepEqual(x.github.calls.map(c => c.op), ['pull']);
+      assert.deepEqual((await x.rows()).map(r => [r.source, r.headSha]), [['github', 'd'.repeat(40)]]);
+    });
+
+    await t.test('a racing webhook wins over a late acknowledgement and records only the actual revision', async () => {
+      const x = await prepared();
+      x.github.state.merge = async () => {
+        await x.merges.pullRequestMerged({ url: x.pr, headSha: 'd'.repeat(40), mergeCommitSha: 'e'.repeat(40) });
+        return { merged: true, mergeCommitSha: 'c'.repeat(40) };
+      };
+      await assert.rejects(x.accept(), refused('githubMergeHeadMoved'));
+      assert.deepEqual((await x.rows()).map(r => [r.source, r.headSha]), [['github', 'd'.repeat(40)]]);
+      assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
+    });
+
+    await t.test('a missing browser merge response remains pending through negative reads and cannot resend the write', async () => {
+      const x = await prepared();
+      x.github.state.merge = async () => { throw new Error('lost acknowledgement') };
+      const first = await x.accept();
+      assert.equal(first.status, 'merging');
+      await pool.query(`UPDATE factory_merges SET "createdAt"=now()-interval '2 minutes' WHERE "taskId"=$1`, [x.task.id]);
+      assert.deepEqual(await x.accept(), first);
+      assert.equal(x.github.calls.filter(c => c.op === 'merge').length, 1);
+      await x.merges.pullRequestMerged({ url: x.pr, headSha: x.candidate.sha, mergeCommitSha: 'c'.repeat(40) });
+      assert.deepEqual(await x.taskState(), { stage: 'publish', status: 'passed' });
+    });
+
     await t.test("a merge made on GitHub is recorded without accepting the task", async () => {
       const x = await prepared("https://github.com/alexj11324/Mikka/pull/900");
       const done = await x.merges.pullRequestMerged({ url: "https://github.com/ALEXJ11324/mikka/pull/900", headSha: "d".repeat(40), mergeCommitSha: "e".repeat(40) });
@@ -674,17 +758,17 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       assert.equal(x.github.calls.length, 0);
     });
 
-    await t.test('a pending PR parks its terminal producer; merged delivery refreshes it without deciding acceptance', async () => {
+    await t.test('a pending PR parks its terminal producer; merged delivery refreshes it without deciding acceptance', async workerTest => {
       // Real PG, lifecycle/park and merge writers; only provider I/O and live
       // transport are fixtures. Signature admission has its own route tests.
       await pool.query(`
-        CREATE TABLE threads (id uuid PRIMARY KEY,workspace_id uuid,owner_id text);
+        CREATE TABLE threads (id uuid PRIMARY KEY,workspace_id uuid,owner_id text,bot_id uuid,archived_at timestamptz);
         ALTER TABLE agent_runs ADD COLUMN thread_id uuid REFERENCES threads(id), ADD COLUMN "parentRunId" uuid,
           ADD COLUMN "pauseReason" text, ADD COLUMN "deviceTokenId" uuid,
-          ADD COLUMN "retryOf" uuid, ADD COLUMN "continuesRunId" uuid, ADD COLUMN "agentId" uuid,
+          ADD COLUMN "retryOf" uuid, ADD COLUMN "continuesRunId" uuid,
           ADD COLUMN "createdAt" timestamptz NOT NULL DEFAULT now();
         ALTER TABLE run_publications ADD COLUMN "updatedAt" timestamptz DEFAULT now();
-        CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid);
+        CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz);
         CREATE TABLE computer_run_bindings ("runId" uuid PRIMARY KEY,"botId" uuid,"ownerId" text);
         CREATE TABLE bot_cloud_runtimes ("agentId" uuid,"botId" uuid,"ownerId" text);
         CREATE TABLE device_tokens (id uuid PRIMARY KEY,"boundDeviceId" uuid,"revokedAt" timestamptz);
@@ -710,7 +794,11 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       for (const name of ['20261025013400_run_checkpoints.sql', '20261031002607_checkpoint_recovery_availability.sql'])
         await pool.query(await readFile(new URL(`../../drizzle/${name}`, import.meta.url), 'utf8'));
       const x = await prepared();
-      const { rows: [producer] } = await pool.query('SELECT "runId" FROM factory_attempts WHERE "taskId"=$1 AND stage=\'execute\'', [x.task.id]);
+      const { rows: [producer] } = await pool.query(`SELECT a."runId" FROM factory_attempts a
+        JOIN factory_candidates c ON c."taskId"=a."taskId" AND c.id=a."candidateId" AND c."runId"=a."runId"
+        JOIN run_publications p ON p."runId"=c."runId" AND p."issueId"=$2 AND p."userId"=$3
+        WHERE a."taskId"=$1 AND a.stage='execute' AND p."pullRequest"->>'url'=$4`, [x.task.id, x.task.issueId, actor.userId, x.pr]);
+      assert.ok(producer, 'the open PR belongs to the submitted candidate and its producer');
       const runId = producer.runId as string, deviceId = randomUUID(), tokenId = randomUUID(), sandboxId = `fixture-pr-${runId}`;
       const workspaceId = f.workspaceId, machineActor = { userId: actor.userId, workspaceId };
       const { rows: [home] } = await pool.query('SELECT id FROM mikka_workspaces WHERE id=$1 AND "userId"=$2 AND kind=\'personal\'', [workspaceId, actor.userId]);
@@ -722,8 +810,6 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       await pool.query('INSERT INTO workspace_projects (id,"userId","workspaceId") VALUES ($1,$2,$3)', [projectId, actor.userId, workspaceId]);
       await pool.query('INSERT INTO workspace_project_tasks ("projectId","issueId","workspaceId") VALUES ($1,$2,$3)', [projectId, x.task.issueId, workspaceId]);
       await pool.query('UPDATE issues SET status=\'review\' WHERE id=$1', [x.task.issueId]);
-      await pool.query('UPDATE factory_candidates SET "runId"=$2 WHERE id=$1', [x.task.candidateId, runId]);
-      await pool.query('UPDATE run_publications SET "runId"=$2,"issueId"=$3 WHERE "pullRequest"->>\'url\'=$1', [x.pr, runId, x.task.issueId]);
       await pool.query(`UPDATE agent_runs SET "deviceId"=$2,report=report||'{"safePoint":{"session":"exited","checkpoint":"unavailable"}}' WHERE id=$1`, [runId, deviceId]);
       await pool.query('INSERT INTO device_tokens VALUES ($1,$2,NULL)', [tokenId, deviceId]);
       await pool.query(`INSERT INTO thread_machines ("runId","ownerId","workspaceId","issueId","sandboxId","snapshotId",state,"deviceId","runningSince")
@@ -783,6 +869,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
         assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
         assert.deepEqual(await runs(), beforeRuns);
 
+        workerTest.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' });
         process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid';
         process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-pr-lifecycle-fixture';
         const { refreshPublishedPullRequest } = await import('../github/publication-webhook');
@@ -832,12 +919,12 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
 
     await t.test("a code candidate cannot be approved into an unpublished state; HTTP refusals carry the PR", async () => {
       const x = await prepared();
-      await assert.rejects(() => f.service.approve(actor, x.approval), (e) => e instanceof FactoryError && e.code === "factoryPublicationUnavailable");
+      await assert.rejects(() => f.service.approve(actor, x.approval), (e) => e instanceof FactoryError && e.code === "factoryInvalid");
       x.github.state.merge = async () => ({ merged: false, status: 403 });
       const request = { actor, authorization: null, method: "POST", taskId: x.task.id, origin: "https://mikka.test", url: `https://mikka.test/api/factory/tasks/${x.task.id}/approval` };
-      const http = await handleFactoryApproval(f.service, { ...request, body: { operation: "accept", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);
+      const http = await handleFactoryApproval(f.service, { ...request, body: { operation: "merge", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);
       assert.deepEqual(http, { status: 409, body: { error: "githubMergeForbidden", pullRequestUrl: x.pr } });
-      const agent = await handleFactoryApproval(f.service, { ...request, authorization: "Bearer run-token", body: { operation: "accept", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);
+      const agent = await handleFactoryApproval(f.service, { ...request, authorization: "Bearer run-token", body: { operation: "merge", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);
       assert.deepEqual(agent, { status: 401, body: { error: "factoryHumanRequired" } }, "agents and workers never reach the merge");
       assert.equal(x.github.calls.filter((c) => c.op === "merge").length, 1);
     });

@@ -26,6 +26,8 @@
     "./deployment-id": "./src/deployment-id.mjs",
     "./engineering-sandbox": "./src/engineering-sandbox.mjs",
     "./host-constants": "./src/host-constants.mjs",
+    "./eve-foreman": "./src/eve-foreman.ts",
+    "./eve-host-authorization": "./src/eve-host-authorization.mjs",
     "./eve-preview-store": "./src/eve-preview-store.mjs",
     "./hosted-call-id": "./src/hosted-call-id.mjs",
     "./internal-api-routes": "./src/internal-api-routes.mjs",

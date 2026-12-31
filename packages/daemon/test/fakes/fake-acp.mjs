@@ -65,7 +65,8 @@ new acp.AgentSideConnection(
         const text = params.prompt.map((p) => p.text ?? "").join("\n")
         const contract = text.split("\n").find(line => line.startsWith("ACP_CONTRACT "))
         if (contract) {
-          const { updates = [], permissions = [], foreign, stopReason = "end_turn" } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
+          const { updates = [], permissions = [], foreign, stopReason = "end_turn", echoPrompt } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
+          if (echoPrompt) await say(params.sessionId, JSON.stringify(params.prompt))
           const sessionId = foreign ? "other-session" : params.sessionId
           for (const update of updates) await conn.sessionUpdate({ sessionId, update })
           const results = []

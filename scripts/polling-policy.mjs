@@ -56,6 +56,16 @@ export const pollingAllowlist = {
       reason: "Workspace WebSocket reconnect backoff and ping scheduling keep push delivery alive.",
       hits: 3,
     },
+    [rendererRoot + "/packages/patterns/src/Directory.tsx"]: {
+      kind: "ui-timer",
+      reason: "Advance relative timestamps using the local clock without reading data.",
+      hits: 1,
+    },
+    [rendererRoot + "/packages/patterns/src/ToolCallCard.tsx"]: {
+      kind: "ui-timer",
+      reason: "Show elapsed time while a tool runs using only the local clock.",
+      hits: 1,
+    },
     [rendererRoot + "/packages/patterns/src/settings/ModelsPanel.tsx"]: external(
       "Device authorization polls the provider at its specified interval until expiry or completion.",
       1,
@@ -267,10 +277,6 @@ export const pollingAllowlist = {
     1,
   ),
   // Same machine only.
-  "apps/desktop/src/main/ssh-install.ts": local(
-    "checks the local daemon status for up to 30 attempts during setup or repair",
-    1,
-  ),
   "packages/daemon/src/lock.ts": local("waits for the daemon file lock", 1),
   "packages/daemon/src/repositories.ts": local(
     "waits for the repository cache file lock",

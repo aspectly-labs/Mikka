@@ -21,7 +21,7 @@ function shippedOptions(window) {
   const source = readFileSync(new URL('../lib/analytics/posthog-init.ts', import.meta.url), 'utf8').replace(/^import .*\n/gm, '')
   let options
   runInNewContext(source, {
-    window, process: { env: { NODE_ENV: 'test' } }, getNodeEnv: () => 'test',
+    window, process: { env: { NODE_ENV: 'test' } }, getNodeEnv: () => 'test', cloudAnalyticsSignal: () => new AbortController().signal,
     posthogConfig: { token: 'phc_testProjectKeyForTheFlagsPrivacy000', apiHost: 'https://capture.test', uiHost: 'https://capture.test' },
     posthog: { init(_token, value) { options = value } },
     acceptanceReplayOptIn, installReplayReadiness, sanitizeAnalyticsEvent, redactReplayRequest,

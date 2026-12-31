@@ -24,7 +24,7 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
   // Actual migrated source columns, defaults and constraints. LIKE deliberately
   // omits foreign keys to public so every fixture stays in our private schema.
-  for (const table of ['"user"', 'issues', 'agent_runs', 'threads', 'bots', 'suggestions', 'run_messages', 'factory_tasks', 'factory_attempts', 'factory_questions', 'factory_approvals', 'factory_merges', 'attention_matters', 'coordinator_events', 'mikka_workspaces', 'mikka_workspace_members', 'mikka_teams', 'mikka_team_issues', 'resource_access_policies', 'resource_access_grants', 'run_publications', 'agent_tool_approvals', 'local_computer_reviews', 'factory_candidates', 'factory_deliverable_acceptances', 'devices']) {
+  for (const table of ['"user"', 'issues', 'agent_runs', 'threads', 'bots', 'suggestions', 'run_messages', 'factory_tasks', 'factory_attempts', 'factory_thread_turns', 'factory_questions', 'factory_approvals', 'factory_merges', 'attention_matters', 'coordinator_events', 'mikka_workspaces', 'mikka_workspace_members', 'mikka_teams', 'mikka_team_issues', 'resource_access_policies', 'resource_access_grants', 'run_publications', 'agent_tool_approvals', 'local_computer_reviews', 'factory_candidates', 'factory_deliverable_acceptances', 'devices']) {
     await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)`)
   }
   // Exercise the function installed by the real ACL migrations against this
@@ -411,18 +411,30 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal((await list()).items.find(item => item.id === issue)?.reason, 'review')
     await pool.query("UPDATE factory_tasks SET status='blocked' WHERE id=$1", [task])
     assert.equal((await list()).items.find(item => item.id === issue)?.reason, 'blocked')
+    await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1", [task])
+    assert.ok(!(await list()).items.some(item => item.id === issue), 'a retired stage cannot create a blocked task')
+    for (const stage of ['approval', 'publish']) {
+      await pool.query("UPDATE factory_tasks SET stage=$2,status='passed' WHERE id=$1", [task, stage])
+      assert.ok(!(await list()).items.some(item => item.id === issue), stage + ' after approval cannot ask for another decision')
+    }
     await pool.query("UPDATE factory_tasks SET stage='approval',status='pending' WHERE id=$1", [task])
+    assert.equal((await list()).items.find(item => item.id === issue)?.attentionKind, 'pr_review')
     await pool.query("UPDATE coordinator_events SET kind='matter_handoff' WHERE id=$1", [sourceEvent])
     assert.ok(!(await list()).items.some(item => item.id === issue), 'an unverified Factory source cannot create an approval')
     await pool.query("UPDATE coordinator_events SET kind='user_message' WHERE id=$1", [sourceEvent])
     await pool.query(`INSERT INTO run_messages(id,"runId","userId",text) VALUES($1,$2,$3,'answer')`, [answer, run, owner])
     await pool.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt","principalId")
       VALUES($1,$2,$3,$4,$5,$6,'{}','{}','deploy_preview','fixture','{}',1,$4,1,now()+interval '1 day','human')`, [randomUUID(), task, candidate, attempt, owner, randomUUID()])
+    await pool.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId")
+      VALUES ($1,$2,repeat('a',40),'example/example','fixture','repo',$3)`, [candidate, task, run])
+    await pool.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [task, candidate])
     await pool.query(`INSERT INTO factory_merges(id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source)
-      VALUES($1,$2,$3,$4,$5,'https://github.com/example/example/pull/1','synthetic','merging','mikka')`, [merge, task, candidate, owner, randomUUID()])
+      VALUES($1,$2,$3,$4,$5,'https://github.com/example/example/pull/1',repeat('a',40),'merging','mikka')`, [merge, task, candidate, owner, randomUUID()])
     assert.equal((await list(owner, workspace, 'done')).items.length, 5, 'reserving a merge is not completion')
+    assert.equal((await list()).items.find(item => item.id === issue)?.attentionKind, 'pr_review')
+    await pool.query(`UPDATE factory_merges SET status='merged',"headSha"=sha WHERE id=$1`, [merge])
     await pool.query(`UPDATE factory_merges SET status='merged' WHERE id=$1`, [merge])
-    await pool.query(`UPDATE factory_merges SET status='merged' WHERE id=$1`, [merge])
+    assert.ok(!(await list()).items.some(item => item.id === issue))
     const actions = (await list(owner, workspace, 'done')).items.map(i => i.completion!.action)
     assert.equal(actions.length, 6)
     assert.equal(actions.filter(a => a === 'approved').length, 1)
@@ -482,5 +494,216 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal((await handleInbox(new Request(url, { method: 'POST', headers: { origin: 'https://mikka.test' }, body: '{' }), { id: owner }, store)).status, 422)
     await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspace, owner])
     assert.equal((await handleInbox(get(), { id: owner }, store)).status, 403)
+    await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspace, owner])
+  })
+  await t.test('botId filter, canonical workStatus, attentionKind, and factory metadata align across list, counts, and HTTP', async () => {
+    const botA = randomUUID(), botB = randomUUID(), foreignBot = randomUUID()
+    const issueA = randomUUID(), issueB = randomUUID(), runA = randomUUID(), threadA = randomUUID(), threadConv = randomUUID(), convRun = randomUUID()
+    const taskA = randomUUID(), attemptA = randomUUID(), sourceA = randomUUID()
+    for (const [id, ws] of [[botA, workspace], [botB, workspace], [foreignBot, other]]) {
+      await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1::uuid,$2,$3,$1::text)', [id, ws, owner])
+    }
+    for (const [id, num] of [[issueA, 901], [issueB, 902]] as const) {
+      await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState")
+        VALUES($1,$2,$3,'{"attrs":{"mikka":{}}}','todo','normal','workspace',$4,$5,'bound')`, [id, owner, `Bot issue ${num}`, num, workspace])
+      await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+        VALUES('task',$1,$2,$3,'private','created')`, [id, workspace, owner])
+    }
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id,issue_id) VALUES($1,$2,$3,$4,$7),($5,$2,$3,$6,NULL)', [threadA, workspace, owner, botA, threadConv, botB, issueA])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,thread_id)
+      VALUES($1,$2,$3,$4,$5,$6,'running',$7)`, [runA, owner, issueA, botA, randomUUID(), workspace, threadA])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","botId","agentId","workspaceId",status,outcome,thread_id,prompt,"promptTaskStart","promptTaskLength")
+      VALUES($1,$2,$3,$4,$5,'failed','failed',$6,'Bot B failed',0,12)`, [convRun, owner, botB, randomUUID(), workspace, threadConv])
+    await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,tier)
+      VALUES($1,$2,$3,$4,'user_message',$5,'{}','background')`, [sourceA, owner, botA, issueA, `inbox-bot-${sourceA}`])
+    await pool.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,revision,"attemptId",reason)
+      VALUES($1,$2,$3,$4,$5,$6,'{}','spec','passed',3,$7,'Spec ready')`, [taskA, owner, workspace, botA, issueA, sourceA, attemptA])
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
+      VALUES($1,$2,'spec',1,1,'passed',$3,'Spec ready')`, [attemptA, taskA, runA])
+
+    // Newer work by another Bot on the same issue cannot take over an approval.
+    const otherThread = randomUUID(), runB = randomUUID()
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id,issue_id) VALUES($1,$2,$3,$4,$5)', [otherThread, workspace, owner, botB, issueA])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,thread_id,"createdAt")
+      VALUES($1,$2,$3,$4,$5,$6,'running',$7,now()+interval '1 second')`, [runB, owner, issueA, botB, randomUUID(), workspace, otherThread])
+
+    await pool.query("UPDATE threads SET title='Private first request' WHERE id=$1",[threadA])
+    await pool.query("UPDATE agent_runs SET \"titleSource\"='generated', title='Plan for Bot A' WHERE id=$1",[runA])
+    await pool.query("UPDATE agent_runs SET \"titleSource\"='generated', title='Review for Bot B' WHERE id=$1",[runB])
+    // Filter by botA: returns only issueA with spec_review metadata
+    const listA = await store.list(owner, workspace, 'pending', 50, undefined, botA)
+    assert.deepEqual(listA.items.map(i => i.id), [issueA])
+    assert.equal(listA.items[0].workStatus, 'needs_you')
+    assert.equal(listA.items[0].attentionKind, 'spec_review')
+    assert.equal(listA.items[0].needsYouKind, 'spec_review')
+    assert.equal(listA.items[0].threadId, threadA)
+    assert.equal(listA.items[0].title, 'Plan for Bot A')
+    assert.equal(listA.items[0].runId, runA)
+    assert.equal(listA.items[0].botId, botA)
+    assert.equal(listA.items[0].factoryTaskId, taskA)
+    assert.equal(listA.items[0].factoryRevision, 3)
+    assert.equal(listA.items[0].factoryStage, 'spec')
+    assert.deepEqual(await store.pendingCounts(owner, workspace, botA), { count: 1, suggestionCount: 0 })
+
+    // Even a single available Thread must have an explicit task or attempt association.
+    await pool.query('UPDATE factory_attempts SET "runId"=NULL WHERE id=$1', [attemptA])
+    const links = async () => (await store.list(owner, workspace, 'pending', 50, undefined, botA)).items.map(i => [i.threadId, i.runId])
+    assert.deepEqual(await links(), [[null, null]])
+    // An issue-only gate cannot choose between two independent Threads on the same Bot.
+    const sibling = randomUUID()
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id,issue_id) VALUES($1,$2,$3,$4,$5)', [sibling, workspace, owner, botA, issueA])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,thread_id,"createdAt")
+      VALUES($1,$2,$3,$4,$5,$6,'running',$7,now()+interval '2 seconds')`, [randomUUID(), owner, issueA, botA, randomUUID(), workspace, sibling])
+    assert.deepEqual(await links(), [[null, null]])
+    await pool.query('UPDATE factory_attempts SET "runId"=$2 WHERE id=$1', [attemptA, runA])
+    assert.deepEqual(await links(), [[threadA, runA]])
+    await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [botA])
+    assert.deepEqual(await links(), [])
+    assert.deepEqual(await store.pendingCounts(owner, workspace, botA), { count: 0, suggestionCount: 0 })
+    await pool.query('UPDATE bots SET "archivedAt"=NULL WHERE id=$1', [botA])
+    await pool.query('UPDATE threads SET issue_id=NULL WHERE id=$1', [threadA])
+    assert.deepEqual(await links(), [[null, null]])
+    await pool.query('UPDATE threads SET issue_id=$2 WHERE id=$1', [threadA, issueA])
+
+    // Filter by botB via HTTP GET (list + count): returns only botB failed conversation
+    const httpListB = await handleInbox(new Request(`https://mikka.test/api/inbox?workspaceId=${workspace}&botId=${botB}`), { id: owner }, store)
+    assert.equal(httpListB.status, 200)
+    const bodyB = await httpListB.json()
+    assert.deepEqual(bodyB.items.map((i: { id: string }) => i.id), [convRun])
+    assert.equal(bodyB.items[0].workStatus, 'blocked')
+    assert.equal(bodyB.items[0].attentionKind, 'failed')
+    assert.equal(bodyB.items[0].threadId, threadConv)
+    assert.equal(bodyB.items[0].botId, botB)
+    const httpCountB = await handleInbox(new Request(`https://mikka.test/api/inbox?workspaceId=${workspace}&count=1&botId=${botB}`), { id: owner }, store)
+    assert.deepEqual(await httpCountB.json(), { count: 1, suggestionCount: 0 })
+
+    // Foreign bot returns 0 items and 0 counts; invalid botId returns 422
+    assert.deepEqual((await store.list(owner, workspace, 'pending', 50, undefined, foreignBot)).items, [])
+    assert.deepEqual(await store.pendingCounts(owner, workspace, foreignBot), { count: 0, suggestionCount: 0 })
+    assert.equal((await handleInbox(new Request(`https://mikka.test/api/inbox?workspaceId=${workspace}&botId=not-a-uuid`), { id: owner }, store)).status, 422)
+
+    // Receipt identity comes from the dismissed attempt. A later task may
+    // change Bot, Thread, and revision without changing the issue.
+    const dismissed = async (filter?: string) => (await store.list(owner, workspace, 'done', 50, undefined, filter))
+      .items.find(row => row.id === issueA && row.completion?.runId === runA)
+    await store.command(owner, { workspaceId: workspace, type: 'task', id: issueA, action: 'dismiss' })
+    assert.deepEqual((await dismissed(botA))?.actions, ['reopen'])
+    const taskB = randomUUID(), attemptB = randomUUID(), sourceB = randomUUID()
+    await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,tier)
+      VALUES($1,$2,$3,$4,'user_message',$5,'{}','background')`, [sourceB, owner, botB, issueA, `inbox-bot-${sourceB}`])
+    await pool.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,revision,"attemptId",reason,"updatedAt")
+      VALUES($1,$2,$3,$4,$5,$6,'{}','approval','pending',9,$7,'Report ready',now()+interval '1 second')`, [taskB, owner, workspace, botB, issueA, sourceB, attemptB])
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
+      VALUES($1,$2,'approval',1,1,'pending',$3,'Report ready')`, [attemptB, taskB, runB])
+    const pendingB = (await store.list(owner, workspace, 'pending', 50, undefined, botB)).items.find(row => row.id === issueA)
+    assert.equal(pendingB?.title, 'Review for Bot B')
+    assert.equal((await dismissed(botA))?.title, 'Plan for Bot A')
+    assert.partialDeepStrictEqual(pendingB, { botId: botB, threadId: otherThread, runId: runB, factoryTaskId: taskB })
+    assert.partialDeepStrictEqual(await dismissed(botA), {
+      runId: runA, threadId: threadA, botId: botA, factoryTaskId: taskA, factoryRevision: null, factoryStage: null,
+      pending: false, canReply: false, completion: { runId: runA, action: 'dismissed' },
+    })
+    assert.deepEqual((await dismissed())?.actions, [])
+    assert.equal(await dismissed(botB), undefined)
+    await store.command(owner, { workspaceId: workspace, type: 'task', id: issueA, action: 'dismiss' })
+    assert.deepEqual((await dismissed())?.actions, [], 'a later dismissal cannot reopen an earlier one')
+    const receipts = (await store.list(owner, workspace, 'done', 1, undefined, botA))
+    assert.deepEqual(receipts.items.map(row => row.runId), [runA])
+    assert.equal(receipts.nextCursor, null, 'the Bot filter is applied before the keyset limit')
+    await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [threadA])
+    assert.equal((await dismissed(botA))?.threadId, null)
+    assert.doesNotMatch((await dismissed(botA))!.title,/Plan for Bot A|Private first request|Review for Bot B/)
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [runA])
+    assert.equal(await dismissed(botA), undefined)
+    const noLongerAvailable = (await store.list(owner, workspace, 'done', 50)).items
+      .find(row => row.id === issueA && row.completion?.runId !== runB)
+    assert.partialDeepStrictEqual(noLongerAvailable, {
+      botId: null, threadId: null, runId: null, factoryTaskId: null, completion: { runId: null },
+    })
+
+    // Done tab with action='answered' projects workStatus='done', attentionKind='answered_question', and needsYouKind=null
+    const done = await store.list(owner, workspace, 'done', 50)
+    const answered = done.items.find(i => i.completion?.action === 'answered')
+    assert.ok(answered)
+    assert.equal(answered.workStatus, 'done')
+    assert.equal(answered.attentionKind, 'answered_question')
+    assert.equal(answered.needsYouKind, null)
+
+    // Privacy / Bot ACL: teammate cannot see or filter by a peer's private Bot on shared task runs
+    const privatePeerBot = randomUUID(), sharedIssue = randomUUID(), sharedRun = randomUUID()
+    await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Private Bot\')', [privatePeerBot, workspace, owner])
+    await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      VALUES('bot',$1,$2,$3,'private','created')`, [privatePeerBot, workspace, owner])
+    await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState")
+      VALUES($1,$2,'Shared task with private bot','{"attrs":{"mikka":{}}}','todo','normal','workspace',903,$3,'bound')`, [sharedIssue, owner, workspace])
+    await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      VALUES('task',$1,$2,$3,'shared','created')`, [sharedIssue, workspace, owner])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,outcome)
+      VALUES($1,$2,$3,$4,$5,$6,'waiting_input','needs_input')`, [sharedRun, owner, sharedIssue, privatePeerBot, randomUUID(), workspace])
+    const peerItems = (await store.list(peer, workspace, 'pending', 50)).items
+    const peerShared = peerItems.find(i => i.id === sharedIssue)
+    assert.ok(peerShared)
+    assert.equal(peerShared.botId, null, 'private Bot UUID must not leak to teammates via shared runs')
+    assert.deepEqual((await store.list(peer, workspace, 'pending', 50, undefined, privatePeerBot)).items, [])
+    assert.deepEqual(await store.pendingCounts(peer, workspace, privatePeerBot), { count: 0, suggestionCount: 0 })
+    // Once the Bot is discoverable (shared), the teammate sees its botId and can filter by it
+    await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='bot' AND id=$1`, [privatePeerBot])
+    const peerDiscoverable = await store.list(peer, workspace, 'pending', 50, undefined, privatePeerBot)
+    assert.deepEqual(peerDiscoverable.items.map(i => i.id), [sharedIssue])
+    assert.equal(peerDiscoverable.items[0].botId, privatePeerBot)
+    assert.deepEqual(await store.pendingCounts(peer, workspace, privatePeerBot), { count: 1, suggestionCount: 0 })
+    await store.command(peer, { workspaceId: workspace, type: 'task', id: sharedIssue, action: 'dismiss' })
+    const peerDone = async (filter?: string) => (await store.list(peer, workspace, 'done', 50, undefined, filter))
+      .items.find(row => row.id === sharedIssue)
+    assert.partialDeepStrictEqual(await peerDone(privatePeerBot), { botId: privatePeerBot, threadId: null, factoryTaskId: null })
+    await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='bot' AND id=$1`, [privatePeerBot])
+    assert.equal(await peerDone(privatePeerBot), undefined)
+    assert.partialDeepStrictEqual(await peerDone(), { botId: null, threadId: null, runId: null, completion: { runId: null } })
+    await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1`, [sharedIssue])
+    assert.equal(await peerDone(), undefined)
+  })
+  await t.test('cancelling a later direct turn keeps earlier dismissals visible without reviving them', async () => {
+    const thread = randomUUID(), task = randomUUID(), first = randomUUID(), later = randomUUID()
+    const repo = randomUUID(), agent = randomUUID(), attempt = randomUUID(), latest = randomUUID()
+    const environmentId = randomUUID()
+    const definition = { factoryExecution: { entrypoint: 'thread' }, executionIdentity: { workspaceId: workspace, botId: teamBot },
+      projectExecution: { workspaceId: workspace, environment: { id: environmentId } } }
+    await pool.query('UPDATE bots SET "environmentId"=$2 WHERE id=$1', [teamBot, environmentId])
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,bot_id,environment_id) VALUES($1,$2,$3,$4,$5)', [thread, workspace, owner, teamBot, environmentId])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","botId","deviceRepoId",thread_id,"agentDefinition",
+      status,outcome,"dispatchKey","dispatchFingerprint")
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,'failed','failed',$9,$10)`,
+    [first, owner, workspace, agent, teamBot, repo, thread, definition, `standalone:${randomUUID()}`, 'a'.repeat(64)])
+    await pool.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","threadId","botId","attemptId",route,stage,status,reason)
+      VALUES($1,$2,$3,$4,$5,$6,$7,'clarify','failed','direct_turn')`, [task, owner, workspace, thread, teamBot, attempt, definition])
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason)
+      VALUES($1,$2,$3,'clarify',1,1,'failed','first')`, [attempt, task, first])
+    const request = { workspaceId: workspace, type: 'conversation' as const, id: first, action: 'dismiss' as const }
+    const done = async () => (await store.list(owner, workspace, 'done', 50, undefined, teamBot)).items.find(row => row.id === first)
+    const before = await store.pendingCounts(owner, workspace, teamBot)
+    await store.command(owner, request)
+    const receipt = await done()
+    assert.deepEqual(receipt?.actions, ['reopen'])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","botId","deviceRepoId",thread_id,"agentDefinition",
+      status,outcome,"continuesRunId") VALUES($1,$2,$3,$4,$5,$6,$7,$8,'failed','failed',$9)`,
+    [later, owner, workspace, agent, teamBot, repo, thread, definition, first])
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason)
+      VALUES($1,$2,$3,'clarify',2,2,'cancelled','stopped')`, [latest, task, later])
+    await pool.query(`UPDATE factory_tasks SET "attemptId"=$1,status='cancelled' WHERE id=$2`, [latest, task])
+    // The direct task is already cancelled even when the worker reports failure.
+    const previous = await done()
+    assert.deepEqual(previous?.completion, receipt?.completion)
+    assert.deepEqual(previous?.actions, [])
+    assert.equal((await store.pendingCounts(owner, workspace, teamBot)).count, before.count - 1)
+    assert.ok(!(await list()).items.some(row => row.threadId === thread))
+    await assert.rejects(store.command(owner, { ...request, action: 'reopen' }), { code: 'inboxNotFound' })
+    await assert.rejects(store.command(owner, { ...request, id: later }), { code: 'inboxNotFound' })
+    await pool.query("UPDATE agent_runs SET status='cancelled',outcome=NULL WHERE id=$1", [later])
+    assert.deepEqual((await done())?.completion, receipt?.completion)
+    await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [thread])
+    assert.equal(await done(), undefined)
+    await pool.query('UPDATE threads SET archived_at=NULL WHERE id=$1', [thread])
+    await pool.query("UPDATE factory_tasks SET status='revoked' WHERE id=$1", [task])
+    assert.equal(await done(), undefined)
   })
 })

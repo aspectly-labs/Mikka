@@ -39,7 +39,6 @@ export async function publicationDefaults(context: { userId: string; workspaceId
 export async function codeReviewConfiguration(workspaceId: string, database?: Reader): Promise<CodeReviewConfiguration> {
   const [row] = await (database ?? (await import('@/lib/db')).db).select().from(workspaceCodeReviewConfiguration).where(and(eq(workspaceCodeReviewConfiguration.workspaceId, workspaceId)))
   return {
-    model: resolveSettingValue('codeReviewModel', null, row?.model).value as string,
     severity: resolveSettingValue('codeReviewSeverity', null, row?.severity).value as CodeReviewConfiguration['severity'],
     ignoredPaths: resolveSettingValue('codeReviewIgnoredPaths', null, row?.ignoredPaths).value as string[],
     output: resolveSettingValue('codeReviewOutput', null, row?.output).value as CodeReviewConfiguration['output'],

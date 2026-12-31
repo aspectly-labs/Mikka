@@ -4,6 +4,13 @@ import { authenticateDevice } from './device-link'
 import { deviceRequestCaller } from './device-request-context'
 import { withDeviceDatabaseAuthority, withDeviceUnitFence, isDeviceAuthorityRevoked, isDeviceAuthorityError } from './db/device-scope'
 import { deploymentSwitch } from './deployment-switches'
+import { isCloudEdition } from './edition'
+
+/** Self-hosted devices can keep file transfers on their authenticated API,
+ * including when that server uses a private, administrator-owned bucket. */
+export function bufferedDeviceTransfer(request: Request) {
+  return !isCloudEdition() && new URL(request.url).searchParams.get('transfer') === 'buffered'
+}
 
 /** Reuse each statement/transaction's write connection for the credential
  * lock. Long polls recheck whenever they query; no lock spans a wait or body.

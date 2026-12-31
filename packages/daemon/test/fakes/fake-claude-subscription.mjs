@@ -14,9 +14,11 @@ const flag = (key) => {
   return at < 0 ? undefined : args[at + 1]
 }
 const token = process.env.ANTHROPIC_API_KEY
+const baseUrl = process.env.ANTHROPIC_BASE_URL ?? ''
 const direct = process.env.FIXTURE_MACHINE_AUTH && token === 'fixture-direct-provider-key'
+const sessionGateway = /^http:\/\/127\.0\.0\.1:\d+\/api\/model-gateway\/anthropic$/.test(baseUrl)
 if (!direct && (!/^mkg_[A-Za-z0-9_-]{43}$/.test(token ?? '') ||
-  process.env.ANTHROPIC_BASE_URL !== 'https://mikka.test/api/model-gateway/anthropic')) process.exit(2)
+  (baseUrl !== 'https://mikka.test/api/model-gateway/anthropic' && !sessionGateway))) process.exit(2)
 const config = process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME, '.claude')
 if (
   !token ||
@@ -96,9 +98,17 @@ lines.on("line", async (line) => {
       value: process.env.FIXTURE_MACHINE_VALUE, git: execFileSync('git', ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim() }))
     execFileSync('git', ['config', 'mikka.machineProbe', 'actual-directory'])
   }
+  if (text === 'PROBE_GATEWAY') {
+    const res = await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': token },
+      body: JSON.stringify({ probe: true }),
+    })
+    if (!res.ok) process.exit(2)
+  }
   if (text === 'ORIGINAL_QUESTION') {
     const question = { jsonrpc: '2.0', id: 1, method: 'tools/call',
-      params: { name: 'ask_human', arguments: { question: 'Please provide the owner answer', kind: 'external' } } }
+      params: { name: 'ask_human', arguments: { question: 'Please provide the owner answer' } } }
     if (sdkServers.includes('mikka')) {
       const request_id = 'fixture-ask-human'
       const received = new Promise(resolve => pending.set(request_id, resolve))

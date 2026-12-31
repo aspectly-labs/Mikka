@@ -60,6 +60,8 @@ test('public discovery never receives ambient authority, and disabling blocks an
   const prepared = await create()(request('/api/desktop/discovery', { headers: { authorization: bearer, cookie: 'cloud=secret' } }), '/api/desktop/discovery')
   assert.ok(prepared && !(prepared instanceof Response)); assert.equal(prepared.request.headers.has('authorization'), false); assert.equal(prepared.request.headers.has('cookie'), false)
   for (const [sample, template] of [
+    ['/api/desktop/config', '/api/desktop/config'],
+    ['/api/version', '/api/version'],
     [`/api/invitations/${'a'.repeat(64)}`, '/api/invitations/[token]'],
     [`/api/organization-invitations/${'b'.repeat(64)}`, '/api/organization-invitations/[token]'],
   ] as const) {

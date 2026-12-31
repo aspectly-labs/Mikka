@@ -9,10 +9,10 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import { readIssueMetadata } from '../lib/issue-metadata'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, RUN_LEASE_MS } from '@mikka/protocol/device'
+import { REPO_ORIGIN_HEADER, RUN_INPUT_CONTEXT_HEADER, RUN_LEASE_MS } from '@mikka/protocol/device'
 import { remoteKey } from '@mikka/protocol/repository'
 import { assertE2eTarget, disposableDatabase } from './helpers/e2e-target.mjs'
 
@@ -83,7 +83,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   const { hashDeviceToken } = await import('../lib/device-link')
   const complete = await import('../app/v1/runs/[runId]/complete/route')
   const claim = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
-  const { db } = await import('../lib/db')
+  const { db, pool: appPool } = await import('../lib/db')
   const { admitWorkThread } = await import('../lib/threads/store')
   const owner = `scope-owner-${randomUUID()}`, member = `scope-member-${randomUUID()}`
   const workspace = randomUUID(), team = randomUUID(), sync = randomUUID(), device = randomUUID(), agent = randomUUID(), repo = randomUUID()
@@ -108,7 +108,8 @@ test('provider policy preserves task tenancy and independent membership gates on
   for (const id of [owner,member]) await pool.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,\'Synthetic\',$3,\'member\',\'active\')', [workspace,id,`${id}@example.invalid`])
   await pool.query('insert into mikka_teams (id,"workspaceId","userId",name,identifier) values ($1,$2,$3,\'Scope\',\'MIK\')', [team,workspace,owner])
   await pool.query('insert into linear_team_syncs (id,"ownerId","linearTeamId","linearTeamKey","linearTeamName","workspaceId") values ($1,$2,$3,\'MIK\',\'Synthetic\',$4)', [sync,owner,team,workspace])
-  const claimHarnesses = JSON.stringify([{harness:'codex',installed:true,toolApproval:true}])
+  const claimModel = 'gpt-5.4'
+  const claimHarnesses = JSON.stringify([{harness:'codex',installed:true,toolApproval:true,localCli:true,modelSlots:[{slot:'default',model:claimModel,name:claimModel}]}])
   const memberRemote = `https://github.com/mikka-ci/scope-member-${device}.git`
   const ownerRemote = `https://github.com/mikka-ci/scope-owner-${ownerDevice}.git`
   await pool.query('insert into devices (id,"ownerId",name,"protocolVersion",harnesses,"sessionOpenedAt") values ($1,$2,\'Synthetic\',$3,$4,now())', [device,member,DAEMON_PROTOCOL_VERSION,claimHarnesses])
@@ -120,6 +121,14 @@ test('provider policy preserves task tenancy and independent membership gates on
   const deviceToken = `synthetic-${randomUUID()}`
   await pool.query('insert into device_tokens (id,"userId","tokenHash") values ($1,$2,$3)', [randomUUID(),member,hashDeviceToken(deviceToken)])
   const { loadIssueDocument, encodedIssueDocument, upsertThreadMessage } = await import('../lib/task-comments/issue-document')
+  const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
+  const { freezeExecutionIdentity } = await import('../lib/execution-identity')
+  const { builtinAgentProfileSelection } = await import('../lib/factory/agent-profile-definition')
+  const { factoryBinding } = await import('../lib/factory/contract')
+  const { persistFactoryHandoff } = await import('../lib/factory/handoff')
+  const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+  const { freezeFactoryInput } = await import('../lib/factory/worker-input')
+  const factoryStore = factoryRuntimeForBot(null).store
   async function seed(id: string, remoteId = id, linked = true) {
     if (!fixtureIds.includes(id)) fixtureIds.push(id)
     const content = id === issue ? mainDoc : doc
@@ -148,13 +157,43 @@ test('provider policy preserves task tenancy and independent membership gates on
   const work = (ownerId: string, issueId: string) => admitWorkThread(db, {
     ownerId, issueId, workspaceId: workspace, botId: null, environmentId: null,
   })
-  for (const [id,user] of [[memberRun,member],[ownerRun,owner]]) await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"leaseExpiresAt",thread_id,"workspaceId") values ($1,$2,$3,$4,$5,$6,\'queued\',now()+interval \'1 minute\',$7,$8)', [id,user,issue,user===owner?ownerAgent:agent,user===owner?ownerDevice:device,user===owner?ownerRepo:repo,await work(user,issue),workspace])
+  const seedClaimableRun = async (input: {
+    id: string; userId: string; issueId: string; agentId: string; deviceId: string; deviceRepoId: string
+    status?: 'queued' | 'preparing' | 'running'; leaseExpiresAt?: string | null; prompt?: string
+  }) => {
+    const prompt = input.prompt ?? 'Scope fixture'
+    const entry = { id: input.agentId, harness: 'codex' as const, model: claimModel, source: { kind: 'local_cli' as const } }
+    const definition = freezeWorkerDefinition({
+      harness: 'codex', model: claimModel, instructions: 'Scope fixture', prompt, parent: null, executionId: null,
+      pinnedDeviceId: input.deviceId, modelDispatch: { mode: 'picked', location: 'local', entry },
+      agentProfile: builtinAgentProfileSelection({ ownerId: input.userId, workspaceId: workspace }, entry),
+    })
+    definition.executionIdentity = await freezeExecutionIdentity(pool, { userId: input.userId, botId: null, deviceId: input.deviceId, agentDefinition: definition }, pool, workspace)
+    const sourceEventId = randomUUID()
+    await pool.query(`insert into coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload) values($1::uuid,$2,$3,'user_message',$1::text,$4)`,
+      [sourceEventId, input.userId, input.issueId, JSON.stringify({ text: prompt })])
+    const { task } = await factoryStore.route(input.userId, { issueId: input.issueId, sourceEventId, eventId: randomUUID(), needsSpec: false, rationale: 'Scope fixture' })
+    await pool.query(`insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"leaseExpiresAt",prompt,thread_id,"workspaceId","agentDefinition")
+      values ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11)`,
+    [input.id, input.userId, input.issueId, input.agentId, input.deviceId, input.deviceRepoId,
+      input.leaseExpiresAt === undefined ? new Date(Date.now() + 60_000).toISOString() : input.leaseExpiresAt,
+      prompt, await work(input.userId, input.issueId), workspace, JSON.stringify(definition)])
+    const bound = (await factoryStore.apply(input.userId, factoryBinding(task), randomUUID(), { action: 'bind_run', runId: input.id })).task
+    const handoff = await persistFactoryHandoff(pool, bound)
+    await freezeFactoryInput(pool, bound, { id: input.id, workspaceId: workspace, agentDefinition: definition }, handoff)
+    if (input.status && input.status !== 'queued') {
+      await pool.query('update agent_runs set status=$2 where id=$1', [input.id, input.status])
+    }
+  }
+  for (const [id,user] of [[memberRun,member],[ownerRun,owner]]) await seedClaimableRun({
+    id, userId: user, issueId: issue, agentId: user===owner?ownerAgent:agent, deviceId: user===owner?ownerDevice:device, deviceRepoId: user===owner?ownerRepo:repo,
+  })
   await pool.query('update agent_runs set status=\'running\' where id=$1',[ownerRun])
   const memberToken = (await issueRunToken({id:memberRun,userId:member})).token
   const ownerToken = (await issueRunToken({id:ownerRun,userId:owner})).token
   async function withClaimServer(check: (origin: string)=>Promise<void>, runId = memberRun) {
     const server = createServer(async (incoming,outgoing) => {
-      const request = new Request(`http://127.0.0.1${incoming.url}`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':incoming.headers['x-mikka-client-version']?.toString()??'',authorization:incoming.headers.authorization??'',[REPO_ORIGIN_HEADER]:incoming.headers[REPO_ORIGIN_HEADER]?.toString()??''}})
+      const request = new Request(`http://127.0.0.1${incoming.url}`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':incoming.headers['x-mikka-client-version']?.toString()??'',authorization:incoming.headers.authorization??'',[REPO_ORIGIN_HEADER]:incoming.headers[REPO_ORIGIN_HEADER]?.toString()??'',[RUN_INPUT_CONTEXT_HEADER]:incoming.headers[RUN_INPUT_CONTEXT_HEADER]?.toString()??''}})
       try {
         const response = await claim.POST(request,{params:Promise.resolve({deviceId:device,runId})})
         outgoing.writeHead(response.status,Object.fromEntries(response.headers));outgoing.end(await response.text())
@@ -210,7 +249,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   })
   await scopeSubtest(t, 'the same native claim route succeeds while workspace access is still active', async () => {
     await withClaimServer(async origin=>{
-      const response=await fetch(`${origin}/claim`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`,[REPO_ORIGIN_HEADER]:'1'}})
+      const response=await fetch(`${origin}/claim`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`,[REPO_ORIGIN_HEADER]:'1',[RUN_INPUT_CONTEXT_HEADER]:'1'}})
       assert.equal(response.status,200,await response.clone().text())
       const claimed=await response.json()
       assert.equal(claimed.runId,memberRun)
@@ -218,29 +257,36 @@ test('provider policy preserves task tenancy and independent membership gates on
     })
   })
   await scopeSubtest(t, 'disabling provider synchronization preserves an admitted claim and its tenant', async () => {
-    const id=randomUUID(),run=randomUUID(),barrier=18430127
+    const id=randomUUID(),run=randomUUID()
     await seed(id,id,false)
-    await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,thread_id,"workspaceId") values ($1,$2,$3,$4,$5,$6,\'queued\',\'private claim race instructions\',$7,$8)',[run,member,id,agent,device,repo,await work(member,id),workspace])
-    // This fixture-specific trigger pauses an admitted token write. Provider
-    // policy changes must remain independent of its held membership lease.
-    await pool.query(`create function scope184_claim_response_barrier() returns trigger language plpgsql as $$ begin
-      if new."runId"='${run}'::uuid then perform pg_advisory_xact_lock(${barrier}); end if;return new;end $$;
-      create trigger aaa_scope184_claim_response_barrier before insert on run_tokens for each row execute function scope184_claim_response_barrier()`)
-    const blocker=await pool.connect()
+    await seedClaimableRun({ id: run, userId: member, issueId: id, agentId: agent, deviceId: device, deviceRepoId: repo, leaseExpiresAt: null, prompt: 'private claim race instructions' })
+    // Pause right after the claim lease commits and before the response fence
+    // opens its transaction. Provider policy changes must stay independent.
+    const arrived = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>()
+    let paused = false
+    const originalConnect = appPool.connect.bind(appPool) as (...args: unknown[]) => Promise<unknown>
+    const barrier = mock.method(appPool, 'connect', (async (...args: unknown[]) => {
+      if (!paused) {
+        const status = (await pool.query<{ status: string }>('select status from agent_runs where id=$1', [run])).rows[0]?.status
+        if (status === 'preparing') {
+          paused = true
+          arrived.resolve()
+          await proceed.promise
+        }
+      }
+      return originalConnect(...args)
+    }) as typeof appPool.connect)
     let responsePromise:Promise<Response>|undefined
-    let held=false
     try {
-      await blocker.query('select pg_advisory_lock($1)',[barrier]);held=true
-      const pid=(await blocker.query('select pg_backend_pid() pid')).rows[0].pid
       await withClaimServer(async origin=>{
         try {
-          responsePromise=fetch(`${origin}/claim`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`,[REPO_ORIGIN_HEADER]:'1'}})
-          await waitFor(async()=>Boolean((await pool.query("select 1 from pg_stat_activity a where a.wait_event_type='Lock' and $1=any(pg_blocking_pids(a.pid))",[pid])).rowCount),'claim did not pause before token issuance')
+          responsePromise=fetch(`${origin}/claim`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`,[REPO_ORIGIN_HEADER]:'1',[RUN_INPUT_CONTEXT_HEADER]:'1'}})
+          await arrived.promise
           assert.equal((await pool.query('select status from agent_runs where id=$1',[run])).rows[0].status,'preparing')
           // Claiming can advance the task to doing before the generation changes.
           const { revision } = (await pool.query('select revision from issues where id=$1', [id])).rows[0]
           assert.equal((await disableFixtureSync(id, revision)).rowCount, 1)
-          await blocker.query('select pg_advisory_unlock($1)',[barrier]);held=false
+          proceed.resolve()
           const response=await responsePromise
           assert.equal(response.status,200,await response.clone().text())
           const claimed=await response.json()
@@ -251,19 +297,20 @@ test('provider policy preserves task tenancy and independent membership gates on
           assert.equal((await pool.query('select count(*)::int n from run_tokens where "runId"=$1 and "revokedAt" is null',[run])).rows[0].n,1)
           assert.equal((await pool.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
         } finally {
-          if(held){await blocker.query('select pg_advisory_unlock($1)',[barrier]);held=false}
+          proceed.resolve()
           if(responsePromise)await Promise.allSettled([responsePromise])
         }
       },run)
     } finally {
-      if(held)await blocker.query('select pg_advisory_unlock($1)',[barrier]);blocker.release()
+      barrier.mock.restore()
+      proceed.resolve()
       if(responsePromise)await Promise.allSettled([responsePromise])
     }
   })
   await scopeSubtest(t, 'claim response tolerates a heartbeat holding its run before the issue fence',async()=>{
     const id=randomUUID(),run=randomUUID(),lease=new Date(Date.now()+600_000).toISOString()
     await seed(id,id,false)
-    await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"leaseExpiresAt") values ($1,$2,$3,$4,$5,$6,\'preparing\',$7)',[run,member,id,agent,device,repo,lease])
+    await seedClaimableRun({ id: run, userId: member, issueId: id, agentId: agent, deviceId: device, deviceRepoId: repo, status: 'preparing', leaseExpiresAt: lease })
     const writer=await pool.connect()
     let responding:ReturnType<typeof authorizedClaimResponse>|undefined
     try {

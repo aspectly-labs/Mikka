@@ -11,7 +11,7 @@ test('connecting Linear for automations creates a user-bound PKCE grant with rea
     delete: () => ({ where: async () => {} }),
     insert: () => ({ values: saveGrant }),
   }, pool: {} } })
-  mock.module('@/lib/live/lists', { namedExports: { ownerWorkspaceSettingsChanged: async () => {} } })
+  mock.module('@/lib/live/lists', { namedExports: { ownerWorkspaceSettingsChanged: async () => {}, ownerIntegrationSettingsChanged: async () => {} } })
   mock.module('@/lib/server-runtime/headers', { namedExports: { cookies: async () => ({ set: setCookie }) } })
   process.env.LINEAR_CLIENT_ID = 'fixture-id'
   process.env.LINEAR_CLIENT_SECRET = 'fixture-secret'

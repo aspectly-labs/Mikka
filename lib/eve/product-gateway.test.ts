@@ -102,6 +102,12 @@ test('native settlement is scoped and cannot supply its own event or schedule au
   const services: EveProductGatewayServices = { authorize: async () => scope, assertSession: async () => {}, run: async (_scope, input) => { seen.push(input); return { ok: true } } }
   const finish = { operation: 'finish', sessionId: body.sessionId, turnId: body.turnId, outcome: 'completed', messages: [] }
   assert.equal((await handleEveProductRequest(request(finish), services)).status, 200)
+  const factory: EveProductGatewayServices = {
+    ...services, authorize: async () => ({ ...scope, surface: 'factory' }),
+  }
+  for (const operation of [finish, body, { ...body, operation: 'approval' }]) {
+    assert.equal((await handleEveProductRequest(request(operation), factory)).status, 404)
+  }
   assert.equal((await handleEveProductRequest(request({ ...finish, sourceEventId: 'forged' }), services)).status, 400)
   assert.equal((await handleEveProductRequest(request({ ...finish, scheduledRead: { leaseToken: 'forged' } }), services)).status, 400)
   assert.equal((await handleEveProductRequest(request({ ...finish, outcome: 'invented' }), services)).status, 400)

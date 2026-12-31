@@ -26,7 +26,6 @@ stub('../auth.ts', { auth: new Proxy({}, { get: unexpectedAuth }), authBaseURL: 
 stub('../device-link.ts', { DEVICE_ONLINE_WINDOW_MS: 60000, WORKSPACE_ID: 'synthetic-unused', issueDeviceToken: unexpectedAuth })
 stub('../composio.ts', { runComposioAction: () => {} })
 // Factory issue-link registration is imported by the tool graph; prompt tests never authorize GitHub reads.
-stub('../github/user-access.ts', { readAuthorizedIssue: () => { throw Error('No GitHub authorization or provider I/O in prompt fixture') } })
 stub('../pending-action-store.ts', { writeAccountAction: () => {} })
 stub('../issue-access.ts', { issueForUser: () => {}, requireUser: () => { throw new Error('User access unavailable in prompt fixture') } })
 stub('../telegram/client.ts', { postTelegramText: () => {} })

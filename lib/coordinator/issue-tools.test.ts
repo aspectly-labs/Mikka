@@ -144,13 +144,14 @@ test('ordinary issue creation receives the original host request; model input ca
 
 test('both dispatch tools keep the original task event separate from the current owner message', async () => {
   const taskEventId = 'b4000000-0000-4000-8000-000000000004'
-  const desktop = { issueId: 'b4000000-0000-4000-8000-000000000005', harness: 'codex' as const }
-  const input = { issueId: desktop.issueId, agentId: 'b4000000-0000-4000-8000-000000000006', repo: 'example/repository', model: { harness: desktop.harness } }
+  const desktop = { issueId: 'b4000000-0000-4000-8000-000000000005' }
+  const input = { issueId: desktop.issueId, repo: 'example/repository' }
   for (const sourceEventId of [undefined, 'b4000000-0000-4000-8000-000000000007']) {
     const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { taskEventId, sourceEventId, computerEnabled: true })
     const source = sourceEventId ? { sourceEventId } : {}
     for (const [tool, args, toolCallId] of [[tools.dispatch_run!, input, 'dispatch'], [tools.dispatch_bot_computer!, desktop, 'desktop']] as const) {
-      const parsed = await asSchema(tool.inputSchema).validate!({ ...args, sourceEventId: taskEventId, taskEventId, requestEventId: taskEventId })
+      assert.equal((await asSchema(tool.inputSchema).validate!({ ...args, sourceEventId: taskEventId, taskEventId, requestEventId: taskEventId })).success, false)
+      const parsed = await asSchema(tool.inputSchema).validate!(args)
       assert.ok(parsed.success)
       assert.deepEqual(parsed.value, args)
       await tool.execute!(parsed.value, { toolCallId, messages: [], context: {} })
@@ -163,35 +164,30 @@ test('both dispatch tools keep the original task event separate from the current
   }
 })
 
-test('one task, one thread: dispatch takes newThread from the model but the person\'s message only from the host', async () => {
+test('only the host supplies the dispatch event and a model cannot replace the active thread', async () => {
   const sourceEventId = 'b4000000-0000-4000-8000-000000000007'
   const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { sourceEventId })
   const dispatch = tools.dispatch_run!
-  // Retrying or adding information goes to the existing thread; only an explicit request may start another.
-  assert.match(String(dispatch.description), /one thread at a time/)
-  assert.match(String(dispatch.description), /never to start over/)
+  assert.match(String(dispatch.description), /One task has one thread/)
+  assert.match(String(dispatch.description), /Use send_to_run/)
   assert.match(COORDINATOR_INSTRUCTIONS, /Never dispatch a second thread/)
   const schema = dispatch.inputSchema as unknown as { safeParse(input: unknown): { success: boolean; data?: Record<string, unknown> } }
-  const input = { issueId: 'b4000000-0000-4000-8000-000000000005', repo: 'example/repository', newThread: true, model: { harness: 'codex' as const } }
+  const input = { issueId: 'b4000000-0000-4000-8000-000000000005', repo: 'example/repository' }
   assert.equal(schema.safeParse(input).success, true)
+  assert.equal('newThread' in (schema.safeParse({ ...input, newThread: true }).data ?? {}), false)
   // A model-supplied message id is not part of the tool's input.
   assert.equal('sourceEventId' in (schema.safeParse({ ...input, sourceEventId: 'forged' }).data ?? {}), false)
   await dispatch.execute!({ ...input, sourceEventId: 'forged' } as typeof input, { toolCallId: 'again', messages: [], context: {} })
   assert.deepEqual(dispatched.mock.calls.at(-1)!.arguments, ['owner', { ...input, requestKey: 'dispatch:again', sourceEventId }, undefined, COORDINATOR_BOT, undefined])
 })
 
-test('dispatch takes a named place: one of the person\'s computers by id, or the cloud, and reports where it runs', async () => {
+test('dispatch reports placement but never lets the tool pick a computer', () => {
   const tools = registry.coordinatorTools('owner', COORDINATOR_BOT)
   const dispatch = tools.dispatch_run!
-  const schema = dispatch.inputSchema as unknown as { safeParse(input: unknown): { success: boolean } }
-  const base = { issueId: 'b4000000-0000-4000-8000-000000000005', repo: 'example/repository', model: { harness: 'claude_code' as const } }
-  assert.equal(schema.safeParse({ ...base, target: { deviceId: 'b4000000-0000-4000-8000-000000000008' } }).success, true)
-  assert.equal(schema.safeParse({ ...base, target: 'cloud' }).success, true)
-  assert.equal(schema.safeParse({ ...base, target: { deviceId: 'e2b.local' } }).success, false, 'a computer is named by its id from list_agents')
-  assert.equal(schema.safeParse({ ...base, target: 'my-mac' }).success, false)
+  const schema = dispatch.inputSchema as unknown as { parse(input: unknown): unknown }
+  const base = { issueId: 'b4000000-0000-4000-8000-000000000005', repo: 'example/repository' }
+  for (const target of [{ deviceId: 'b4000000-0000-4000-8000-000000000008' }, 'cloud'])
+    assert.throws(() => schema.parse({ ...base, target }))
   assert.match(String(dispatch.description), /result\.placement/)
-  assert.match(String(tools.list_agents!.description), /deviceId as dispatch_run target/)
-  const target = { deviceId: 'b4000000-0000-4000-8000-000000000008' }
-  await dispatch.execute!({ ...base, target }, { toolCallId: 'named', messages: [], context: {} })
-  assert.deepEqual(dispatched.mock.calls.at(-1)!.arguments, ['owner', { ...base, target, requestKey: 'dispatch:named' }, undefined, COORDINATOR_BOT, undefined])
+  assert.match(String(tools.list_agents!.description), /configured computer/)
 })

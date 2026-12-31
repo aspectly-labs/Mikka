@@ -1,14 +1,23 @@
 import { CloudServiceError } from './errors'
+import { isCloudEdition } from '@/lib/edition'
 import { isLoopbackHost } from '@/lib/env/hosts'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 
 const DEFAULT_CLOUD_URL = 'https://app.aspectlylabs.com/mikka/cloud'
-/** Configuration is operator-owned; requests cannot supply a cloud endpoint. */
+/** Community service bindings stay on the selected installation. A local dev
+ * server may also run its own service in a separate loopback process. */
 export function cloudServiceUrl(env: EnvMap = runtimeEnv()): string {
   try {
-    const url = new URL(env.MIKKA_CLOUD_URL || DEFAULT_CLOUD_URL)
+    const local = isCloudEdition(env) ? null : selfHostedAddress(env)
+    const own = local ? `${local.origin}${local.basePath}/cloud` : DEFAULT_CLOUD_URL
+    const url = new URL(env.MIKKA_CLOUD_URL || own)
     if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname)))) throw new CloudServiceError('cloud_invalid_request', 'configuration')
-    return url.href.replace(/\/$/, '')
+    const base = url.href.replace(/\/$/, '')
+    if (local) {
+      const loopback = isLoopbackHost(new URL(local.origin).hostname) && isLoopbackHost(url.hostname)
+      if (url.origin === new URL(DEFAULT_CLOUD_URL).origin || (!loopback && base !== own)) throw new CloudServiceError('cloud_invalid_request', 'configuration')
+    }
+    return base
   } catch (error) { if (error instanceof CloudServiceError) throw error; throw new CloudServiceError('cloud_invalid_request', 'configuration', error) }
 }
 

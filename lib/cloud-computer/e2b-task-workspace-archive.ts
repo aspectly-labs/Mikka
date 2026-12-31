@@ -11,6 +11,7 @@ import { openVerifiedWorkspaceArchive } from './task-workspace-archive-store'
 import { cancelQuietly } from './machine-types'
 
 const directory = '/home/user/.mikka/worker'
+export const e2bWorktreeRoot = directory + '/worktrees/'
 
 const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, user: 'root' | 'user') =>
   sandbox.commands.run(command, {
@@ -20,13 +21,12 @@ const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, use
     .catch(() => undefined)
 
 export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 'files'>,
-  runId: string, mask: Masker, signal: AbortSignal) {
-  const run = z.uuid().parse(runId)
+  worktreeRunId: string, mask: Masker, signal: AbortSignal) {
+  const archiveRoot = e2bWorktreeRoot + z.uuid().parse(worktreeRunId)
   const id = randomUUID(), path = '/tmp/mikka-task-workspace-' + id + '.tar.zst'
   const sealedDirectory = '/run/mikka-task-archives'
   const sealed = sealedDirectory + '/' + id + '.tar.zst'
   const source = await readFile(join(process.cwd(), 'packages/protocol/src/node-task-workspace-archive.mjs'), 'utf8')
-  const archiveRoot = `${directory}/worktrees/${run}`
   const captureDriver = `process.stdout.write(JSON.stringify(await writeTaskArchive(${JSON.stringify(archiveRoot)}, ${JSON.stringify(path)})))\n`
   const dispose = () => cleanupSandbox(sandbox, `rm -f -- ${path} ${sealed}`, 'root')
   try {

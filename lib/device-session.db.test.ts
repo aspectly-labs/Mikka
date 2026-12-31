@@ -264,13 +264,14 @@ dbTest('the report renews nothing, records what changed, hands over device comma
       assert.equal(old.status, 426, 'the minimum daemon version still applies')
     })
 
-    await t.test('the gateway ticket requires a configured gateway', async () => {
+    await t.test('the gateway ticket requires a configured gateway', async workerTest => {
       const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET, auth: process.env.BETTER_AUTH_URL }
       delete process.env.DEVICE_GATEWAY_URL; delete process.env.BETTER_AUTH_URL
       try {
         const none = await gateway(new Request(`http://127.0.0.1/mikka/v1/devices/${f.device}/gateway`, { headers: headers() }), params)
         assert.equal(none.status, 503)
         assert.deepEqual(await none.json(), { error: 'device_gateway_required', code: 'deviceGatewayRequired' })
+        workerTest.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
         process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.test'
         process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-ticket-secret'
         const ticket = await (await gateway(new Request(`http://127.0.0.1/mikka/v1/devices/${f.device}/gateway`, { headers: headers() }), params)).json()

@@ -13,6 +13,9 @@ test('live plan read', { skip: !dbUrl }, async t => {
   const { readRunChain } = await import('../lib/threads/read')
   const { readLatestThreadHistory } = await import('../lib/thread-history-read')
   const { THREAD_HISTORY_PAGE_SIZE } = await import('../lib/thread-history')
+  const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
+  const workerDefinition = (harness: 'claude_code' | 'codex' | 'cursor') =>
+    freezeWorkerDefinition({ harness, instructions: '', prompt: '', parent: null, executionId: null })
   t.after(() => pool.end())
 
   const owner = await seedUser(pool, 'plan-owner')
@@ -21,8 +24,8 @@ test('live plan read', { skip: !dbUrl }, async t => {
   const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: teammate, role: 'member' }])
   await seedWorkspace(pool, stranger, [{ userId: stranger, role: 'admin' }])
   const agent = await seedAgent(pool, owner, 'claude_code')
-  const run = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, status: 'running' })
-  const teammateRun = await seedWorkRun(pool, { userId: teammate, agentId: await seedAgent(pool, teammate, 'claude_code'), workspaceId: workspace.id, status: 'running' })
+  const run = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, status: 'running', agentDefinition: workerDefinition('claude_code') })
+  const teammateRun = await seedWorkRun(pool, { userId: teammate, agentId: await seedAgent(pool, teammate, 'claude_code'), workspaceId: workspace.id, status: 'running', agentDefinition: workerDefinition('claude_code') })
 
   let seq = 0
   const insert = (runId: string, chunk: Record<string, unknown>) =>
@@ -76,7 +79,7 @@ test('live plan read', { skip: !dbUrl }, async t => {
   await t.test('a Codex task only advertises Plan when it has a repository for the next run', async () => {
     const codex = await seedAgent(pool, owner)
     const issue = await seedIssue(pool, owner, workspace.id)
-    const codingRun = await seedWorkRun(pool, { userId: owner, agentId: codex, workspaceId: workspace.id, issueId: issue, status: 'succeeded' })
+    const codingRun = await seedWorkRun(pool, { userId: owner, agentId: codex, workspaceId: workspace.id, issueId: issue, status: 'succeeded', agentDefinition: workerDefinition('codex') })
     await insert(codingRun, { type: 'data-available-commands', data: { harness: 'codex', commands: [
       { name: 'plan', description: 'Plan the work', _meta: { source: 'codex' } },
     ] } })
@@ -105,7 +108,7 @@ test('live plan read', { skip: !dbUrl }, async t => {
   })
 
   await t.test('Cursor does not inherit Claude Code commands', async () => {
-    const runId = await seedWorkRun(pool, { userId: owner, workspaceId: workspace.id, agentId: await seedAgent(pool, owner, 'cursor') })
+    const runId = await seedWorkRun(pool, { userId: owner, workspaceId: workspace.id, agentId: await seedAgent(pool, owner, 'cursor'), agentDefinition: workerDefinition('cursor') })
     const menu = await readThreadAvailableCommands(pool, owner, runId)
     assert.equal(menu?.harness, 'cursor')
     assert.equal(menu?.commands.some(command => command._meta.source === 'claude-code'), false)
@@ -114,7 +117,7 @@ test('live plan read', { skip: !dbUrl }, async t => {
   for (const [harness, source] of [['codex', 'codex'], ['claude_code', 'mikka']] as const) await t.test(`a ${harness} Plan selection follows only the owner’s original chain`, async () => {
     const agentId = await seedAgent(pool, owner, harness)
     const issue = await seedIssue(pool, owner, workspace.id)
-    const scope = { userId: owner, agentId, workspaceId: workspace.id, issueId: issue }
+    const scope = { userId: owner, agentId, workspaceId: workspace.id, issueId: issue, agentDefinition: workerDefinition(harness) }
     const root = await seedWorkRun(pool, scope)
     const otherThread = await seedWorkRun(pool, scope)
     const device = randomUUID(), repository = randomUUID()
@@ -153,7 +156,7 @@ test('live plan read', { skip: !dbUrl }, async t => {
   })
 
   await t.test('a run without plan calls has none', async () => {
-    const quiet = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, status: 'running' })
+    const quiet = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, status: 'running', agentDefinition: workerDefinition('claude_code') })
     await insert(quiet, { type: 'text-delta', id: 'w', delta: 'hi' })
     assert.equal(await readRunPlan(pool, { runId: quiet, ownerId: owner }), null)
   })

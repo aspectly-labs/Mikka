@@ -6,7 +6,6 @@ import test from "node:test";
 import { Pool, type PoolClient } from "pg";
 import {
   factoryCheckIndependent,
-  FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION,
 } from "./check-independence";
 import { fixture } from "../../tests/support/check-ancestry-fixture";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
@@ -30,11 +29,11 @@ if (
   );
 
 type Graph = ReturnType<typeof fixture>;
-function fresh(stage: string, failed: boolean, depth = 2): Graph {
+function fresh(failed: boolean, depth = 2): Graph {
   const ids = new Map<string, string>();
   // Re-key only explicit synthetic UUIDs; keep all origin/result edges identical.
   return JSON.parse(
-    JSON.stringify(fixture(depth, failed, stage)).replace(
+    JSON.stringify(fixture(depth, failed)).replace(
       /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/g,
       (value) => {
         if (!ids.has(value)) ids.set(value, randomUUID());
@@ -53,9 +52,9 @@ const binding = (f: Graph) => ({
 
 // A real loopback HTTP consumer of the actual predicate. Authentication and
 // assignment records are explicit fixtures; no real OAuth, claim/token issuer,
-// provider, finish/repair implementation or monitor business gate is substituted.
+// provider or finish/repair implementation is substituted.
 test(
-  "isolated PG17 + HTTP consumes v2 ancestry for pass/fail without granting a result",
+  "isolated PG17 + HTTP consumes ancestry for pass/fail without granting a result",
   { timeout: 120000 },
   async (t) => {
     const schema = `factory193_contract_${randomUUID().replaceAll("-", "")}`;
@@ -78,7 +77,7 @@ test(
         ).rows[0].server_version_num.slice(0, 2),
         "17",
       );
-      // Exact columns read by v2, in a fresh schema. No shared/application table or
+      // Exact columns read by the predicate, in a fresh schema. No shared/application table or
       // migration is changed. Keep the schema until the existing CI service ends.
       await pool.query(`
       CREATE TABLE factory_tasks(id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"sourceEventId" uuid,stage text,status text,revision int,"attemptId" uuid,"candidateId" uuid);
@@ -298,7 +297,6 @@ test(
           reply(independent ? 200 : 409, {
             independent,
             observedOutcome: row.runStatus,
-            contractVersion: FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION,
             authority: "ancestry_only",
           });
         } catch (error) {
@@ -332,35 +330,33 @@ test(
             ...override,
           }),
         });
-      for (const stage of ["review", "verify", "monitor"])
-        for (const failed of [false, true])
-          await t.test(
-            `${stage} ${failed ? "failure" : "pass"} consumes real PG rows over HTTP`,
-            async () => {
-              for (const depth of [0, 1, 2]) {
-                const f = fresh(stage, failed, depth);
-                await seed(f);
-                const response = await request(f);
-                assert.equal(response.status, 200);
-                assert.deepEqual(await response.json(), {
-                  independent: true,
-                  observedOutcome: failed ? "failed" : "succeeded",
-                  contractVersion: 2,
-                  authority: "ancestry_only",
-                });
-                assert.deepEqual(
-                  (
-                    await pool.query(
-                      "SELECT status,revision FROM factory_tasks WHERE id=$1",
-                      [f.task.id],
-                    )
-                  ).rows[0],
-                  { status: "running", revision: binding(f).revision },
-                  "ancestry must never promote a result",
-                );
-              }
-            },
-          );
+      for (const failed of [false, true])
+        await t.test(
+          `review ${failed ? "failure" : "pass"} consumes real PG rows over HTTP`,
+          async () => {
+            for (const depth of [0, 1, 2]) {
+              const f = fresh(failed, depth);
+              await seed(f);
+              const response = await request(f);
+              assert.equal(response.status, 200);
+              assert.deepEqual(await response.json(), {
+                independent: true,
+                observedOutcome: failed ? "failed" : "succeeded",
+                authority: "ancestry_only",
+              });
+              assert.deepEqual(
+                (
+                  await pool.query(
+                    "SELECT status,revision FROM factory_tasks WHERE id=$1",
+                    [f.task.id],
+                  )
+                ).rows[0],
+                { status: "running", revision: binding(f).revision },
+                "ancestry must never promote a result",
+              );
+            }
+          },
+        );
       const corruptions: Record<
         string,
         { sql: string; args: (f: Graph) => unknown[] }
@@ -378,7 +374,7 @@ test(
           args: (f) => [f.questions[0].id, randomUUID()],
         },
         "changed phase": {
-          sql: `UPDATE factory_questions SET stage='review' WHERE id=$1`,
+          sql: `UPDATE factory_questions SET stage='spec' WHERE id=$1`,
           args: (f) => [f.questions[0].id],
         },
         "origin run owner": {
@@ -453,9 +449,9 @@ test(
       for (const [name, mutation] of Object.entries(corruptions))
         for (const failed of [false, true])
           await t.test(
-            `monitor ${failed ? "failure" : "pass"} rejects ${name} in actual PG/HTTP`,
+            `review ${failed ? "failure" : "pass"} rejects ${name} in actual PG/HTTP`,
             async () => {
-              const f = fresh("monitor", failed);
+              const f = fresh(failed);
               await seed(f);
               await pool.query(mutation.sql, mutation.args(f));
               const response = await request(f);
@@ -467,7 +463,7 @@ test(
       await t.test(
         "read-only repeated concurrent consumption is deterministic",
         async () => {
-          const f = fresh("monitor", true);
+          const f = fresh(true);
           await seed(f);
           const replies = await Promise.all(
             Array.from({ length: 10 }, () => request(f)),
@@ -497,7 +493,7 @@ test(
         "unbound retry run",
       ])
         await t.test(`consumer refuses ${denied} before ancestry`, async () => {
-          const f = fresh("monitor", false);
+          const f = fresh(false);
           await seed(f);
           const before = calls;
           const child = randomUUID();
@@ -540,7 +536,7 @@ test(
         await t.test(
           `HTTP transaction observes ${action} winning the task fence`,
           async () => {
-            const f = fresh("monitor", false);
+            const f = fresh(false);
             await seed(f);
             const control: PoolClient = await pool.connect();
             let committed = false;

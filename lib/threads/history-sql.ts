@@ -10,8 +10,32 @@ function sameScope(child: string, parent: string, issue = `${parent}."issueId" I
     AND ${parent}."workspaceId" = ${child}."workspaceId"`
 }
 
-const PARENT = (child: string, parent: string, origin = `${child}.origin`) => `${parent}.id IN (${origin}, ${child}."retryOf", ${child}."continuesRunId")
-  AND ${sameScope(child, parent)}`
+function independentStage(run: string) {
+  return `CASE WHEN ${run}."issueId" IS NOT NULL AND ${run}."retryOf" IS NULL
+      AND ${run}."continuesRunId" IS NULL AND ${run}."questionContinuation" IS NULL THEN
+    CASE ${run}.kind WHEN 'implement' THEN 'execute' WHEN 'acceptance' THEN 'review' END END`
+}
+
+// A new role gets a fresh native session. Follow the same task's ordered
+// producer attempts as automaticFactoryDispatch. A restarted check follows
+// the failed or blocked check on the same candidate.
+function stagePredecessor(child: string, stage: string) {
+  return `CASE WHEN ${stage} IS NOT NULL THEN (
+    SELECT producer."runId" FROM factory_attempts current_attempt
+    JOIN factory_tasks task ON task.id=current_attempt."taskId"
+      AND task."userId"=${child}."userId" AND task."workspaceId"=${child}."workspaceId" AND task."issueId"=${child}."issueId"
+    JOIN LATERAL (
+      SELECT earlier.stage,earlier.status,earlier."runId" FROM factory_attempts earlier
+      WHERE earlier."taskId"=current_attempt."taskId" AND earlier.position<current_attempt.position
+        AND earlier."runId" IS NOT NULL AND (earlier.stage IN ('spec','execute') OR
+          (current_attempt.stage='review' AND earlier.stage='review'
+            AND earlier."candidateId"=current_attempt."candidateId" AND earlier.status IN ('failed','blocked')))
+      ORDER BY earlier.position DESC LIMIT 1
+    ) producer ON (current_attempt.stage='execute' AND producer.stage='spec' AND producer.status='passed')
+      OR (current_attempt.stage='review' AND producer.stage IN ('execute','review'))
+    WHERE current_attempt."runId"=${child}.id AND current_attempt.stage=${stage}
+  ) END`
+}
 
 /** Membership comes only from thread_id. Edges validate the root and detect
  * broken bindings. A cycle must contain at least one non-increasing step. */
@@ -28,7 +52,7 @@ export function runChainSql(scope: string, threadId?: string) {
           WHERE f.child_thread IS DISTINCT FROM f.parent_thread AND conflict.id=r.thread_id`
   return `
     scoped_runs AS NOT MATERIALIZED (
-      SELECT r.id, r.thread_id, r."userId", r."issueId", r."workspaceId", r."createdAt",
+      SELECT r.id, r.thread_id, r."userId", r."issueId", r."workspaceId", r."createdAt", ${independentStage('r')} AS worker_stage,
         ${ORIGIN('r')} AS origin, r."retryOf", r."continuesRunId"
       FROM agent_runs r WHERE r.kind<>'group_chat' AND (${scope})
     ), runs AS (
@@ -36,13 +60,17 @@ export function runChainSql(scope: string, threadId?: string) {
     ), edges AS (
       SELECT c.id AS child,p.id AS parent,c.thread_id AS child_thread,p.thread_id AS parent_thread,
         (p."createdAt",p.id) >= (c."createdAt",c.id) AS reversed
-      FROM (SELECT *,unnest(ARRAY[origin,"retryOf","continuesRunId"]) AS parent FROM ${nodes}) c
+      FROM (SELECT c.id,c.thread_id,c."userId",c."issueId",c."workspaceId",c."createdAt",u.parent FROM ${nodes} c CROSS JOIN LATERAL unnest(ARRAY[c.origin,c."retryOf",c."continuesRunId"]) u(parent) WHERE u.parent IS NOT NULL OFFSET 0) c
       JOIN ${nodes} p ON p.id=c.parent AND ${sameScope('c','p')}
+      UNION ALL
+      SELECT c.id,p.id,c.thread_id,p.thread_id,(p."createdAt",p.id)>=(c."createdAt",c.id)
+      FROM runs c JOIN runs p ON p.id=${stagePredecessor('c', 'c.worker_stage')}
+        AND p.thread_id=c.thread_id AND ${sameScope('c', 'p')}
     ), cycle_probe AS (
       SELECT child AS start,parent AS node FROM edges WHERE reversed AND child_thread=parent_thread
       UNION
       SELECT p.start,e.parent FROM cycle_probe p JOIN edges e ON e.child=p.node AND e.child_thread=e.parent_thread
-    ), bound_roots AS (
+    ), bound_roots AS MATERIALIZED (
       SELECT r.thread_id, min(r.id::text) FILTER (WHERE e.child IS NULL)::uuid AS root
       FROM runs r JOIN threads t ON t.id=r.thread_id
       LEFT JOIN edges e ON e.child=r.id
@@ -63,7 +91,7 @@ export function runChainSql(scope: string, threadId?: string) {
 
 /** Prefer continuations over their root even with equal or skewed timestamps. */
 export function latestThreadRunsSql(scope: string) {
-  return `${runChainSql(scope)}, latest AS (
+  return `${runChainSql(scope)}, latest AS MATERIALIZED (
     SELECT DISTINCT ON (a.root) a.root,a.thread_id,r.id,r.status,r."createdAt",
       max(greatest(r."lastReplyAt",r."updatedAt",r."createdAt")) OVER (PARTITION BY a.root) AS touched
     FROM assigned a JOIN agent_runs r ON r.id=a.id
@@ -80,7 +108,10 @@ export const rootMembersSql = `SELECT members.id,root.id AS root FROM agent_runs
 
 /** SQL predicate identifying a thread's root execution row (no parent link within the same owner/issue/workspace). */
 export function isThreadRootSql(alias: string) {
-  return `(${alias}.thread_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM agent_runs parent WHERE parent.kind<>'group_chat' AND ${PARENT(alias, 'parent', ORIGIN(alias))}))`
+  return `(${alias}.thread_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM agent_runs parent
+    WHERE parent.kind<>'group_chat' AND ${sameScope(alias, 'parent')} AND (
+      parent.id IN (${ORIGIN(alias)}, ${alias}."retryOf", ${alias}."continuesRunId")
+      OR (parent.thread_id=${alias}.thread_id AND parent.id=${stagePredecessor(alias, independentStage(alias))}))))`
 }
 
 /** Shared by chain readers and lifecycle mutations. Uses run ID and owner as $1–$2. */

@@ -92,7 +92,8 @@ export async function runContinuationAcceptance(env = process.env, { fetchImpl =
       const original = before.task.sourceEventId
       const initialCandidate = before.candidates.find(candidate => candidate.id === before.task.candidateId)
       if (!initialCandidate) fail('acceptance_initial_candidate_required')
-      for (const stage of ['review', 'verify']) assert.ok(before.attempts.some(a => a.stage === stage && a.status === 'passed' && a.candidateId === initialCandidate.id), `initial ${stage} required`)
+      const review = before.attempts.find(a => a.stage === 'review' && a.status === 'passed' && a.candidateId === initialCandidate.id)
+      assert.ok(review, 'the original candidate must have an independent review')
       const initialProof = await fileProof(initialCandidate.runId, c.artifactTitle, c.initialBytes, c.initialSha256, c.harness)
       const detail = await accountRpc({ request }, 'agents.getIssueThread', [before.task.issueId, c.threadRunId])
       const threadId = ownedThreadId(detail, before.task.issueId, c.threadRunId)
@@ -115,17 +116,19 @@ export async function runContinuationAcceptance(env = process.env, { fetchImpl =
         if (['cancelled', 'revoked', 'blocked', 'failed'].includes(state.task.status)) fail('acceptance_continuation_blocked')
         const epoch = state.task.sourceEventId
         const checks = state.attempts.filter(a => a.status === 'passed' && a.candidateId === state.task.candidateId && a.output?.requestEpoch === epoch)
-        if (epoch !== original && checks.some(a => a.stage === 'review') && checks.some(a => a.stage === 'verify')) { complete = state; break }
+        if (epoch !== original && state.task.stage === 'approval' && state.task.status === 'pending' && checks.some(a => a.stage === 'execute')) { complete = state; break }
         await delay(5000)
       }
       if (!complete) fail('acceptance_continuation_timeout')
       const candidate = complete.candidates.find(item => item.id === complete.task.candidateId)
       if (!candidate) fail('acceptance_candidate_missing')
-      const checks = ['review', 'verify'].map(stage => complete.attempts.findLast(a => a.stage === stage && a.status === 'passed' && a.candidateId === candidate.id && a.output?.requestEpoch === complete.task.sourceEventId))
-      assert.equal(new Set([candidate.runId, ...checks.map(a => a.runId)]).size, 3, 'independent execution, review and verification runs')
-      assert.equal(checks[0].output.check.sha, checks[1].output.check.sha)
-      assert.match(checks[0].output.check.sha, /^[a-f0-9]{40}$/)
-      for (const check of checks) assert.equal(check.output.check.requestEpoch, complete.task.sourceEventId)
+      const producer = complete.attempts.find(a => a.stage === 'execute' && a.status === 'passed' &&
+        a.candidateId === candidate.id && a.output?.requestEpoch === complete.task.sourceEventId)
+      assert.ok(producer && producer.runId === candidate.runId)
+      assert.notEqual(candidate.id, initialCandidate.id)
+      assert.notEqual(candidate.runId, initialCandidate.runId)
+      assert.notEqual(candidate.runId, review.runId)
+      assert.deepEqual(complete.attempts.filter(a => a.stage === 'review' && a.runId).map(a => a.id), [review.id])
       for (const accepted of before.attempts.filter(a => a.status === 'passed')) assert.equal(complete.attempts.find(a => a.id === accepted.id)?.status, 'passed', 'accepted history retained')
       const proof = await fileProof(candidate.runId, c.artifactTitle, c.expectedBytes, c.expectedSha256, c.harness)
       // Read again after the checks so a repair that restored the earlier
@@ -134,8 +137,8 @@ export async function runContinuationAcceptance(env = process.env, { fetchImpl =
       const finalProof = await fileProof(candidate.runId, c.artifactTitle, c.expectedBytes, c.expectedSha256, c.harness)
       assert.equal(finalProof.sha256, proof.sha256)
       report.cases.push({ harness: c.harness, taskId: c.taskId, previousEpoch: original, requestEpoch: complete.task.sourceEventId,
-        candidateId: candidate.id, candidateSha: checks[0].output.check.sha, initialProof, finalProof,
-        checks: checks.map(a => ({ attemptId: a.id, runId: a.runId, stage: a.stage, requestEpoch: a.output.requestEpoch, sha: a.output.check.sha })) })
+        candidateId: candidate.id, producerRunId: candidate.runId, initialProof, finalProof,
+        earlierReview: { attemptId: review.id, runId: review.runId, candidateId: initialCandidate.id } })
     }
     await pin()
     report.status = 'passed'

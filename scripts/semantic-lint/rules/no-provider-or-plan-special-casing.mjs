@@ -24,7 +24,6 @@ export const ALLOWLIST = Object.freeze([
   'lib/operations/**',
   'lib/auth*.ts',
   'lib/google-link.ts',
-  'lib/eve/factory/providers.ts',
   'lib/governance/policy.ts',
   'lib/governance/capabilities.ts',
   'lib/governance/provisioning.ts',

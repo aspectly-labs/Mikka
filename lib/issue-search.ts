@@ -1,4 +1,4 @@
-import { and, eq, sql, type SQL } from 'drizzle-orm'
+import { and, eq, exists, sql, type SQL } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { issues } from '@/lib/db/schema'
 import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
@@ -215,11 +215,14 @@ export type SearchResultItem = {
 }
 
 /** Search only authorized rows. No total-count side channel or post-limit filtering. */
-export async function searchIssues(db: Db, input: { userId: string; params: SearchParams; workspaceId: string }) {
+export async function searchIssues(db: Db, input: { userId: string; params: SearchParams; workspaceId: string; botId?: string | null }) {
   const { issueVisibility } = await import('@/lib/issue-visibility')
   const { taskIdentifiers } = await import('@/lib/task-identifier-server')
   const { params, userId } = input
-  const { predicate } = await issueVisibility(userId, false, input.workspaceId)
+  const { predicate: visible } = await issueVisibility(userId, false, input.workspaceId)
+  const predicate = input.botId
+    ? and(visible, exists((await import('@/lib/task-dispatches')).taskFactories(userId, input.botId)))!
+    : visible
   const anchors = [...new Set([params.issueId, params.excludeId].filter((id): id is string => !!id))]
   const anchorRows = anchors.length ? await db.select().from(issues).where(and(idIn(issues.id, anchors), predicate)) : []
   if (anchorRows.length !== anchors.length) throw new ActionFailureError('issueNotFound')

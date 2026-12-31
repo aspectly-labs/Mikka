@@ -544,9 +544,11 @@ test('wake classification and delivery strictly fence collaborator/system/spoofe
     runId: recorded[0].runId,
     payload: recorded[0].payload,
   })
-  assert.match(ownerPrompt, new RegExp(`\\[\\[artifact:${ARTIFACT_ID}\\]\\]`))
-  assert.match(ownerPrompt, /Q4 Launch Plan/)
-  assert.match(ownerPrompt, /Update slide 4 metrics to Q4 actuals\./)
+  assert.equal(ownerPrompt, 'Update slide 4 metrics to Q4 actuals.')
+  assert.equal(recorded[0].payload.source, 'open_artifact_wake')
+  assert.equal(recorded[0].payload.artifactId, ARTIFACT_ID)
+  assert.equal(recorded[0].payload.artifactTitle, 'Q4 Launch Plan')
+  assert.equal(recorded[0].payload.reason, 'request')
 
   // 2. Collaborator comment is NEVER elevated to user_message; strips fence breakouts
   const collabRes = await deliverOpenArtifactWake(

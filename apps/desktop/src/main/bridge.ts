@@ -12,17 +12,18 @@ import { LocalInstaller } from './ssh-install'
 import type { Updates } from './updates'
 import { trustedIpcSender } from './security'
 import { localSetupController } from './local-setup'
+import { daemonDataDir } from './daemon-profile'
+import type { DesktopScope } from './server-policy'
 
 export interface BridgeOptions {
   appUrl: string
-  /** The current account's server (#1557); the daemon installed here registers with it. */
-  serverUrl?: () => string
+  scope(): DesktopScope | null
+  localResources?: string
   rendererUrl?: string
   /** The desktop's flavor: 添加这台电脑 installs the matching daemon. */
   flavor?: 'prod' | 'dev'
   mintEnrollment(signal: AbortSignal): Promise<string>
   openExternal(url: string): Promise<void>
-  prepareAuth(state: string): Promise<string>
   localDevice(): Promise<LocalDevice>
   pickRepo?(): Promise<import('@mikka/protocol/bridge').PickRepoResult>
   localAccount(): Promise<LocalDeviceAccount>
@@ -40,7 +41,7 @@ export interface BridgeOptions {
   requireUpdate(): Promise<void>
 }
 
-export function registerBridge(options: BridgeOptions): void {
+export function registerBridge(options: BridgeOptions): () => Promise<void> {
   const trusted = (event: IpcMainInvokeEvent): boolean => {
     const frame = event.senderFrame
     return trustedIpcSender(frame, options.rendererUrl ?? options.appUrl)
@@ -53,7 +54,13 @@ export function registerBridge(options: BridgeOptions): void {
     })
   }
 
-  const installer = new LocalInstaller(options.serverUrl ?? options.appUrl, options.mintEnrollment, async (deviceId, ownerId) => {
+  const installer = new LocalInstaller(ownerId => {
+    const scope = options.scope()
+    if (!scope || scope.ownerId !== ownerId) return null
+    return { ...scope, dataDir: daemonDataDir(scope), resources: options.localResources }
+  }, options.mintEnrollment, async (deviceId, ownerId) => {
+    const device = await options.localDevice()
+    if (device.deviceId !== deviceId) return false
     const current = await options.localAccount()
     if (current.ownerId !== ownerId) throw new Error('Signed-in account changed')
     return current.deviceIds.includes(deviceId)
@@ -65,7 +72,6 @@ export function registerBridge(options: BridgeOptions): void {
     return installer.cancel(id)
   })
   handle(IPC.appOpenExternal, url => options.openExternal(typeof url === 'string' ? url : ''))
-  handle(IPC.appPrepareAuth, state => options.prepareAuth(typeof state === 'string' ? state : ''))
   handle(IPC.appUpdateReady, () => options.updates.ready)
   handle(IPC.appInstallUpdate, () => options.updates.install())
   handle(IPC.appRequireUpdate, () => options.requireUpdate())
@@ -80,4 +86,5 @@ export function registerBridge(options: BridgeOptions): void {
   handle(IPC.appSettingsRead, () => options.appSettings?.read())
   handle(IPC.appSettingsWrite, patch => options.appSettings?.write(patch))
   handle(IPC.trayUpdate, state => options.updateTray?.(state))
+  return () => installer.scopeChanged()
 }

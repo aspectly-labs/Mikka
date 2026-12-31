@@ -15,24 +15,16 @@ export const hostedSubscriptionSnapshotSchema = z.strictObject({
   consumerId: z.uuid(), workspaceId: z.uuid(), connectionId: z.uuid(),
   connectionRevision: z.number().int().positive(), modelId: subscriptionModelId,
   route: z.enum(['codex_cpa', 'claude_cpa', 'openai_siwc']),
-  afterPoints: z.literal(true).optional(),
 })
 export type HostedSubscriptionSnapshot = z.infer<typeof hostedSubscriptionSnapshotSchema>
 /**
  * A bot chat frozen on a model an API key or custom provider serves (C22).
- * `ownerId` is the bot's owner; the key may be a teammate's shared one. No key material.
+ * The key belongs to the Bot owner or their workspace. No key material.
  */
 export const hostedApiKeySnapshotSchema = z.strictObject({
   coordinator: z.literal(true).optional(),
   type: z.literal('api_key'), keyId: z.uuid(), ownerId: z.string().min(1),
   consumerId: z.uuid().optional(), workspaceId: z.uuid(), modelId: z.string().min(1).max(128),
-  /** 订阅额度用完后，自动改用 API Key: the subscription this turn would have used, out of quota, and the person's own key it runs on instead. */
-  afterQuota: z.strictObject({
-    subscription: z.enum(['claude', 'codex']), plan: z.string().max(60).nullable(),
-    keyProvider: z.string().min(1).max(20), keyName: z.string().max(60).nullable(),
-  }).optional(),
-  /** 点数不足时改用: Mikka 默认 had no points here, so this turn runs on the next model in 优先使用的模型. Also on a subscription snapshot. */
-  afterPoints: z.literal(true).optional(),
 })
 export type HostedApiKeySnapshot = z.infer<typeof hostedApiKeySnapshotSchema>
 export const hostedModelSelectionSchema = z.discriminatedUnion('type', [hostedSubscriptionSnapshotSchema, hostedApiKeySnapshotSchema])

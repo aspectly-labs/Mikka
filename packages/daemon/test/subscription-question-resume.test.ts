@@ -1,31 +1,26 @@
 // Actual adapters / Claude Agent SDK, local protocol CLI processes and Git.
 // No provider, subscription credentials or external requests.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { pathToFileURL } from 'node:url'
-import { gunzipSync } from 'node:zlib'
+import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { runAssignmentSchema, type RunAssignment } from '@mikka/protocol'
 import { createHostedBotRunner } from '../src/subscription-hosted-runner'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
-import { CodexAdapter } from '../src/adapters/codex'
-import { spawnCli } from '../src/agents/child'
-import { takeCheckpoint } from '../src/agents/checkpoint'
-import { retainDeliverable, snapshotTree } from '../src/agents/publish'
 import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
 import { RunJournal } from '../src/runs/journal'
-import { RunSupervisor } from '../src/runs/supervisor'
-import { Outbox } from '../src/outbox'
 import { MemoryServer } from './memory-server'
 import { Daemon } from '../src/main'
-import { WorktreeManager } from '../src/worktrees'
 import { runPaths } from '../src/agents/run-context'
-import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
+import { blueprintGrant, cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
 
-afterEach(() => { vi.unstubAllEnvs(); cleanupTempDirs() })
+const runners: Array<{ dispose(): Promise<void> }> = []
+afterEach(async () => {
+  await Promise.all(runners.splice(0).map(r => r.dispose()))
+  vi.unstubAllEnvs()
+  cleanupTempDirs()
+})
 const gatewayCredential = (harness: 'codex' | 'claude_code') => ({
   kind: 'provider' as const, protocol: harness === 'codex' ? 'openai' as const : 'anthropic' as const,
   key: 'mkg_' + 'g'.repeat(43),
@@ -38,14 +33,15 @@ const subscriptionContext = (harness: 'codex' | 'claude_code') => ({
 })
 async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment['effort'], threadId?: string) {
   const root = tempDir('question-native-'), stateDir = join(root, 'adapters'), cwd = await makeRepo(), home = tempDir()
-  const config = join(home, harness === 'codex' ? '.codex' : '.claude')
   mkdirSync(stateDir)
   const journal = new RunJournal(join(root, 'runs.json')), deviceId = randomUUID(), runId = randomUUID()
+  const config = join(threadId ? join(stateDir, 'runs', runId, 'runtime-home') : home, harness === 'codex' ? '.codex' : '.claude')
   const context = subscriptionContext(harness)
   const link = new MemoryServer(deviceId).link()
   const binary = resolve(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex-subscription.mjs' : 'fake-claude-subscription.mjs')
   chmodSync(binary, 0o700)
   const runner = await createHostedBotRunner({ stateDir, link, binaries: { [harness]: binary }, journal })
+  runners.push(runner)
   const assignment = { runId, deviceId, ...(threadId ? { issueId: null, threadId } : { issueId: randomUUID(), baseBranch: 'main' }),
     repoId: randomUUID(), harness,
     prompt: 'ORIGINAL_QUESTION', model: 'fixture-model', subscriptionContext: context, modelCredential: gatewayCredential(harness), ...(effort ? { effort } : {}), subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner',
@@ -54,6 +50,8 @@ async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment[
     model: assignment.model, ...(effort ? { effort } : {}), prompt: 'ORIGINAL_QUESTION', env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), FIXTURE_MACHINE_AUTH: '1', CODEX_HOME: join(home, '.codex') }, log: createLogger({ level: 'silent' }) })
   const original = await runner.start(assignment, options(runId))
   for await (const _event of original.events()) { /* actual adapter process */ }
+  // Cold native resume tests verify on-disk session history, effort, and tamper fences after detach.
+  await runner.closeIdleSessions()
   journal.put({ assignment, state: 'stopped', sessionId: original.sessionId, worktree: cwd, lastSeq: 0, error: null,
     stopReason: 'blocked', updatedAt: new Date().toISOString() })
   const nextId = randomUUID()
@@ -69,6 +67,37 @@ async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment[
 
 }
 for (const harness of ['codex', 'claude_code'] as const) {
+  it(`${harness}: a new account in the same hosted worktree receives a clean CLI home`, async () => {
+    const f = await fixture(harness, 'high', randomUUID())
+    const marker = join(f.cwd, 'owner-draft.txt')
+    writeFileSync(marker, 'keep this draft')
+    const custom = tempDir('hosted-config-')
+    writeFileSync(join(custom, 'host-settings'), 'unchanged')
+    const before = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }
+    const next = { ...f.next, requireSessionResume: undefined, resumeSessionId: undefined,
+      subscriptionBinding: { ...f.next.subscriptionBinding!, bindingId: randomUUID() },
+      subscriptionContext: { ...f.context, accountId: 'new-account' },
+      taskEnv: { HOME: custom, CODEX_HOME: custom, CLAUDE_CONFIG_DIR: custom } }
+    const options = { ...f.resumedOptions, env: { ...f.resumedOptions.env, CODEX_HOME: custom, CLAUDE_CONFIG_DIR: custom },
+      continueSession: undefined, requireSessionResume: undefined, standaloneThread: true, prompt: 'NEW_DRAFT' }
+    await expect(f.runner.start({ ...next, resumeSessionId: f.original.sessionId },
+      { ...options, continueSession: f.resumedOptions.continueSession })).rejects.toThrow()
+    const session = await f.runner.start(next, options)
+    try {
+      for await (const _event of session.events()) { /* local fixture CLI */ }
+      const home = join(f.stateDir, 'runs', next.runId, 'runtime-home')
+      const path = harness === 'codex' ? join(home, '.codex', 'sessions', 'fixture-subscription-thread.json')
+        : join(home, '.claude', 'projects', 'fixture-question.json')
+      expect(JSON.parse(readFileSync(path, 'utf8')).messages).toEqual(['NEW_DRAFT'])
+      expect(JSON.parse(readFileSync(f.history(f.assignment.runId), 'utf8')).messages).toEqual(['ORIGINAL_QUESTION'])
+      expect(readFileSync(marker, 'utf8')).toBe('keep this draft')
+      expect(readFileSync(join(custom, 'host-settings'), 'utf8')).toBe('unchanged')
+      expect(existsSync(join(custom, 'fixture-auth.json'))).toBe(false)
+      expect(options.env.CODEX_HOME).toBe(custom)
+      expect({ HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }).toEqual(before)
+    } finally { await session.cancel() }
+  }, 45000)
+
   it(`${harness}: hosted thread resumes after gateway renewal and refuses a different thread`, async () => {
     const f = await fixture(harness, 'high', randomUUID())
     const next = runAssignmentSchema.parse({ ...f.next, requireSessionResume: undefined,
@@ -153,7 +182,8 @@ for (const harness of ['codex', 'claude_code'] as const) {
 }
 
 for (const harness of ['codex', 'claude_code'] as const) {
-  it(`${harness}: daemon supervisor delivers a required question answer to the original subscription session`, async () => {
+  it.each(['question', 'subscription', 'api_key'])(`${harness}: daemon resumes %s on the original hosted session`, async kind => {
+    const question = kind === 'question'
     vi.stubEnv('HOME', tempDir()); vi.stubEnv('CODEX_HOME', join(process.env.HOME!, '.codex')); vi.stubEnv('FIXTURE_MACHINE_AUTH', '1')
     const dataDir = tempDir('question-supervisor-'), repo = await makeRepo(), deviceId = randomUUID(), repoId = randomUUID()
     const server = new MemoryServer(deviceId)
@@ -165,10 +195,13 @@ for (const harness of ['codex', 'claude_code'] as const) {
     const binary = resolve(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex-subscription.mjs' : 'fake-claude-subscription.mjs')
     const daemon = await new Daemon({ dataDir, flavor: 'dev', link, credential: 'synthetic', hostedSubscriptions: true,
       harnessBinaries: { [harness]: binary }, quotaSource: null, log: createLogger({ level: 'silent' }) }).start()
-    const input = { issueId: randomUUID(), repoId, baseBranch: 'main', harness, prompt: 'ORIGINAL_QUESTION', model: 'fixture-model', effort: 'high' as const,
-      modelCredential: gatewayCredential(harness), subscriptionContext: subscriptionContext(harness),
-      preserveQuestionWorktree: true, subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner', workspaceId: randomUUID(),
-        consumerId: randomUUID(), route: harness === 'codex' ? 'codex_cli' as const : 'claude_code_cli' as const } }
+    const input = { issueId: randomUUID(), threadId: randomUUID(), repoId, baseBranch: 'main', harness, model: 'fixture-model', effort: 'high' as const,
+      ...(question ? { kind: 'acceptance' as const, blueprint: blueprintGrant('review'), prompt: 'ORIGINAL_QUESTION', preserveQuestionWorktree: true }
+        : { kind: 'implement' as const, blueprint: blueprintGrant(), prompt: 'FIRST_TURN' }),
+      modelCredential: gatewayCredential(harness),
+      ...(kind === 'api_key' ? {} : { subscriptionContext: subscriptionContext(harness),
+        subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner', workspaceId: randomUUID(),
+          consumerId: randomUUID(), route: harness === 'codex' ? 'codex_cli' as const : 'claude_code_cli' as const } }) }
     const finish = async (runId: string) => {
       await daemon.syncWithServer()
       await waitFor(() => daemon.supervisor.list().some(run => run.runId === runId))
@@ -178,143 +211,20 @@ for (const harness of ['codex', 'claude_code'] as const) {
     try {
       const first = server.queueRun(deviceId, input), original = await finish(first)
       expect(original.sessionId).toBeTruthy()
-      const next = server.queueRun(deviceId, { ...input, prompt: 'FULL BRIEF MUST NOT REPLAY', followUp: 'OWNER_ANSWER',
-        continuesRunId: first, resumeSessionId: original.sessionId!, requireSessionResume: true })
+      const next = server.queueRun(deviceId, { ...input, blueprint: { ...input.blueprint, attemptId: randomUUID() }, prompt: 'FULL BRIEF MUST NOT REPLAY', followUp: 'OWNER_ANSWER',
+        continuesRunId: first, resumeSessionId: original.sessionId!, requireSessionResume: question })
       const resumed = await finish(next)
       expect(resumed).toMatchObject({ sessionId: original.sessionId, worktree: original.worktree })
-      expect(new RunJournal(join(dataDir, 'runs.json')).get(next)?.questionResumeState).toBe('accepted')
+      if (question) expect(new RunJournal(join(dataDir, 'runs.json')).get(next)?.questionResumeState).toBe('accepted')
       const config = join(process.env.HOME!, harness === 'codex' ? '.codex' : '.claude')
       expect(JSON.parse(readFileSync(join(config, 'fixture-effort.json'), 'utf8'))).toMatchObject({ effort: 'high', sessionId: original.sessionId })
       const historyPath = harness === 'codex' ? join(config, 'sessions', 'fixture-subscription-thread.json')
         : join(config, 'projects', 'fixture-question.json')
       const history = JSON.parse(readFileSync(historyPath, 'utf8'))
-      expect(history.messages).toHaveLength(2)
-      expect(history.messages[1]).toBe('OWNER_ANSWER')
-      expect(history.messages.join('')).not.toContain('FULL BRIEF MUST NOT REPLAY')
+      expect(history.messages).toEqual([input.prompt, 'OWNER_ANSWER'])
     } finally { await daemon.stop() }
   }, 45000)
 }
-
-it('codex: a real legacy submitted journal accepts an explicitly retained fixture worktree without rewriting history', async () => {
-  vi.stubEnv('HOME', tempDir()); vi.stubEnv('CODEX_HOME', join(process.env.HOME!, '.codex')); vi.stubEnv('FIXTURE_MACHINE_AUTH', '1')
-  const root = tempDir('question-journal-')
-  const roots = { botWorkspaces: join(root, 'bot-workspaces'), worker: join(root, 'worker') }
-  const repoPath = join(roots.botWorkspaces, randomUUID()), stateDir = join(roots.worker, 'adapters')
-  mkdirSync(roots.botWorkspaces, { recursive: true }); mkdirSync(stateDir, { recursive: true })
-  renameSync(await makeRepo(), repoPath)
-  const artifact = 'factory retained delivery\n7 - 4 = 3\nverified artifact\n'
-  const binary = join(root, 'fake-codex-legacy-submission.mjs')
-  const source = readFileSync(resolve(import.meta.dirname, 'fakes/fake-codex-subscription.mjs'), 'utf8')
-  const marker = "    if (prompt === 'ORIGINAL_QUESTION') {"
-  expect(source.split(marker)).toHaveLength(2)
-  // Extend only this disposable CLI process. It writes the file and calls the
-  // real MCP submit tool; no test code writes a journal state.
-  writeFileSync(binary, source.replace(marker, `
-    if (prompt === 'LEGACY_OWNER_ANSWER') {
-      writeFileSync('artifact.txt', ${JSON.stringify(artifact)})
-      const args = JSON.parse(process.argv.find(value => value.startsWith('mcp_servers.mikka.args=')).slice('mcp_servers.mikka.args='.length))
-      execFileSync(process.execPath, args, { input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'submit', arguments: { summary: 'Synthetic answered delivery' } } }) + '\\n', stdio: ['pipe', 'pipe', 'pipe'] })
-    }
-${marker}`))
-  chmodSync(binary, 0o700)
-  const deviceId = randomUUID(), repoId = randomUUID(), issueId = randomUUID()
-  const server = new MemoryServer(deviceId), log = createLogger({ level: 'silent' })
-  const link = server.link()
-  const journalPath = join(roots.worker, 'runs.json'), journal = new RunJournal(journalPath)
-  const outbox = new Outbox(join(roots.worker, 'outbox'), link, log)
-  const runner = await createHostedBotRunner({ stateDir, link, journal, binaries: { codex: binary } })
-  const supervisor = new RunSupervisor({ journal, adapterStateDir: stateDir, outbox, log,
-    worktrees: new WorktreeManager(join(roots.worker, 'worktrees')),
-    adapters: new Map([['codex', new CodexAdapter({ stateDir, binary, spawnCli })]]),
-    startSubscription: runner.start,
-    prepareRunToolApproval: async assignment => new ToolApprovalGate(assignment.runId, { isLive: () => true }),
-    repository: () => ({ repoId, name: 'Retained question fixture', path: repoPath }),
-    prepareRepository: async () => {}, baseRef: async () => 'main',
-    publisher: { snapshot: ({ worktree, repo }) => snapshotTree(repo.path, worktree),
-      publish: async () => { throw new Error('This unverified fixture must not publish') } },
-  })
-  const firstInput = runAssignmentSchema.parse({ runId: randomUUID(), deviceId, issueId, repoId,
-    baseBranch: 'main', kind: 'implement', harness: 'codex', model: 'fixture-model', prompt: 'ORIGINAL_QUESTION',
-    modelCredential: gatewayCredential('codex'), subscriptionContext: subscriptionContext('codex'),
-    preserveQuestionWorktree: true, subscriptionBinding: { bindingId: randomUUID(), ownerId: 'fixture-owner',
-      workspaceId: randomUUID(), consumerId: randomUUID(), route: 'codex_cli' } })
-  const finish = async (assignment: RunAssignment) => {
-    server.queueRun(deviceId, assignment)
-    // The real daemon claims before starting. Its tool gate requires the live
-    // server lease; queueing alone supplies no authority to launch the CLI.
-    const claimed = runAssignmentSchema.parse(await link.claimRun(deviceId, assignment.runId))
-    supervisor.start(claimed)
-    await supervisor.idle()
-    await outbox.flushAll()
-    return new RunJournal(journalPath).get(assignment.runId)!
-  }
-  try {
-    const original = await finish(firstInput)
-    const originalCompletion = server.runs.get(firstInput.runId)!.completion!
-    expect({ state: original.state, error: original.error, completion: originalCompletion },
-      `Synthetic question startup: ${JSON.stringify({ original, completion: originalCompletion })}`)
-      .toMatchObject({ state: 'stopped', completion: { stopReason: 'asked_human', report: { question: { questionId: expect.any(String) } } } })
-    const questionId = originalCompletion.report.question!.questionId
-    expect(original).toMatchObject({ state: 'stopped', stopReason: 'asked_human', waitingQuestionId: questionId })
-    expect(original.sessionId).toBeTruthy()
-    // Reproduce the old claim's omission, without using the newer deliverable
-    // flag or granting read-only/report-only treatment to the assignment.
-    const answer = runAssignmentSchema.parse({ ...firstInput, runId: randomUUID(), questionId,
-      prompt: 'FULL BRIEF MUST NOT REPLAY', followUp: 'LEGACY_OWNER_ANSWER',
-      continuesRunId: firstInput.runId, resumeSessionId: original.sessionId, requireSessionResume: true })
-    const resumed = await finish(answer), completion = server.runs.get(answer.runId)!.completion!
-    expect(resumed).toMatchObject({ state: 'stopped', stopReason: 'submitted', questionResumeState: 'accepted',
-      sessionId: original.sessionId, worktree: original.worktree, baseCommit: original.baseCommit,
-      error: 'Submitted, but no verify command ran; the work is unverified' })
-    expect(resumed.assignment.factoryExecuteKind).toBeUndefined()
-    expect(resumed.assignment.factoryCheck).toBeUndefined()
-    expect(resumed.assignment.policy?.readOnly).not.toBe(true)
-    expect(resumed.assignment.verifyCommand).toBeUndefined()
-    expect(resumed.deliverableCommit).toBeUndefined()
-    expect(completion).toMatchObject({ stopReason: 'submitted', report: { verify: { status: 'not_run' }, sourceCommit: original.baseCommit } })
-    expect(completion.report.publish).toBeUndefined()
-    expect(completion.report.deliverableCommit).toBeUndefined()
-    expect(new RunJournal(journalPath).get(firstInput.runId)).toEqual(original)
-    const historyPath = join(process.env.HOME!, '.codex', 'sessions', 'fixture-subscription-thread.json')
-    const historyBefore = readFileSync(historyPath)
-    expect(JSON.parse(historyBefore.toString()).messages).toEqual(['ORIGINAL_QUESTION', 'LEGACY_OWNER_ANSWER'])
-    const worktreePath = resumed.worktree!, git = (...args: string[]) => execFileSync('git', args, { cwd: worktreePath })
-    // This fixture wrote an uncommitted artifact into the actual worktree.
-    // The real legacy run above produces the journal and artifact, not a retained
-    // commit. Prepare that separate physical precondition explicitly with the
-    // existing host function; this is not a replay of an old production history.
-    expect(git('rev-parse', 'HEAD').toString().trim()).toBe(resumed.baseCommit)
-    expect(readFileSync(join(worktreePath, 'artifact.txt'), 'utf8')).toBe(artifact)
-    const journalBefore = readFileSync(journalPath), completionBefore = structuredClone(completion)
-    const head = await retainDeliverable(repoPath, worktreePath, answer.runId)
-    expect(readFileSync(journalPath)).toEqual(journalBefore)
-    expect(server.runs.get(answer.runId)!.completion).toEqual(completionBefore)
-    expect(readFileSync(historyPath)).toEqual(historyBefore)
-    expect(git('rev-parse', 'HEAD').toString().trim()).toBe(head)
-    expect(head).not.toBe(resumed.baseCommit)
-    expect(git('status', '--porcelain').toString()).toBe('')
-    expect(readFileSync(join(worktreePath, 'artifact.txt'), 'utf8')).toBe(artifact)
-    const taken = (await takeCheckpoint({ repoPath, worktree: worktreePath, baseCommit: resumed.baseCommit! }))!
-    const patch = gunzipSync(Buffer.from(taken.checkpoint.patch, 'base64'))
-    const input = { producerRunId: answer.runId, producerSessionId: resumed.sessionId!, deviceId, deviceRepoId: repoId, issueId,
-      repoPath, worktreePath, sourceCommit: resumed.baseCommit!,
-      checkpoint: { patchSha256: createHash('sha256').update(patch).digest('hex'), patchBytes: patch.length, files: taken.checkpoint.files },
-      legacyQuestionSubmission: { questionId, continuesRunId: firstInput.runId } }
-    const indexPath = join(git('rev-parse', '--git-dir').toString().trim(), 'index'), indexBefore = readFileSync(indexPath)
-    // Import the unchanged standalone production probe, including its path,
-    // journal, Git and checkpoint checks, over the Supervisor's actual files.
-    const { inspectRetainedDeliverable } = await import(pathToFileURL(resolve(import.meta.dirname, '../../../scripts/e2b/inspect-retained-deliverable.mjs')).href)
-    const observed = await inspectRetainedDeliverable(input, roots)
-    expect(observed).toMatchObject({ producerRunId: answer.runId, sessionId: original.sessionId, worktreePath,
-      head, tree: taken.tree, clean: true, diffSha256: input.checkpoint.patchSha256, diffBytes: patch.length })
-    await expect(inspectRetainedDeliverable({ ...input, legacyQuestionSubmission: undefined }, roots))
-      .rejects.toThrow('retained_delivery_journal_state_mismatch')
-    expect(readFileSync(journalPath)).toEqual(journalBefore)
-    expect(readFileSync(indexPath)).toEqual(indexBefore)
-    expect(readFileSync(historyPath)).toEqual(historyBefore)
-    expect(git('rev-parse', 'HEAD').toString().trim()).toBe(head)
-  } finally { await supervisor.stop(); await outbox.close() }
-}, 45000)
 
 it.each(['latest-history', 'stale-ledger-run', 'missing-latest-history'] as const)(
   'codex: explicit recovery of an accepted failed continuation preserves exact SID and scope: %s',

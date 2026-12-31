@@ -13,9 +13,9 @@ import { createIssueForUserInTransaction } from '@/lib/issue-create'
 import { lockTeamRelations } from '@/lib/team-access'
 import type { ActivityActor } from '@/lib/activity-actor'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
-import type { CreateOnlyCommand } from '@/lib/task-create-command'
+import type { backlogTaskDraft } from '@/lib/task-draft'
 
-type TeamTaskInput = Pick<CreateOnlyCommand, 'requestId' | 'title' | 'content' | 'status' | 'priority'> & { teamId: string }
+type TeamTaskInput = ReturnType<typeof backlogTaskDraft> & { requestId: string; teamId: string }
 type WorkspaceTx = Parameters<Parameters<typeof workspaceDb.transaction>[0]>[0]
 class TeamCreateError extends Error { constructor(readonly code: 'teamIssueAccessDenied' | 'teamIssueRequestConflict' | 'teamIssueChanged') { super(code) } }
 
