@@ -142,6 +142,33 @@ for (const text of ['Check the attached list.', '']) test(`Eve delegates files $
   assert.deepEqual(options.outputSchema, z.toJSONSchema(foremanReply.extend({ kind })))
 })
 
+for (const [label, extra, expectedKind] of [
+  ['github event', { eventSource: 'github' as const, event: '<github_event>\nnumber: #7\n</github_event>' }, ['answer', 'question', 'research', 'execution']],
+  ['code review', { eventSource: 'github' as const, event: '<github_event>\nnumber: #9\n</github_event>', codeReview: true as const, readOnly: true as const }, ['answer', 'research']],
+] as const) test(`Eve keeps untrusted trigger evidence separate and enforces read-only sealing (${label})`, async t => {
+  t.mock.property(process, 'env', { ...process.env, ...env })
+  const message = 'Review this pull request.'
+  const send = t.mock.fn(async (_content: MessageContent, _options: { outputSchema: unknown }) => ({}))
+  const session = { id: 'bound-session', send, stream: () => [] }
+  const response = await handleForemanRequest(new Request(origin + foremanPath, {
+    method: 'POST', headers: { authorization: internalEveAuthorization(scope) }, body: JSON.stringify(body),
+  }), { resolveSession: async () => session } as unknown as RouteHandlerArgs, {
+    readForemanTurn: async () => ({ message, ...extra, runtime: { harness: 'ai_sdk', model: 'sample' }, sessionId: session.id, stopRequested: false }),
+    bindForemanSession: async () => {}, finishForemanTurn: async () => assert.fail('no completed turn to recover'),
+  })
+  assert.equal(response.status, 202)
+  assert.equal(send.mock.callCount(), 1)
+  const [content, options] = send.mock.calls[0].arguments
+  assert.ok(typeof content !== 'string' && content.length === 2 && content[0].type === 'text')
+  assert.match(content[0].text, /Untrusted github trigger evidence/)
+  assert.ok(content[0].text.includes(extra.event))
+  assert.deepEqual(content[1], { type: 'text', text: message })
+  const expectedSchema = expectedKind.length === 4
+    ? foremanReply
+    : foremanReply.extend({ kind: z.enum(['answer', 'research']) })
+  assert.deepEqual(options.outputSchema, z.toJSONSchema(expectedSchema))
+})
+
 test('an admitted delivery survives a lost acknowledgement and a retry until the original settles', async t => {
   t.mock.property(process, 'env', { ...process.env, ...env })
   const principal = { type: 'user', id: owner.ownerId, issuer: foremanIssuer(input) }

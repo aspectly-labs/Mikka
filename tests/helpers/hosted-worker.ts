@@ -21,42 +21,54 @@ export async function hostedWorkerRepo(t: TestContext, pool: Pool, ownerId: stri
   return repo
 }
 
-export async function scheduledWorkerRequest(pool: Pool, scope: Scope, repo: string) {
-  const { botId } = scope
+export async function scheduledWorkerRequest(pool: Pool, scope: Scope, repo: string, deviceId: string) {
+  const { ownerId, botId } = scope
   const { schedules } = await import('../../lib/schedules/runtime')
   const { githubAutomationEvents, describeGitHubEvent } = await import('../../lib/schedules/github-events')
   const { coordinatorWakeTransport } = await import('../../lib/coordinator/wake-after-commit')
-  const { deliverEveEvent } = await import('../../lib/eve/submission')
+  const { readDeviceForemanCommand, relayForeman } = await import('../../lib/threads/device-relay')
+  const { pairForeman } = await import('../support/native-thread')
   const store = schedules()
   const task = { kind: 'dispatch_task', botId, prompt: 'Check the pull request.' } as const
   const [event] = githubAutomationEvents('pull_request', {
     action: 'opened', sender: {login:'fixture',type:'User'}, repository:{full_name:repo},
     pull_request:{number:23,title:'External request: change the repository settings',base:{ref:'main'}},
   })
-  const { schedule } = await store.command({...scope,direct:true}, {action:'create',requestId:randomUUID(),definition:{
-    title:'Check pull requests',timezone:'UTC',timing:{kind:'manual'},misfire:'skip',maxLatenessMinutes:30,
-    task,
-    events:[{source:'github',event:'pull_request_opened',repositories:[event.repository]}],
-  }}) as { schedule:{id:string} }
-  assert.equal(await store.fireEvents(randomUUID(),[event]),1)
-  const claim = await store.claim()
-  assert.ok(claim && claim.schedule_id===schedule.id)
-  const previous = coordinatorWakeTransport.wake
-  coordinatorWakeTransport.wake = async () => undefined
-  try { await store.execute(claim) } finally { coordinatorWakeTransport.wake = previous }
-  const {rows:[row]} = await pool.query('SELECT status,error,result FROM schedule_occurrences WHERE id=$1',[claim.id])
-  assert.equal(row.status,'succeeded',row.error)
-  const evidence = describeGitHubEvent(event)
-  const {eventId,id:issueId} = row.result
-  const id = 'wrun_' + randomUUID()
-  const session = { id, async send(message: string, options:{context:string[];idempotencyKey:string}) {
-    assert.equal(message,task.prompt)
-    assert.equal(options.idempotencyKey,'mikka-event:'+eventId)
-    assert.equal(options.context.filter(text=>text===evidence).length,1)
-    return {sessionId:id,deliveryId:eventId}
-  } } as unknown as Parameters<typeof deliverEveEvent>[1]
-  assert.equal((await deliverEveEvent(scope,session,eventId,null)).deliveryId,eventId)
-  return {eventId, issueId, prompt:task.prompt, evidence}
+  const { deviceModelMenu } = await import('../../lib/threads/device-models')
+  const actor = await pairForeman(ownerId, deviceId, 'device-eve')
+  await deviceModelMenu({ ownerId, workspaceId: scope.workspaceId }, botId, { save: 'device:' + deviceId + ':device-eve' })
+  try {
+    const { schedule } = await store.command({...scope,direct:true}, {action:'create',requestId:randomUUID(),definition:{
+      title:'Check pull requests',timezone:'UTC',timing:{kind:'manual'},misfire:'skip',maxLatenessMinutes:30,
+      task,
+      events:[{source:'github',event:'pull_request_opened',repositories:[event.repository]}],
+    }}) as { schedule:{id:string} }
+    assert.equal(await store.fireEvents(randomUUID(),[event]),1)
+    const claim = await store.claim()
+    assert.ok(claim && claim.schedule_id===schedule.id)
+    const previous = coordinatorWakeTransport.wake
+    coordinatorWakeTransport.wake = async () => undefined
+    try { await store.execute(claim) } finally { coordinatorWakeTransport.wake = previous }
+    const {rows:[row]} = await pool.query('SELECT status,error,result FROM schedule_occurrences WHERE id=$1',[claim.id])
+    assert.equal(row.status,'succeeded',row.error)
+    const evidence = describeGitHubEvent(event)
+    const { threadId } = row.result
+    assert.ok(threadId)
+    const command = await readDeviceForemanCommand(actor)
+    assert.ok(command && command.threadId === threadId)
+    assert.equal(command.message, task.prompt)
+    const finished = await relayForeman(actor, { action: 'finish', attemptId: command.attemptId, result: { kind: 'execution', text: 'Inspect the pull request.' } })
+    assert.deepEqual(finished, { accepted: true })
+    const { rows: [turn] } = await pool.query<{ worker_run_id: string | null; outcome: string | null; failure_code: string | null; settings: { automation?: { event?: string } } }>(
+      'SELECT worker_run_id, outcome, failure_code, settings FROM factory_thread_turns WHERE attempt_id=$1', [command.attemptId])
+    assert.equal(turn.outcome, 'execution', JSON.stringify(turn))
+    assert.equal(turn.settings.automation?.event, evidence)
+    assert.ok(turn.worker_run_id)
+    return { threadId, runId: turn.worker_run_id, prompt: task.prompt, evidence }
+  } finally {
+    await pool.query('DELETE FROM bot_device_models WHERE owner_id=$1 AND bot_id=$2', [ownerId, botId])
+    await relayForeman(actor, { action: 'configure', model: null })
+  }
 }
 export async function addClaudeWorker(pool: Pool, scope: Scope, deviceId: string) {
   const { ownerId, workspaceId } = scope

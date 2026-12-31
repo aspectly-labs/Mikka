@@ -31,6 +31,7 @@ import type { ThreadModelChoice } from '@/lib/thread-model-choice'
 import { repositoryWorkerChoice } from './repository-worker'
 import type { StandaloneAdmission } from './standalone-input'
 import { verifiedDelegation, type Delegation } from '../factory/foreman-decision'
+import type { ForemanAutomation } from './foreman-input'
 
 type RepositoryStart = Omit<StandaloneAdmission, 'sourceRun' | 'selection'> & {
   delegation: Delegation
@@ -40,6 +41,7 @@ type RepositoryStart = Omit<StandaloneAdmission, 'sourceRun' | 'selection'> & {
   ownerMessage?: string
   workerBrief?: string
   acceptedWork?: AcceptedWork
+  automation?: ForemanAutomation
   key: string
   fingerprint: string
 }
@@ -85,10 +87,45 @@ async function cloudWorkspace(client: PoolClient, actor: { userId: string; works
   return { agentId: runtime.agentId, deviceRepoId: repo.id }
 }
 
+function repositoryExecutionEnvelope(input: {
+  automation?: ForemanAutomation
+  issueId: string
+  outcome: Delegation['outcome']
+  hasRepository: boolean
+  needsSpec: boolean
+  continuationReadOnly?: boolean
+}) {
+  const { automation, issueId, outcome, hasRepository, needsSpec, continuationReadOnly } = input
+  const sealedReadOnly = Boolean(continuationReadOnly || automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
+  const factoryExecution = automation
+    ? buildFactoryExecutionEnvelope({
+        entrypoint: 'automation', taskKind: 'dispatch_task', codeReview: Boolean(automation.codeReview),
+        readOnly: sealedReadOnly, hasRepository, requestedOutcome: sealedReadOnly ? 'answer' : outcome,
+        needsSpec: !sealedReadOnly && needsSpec,
+      })
+    : buildFactoryExecutionEnvelope({
+        entrypoint: 'thread', issueId, requestedOutcome: outcome, hasRepository,
+        needsSpec, readOnly: continuationReadOnly,
+      })
+  const scheduleMeta = automation ? {
+    submissionId: automation.occurrenceId,
+    schedule: {
+      scheduleId: automation.scheduleId, occurrenceId: automation.occurrenceId,
+      ...(automation.event ? { evidence: automation.event } : {}),
+      ...(automation.codeReview ? { codeReview: true as const } : {}),
+      ...(automation.source === 'webhook' ? { webhook: true as const }
+        : automation.source === 'linear' ? { linear: true as const }
+        : automation.source === 'slack' ? { slack: true as const }
+        : { event: true as const }),
+    },
+  } : undefined
+  return { factoryExecution, scheduleMeta }
+}
+
 /** The caller owns the request lock, workspace lease and Factory transaction.
  * Only the admitted Factory queue can allocate this work thread. */
 export async function queueRepositoryThread(client: PoolClient, input: RepositoryStart) {
-  const { userId, workspaceId, botId, environmentId, machine, repositoryKey, message, key } = input
+  const { userId, workspaceId, botId, environmentId, machine, repositoryKey, message, key, automation } = input
   const decision = repositoryDelegation(input)
   const planning = decision.stage === 'spec'
   const { needsSpec } = decision
@@ -107,14 +144,18 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
   const issueId = issue.id
   if (!input.previousRunId) {
     await bindEmptyWorkThread(client,{...scope,environmentId,threadId:input.threadId},issueId)
+    if (automation) {
+      const { recordScheduleSource } = await import('@/lib/schedules/store-queries')
+      await recordScheduleSource(client, issueId, userId, workspaceId, automation.scheduleId)
+    }
   }
   const sourceEventId = factoryEventId('thread-start', userId + ':' + key)
   const continuation = await repositoryWorkerChoice(client, input, issueId, decision)
   const previous = continuation?.previousRunId ?? input.previousRunId
   const defaults = continuation ? undefined : await readOwnedBotSettings(client, scope, botId)
-  const factoryExecution = buildFactoryExecutionEnvelope({
-    entrypoint: 'thread', issueId, requestedOutcome: decision.outcome, hasRepository: Boolean(remote),
-    needsSpec, readOnly: continuation?.readOnly,
+  const { factoryExecution, scheduleMeta } = repositoryExecutionEnvelope({
+    automation, issueId, outcome: decision.outcome, hasRepository: Boolean(remote), needsSpec,
+    continuationReadOnly: continuation?.readOnly,
   })
   const writes = !planning && !factoryExecution.readOnly && factoryExecution.githubWriteAllowed
   await db.insert(coordinatorEvents).values({
@@ -128,6 +169,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
       threadSubmission: continuation?.threadSubmission,
       postedToChat: true, taskDestination: machine,
       threadRunSettings: { environmentId },
+      ...scheduleMeta,
       factoryExecution,
     },
   })

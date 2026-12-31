@@ -2,7 +2,7 @@ import 'server-only'
 import { eq, sql } from 'drizzle-orm'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
-import { workspaceDb } from '@/lib/workspace-db'
+import { withProjectResourceLease } from '@/lib/project-resources/store'
 import { requireWorkspace } from '@/lib/workspace-access'
 import { repositoryAvailable } from '@/lib/workspace-admin/bots'
 import { ScheduleError } from '@/lib/schedules/contract'
@@ -24,7 +24,7 @@ export async function configuredReviewDispatch<T>(input: DispatchInput, dispatch
   }
   if (!repository.enabled || repository.workspaceId !== input.workspaceId || repository.ownerId !== input.ownerId
     || input.source !== 'github' || !input.event) throw new ScheduleError('scheduleDispatchUnavailable', 403)
-  return workspaceDb.transaction(async tx => {
+  return withProjectResourceLease(input.ownerId, input.workspaceId, async tx => {
     await requireWorkspace(tx, input.workspaceId, input.ownerId, true)
     if (!await repositoryAvailable(input.workspaceId, repository.repository)) throw new ScheduleError('scheduleRepositoryUnavailable', 403)
     const client = await connectForCommitEffects(pool)
@@ -48,7 +48,7 @@ export async function configuredReviewDispatch<T>(input: DispatchInput, dispatch
         ? 'The workspace administrator authorized posting the concrete review findings to this pull request through the normal GitHub capability. Keep its existing permission gates. Never post credentials, private configuration or unrelated workspace content.'
         : 'Keep the review in this task report. No GitHub write is authorized by summary mode.',
     ].join('\n\n')
-    return dispatch({ ...input, codeReview: true, task: { ...input.task, prompt } })
+    return dispatch({ ...input, codeReview: true, repositoryKey: repository.repository, task: { ...input.task, prompt } })
     }))) } finally { client.release() }
   })
 }

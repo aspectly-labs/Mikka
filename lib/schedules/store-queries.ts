@@ -133,7 +133,7 @@ export async function scheduleUsage(
   const days = cmd.days ?? 14
   const zone = row.definition.timezone
   const runs = await tx.query<{ day: string; runs: number; skipped: number; tasks: number }>(`SELECT to_char((created_at AT TIME ZONE $2)::date,'YYYY-MM-DD') AS day,
-    count(*) FILTER (WHERE ${COUNTED})::int runs,count(*) FILTER (WHERE status='skipped')::int skipped,count(*) FILTER (WHERE result ? 'eventId')::int tasks
+    count(*) FILTER (WHERE ${COUNTED})::int runs,count(*) FILTER (WHERE status='skipped')::int skipped,count(*) FILTER (WHERE result ? 'eventId' OR result ? 'threadId')::int tasks
     FROM schedule_occurrences WHERE schedule_id=$1 AND created_at>=(date_trunc('day',now() AT TIME ZONE $2)-($3::int-1)*interval '1 day') AT TIME ZONE $2 GROUP BY 1 ORDER BY 1 DESC`, [row.id, zone, days])
   const privileged = row.owner_id === actor.ownerId || access.role !== 'member'
   // A private thread may contain unrelated interactive work. Attribute

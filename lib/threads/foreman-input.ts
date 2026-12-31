@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { factoryExecutionEnvelopeSchema } from '../factory/execution-envelope'
 import { threadModelChoice } from '../thread-model-choice'
 import { MODEL_ROUTING_EFFORTS } from '../model-routing'
 import { projectRepositoryKey } from '../project-resources/contracts'
@@ -9,9 +10,22 @@ export const foremanModel = z.strictObject({
   id: z.string().trim().min(1).max(1000),
   effort: z.enum(MODEL_ROUTING_EFFORTS).optional(),
 })
+// Server-created from a verified automation occurrence; never client-supplied.
+export const foremanAutomation = z.strictObject({
+  scheduleId: z.uuid(),
+  occurrenceId: z.uuid(),
+  source: z.enum(['github', 'linear', 'slack', 'webhook']),
+  event: z.string().min(1).max(300_000).optional(),
+  codeReview: z.literal(true).optional(),
+  readOnly: z.boolean().optional(),
+  repositoryKey: projectRepositoryKey.optional(),
+  factoryExecution: factoryExecutionEnvelopeSchema,
+})
+export type ForemanAutomation = z.infer<typeof foremanAutomation>
 export const foremanSettings = z.strictObject({
   // Server-created, after checking the parent thread and selected message.
   reference: z.strictObject({ threadId: z.uuid(), quote: z.string().max(100_000) }).optional(),
+  automation: foremanAutomation.optional(),
   foremanModel: foremanModel.optional(),
   workerModel: threadModelChoice.optional(),
   repositoryKey: projectRepositoryKey.optional(),
@@ -24,7 +38,7 @@ export const factoryThreadStart = z.strictObject({
   expectedUnavailableDeviceId: z.uuid().optional(),
   requestId: z.uuid(), botId: z.uuid(), environmentId: z.uuid().nullish(),
   message: z.string().trim().min(1).max(10_000),
-  ...foremanSettings.omit({workerModel:true,reference:true}).shape,
+  ...foremanSettings.omit({workerModel:true,reference:true,automation:true}).shape,
 }).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey) : input.expectedQuestionId === undefined)
   .refine(input => !(input.delivery || input.needsSpec) || Boolean(input.repositoryKey && input.environmentId))
   .refine(input => input.delivery !== 'report' || !input.needsSpec)

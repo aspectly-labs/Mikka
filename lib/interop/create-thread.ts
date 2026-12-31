@@ -12,8 +12,7 @@ import { taskRunSettingsSchema } from '@/lib/task-run-settings-schema'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
 import { assertCredentialSafeChat } from '@/lib/credentials/chat-guard'
 import { ThreadInvariantError } from '@/lib/threads/invariants'
-import { admitForemanTurn } from '@/lib/factory/foreman'
-import { botChatLockSql } from '@/lib/eve/submission'
+import { admitHostedBotMessage, lockBotChat } from '@/lib/threads/foreman-home'
 import { ensureBotHomeThread } from '@/lib/threads/store'
 import { InteropError } from './errors'
 import { admitPrincipal, type InteropPrincipal } from './principal'
@@ -82,7 +81,7 @@ export async function createDirectThread(
             AND "botId" IS DISTINCT FROM ${botId}::uuid LIMIT 1`)
         if (previous.rows.length) throw new InteropError('interop_invalid_request')
       }
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(userId, botId)},0))`)
+      await lockBotChat(tx, { ownerId: userId, botId })
       // The home writer locks the active, owned Bot in this Workspace until commit.
       const home = await ensureBotHomeThread(tx, { workspaceId, ownerId: userId, botId })
       if (!home) throw new InteropError('interop_not_found')
@@ -91,7 +90,7 @@ export async function createDirectThread(
         botId, submissionId: requestId, filesValidated: true, taskDestination: machine,
         threadRunSettings: environmentId || model ? { ...(environmentId && { environmentId }), ...(model && { model }) } : undefined,
       })
-      if (!submission.duplicate) await admitForemanTurn(tx, { ownerId: userId, workspaceId, botId, threadId: home.id }, submission.eventId)
+      if (!submission.duplicate) await admitHostedBotMessage(tx, { ownerId: userId, workspaceId, botId }, submission.eventId, undefined, { message })
       return submission
     })
   } catch (error) {

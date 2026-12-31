@@ -75,6 +75,10 @@ before(async () => {
   for (const [person, repo] of [[owner, repository], [outsider, foreignRepository]]) {
     await pool.query('INSERT INTO github_repository_installations ("userId","remoteKey","githubAccountId","installationId","repositoryId") VALUES ($1,$2,\'1\',1,1)', [person, repo])
   }
+  const { relayForeman } = await import('@/lib/threads/device-relay')
+  const deviceId = randomUUID()
+  await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled,"sessionOpenedAt") VALUES($1,$2,'Review test device','local',true,now())`, [deviceId, owner])
+  await relayForeman({ ownerId: owner, deviceId, tokenId: randomUUID() }, { action: 'configure', model: 'test-foreman' })
 })
 
 after(async () => {
@@ -88,6 +92,7 @@ after(async () => {
   await pool.query('DELETE FROM workspace_setting_values WHERE "workspaceId"=ANY($1::uuid[])', [workspaceIds])
   await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [[owner, member, outsider]])
   await pool.query('DELETE FROM bots WHERE "workspaceId"=ANY($1::uuid[])', [workspaceIds])
+  await pool.query('DELETE FROM devices WHERE "ownerId"=ANY($1)', [[owner, member, outsider]])
   await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [workspaceIds])
   await pool.query('DELETE FROM "user" WHERE id=ANY($1)', [[owner, member, outsider]])
   await (await import('@/lib/builtin-gateway/runtime')).builtinGateway()?.stop()
@@ -185,19 +190,35 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
   await runtime.schedules().tick()
   const outcome = (await pool.query('SELECT status,result,error FROM schedule_occurrences WHERE id=$1', [occurrence.id])).rows[0]
   assert.equal(outcome.status, 'succeeded', outcome.error)
-  assert.ok(outcome.result.eventId)
-  const event = (await pool.query('SELECT payload,"botId","issueId" FROM coordinator_events WHERE id=$1', [outcome.result.eventId])).rows[0]
-  assert.equal(event.payload.schedule.codeReview, true)
-  assert.deepEqual(event.payload.taskCommand, { version: 1, intent: 'create_and_dispatch', description: configured.task.prompt })
-  assert.equal(event.payload.threadRunSettings, undefined)
+  assert.ok(outcome.result.threadId)
+  assert.equal(outcome.result.eventId, undefined)
+  const { factoryEventId } = await import('@/lib/factory/event-id')
+  const turn = (await pool.query(`SELECT bot_id, thread_id, message, settings FROM factory_thread_turns WHERE request_id=$1`, [factoryEventId('schedule-foreman', occurrence.id)])).rows[0]
+  assert.ok(turn)
+  assert.equal(turn.thread_id, outcome.result.threadId)
+  assert.equal(turn.message, configured.task.prompt)
+  assert.equal(turn.settings.automation.codeReview, true)
+  assert.equal(turn.settings.automation.readOnly, true)
+  assert.equal(turn.settings.automation.repositoryKey, repository)
+  assert.equal(turn.settings.automation.factoryExecution.readOnly, true)
+  assert.equal(turn.settings.automation.factoryExecution.githubWriteAllowed, false)
+  // Verify the delegated repository-thread coordinator_events shape written by queueRepositoryThread.
+  const { seedIssue } = await import('../../tests/support/workspace-admin-db')
+  const reviewIssueId = await seedIssue(pool, owner, workspaceId), sourceEventId = randomUUID()
+  await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
+    VALUES ($1::uuid,$2,$3,$4,'user_message',$1::text,$5,now())`, [sourceEventId, owner, turn.bot_id, reviewIssueId, JSON.stringify({
+    source: 'thread_start', text: turn.message, submissionId: occurrence.id,
+    schedule: { scheduleId: schedule.id, occurrenceId: occurrence.id, evidence: turn.settings.automation.event, codeReview: true, event: true },
+    factoryExecution: turn.settings.automation.factoryExecution,
+  })])
   const { requestedCodeReviewReadOnly } = await import('./request-authority')
-  assert.equal(await requestedCodeReviewReadOnly(owner, outcome.result.eventId), true)
+  assert.equal(await requestedCodeReviewReadOnly(owner, sourceEventId), true)
   // Continuations and explicit retries recover their real host request. An
   // unrelated ordinary request must remain usable on the same production SQL.
   const followUp = randomUUID(), retry = randomUUID(), ordinary = randomUUID()
-  for (const [id, issueId, payload] of [[followUp, event.issueId, {}], [retry, null, { taskRequestSourceEventId: outcome.result.eventId }], [ordinary, null, {}]] as const) {
+  for (const [id, issueId, payload] of [[followUp, reviewIssueId, {}], [retry, null, { taskRequestSourceEventId: sourceEventId }], [ordinary, null, {}]] as const) {
     await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload)
-      VALUES ($1::uuid,$2,$3,$4,'user_message',$1::text,$5)`, [id, owner, event.botId, issueId, JSON.stringify(payload)])
+      VALUES ($1::uuid,$2,$3,$4,'user_message',$1::text,$5)`, [id, owner, turn.bot_id, issueId, JSON.stringify(payload)])
   }
   assert.equal(await requestedCodeReviewReadOnly(owner, followUp), true)
   assert.equal(await requestedCodeReviewReadOnly(owner, retry), true)
@@ -205,7 +226,7 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
   const { reviewGitHubCall } = await import('./github-call')
   const [repoOwner, repoName] = name.split('/')
   const call = { name: 'pull_request_review_write', arguments: { owner: repoOwner, repo: repoName, pullNumber: 7, method: 'create', event: 'COMMENT' } }
-  const caller = { botId: event.botId, sourceEventId: outcome.result.eventId }
+  const caller = { botId: turn.bot_id, sourceEventId }
   let written = 0
   const execute = async (guard?: import('@/lib/github/mcp').GitHubMcpGuard) => {
     assert.ok(guard, 'managed reviews cannot lose their guard')

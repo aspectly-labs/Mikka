@@ -57,47 +57,31 @@ export const automationSeams:AutomationSeams={
     const { withWorkspaceFactorJob } = await import('@/lib/enterprise/workspace-factor-job')
     const { configuredReviewDispatch } = await import('@/lib/code-review/automation')
     return withWorkspaceFactorJob(input.ownerId, input.workspaceId, () => configuredReviewDispatch(input, async configured => {
-    const {ownerId, workspaceId, scheduleId, occurrenceId, task, event, source, single, thread, environmentId, codeReview} = configured
-    const botId = await dispatchBot(ownerId, workspaceId, task)
-    if (!event) {
+      const { ownerId, workspaceId, task, event, source, single, thread, codeReview, repositoryKey } = configured
+      const botId = await dispatchBot(ownerId, workspaceId, task)
+      if (event && (!source || single || thread)) throw new ScheduleError('scheduleDispatchUnavailable', 403)
+      let factoryExecution: ReturnType<typeof buildFactoryExecutionEnvelope> | undefined
+      if (event) {
+        const [{ db }, { and, eq, isNull }, { bots }, { botRepository }] = await Promise.all([
+          import('@/lib/db'), import('drizzle-orm'), import('@/lib/db/schema'), import('@/lib/bot-environment'),
+        ])
+        const [botRow] = await db.select({ repository: bots.repository, environmentId: bots.environmentId })
+          .from(bots)
+          .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
+          .limit(1)
+        const resolvedRepo = repositoryKey ?? (botRow
+          ? await botRepository({ workspaceId, environmentId: botRow.environmentId, repository: botRow.repository })
+          : null)
+        factoryExecution = buildFactoryExecutionEnvelope({
+          entrypoint: 'automation',
+          taskKind: task.kind,
+          codeReview: Boolean(codeReview),
+          readOnly: Boolean(codeReview),
+          hasRepository: Boolean(resolvedRepo),
+        })
+      }
       const { submitAutomation } = await import('./standing-task')
-      return submitAutomation(configured, botId)
-    }
-    // Unlike a user instruction, a provider payload requires a source-tagged
-    // event, including any administrator-imposed, read-only review policy.
-    if (!source || single || thread) throw new ScheduleError('scheduleDispatchUnavailable', 403)
-    const { hasDeviceForeman } = await import('../threads/device-models')
-    if (await hasDeviceForeman(ownerId, botId)) throw new ScheduleError('scheduleDeviceUnavailable', 403)
-    const [{db},{recordPersonalSubmission},{createIssueFromRequest}]=await Promise.all([import('@/lib/db'),import('@/lib/coordinator-submission'),import('@/lib/coordinator/issue-create')])
-    const text = task.prompt
-    const { and, eq, isNull } = await import('drizzle-orm')
-    const { bots } = await import('@/lib/db/schema')
-    const { botRepository } = await import('@/lib/bot-environment')
-    const [botRow] = await db.select({ repository: bots.repository, environmentId: bots.environmentId })
-      .from(bots)
-      .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
-      .limit(1)
-    const resolvedRepo = botRow
-      ? await botRepository({ workspaceId, environmentId: botRow.environmentId, repository: botRow.repository })
-      : null
-    const factoryExecution = buildFactoryExecutionEnvelope({
-      entrypoint: 'automation',
-      taskKind: task.kind,
-      codeReview: Boolean(codeReview),
-      readOnly: Boolean(codeReview),
-      hasRepository: Boolean(resolvedRepo),
-    })
-    const {eventId}=await recordPersonalSubmission(db,ownerId,text,{botId,submissionId:occurrenceId,
-      factoryExecution,
-      taskCommand:{version:1,intent:'create_and_dispatch',description:text},
-      ...(environmentId ? { threadRunSettings: { environmentId } } : {}),
-      schedule:{scheduleId,occurrenceId,evidence:event,...(codeReview?{codeReview:true as const}:{}),...(source==='webhook'?{webhook:true as const}:source==='linear'?{linear:true as const}:source==='slack'?{slack:true as const}:{event:true as const})},
-      ...(task.title?{taskTitle:task.title}:{})})
-    const created=await createIssueFromRequest(ownerId,{sourceEventId:eventId,title:task.title??task.prompt.split(/\r?\n/,1)[0]!.slice(0,200)})
-    const row=(await pool.query<{title:string;status:string;identifier:string|null}>(`SELECT i.title,i.status,r.identifier FROM issues i
-      LEFT JOIN task_creation_receipts r ON r."taskId"=i.id AND r."userId"=$2 WHERE i.id=$1`,[created.issueId,ownerId])).rows[0]
-    if(!row)throw new ScheduleError('scheduleDispatchUnavailable',503)
-    return {id:created.issueId,title:row.title,status:row.status,identifier:row.identifier,eventId,requestedBy:ownerId}
+      return submitAutomation(configured, botId, factoryExecution)
     }))
   },
   async changed(tx,workspaceId){await (await import('@/lib/live/lists')).scheduleListChanged(tx,workspaceId)},

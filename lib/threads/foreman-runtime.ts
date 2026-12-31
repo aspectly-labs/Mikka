@@ -71,7 +71,18 @@ export async function readForemanTurn(input: ThreadForemanInput) {
   await requireTaskWorkspace(input.ownerId, input.workspaceId)
   const row = await turn(pool, input)
   if (row.execution_device_id || row.outcome || row.runtime.harness !== 'ai_sdk' || !row.runtime.model) throw new ActionFailureError('threadCannotContinue')
-  return { ...await previousWorkForEve(pool,input,foremanSettings.parse(row.settings).reference?.quote), message: row.message, runtime: row.runtime, sessionId: row.session_id, stopRequested: !!row.stop_requested_at }
+  const parsed = foremanSettings.parse(row.settings)
+  const automation = parsed.automation
+  return {
+    ...await previousWorkForEve(pool, input, parsed.reference?.quote),
+    ...(automation?.event ? { event: automation.event, eventSource: automation.source } : {}),
+    ...(automation ? {
+      factoryExecution: automation.factoryExecution,
+      ...(automation.codeReview ? { codeReview: true as const } : {}),
+      ...(automation.readOnly || automation.codeReview || automation.factoryExecution.readOnly ? { readOnly: true as const } : {}),
+    } : {}),
+    message: row.message, runtime: row.runtime, sessionId: row.session_id, stopRequested: !!row.stop_requested_at,
+  }
 }
 
 export async function bindForemanSession(input: ThreadForemanInput, sessionId: string) {
@@ -126,12 +137,19 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     const current = await boundWorkerContext(client,{...input,environmentId:row.environment_id},previous.runId,true)
     if (!isDeepStrictEqual(previous,current)) throw new ActionFailureError('threadReplaced')
   }
-  const {delivery, needsSpec, reference}=foremanSettings.parse(row.settings)
+  const { delivery, needsSpec, reference, automation } = foremanSettings.parse(row.settings)
   if (reference && kind === 'execution') throw new ActionFailureError('threadCannotContinue')
-  const decision=kind==='execution'?await authorizeForemanDelegation(client,input,input.attemptId,{
-    outcome:research || delivery === 'report' ? 'answer' : delivery === 'pull_request' ? 'pull_request' : 'deliverable',
-    needsSpec: !research && needsSpec === true,
-  }):null
+  const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
+  const automationOutcome = automation?.factoryExecution.outcome === 'detect'
+    ? (automation.factoryExecution.githubWriteAllowed ? 'pull_request' : 'deliverable')
+    : automation?.factoryExecution.outcome
+  const delegationOutcome = research || sealedReadOnly || delivery === 'report' ? 'answer'
+    : delivery === 'pull_request' ? 'pull_request'
+    : automationOutcome ?? 'deliverable'
+  const decision = kind === 'execution' ? await authorizeForemanDelegation(client, input, input.attemptId, {
+    outcome: delegationOutcome,
+    needsSpec: !research && !sealedReadOnly && needsSpec === true,
+  }) : null
   await settleForemanTurn(client, input, input.attemptId, kind)
   const work = decision && (row.home_event_id || (previous && !decision.continuation))
     ? await admitChildThread(client,input,row.environment_id,row.message,decision) : input

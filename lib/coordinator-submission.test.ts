@@ -275,9 +275,11 @@ before(async () => {
   // Match the real transaction: a readiness refusal after claiming the actual
   // suggestion bot rolls back both the dismissal and any inserted message.
   mock.module('@/lib/db', { namedExports: { pool: deviceReads, db: new Proxy({}, { get(_target, key) { return key === 'transaction' ? (run: (tx: unknown) => Promise<unknown>) => { const result = transactionTail.then(() => transaction(run)); transactionTail = result.catch(() => {}); return result } : Reflect.get(current.executor, key) } }) } })
-  const { botChatLockSql } = await import('./eve/submission')
-  mock.module('@/lib/eve/submission', { namedExports: {
-    botChatLockSql,
+  mock.module('@/lib/threads/foreman-home', { namedExports: {
+    async lockBotChat(tx: unknown, scope: unknown) {
+      assert.equal(tx, current.executor)
+      assert.deepEqual(scope, { ownerId: 'owner', botId: COORDINATOR_BOT })
+    },
     async admitHostedBotMessage(tx: unknown, scope: unknown, eventId: string) {
       assert.equal(tx, current.executor)
       assert.deepEqual(scope, { ownerId: 'owner', workspaceId: PROFILE_WORKSPACE, botId: COORDINATOR_BOT })

@@ -1,88 +1,245 @@
 import 'server-only'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { drizzle } from 'drizzle-orm/node-postgres'
+import { sql } from 'drizzle-orm'
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { recordPersonalSubmission } from '../coordinator/record-submission'
-import { botChatLockSql, projectEventMessage } from '../eve/submission'
+import { agentRuns, coordinatorMessages, threads } from '../db/schema'
 import type { ThreadForemanInput, ThreadForemanResult } from '../eve/foreman/contract'
 import type { Delegation } from '../factory/foreman-decision'
-import { admitForemanTurn, authorizeForemanDelegation, settleForemanTurn } from '../factory/foreman'
+import { admitForemanTurn, authorizeForemanDelegation, settleForemanTurn, waitForForemanAnswer, type ForemanOutcome } from '../factory/foreman'
 import { historyModelLabel } from '../history-model'
 import { botChatChanged } from '../live/chats'
 import { coordinatorSessionChanged } from '../live/coordinator-session'
+import { jsonbSafeUuid } from '../primitives/jsonb-predicates'
 import { credentialMasker, maskDeep } from '../secrets/mask'
 import { cleanShortTitle, isCjk } from '../short-title'
 import { appendHomeReply, markHomeFailure } from '../tenant-data/work-thread-state'
 import { createThread, ensureBotHomeThread } from './store'
 
-type Home = Pick<ThreadForemanInput,'workspaceId'|'botId'|'ownerId'>
-async function lockChat(client: PoolClient, {ownerId,botId}:Home) {
-  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[botChatLockSql(ownerId,botId)])
+type Home = Pick<ThreadForemanInput, 'workspaceId' | 'botId' | 'ownerId'>
+type HomeDb = Pick<NodePgDatabase, 'execute'>
+type HomeTx = PoolClient | HomeDb
+type ChatEvent = {
+  id: string
+  kind: string
+  runId: string | null
+  issueId: string | null
+  payload: Record<string, unknown>
+  tier: string | null
+  createdAt: string | Date
 }
-async function changed(client:PoolClient, {ownerId,botId}:Home) {
-  const tx=drizzle(client)
-  await botChatChanged(tx,ownerId,botId)
-  await coordinatorSessionChanged(tx,ownerId,botId)
+
+function asDb(tx: HomeTx): HomeDb {
+  return 'execute' in tx ? tx : drizzle(tx)
+}
+
+/** The bot chat's one lock: acceptance, a stop before the turn and an outbox claim never interleave (stop-before-turn.ts). */
+export const botChatLockSql = (ownerId: string, botId: string) => `bot-chat:${ownerId}:${botId}`
+
+export async function lockBotChat(tx: HomeTx, { ownerId, botId }: Pick<Home, 'ownerId' | 'botId'>) {
+  await asDb(tx).execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(ownerId, botId)},0))`)
+}
+
+export async function notifyBotChatChanged(tx: HomeTx, { ownerId, botId }: Pick<Home, 'ownerId' | 'botId'>) {
+  const database = asDb(tx)
+  await botChatChanged(database, ownerId, botId)
+  await coordinatorSessionChanged(database, ownerId, botId)
+}
+
+/** The person's stored message for an accepted (or stopped) event: the same projection either way. */
+export async function projectEventMessage(
+  tx: HomeTx,
+  scope: Pick<Home, 'ownerId' | 'botId'>,
+  event: ChatEvent,
+  accepted = true,
+  failure?: 'threadReplaced',
+) {
+  const database = asDb(tx)
+  const [{ sourcedEventMessage }, { eventPrompt }] = await Promise.all([
+    import('../coordinator/message-safety'), import('../coordinator/context'),
+  ])
+  if (!accepted) {
+    await settleHostedBotTurn(database, scope, event.id, failure ? 'failed' : 'cancelled', failure ? { failureCode: failure } : undefined)
+  }
+  // Input stopped before its turn is no eve input: unmarked, it never reads as a turn eve still runs (nativePendingForChat).
+  const message = maskDeep({
+    ...sourcedEventMessage(
+      { ...event, createdAt: new Date(event.createdAt), deliveredAt: new Date() } as Parameters<typeof sourcedEventMessage>[0],
+      eventPrompt(event as Parameters<typeof eventPrompt>[0]),
+    ),
+    ...(accepted ? { mikkaEveAccepted: true } : {}),
+    ...(failure ? { mikkaFailure: failure } : {}),
+  }, credentialMasker)
+  await database.execute(sql`INSERT INTO ${coordinatorMessages}(id,"userId","botId",position,message)
+    SELECT ${randomUUID()}::uuid,${scope.ownerId},${scope.botId}::uuid,coalesce(max(position),0)+1,${JSON.stringify(message)}::jsonb
+    FROM ${coordinatorMessages} WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)
+}
+
+/** Caller owns the Bot chat lock and the newly inserted personal event. */
+export async function admitHostedBotMessage(
+  tx: Pick<NodePgDatabase, 'select' | 'insert' | 'execute'>,
+  scope: Home,
+  eventId: string,
+  expectedQuestionId?: string | null,
+  options: { message?: string; sessionId?: string | null } = {},
+) {
+  const home = await ensureBotHomeThread(tx, scope)
+  if (!home || !home.environmentId) throw new ActionFailureError('botNotFound')
+  await admitForemanTurn(tx, { ...scope, threadId: home.id, expectedQuestionId }, eventId)
+  // Supersede any prior open turn on bot_home before inserting the newly admitted turn.
+  await tx.execute(sql`UPDATE factory_thread_turns
+    SET outcome='cancelled', finished_at=clock_timestamp()
+    WHERE thread_id=${home.id}::uuid AND owner_id=${scope.ownerId} AND workspace_id=${scope.workspaceId}::uuid
+      AND outcome IS NULL AND attempt_id<>${eventId}::uuid`)
+  const message = options.message ?? ''
+  const requestHash = createHash('sha256').update(JSON.stringify({ eventId, message })).digest('hex')
+  await tx.execute(sql`INSERT INTO factory_thread_turns (
+      attempt_id, thread_id, owner_id, workspace_id, bot_id, environment_id,
+      request_id, request_hash, message, settings, runtime, session_id, home_event_id, created_at
+    ) VALUES (
+      ${eventId}::uuid, ${home.id}::uuid, ${scope.ownerId}, ${scope.workspaceId}::uuid, ${scope.botId}::uuid, ${home.environmentId}::uuid,
+      ${eventId}::uuid, ${requestHash}, ${message}, '{}'::jsonb, '{}'::jsonb, ${options.sessionId ?? null}, ${eventId}::uuid, clock_timestamp()
+    ) ON CONFLICT (attempt_id) DO NOTHING`)
+  return { threadId: home.id, environmentId: home.environmentId, attemptId: eventId }
+}
+
+/** Mark the active hosted Bot Home turn as waiting on an interactive question. */
+export async function waitForBotAnswer(scope: Home & { surface?: string }, eventId: string) {
+  if (scope.surface && scope.surface !== 'web') return
+  const { db } = await import('../db')
+  await db.transaction(async tx => {
+    await lockBotChat(tx, scope)
+    const { rows: [row] } = await tx.execute<{ threadId: string }>(sql`
+      SELECT t."threadId" FROM factory_tasks t
+      JOIN factory_attempts intake ON intake.id=t."attemptId" AND intake."taskId"=t.id
+      JOIN ${threads} home ON home.id=t."threadId" AND home.owner_id=t."userId"
+        AND home.bot_id=t."botId" AND home.kind='bot_home' AND home.archived_at IS NULL
+      WHERE t."userId"=${scope.ownerId} AND t."workspaceId"=${scope.workspaceId}::uuid
+        AND t."botId"=${scope.botId}::uuid AND t."issueId" IS NULL AND t.reason='foreman'
+        AND intake.id=${eventId}::uuid`)
+    if (!row) return
+    await waitForForemanAnswer(tx, { ...scope, threadId: row.threadId }, eventId)
+    await notifyBotChatChanged(tx, scope)
+  })
+}
+
+/** Settle a hosted Bot Home turn from explicit turn outcome, DB delegation receipts, and visible reply presence. */
+export async function settleHostedBotTurn(
+  tx: HomeTx,
+  scope: Pick<Home, 'ownerId' | 'botId'> & { workspaceId?: string },
+  eventId: string,
+  outcome: 'completed' | 'failed' | 'cancelled',
+  options: { response?: string | null; failureCode?: string | null } = {},
+) {
+  const database = asDb(tx)
+  const { rows: [source] } = await database.execute<{
+    threadId: string
+    workspaceId: string
+    reserved: boolean
+    awaitingAnswer: boolean
+    delegatedRunId: string | null
+    question: boolean
+  }>(sql`
+    SELECT t."threadId", t."workspaceId", intake.output ? 'delegation' AS reserved,
+      (t.status='waiting' AND intake.status='waiting') AS "awaitingAnswer",
+      (SELECT r.id FROM factory_tasks child JOIN factory_attempts a ON a.id=child."attemptId" AND a."taskId"=child.id
+        JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=child."userId" AND r."botId"=child."botId" AND r."workspaceId"=child."workspaceId"
+        JOIN ${threads} th ON th.id=r.thread_id AND th.owner_id=r."userId" AND th.workspace_id=r."workspaceId" AND th.bot_id=r."botId"
+        WHERE child."userId"=t."userId" AND child."botId"=t."botId" AND child."workspaceId"=t."workspaceId"
+          AND child.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`, 'taskId')}
+          AND a.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`, 'attemptId')}
+          AND r.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`, 'runId')}
+          AND child."issueId" IS NOT NULL LIMIT 1) AS "delegatedRunId",
+      EXISTS (SELECT 1 FROM factory_tasks child WHERE child."userId"=t."userId" AND child."botId"=t."botId" AND child."workspaceId"=t."workspaceId"
+        AND child."issueId" IS NOT NULL
+        AND (child."sourceEventId"=e.id OR EXISTS (SELECT 1 FROM coordinator_events root
+          WHERE root.id=${jsonbSafeUuid(sql`e.payload`, 'taskRequestSourceEventId')} AND root."userId"=e."userId" AND root."botId"=e."botId" AND child."sourceEventId"=root.id))
+        AND ((child.stage='clarify' AND child.status='waiting') OR EXISTS (
+          SELECT 1 FROM factory_questions q WHERE q."taskId"=child.id AND q."userId"=child."userId" AND q.status IN ('open','escalated')))) AS question
+    FROM factory_tasks t JOIN factory_attempts intake ON intake.id=t."attemptId" AND intake."taskId"=t.id
+    JOIN ${threads} home ON home.id=t."threadId" AND home.owner_id=t."userId" AND home.bot_id=t."botId" AND home.kind='bot_home' AND home.archived_at IS NULL
+    JOIN coordinator_events e ON e.id=intake.id AND e."userId"=t."userId" AND e."botId"=t."botId" AND e.kind='user_message'
+    WHERE t."userId"=${scope.ownerId} AND t."botId"=${scope.botId}::uuid AND t."issueId" IS NULL AND t.reason='foreman' AND intake.id=${eventId}::uuid`)
+  if (!source) return
+  const response = options.response?.trim() || null
+  // A committed child delegation survives turn interruption; an unfulfilled reservation or empty reply fails.
+  const disposition: ForemanOutcome = outcome === 'cancelled' ? 'cancelled'
+    : source.delegatedRunId ? 'execution'
+    : outcome !== 'completed' ? 'failed'
+    : source.question || (source.awaitingAnswer && !response) ? 'question'
+    : source.reserved || !response ? 'failed' : 'answer'
+  await settleForemanTurn(database, { ...scope, workspaceId: source.workspaceId, threadId: source.threadId }, eventId, disposition)
+  await database.execute(sql`UPDATE factory_thread_turns
+    SET outcome=${disposition},
+        response=${disposition === 'answer' || disposition === 'question' ? response : null},
+        worker_run_id=${source.delegatedRunId ?? null},
+        failure_code=${disposition === 'failed' ? options.failureCode ?? 'turn_failed' : null},
+        finished_at=clock_timestamp()
+    WHERE attempt_id=${eventId}::uuid AND owner_id=${scope.ownerId} AND bot_id=${scope.botId}::uuid
+      AND thread_id=${source.threadId}::uuid AND outcome IS NULL`)
 }
 
 /** Bot and New Thread share admission. The Bot additionally owns its Home
  * transcript and the personal event that the rest of the UI observes. */
-export async function admitDeviceHome(client:PoolClient, scope:Home, requestId:string, message:string, expectedQuestionId?:string|null) {
-  const {ownerId,botId,workspaceId}=scope
-  await lockChat(client,scope)
-  const tx=drizzle(client)
-  const home=await ensureBotHomeThread(tx,scope)
-  if(!home) throw new ActionFailureError('botNotFound')
-  const active=await client.query(`SELECT 1 FROM factory_thread_turns
-    WHERE thread_id=$1 AND owner_id=$2 AND workspace_id=$3 AND outcome IS NULL`,[home.id,ownerId,workspaceId])
-  if(active.rowCount)throw new ActionFailureError('threadCannotContinue')
-  const recorded=await recordPersonalSubmission(tx,ownerId,message,{botId,submissionId:requestId,expectedQuestionId},
-    async()=>{ throw new ActionFailureError('messageRequired') })
-  if(recorded.duplicate)throw new ActionFailureError('submissionConflict')
-  const {eventId}=recorded
-  const {attemptId}=await admitForemanTurn(client,{...scope,threadId:home.id,expectedQuestionId},eventId)
-  const {rows:[event]}=await client.query(`UPDATE coordinator_events SET "deliveredAt"=clock_timestamp()
+export async function admitDeviceHome(client: PoolClient, scope: Home, requestId: string, message: string, expectedQuestionId?: string | null) {
+  const { ownerId, botId, workspaceId } = scope
+  await lockBotChat(client, scope)
+  const tx = drizzle(client)
+  const home = await ensureBotHomeThread(tx, scope)
+  if (!home) throw new ActionFailureError('botNotFound')
+  const active = await client.query(`SELECT 1 FROM factory_thread_turns
+    WHERE thread_id=$1 AND owner_id=$2 AND workspace_id=$3 AND outcome IS NULL`, [home.id, ownerId, workspaceId])
+  if (active.rowCount) throw new ActionFailureError('threadCannotContinue')
+  const recorded = await recordPersonalSubmission(tx, ownerId, message, { botId, submissionId: requestId, expectedQuestionId },
+    async () => { throw new ActionFailureError('messageRequired') })
+  if (recorded.duplicate) throw new ActionFailureError('submissionConflict')
+  const { eventId } = recorded
+  const { attemptId } = await admitForemanTurn(client, { ...scope, threadId: home.id, expectedQuestionId }, eventId)
+  const { rows: [event] } = await client.query<ChatEvent>(`UPDATE coordinator_events SET "deliveredAt"=clock_timestamp()
     WHERE id=$1 AND "userId"=$2 AND "botId"=$3 AND kind='user_message' AND "deliveredAt" IS NULL
-    RETURNING id,kind,"runId","issueId",payload,tier,"createdAt"`,[eventId,ownerId,botId])
-  if(!event)throw new ActionFailureError('submissionConflict')
-  await projectEventMessage(tx,scope,event)
-  await changed(client,scope)
-  return {threadId:home.id,eventId,attemptId}
+    RETURNING id,kind,"runId","issueId",payload,tier,"createdAt"`, [eventId, ownerId, botId])
+  if (!event) throw new ActionFailureError('submissionConflict')
+  await projectEventMessage(tx, scope, event)
+  await notifyBotChatChanged(client, scope)
+  return { threadId: home.id, eventId, attemptId }
 }
 
-export function threadTitle(message:string) {
-  return cleanShortTitle(message,isCjk(message)) ?? Array.from(message).slice(0,36).join('')
+export function threadTitle(message: string) {
+  return cleanShortTitle(message, isCjk(message)) ?? Array.from(message).slice(0, 36).join('')
 }
 
 // The dispatch gets a real, separate work thread. A failed dispatch rolls
 // both this thread and the handoff back inside the same Factory transaction.
-export async function admitChildThread(client:PoolClient,scope:ThreadForemanInput,environmentId:string,message:string,authorization:Delegation) {
-  const {ownerId,botId,workspaceId}=scope
-  const child=await createThread(drizzle(client), {ownerId,botId,workspaceId,environmentId,title:threadTitle(message)})
-  const binding={ownerId,botId,workspaceId,threadId:child.id}
-  const {attemptId}=await admitForemanTurn(client,binding,randomUUID())
-  const {outcome,needsSpec}=authorization
-  const accepted=await authorizeForemanDelegation(client,binding,attemptId,{outcome,needsSpec})
-  if (!isDeepStrictEqual(accepted,authorization)) throw new ActionFailureError('threadReplaced')
-  await settleForemanTurn(client,binding,attemptId,'execution')
+export async function admitChildThread(client: PoolClient, scope: ThreadForemanInput, environmentId: string, message: string, authorization: Delegation) {
+  const { ownerId, botId, workspaceId } = scope
+  const child = await createThread(drizzle(client), { ownerId, botId, workspaceId, environmentId, title: threadTitle(message) })
+  const binding = { ownerId, botId, workspaceId, threadId: child.id }
+  const { attemptId } = await admitForemanTurn(client, binding, randomUUID())
+  const { outcome, needsSpec } = authorization
+  const accepted = await authorizeForemanDelegation(client, binding, attemptId, { outcome, needsSpec })
+  if (!isDeepStrictEqual(accepted, authorization)) throw new ActionFailureError('threadReplaced')
+  await settleForemanTurn(client, binding, attemptId, 'execution')
   await client.query(`UPDATE factory_attempts SET output=output||jsonb_build_object('delegatedBy',$2::text)
-    WHERE id=$1`,[attemptId,scope.attemptId])
-  return {...binding,attemptId}
+    WHERE id=$1`, [attemptId, scope.attemptId])
+  return { ...binding, attemptId }
 }
 
-export async function projectHomeResult(client:PoolClient, input:ThreadForemanInput,
-  result: ThreadForemanResult, model:string|null, runId?:string, failure?:string) {
-  await lockChat(client,input)
-  if(result.kind==='failed'){
+export async function projectHomeResult(client: PoolClient, input: ThreadForemanInput,
+  result: ThreadForemanResult, model: string | null, runId?: string, failure?: string) {
+  await lockBotChat(client, input)
+  if (result.kind === 'failed') {
     await client.query(...markHomeFailure(input, failure ?? 'coordinatorUnavailable'))
   } else {
     const mikkaModel = result.kind === 'answer' || result.kind === 'question' ? historyModelLabel(model) : undefined
-    const reply = maskDeep({role:'assistant',content:result.kind==='execution' ? '' : result.text,
+    const reply = maskDeep({
+      role: 'assistant', content: result.kind === 'execution' ? '' : result.text,
       ...(mikkaModel ? { mikkaModel } : {}),
-      ...(result.kind==='cancelled'?{mikkaStopped:true}:{}),...(runId?{mikkaFactoryRunId:runId}:{})},credentialMasker)
+      ...(result.kind === 'cancelled' ? { mikkaStopped: true } : {}), ...(runId ? { mikkaFactoryRunId: runId } : {}),
+    }, credentialMasker)
     await client.query(...appendHomeReply(input, randomUUID(), reply))
   }
-  await changed(client,input)
+  await notifyBotChatChanged(client, input)
 }

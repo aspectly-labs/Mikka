@@ -5,6 +5,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { db, pool } from '@/lib/db'
 import { threads } from '@/lib/db/schema'
 import { factoryEventId } from '@/lib/factory/event-id'
+import type { FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 import { lockResourceAccess } from '@/lib/resource-access/store'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { factoryReplyTarget } from '@/lib/tenant-data/standalone-replies'
@@ -28,11 +29,15 @@ function withSteering<T>(ownerId: string, workspaceId: string, taskId: string, s
 
 /** No worker, account or execution authority comes from a schedule. Use
  * the same first message, follow-up and guarded queue as the composer. */
-export async function submitAutomation(input: DispatchInput, botId: string) {
-  const { ownerId, workspaceId, scheduleId, occurrenceId, task, environmentId } = input
+export async function submitAutomation(
+  input: DispatchInput,
+  botId: string,
+  factoryExecution?: FactoryExecutionEnvelope,
+) {
+  const { ownerId, workspaceId, scheduleId, occurrenceId, task, environmentId, event, source, codeReview, repositoryKey } = input
   // Keep the public occurrence out of the interactive request namespace.
   const requestId = factoryEventId('schedule-foreman', occurrenceId)
-  if (input.codeReview || input.source)
+  if (event ? (!source || !factoryExecution || input.single || input.thread) : (codeReview || source))
     throw new ScheduleError('scheduleDispatchUnavailable', 403)
   const owner = { ownerId, workspaceId }
   const request = { expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId }
@@ -43,6 +48,13 @@ export async function submitAutomation(input: DispatchInput, botId: string) {
       AND result ? 'threadId' AND NOT result ? 'continued' ORDER BY created_at,id LIMIT 1`, [scheduleId, occurrenceId, ownerId])).rows[0]
   const threadId = input.thread ?? (standing && standing.threadId)
   const unavailable = input.thread ? 'scheduleThreadUnavailable' : 'scheduleStandingTaskUnavailable'
+  const automation = event && source && factoryExecution ? {
+    scheduleId, occurrenceId, source, event,
+    ...(codeReview ? { codeReview: true as const } : {}),
+    ...(codeReview || factoryExecution.readOnly ? { readOnly: true } : {}),
+    ...(repositoryKey ? { repositoryKey } : {}),
+    factoryExecution,
+  } : undefined
   const accepted = async (threadId: string) => {
     const { rows: [turn] } = await pool.query<{outcome:string|null}>(`
       SELECT outcome FROM factory_thread_turns WHERE request_id=$1 AND owner_id=$2 AND workspace_id=$3 AND bot_id=$4 AND thread_id=$5`,
@@ -53,7 +65,7 @@ export async function submitAutomation(input: DispatchInput, botId: string) {
   }
   try {
     if (!threadId) {
-      const started = await startFactoryThread(owner, { ...request, botId, environmentId, message: task.prompt })
+      const started = await startFactoryThread(owner, { ...request, botId, environmentId, message: task.prompt }, undefined, automation)
       return accepted(started.threadId)
     }
     const { rows: [target] } = await db.execute<{ issue_id:string|null; attempt_id:string|null; outcome:string|null; replay:boolean; acceptedRunId:string|null }>(sql`
