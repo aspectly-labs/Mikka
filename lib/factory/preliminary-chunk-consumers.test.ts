@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mock, test } from 'node:test'
+import { test } from 'node:test'
 import type { PoolClient } from 'pg'
 import { inheritedCommandObservations } from './inherited-command-observations'
 import { questionExecutionObservations } from './question-execution-observations'
@@ -105,31 +105,20 @@ test('readStepOutput and cancelStepCall treat preliminary tool-output-available 
     preliminary: true,
   }
 
-  mock.module('@/lib/db', {
-    namedExports: {
-      pool: {
-        query: async (sqlText: string) => {
-          executedSql.push(sqlText)
-          return { rows: [latestRow] }
-        },
-      },
-    },
-  })
-  mock.module('@/lib/threads/read', {
-    namedExports: {
-      readThreadRunIds: async () => ({ runIds: [RUN_ID] }),
-    },
-  })
-  mock.module('@/lib/tokens/scope', {
-    namedExports: {
-      runOutsideToken: async () => false,
-    },
-  })
-
   const { readStepOutput, cancelStepCall } = await import('../thread-steps')
+  const deps = {
+    db: {
+      query: async (sqlText: string) => {
+        executedSql.push(sqlText)
+        return { rows: [latestRow] }
+      },
+    } as Parameters<typeof readStepOutput>[4] extends infer D ? D extends { db: infer Q } ? Q : never : never,
+    readThreadRunIds: async () => ({ runIds: [RUN_ID] }) as Awaited<ReturnType<NonNullable<Parameters<typeof readStepOutput>[4]>['readThreadRunIds']>>,
+    runOutsideToken: async () => false,
+  }
   const user = { id: 'owner-1' } as Parameters<typeof readStepOutput>[0]
 
-  const liveOutput = await readStepOutput(user, RUN_ID, `${RUN_ID}:tc-live`, {})
+  const liveOutput = await readStepOutput(user, RUN_ID, `${RUN_ID}:tc-live`, {}, deps)
   assert.deepEqual(liveOutput, {
     toolCallId: 'tc-live',
     toolName: 'bash',
@@ -139,7 +128,7 @@ test('readStepOutput and cancelStepCall treat preliminary tool-output-available 
     totalLength: 14,
     hasMore: false,
   })
-  const liveCancel = await cancelStepCall(user, RUN_ID, `${RUN_ID}:tc-live`)
+  const liveCancel = await cancelStepCall(user, RUN_ID, `${RUN_ID}:tc-live`, deps)
   assert.equal(liveCancel, 'unsupported')
 
   // Once final non-preliminary output arrives, status transitions to ok and cancel returns notRunning.
@@ -151,9 +140,9 @@ test('readStepOutput and cancelStepCall treat preliminary tool-output-available 
     toolName: 'bash',
     preliminary: false,
   }
-  const doneOutput = await readStepOutput(user, RUN_ID, `${RUN_ID}:tc-live`, {})
+  const doneOutput = await readStepOutput(user, RUN_ID, `${RUN_ID}:tc-live`, {}, deps)
   assert.equal(doneOutput?.status, 'ok')
-  const doneCancel = await cancelStepCall(user, RUN_ID, `${RUN_ID}:tc-live`)
+  const doneCancel = await cancelStepCall(user, RUN_ID, `${RUN_ID}:tc-live`, deps)
   assert.equal(doneCancel, 'notRunning')
   assert.ok(executedSql.every((s) => s.includes("(chunk->'preliminary' = 'true'::jsonb) AS preliminary")))
 })
