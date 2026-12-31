@@ -1,6 +1,7 @@
 import type { Pool } from 'pg'
+import { contextCharsStatement } from './tenant-data/context-usage'
 import { readRunModelSource } from './tenant-data/thread-bindings'
-import { CONTEXT_CHARS_SQL, contextUsageFromCounts, type ContextUsage } from './context-usage'
+import { contextUsageFromCounts, type ContextUsage } from './context-usage'
 
 /**
  * What a thread's run holds (lib/context-usage.ts). One query counts every
@@ -14,7 +15,7 @@ export async function readContextUsage(
   q: { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> },
   runIds: readonly string[], rootRunId: string, latestRunId: string,
 ): Promise<ContextUsage> {
-  const { rows: [counted] } = await q.query(CONTEXT_CHARS_SQL, [runIds, rootRunId, latestRunId])
+  const { rows: [counted] } = await q.query(...contextCharsStatement(runIds, rootRunId, latestRunId))
   const count = (value: unknown) => Number(value ?? 0) || 0
   const counts = (ascii: unknown, other: unknown) => ({ ascii: count(ascii), other: count(other) })
   return contextUsageFromCounts({

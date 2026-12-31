@@ -1,17 +1,14 @@
 // Keep native conversations open across local and hosted turns. The supervisor
 // has already verified the predecessor, Worker and checkout. Never find a chat
 // by role, "latest", provider history, model or machine name.
-import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentAdapter, AgentSession, ExitEvent, StartOptions } from '../adapters/types'
 import { sessionRunContext } from '../adapters/types'
-import { readJson, writeJsonAtomic } from '../fs-util'
-import { assertSafeId } from '../ids'
 import { removeRunCredentials } from '../run-scratch'
 import { claimRunDir, type EventQueue } from './child'
 import { carryHistory } from './harness-home'
+import { launchSettings, propagateCodexMailboxReceipt } from './local-session-fingerprint'
 import { mikkaMcpToolCatalogue } from './mikka-mcp-backend.mjs'
 import { RunContext, runMcpProfile, runPaths, type ComputerSpecProvider, type McpServerSpec } from './run-context'
 import { SessionGateway } from './session-gateway'
@@ -23,89 +20,6 @@ type NativeHarness = 'codex' | 'claude_code' | 'cursor'
 const CODEX_HISTORY = ['sessions', 'archived_sessions', 'session_index.jsonl']
 const CLAUDE_HISTORY = ['projects']
 const CURSOR_HISTORY = ['chats', 'projects']
-
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalize)
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const entry = (value as Record<string, unknown>)[key]
-      if (entry !== undefined) out[key] = canonicalize(entry)
-    }
-    return out
-  }
-  return value
-}
-
-function fingerprint(value: unknown) {
-  return createHash('sha256').update(JSON.stringify(canonicalize(value))).digest('hex')
-}
-
-function launchSettings(harness: AgentAdapter['harness'], options: StartOptions) {
-  const { localCli, modelCredential, subscriptionBinding, machineEnvironment, apps, mailbox,
-    github, githubEnvironment, skillReceipt, skills, mcp, planTask, codexGoal, factoryCheck,
-    taskSecretEnv, taskEnv, continueSession, mcpHttpObservationUrl } = options
-  // These require an explicit end-of-run contract, per-run timing collector, or
-  // unproxied per-run gh wrapper; keep their native resume path.
-  if ((github && !githubEnvironment?.GH_CONFIG_DIR && !machineEnvironment) ||
-    planTask || codexGoal || factoryCheck || options.kind === 'acceptance' ||
-    continueSession?.followUpControl?.kind === 'plan' ||
-    mcpHttpObservationUrl || options.env.CLOUD_STARTUP_TIMING === '1') return
-  const { MIKKA_RUN_ID: _run, ...env } = options.env
-  const { cwd, model, effort, serviceTier, kind, standaloneThread, policy, policyHash,
-    networkAllow, nativeInput, profileSkills, repositorySkills } = options
-  // SessionGateway swaps the per-run upstream bearer/API key between turns
-  // while keeping the CLI's loopback base URL stable; fingerprint protocol +
-  // upstream baseUrl (never the per-run key) so Credits, API Keys and
-  // Subscriptions reuse one live native process.
-  const credentialTarget = modelCredential
-    ? (modelCredential.kind === 'provider'
-      ? { kind: 'provider' as const, protocol: modelCredential.protocol, baseUrl: modelCredential.baseUrl }
-      : { kind: 'api_key' as const, keyHash: fingerprint(modelCredential.key) })
-    : null
-  return {
-    harness,
-    localCli: Boolean(localCli),
-    machineEnvironment: Boolean(machineEnvironment),
-    env,
-    cwd,
-    model,
-    effort,
-    serviceTier,
-    kind,
-    standaloneThread,
-    policy,
-    policyHash,
-    networkAllow,
-    nativeInput,
-    profileSkills,
-    repositorySkills,
-    catalogue: mcp?.decisionCatalogue,
-    credentialTarget,
-    subscriptionBinding: subscriptionBinding ?? null,
-    skillsHash: skills?.length ? fingerprint(skills) : null,
-    skillReceiptHash: skillReceipt ? fingerprint(skillReceipt) : null,
-    taskSecretEnvHash: taskSecretEnv && Object.keys(taskSecretEnv).length > 0 ? fingerprint(taskSecretEnv) : null,
-    taskEnvHash: taskEnv && Object.keys(taskEnv).length > 0 ? fingerprint(taskEnv) : null,
-    mailboxTools: mailbox ? mailbox.tools.map(tool => tool.name) : null,
-    appsHash: apps ? fingerprint({
-      apps: apps.apps.length ? { token: apps.token, entries: apps.apps } : null,
-      servers: apps.servers ?? [],
-    }) : null,
-    hasGithubEnv: Boolean(githubEnvironment?.GH_CONFIG_DIR || (machineEnvironment && github)),
-    repo: github && [github.repository, github.branch, github.subscribePr, github.draft, github.issueId],
-  }
-}
-
-function propagateCodexMailboxReceipt(stateDir: string, priorRunId: string, nextRunId: string, sessionId: string) {
-  const dir = join(stateDir, 'codex-mailbox')
-  const priorFile = join(dir, `${assertSafeId('run id', priorRunId)}.json`)
-  if (!existsSync(priorFile)) return
-  const receipt = readJson(priorFile) as { version?: unknown; threadId?: unknown } | undefined
-  if (!receipt || receipt.version !== 1 || receipt.threadId !== sessionId) return
-  const nextFile = join(dir, `${assertSafeId('run id', nextRunId)}.json`)
-  writeJsonAtomic(nextFile, { ...receipt, runId: nextRunId })
-}
 
 export interface LocalSessionStartOptions {
   onSessionClose?: () => void | Promise<void>
@@ -218,12 +132,13 @@ export class LocalTurns {
     const previousRunId = this.lastRunId
     const previousLog = this.lastLog
     const hadRun = this.trackedRuns.has(options.runId)
-    this.queue!.beginTurn()
-    this.queue = undefined
-    this.activate(options, computer)
-    this.mcp.gitEnvironment(options.githubEnvironment)
-    this.bind(ctx, tools)
+    const queue = this.queue!
     try {
+      queue.beginTurn()
+      this.queue = undefined
+      this.activate(options, computer)
+      this.mcp.gitEnvironment(options.githubEnvironment)
+      this.bind(ctx, tools)
       if (control?.kind === 'compact') {
         if (!session.compact) throw new Error('Native compaction unavailable')
         await session.compact(control.instructions)
@@ -257,6 +172,8 @@ export class LocalTurns {
 
   get handInTools() { return this.activeHandInTools }
 
+  get masker() { return this.active?.masker?.() }
+
   observeModel(sessionId: string, model: string) {
     this.active?.onRuntimeModel?.(sessionId, model)
   }
@@ -267,6 +184,7 @@ export class LocalTurns {
     this.expired = true
     this.disconnect?.()
     this.disconnect = undefined
+    this.active = this.context = this.activeHandInTools = undefined
     this.gateway?.unbind()
     this.computer?.close()
     this.mcp.close()

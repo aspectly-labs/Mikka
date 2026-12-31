@@ -24,3 +24,16 @@ it('does not fabricate durations for missing starts or a resumed session', () =>
   expect(observe({ type: 'tool-output-available', toolCallId: 'missing', output: '' })).not.toHaveProperty('toolDurationMs')
   expect(observe({ type: 'tool-output-available', toolCallId: 'old', output: '' }).toolDurationMs).toBe(0)
 })
+
+it('preserves start timing across preliminary tool-output-available chunks until final output', () => {
+  let now = 10
+  const observe = toolDuration(() => now)
+  observe({ type: 'tool-input-available', toolCallId: 'cmd', toolName: 'bash', input: { command: 'pnpm test' } })
+  now = 510
+  const partial = observe({ type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, output: 'running...' })
+  expect(partial).toMatchObject({ type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, toolName: 'bash', toolKind: 'shell' })
+  expect(partial).not.toHaveProperty('toolDurationMs')
+  now = 1210
+  const done = observe({ type: 'tool-output-available', toolCallId: 'cmd', output: { exitCode: 0, output: 'ok' } })
+  expect(done).toMatchObject({ toolName: 'bash', toolKind: 'shell', toolDurationMs: 1200 })
+})
