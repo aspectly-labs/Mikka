@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { IncomingTriggerPayload } from '@composio/core'
 import type { ComposioEventTrigger } from './contract'
 
@@ -27,6 +28,7 @@ const MAX_KEYS = 50
 const MAX_ARRAY = 50
 const MAX_STRING = 2000
 const MAX_PAYLOAD_CHARS = 8000
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const obj = (value: unknown): Json | null => (value && typeof value === 'object' && !Array.isArray(value) ? value as Json : null)
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null)
@@ -50,6 +52,7 @@ function sanitizeValue(value: unknown, seen: WeakSet<object>, depth: number): un
   const out: Json = {}
   const entries = Object.entries(value).slice(0, MAX_KEYS)
   for (const [key, entry] of entries) {
+    if (UNSAFE_KEYS.has(key)) continue
     const clean = sanitizeValue(entry, seen, depth + 1)
     if (clean !== undefined) out[key] = clean
   }
@@ -60,10 +63,23 @@ function sanitizeValue(value: unknown, seen: WeakSet<object>, depth: number): un
 function boundPayload(value: unknown): Json {
   const raw = obj(value)
   if (!raw) return {}
+  // Idempotent preservation for already-truncated payloads so describeComposioEvent never double-truncates excerpts.
+  const keys = Object.keys(raw)
+  if (keys.length === 2 && raw._truncated === true && typeof raw.excerpt === 'string') {
+    return { _truncated: true, excerpt: raw.excerpt.slice(0, MAX_PAYLOAD_CHARS) }
+  }
   const sanitized = sanitizeValue(raw, new WeakSet(), 0) as Json
   const serialized = JSON.stringify(sanitized)
   if (serialized.length <= MAX_PAYLOAD_CHARS) return sanitized
   return { _truncated: true, excerpt: serialized.slice(0, MAX_PAYLOAD_CHARS) }
+}
+
+/** Deep-compare two trigger config records ignoring key insertion order. */
+export function stableConfigEqual(
+  left: Record<string, unknown> | undefined,
+  right: Record<string, unknown> | undefined,
+): boolean {
+  return isDeepStrictEqual(left ?? {}, right ?? {})
 }
 
 /**
@@ -92,17 +108,49 @@ export function composioAutomationEvents(payload: ComposioTriggerPayloadInput): 
   }]
 }
 
+/** Build a compact, bounded normalized payload suitable for forwarding across Eve without raw `originalPayload`. */
+export function toForwardableComposioPayload(event: ComposioAutomationEvent): Record<string, unknown> {
+  return {
+    id: event.triggerId ?? '',
+    triggerSlug: event.trigger,
+    toolkitSlug: event.toolkit,
+    userId: event.userId,
+    payload: event.payload,
+    metadata: {
+      id: event.triggerId ?? '',
+      toolkitSlug: event.toolkit,
+      triggerSlug: event.trigger,
+      ...(event.accountId ? { connectedAccount: { id: event.accountId } } : {}),
+    },
+  }
+}
+
 /**
- * Whether a Composio trigger takes an event: exact trigger slug (case-insensitive) plus optional accountId match.
+ * Whether a Composio trigger takes an event: exact trigger slug (case-insensitive), optional `accountId`, and
+ * firing trigger-instance config parity.
+ *
  * `@composio/core` normalizes `toolkitSlug` via naive `triggerSlug.split('_')[0]` (so `GOOGLE_CALENDAR_EVENT_CREATED`
  * arrives with `toolkitSlug: 'GOOGLE'` even though the toolkit slug is `googlecalendar`). Because Composio trigger
  * slugs are globally unique and ownership is already fenced by `userId` and active connected accounts, we match on
- * trigger slug and optional `accountId` rather than rejecting naive toolkit prefixes.
+ * trigger slug, optional `accountId`, and instance `triggerConfig` rather than rejecting naive toolkit prefixes.
+ *
+ * Config matching:
+ * - When `instanceConfig` is resolved to an active instance config record, require `stableConfigEqual(instanceConfig, trigger.config ?? {})`.
+ *   This prevents unfiltered `{}` Suggestions instances from misfiring config-filtered automations AND prevents
+ *   `config: { page_id: 'A' }` instances from misfiring `config: { page_id: 'B' }` or unfiltered automations.
+ * - When `instanceConfig` is `null` or `undefined` (missing/unresolved `triggerId`), fail closed if the trigger
+ *   specifies any non-empty `trigger.config`.
  */
-export function composioTriggerMatches(trigger: ComposioEventTrigger, event: ComposioAutomationEvent): boolean {
+export function composioTriggerMatches(
+  trigger: ComposioEventTrigger,
+  event: ComposioAutomationEvent,
+  instanceConfig?: Record<string, unknown> | null,
+): boolean {
   if (trigger.trigger.toUpperCase() !== event.trigger.toUpperCase()) return false
   if (trigger.accountId && event.accountId !== trigger.accountId) return false
-  return true
+  const hasTriggerConfig = Object.keys(trigger.config ?? {}).length > 0
+  if (instanceConfig == null) return !hasTriggerConfig
+  return stableConfigEqual(instanceConfig, trigger.config ?? {})
 }
 
 /** Select the runner's active enabled connected account for a Composio trigger, or null when unavailable. */

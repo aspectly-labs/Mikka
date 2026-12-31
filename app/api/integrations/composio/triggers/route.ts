@@ -2,7 +2,6 @@ import { getComposio } from '@/lib/composio'
 import { isComposioToolkitSlug } from '@/lib/composio-accounts'
 import { listActiveComposioAccounts, listComposioTriggerTypes } from '@/lib/composio-triggers'
 import { readEnv } from '@/lib/env/server'
-import { pluginActor } from '@/lib/plugins/actor'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
@@ -28,7 +27,7 @@ export const GET = defineRoute(
     workspace: 'none',
   },
   async ({ request, session, requestId }) => {
-    const userId = await pluginActor(request, {}, session)
+    const userId = session.user.id
     const parsed = parseToolkitsQuery(request)
     if (!parsed.ok) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {

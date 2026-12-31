@@ -40,6 +40,20 @@ export async function checkTriggerPermissions(
   }
 }
 
+export async function provisionComposioForDefinition(
+  automation: AutomationSeams,
+  owner: string,
+  def: Definition,
+): Promise<void> {
+  const composioTriggers = (def.events ?? []).filter((trigger): trigger is ComposioEventTrigger => trigger.source === 'composio')
+  if (!composioTriggers.length || !automation.provisionComposioTriggers) return
+  const accounts = automation.composioAccounts ? await automation.composioAccounts(owner) : null
+  if (!accounts || composioTriggers.some(trigger => !resolveComposioTriggerAccount(trigger, accounts))) {
+    throw new ScheduleError('scheduleComposioUnavailable', 403)
+  }
+  await automation.provisionComposioTriggers(owner, composioTriggers, accounts)
+}
+
 export function describeOccurrenceTrigger(trigger: OccurrenceTrigger): { source: NonNullable<DispatchInput['source']>; event: string } {
   if ('webhook' in trigger) {
     return { source: 'webhook', event: describeWebhook(trigger.webhook.requests) }

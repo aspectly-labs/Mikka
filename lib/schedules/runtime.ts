@@ -147,6 +147,13 @@ export const automationSeams:AutomationSeams={
     if(!composio||!readEnv('COMPOSIO_WEBHOOK_SECRET'))throw new ScheduleError('scheduleComposioUnavailable',403)
     await ensureComposioTriggers(composio,ownerId,triggers,accounts)
   },
+  /** Resolve the firing Composio trigger instance's config by triggerId, or null when unconfigured/not found. */
+  async composioTriggerConfig(triggerId){
+    const [{getComposio},{resolveComposioTriggerConfig}]=await Promise.all([import('@/lib/composio'),import('@/lib/composio-triggers')])
+    const composio=getComposio()
+    if(!composio)return null
+    return resolveComposioTriggerConfig(composio,triggerId)
+  },
   async repository(workspaceId,repository){
     const {repositoryAvailable}=await import('@/lib/workspace-admin/bots')
     return repositoryAvailable(workspaceId,repository)
@@ -286,18 +293,28 @@ async function fireSlackRules(payload:Record<string,unknown>){
 }
 /** A verified Composio trigger delivery, before it is acknowledged; the delivery ID makes a retry add nothing. */
 export async function fireComposioAutomations(deliveryId:string,payload:import('./composio-events').ComposioTriggerPayloadInput){
-  const record = payload as Record<string, unknown>
-  const input = { source: 'composio', deliveryId, payload: record } as const
-  return eveEventSubscriptionsEnabled() ? forwardAutomationDelivery<number>(input) : fireComposioRules(deliveryId, record)
+  const {composioAutomationEvents,toForwardableComposioPayload}=await import('./composio-events')
+  const events=composioAutomationEvents(payload)
+  if(!events.length)return 0
+  if(!eveEventSubscriptionsEnabled())return queueComposioEvents(deliveryId,events)
+  return forwardAutomationDelivery<number>({
+    source: 'composio',
+    deliveryId,
+    payload: toForwardableComposioPayload(events[0]!),
+  })
+}
+
+async function queueComposioEvents(deliveryId:string,events:readonly import('./composio-events').ComposioAutomationEvent[]){
+  const queued=await schedules().fireComposioEvents(`composio:${deliveryId}`,events)
+  if(queued)armDueTimerSoon('schedules')
+  return queued
 }
 
 async function fireComposioRules(deliveryId:string,payload:Record<string,unknown>){
   const {composioAutomationEvents}=await import('./composio-events')
   const events=composioAutomationEvents(payload)
   if(!events.length)return 0
-  const queued=await schedules().fireComposioEvents(`composio:${deliveryId}`,events)
-  if(queued)armDueTimerSoon('schedules')
-  return queued
+  return queueComposioEvents(deliveryId,events)
 }
 /** The Eve channel is the only admission path for previews. Keep product rule
  * ownership, pause/delete fences and occurrence receipts in the ScheduleStore. */

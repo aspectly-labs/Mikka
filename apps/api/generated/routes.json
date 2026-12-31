@@ -1387,7 +1387,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "ae98018182adeca6a013dce65079a031d986be72b723854ac661563557d3b7f2"
+      "sourceHash": "8d8f4c567134815b743777b1b95d19b2096298c401c589b72a7e7031ab6dc850"
     },
     {
       "path": "/mikka/api/integrations/github",

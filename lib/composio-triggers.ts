@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util'
 import {
   isComposioToolkitSlug,
   toConnectedAccountView,
@@ -7,8 +6,9 @@ import {
   type ComposioListedAccount,
 } from './composio-accounts'
 import { listComposioPages } from './composio-pagination'
-import { resolveComposioTriggerAccount, type ActiveComposioAccount } from './schedules/composio-events'
-import { ScheduleError, type ComposioEventTrigger } from './schedules/contract'
+import { resolveComposioTriggerAccount, stableConfigEqual, type ActiveComposioAccount } from './schedules/composio-events'
+import { COMPOSIO_TRIGGER_SLUG, ScheduleError, type ComposioEventTrigger } from './schedules/contract'
+import { needsConfig } from './suggestions/triggers'
 
 export type ComposioTriggerTypeView = {
   slug: string
@@ -20,6 +20,8 @@ export type ComposioTriggerTypeView = {
 }
 
 type TriggerListActiveItem = {
+  id?: string
+  uuid?: string
   connectedAccountId: string
   disabledAt: string | null
   triggerConfig: Record<string, unknown>
@@ -36,14 +38,23 @@ type TriggerTypeItem = {
 
 export type ComposioAccountsClient = {
   connectedAccounts: {
-    list: (query: { userIds: string[]; cursor?: string }) => Promise<{ items: ComposioListedAccount[]; nextCursor?: string | null }>
+    list: (
+      query: { userIds: string[]; cursor?: string },
+      options?: { signal?: AbortSignal },
+    ) => Promise<{ items: ComposioListedAccount[]; nextCursor?: string | null }>
   }
 }
 
 export type ComposioTriggersClient = {
   triggers: {
     listActive: (
-      query: { connectedAccountIds: string[]; triggerNames: string[]; showDisabled: boolean; cursor?: string },
+      query: {
+        connectedAccountIds?: string[]
+        triggerNames?: string[]
+        triggerIds?: string[]
+        showDisabled?: boolean
+        cursor?: string
+      },
       options?: { signal?: AbortSignal },
     ) => Promise<{ items: TriggerListActiveItem[]; nextCursor?: string | null }>
     create: (
@@ -61,33 +72,51 @@ export type ComposioTriggersClient = {
 
 const REQUEST_TIMEOUT_MS = 10_000
 const CACHE_TTL_MS = 10 * 60 * 1000
+const CONFIG_CACHE_TTL_MS = 60 * 1000
 const CACHE_MAX_ENTRIES = 200
+const CONFIG_CACHE_MAX_ENTRIES = 500
 const MAX_TRIGGER_PAGES = 20
 const MAX_TOOLKITS_PER_BATCH = 20
 
 const triggerTypesCache = new Map<string, { at: number; value: Promise<ComposioTriggerTypeView[]> }>()
+const triggerConfigCache = new Map<string, { at: number; value: Promise<Record<string, unknown> | null> }>()
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
 function isComposioUnavailableError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
-  const { status, name } = error as { status?: unknown; name?: unknown }
-  return status === 400 || status === 403 || status === 404
+  const { status, statusCode, name } = error as { status?: unknown; statusCode?: unknown; name?: unknown }
+  const code = typeof status === 'number' ? status : statusCode
+  return code === 400 || code === 403 || code === 404 || code === 422
     || name === 'ComposioTriggerTypeNotFoundError'
     || name === 'ValidationError'
 }
 
+async function listBoundedComposioPages<T>(
+  fetchPage: (cursor: string | undefined, signal: AbortSignal) => Promise<{ items: T[]; nextCursor?: string | null }>,
+): Promise<T[]> {
+  const seenCursors = new Set<string>()
+  let pageCount = 0
+  return listComposioPages(async cursor => {
+    pageCount += 1
+    const page = await fetchPage(cursor, AbortSignal.timeout(REQUEST_TIMEOUT_MS))
+    const nextCursor = page.nextCursor && pageCount < MAX_TRIGGER_PAGES && !seenCursors.has(page.nextCursor)
+      ? page.nextCursor
+      : null
+    if (nextCursor) seenCursors.add(nextCursor)
+    return { items: page.items, nextCursor }
+  })
+}
+
 function toTriggerTypeView(item: TriggerTypeItem): ComposioTriggerTypeView | null {
   const toolkitSlug = item.toolkit?.slug?.trim().toLowerCase() ?? ''
-  if (!isComposioToolkitSlug(toolkitSlug) || !item.slug?.trim()) return null
+  const slug = item.slug?.trim() ?? ''
+  if (!isComposioToolkitSlug(toolkitSlug) || !COMPOSIO_TRIGGER_SLUG.test(slug)) return null
   const config = isPlainObject(item.config) ? item.config : {}
-  const required = Array.isArray(config.required)
-    ? config.required.filter((key): key is string => typeof key === 'string' && key.trim().length > 0)
-    : []
   return {
-    slug: item.slug.trim(),
-    name: item.name?.trim() || item.slug.trim(),
+    slug,
+    name: item.name?.trim() || slug,
     description: item.description?.trim() ?? '',
     toolkit: {
       slug: toolkitSlug,
@@ -95,7 +124,7 @@ function toTriggerTypeView(item: TriggerTypeItem): ComposioTriggerTypeView | nul
       logo: item.toolkit.logo?.trim() ?? '',
     },
     config,
-    requiresConfig: required.length > 0,
+    requiresConfig: needsConfig({ slug, config }),
   }
 }
 
@@ -103,20 +132,9 @@ async function fetchTriggerTypesChunk(
   composio: Pick<ComposioTriggersClient, 'triggers'>,
   toolkits: readonly string[],
 ): Promise<Map<string, ComposioTriggerTypeView[]>> {
-  const seenCursors = new Set<string>()
-  let pageCount = 0
-  const items = await listComposioPages(async cursor => {
-    pageCount += 1
-    const page = await composio.triggers.listTypes(
-      { toolkits: [...toolkits], ...(cursor ? { cursor } : {}) },
-      { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
-    )
-    const nextCursor = page.nextCursor && pageCount < MAX_TRIGGER_PAGES && !seenCursors.has(page.nextCursor)
-      ? page.nextCursor
-      : null
-    if (nextCursor) seenCursors.add(nextCursor)
-    return { items: page.items, nextCursor }
-  })
+  const items = await listBoundedComposioPages((cursor, signal) =>
+    composio.triggers.listTypes({ toolkits: [...toolkits], ...(cursor ? { cursor } : {}) }, { signal }),
+  )
   const grouped = new Map<string, ComposioTriggerTypeView[]>(toolkits.map(slug => [slug, []]))
   const seenSlugs = new Set<string>()
   for (const item of items) {
@@ -141,15 +159,19 @@ export async function listComposioTriggerTypes(
 ): Promise<ComposioTriggerTypeView[]> {
   const unique = [...new Set(toolkits.map(slug => slug.trim().toLowerCase()).filter(isComposioToolkitSlug))]
   if (!unique.length) return []
-  const missing = unique.filter(slug => {
+  const pending = new Map<string, Promise<ComposioTriggerTypeView[]>>()
+  const missing: string[] = []
+  for (const slug of unique) {
     const hit = triggerTypesCache.get(slug)
-    return !hit || now - hit.at >= CACHE_TTL_MS
-  })
+    if (hit && now - hit.at < CACHE_TTL_MS) pending.set(slug, hit.value)
+    else missing.push(slug)
+  }
   for (let offset = 0; offset < missing.length; offset += MAX_TOOLKITS_PER_BATCH) {
     const chunk = missing.slice(offset, offset + MAX_TOOLKITS_PER_BATCH)
     const batchPromise = fetchTriggerTypesChunk(composio, chunk)
     for (const slug of chunk) {
       const value = batchPromise.then(grouped => grouped.get(slug) ?? [])
+      pending.set(slug, value)
       const entry = { at: now, value }
       triggerTypesCache.delete(slug)
       triggerTypesCache.set(slug, entry)
@@ -161,7 +183,7 @@ export async function listComposioTriggerTypes(
       })
     }
   }
-  const pages = await Promise.all(unique.map(slug => triggerTypesCache.get(slug)!.value))
+  const pages = await Promise.all(unique.map(slug => pending.get(slug)!))
   const seen = new Set<string>()
   const triggers: ComposioTriggerTypeView[] = []
   for (const page of pages) {
@@ -174,6 +196,45 @@ export async function listComposioTriggerTypes(
   return triggers
 }
 
+/**
+ * Resolve an active Composio trigger instance's `triggerConfig` by `triggerId` with a short TTL cache.
+ * Returns `null` when no active instance matches; transient errors propagate and are never cached.
+ */
+export function resolveComposioTriggerConfig(
+  composio: Pick<ComposioTriggersClient, 'triggers'>,
+  triggerId: string,
+  now = Date.now(),
+): Promise<Record<string, unknown> | null> {
+  const key = triggerId.trim()
+  if (!key) return Promise.resolve(null)
+  const hit = triggerConfigCache.get(key)
+  if (hit && now - hit.at < CONFIG_CACHE_TTL_MS) return hit.value
+  const value = listBoundedComposioPages((cursor, signal) =>
+    composio.triggers.listActive(
+      { triggerIds: [key], showDisabled: false, ...(cursor ? { cursor } : {}) },
+      { signal },
+    ),
+  ).then(items => {
+    const found = items.find(item => item.disabledAt == null && (!item.id || item.id === key || item.uuid === key))
+    if (!found) {
+      // Do not negatively cache missing instances to avoid racing freshly provisioned triggers.
+      if (triggerConfigCache.get(key)?.value === value) triggerConfigCache.delete(key)
+      return null
+    }
+    return isPlainObject(found.triggerConfig) ? found.triggerConfig : {}
+  })
+  const entry = { at: now, value }
+  triggerConfigCache.delete(key)
+  triggerConfigCache.set(key, entry)
+  if (triggerConfigCache.size > CONFIG_CACHE_MAX_ENTRIES) {
+    triggerConfigCache.delete(triggerConfigCache.keys().next().value!)
+  }
+  value.catch(() => {
+    if (triggerConfigCache.get(key) === entry) triggerConfigCache.delete(key)
+  })
+  return value
+}
+
 /** Active, enabled Composio connected accounts for one user (respecting Mikka's needsReconnect & default markers). */
 export async function listActiveComposioAccounts(
   composio: ComposioAccountsClient,
@@ -182,7 +243,9 @@ export async function listActiveComposioAccounts(
 ): Promise<ActiveComposioAccount[]> {
   const readRecords = loadRecords ?? (await import('./composio-account-store')).listComposioAccountRecords
   const [items, records] = await Promise.all([
-    listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [ownerId], cursor })),
+    listBoundedComposioPages((cursor, signal) =>
+      composio.connectedAccounts.list({ userIds: [ownerId], ...(cursor ? { cursor } : {}) }, { signal }),
+    ),
     readRecords(ownerId),
   ])
   return withAccountRecords(items.flatMap(item => toConnectedAccountView(item) ?? []), records)
@@ -210,10 +273,10 @@ export async function ensureComposioTriggers(
   const triggerNames = [...new Set(resolved.map(item => item.trigger.trigger.toUpperCase()))]
   let active: TriggerListActiveItem[]
   try {
-    active = await listComposioPages(cursor =>
+    active = await listBoundedComposioPages((cursor, signal) =>
       composio.triggers.listActive(
         { connectedAccountIds, triggerNames, showDisabled: false, ...(cursor ? { cursor } : {}) },
-        { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+        { signal },
       ),
     )
   } catch (error) {
@@ -226,7 +289,7 @@ export async function ensureComposioTriggers(
       item.disabledAt == null
       && item.connectedAccountId === connectedAccountId
       && item.triggerName.toUpperCase() === expectedName
-      && isDeepStrictEqual(item.triggerConfig ?? {}, expectedConfig),
+      && stableConfigEqual(item.triggerConfig, expectedConfig),
     )
     if (exists) continue
     try {

@@ -48,6 +48,7 @@ const slackReactionName = z.string().trim().regex(/^[a-z0-9_+'-]{1,100}$/)
 /** Slack events an automation can run on (decision 2026-11-15-2010); reaction_added needs the app's reactions subscription. */
 const SLACK_TRIGGER_EVENTS = ['message', 'mention', 'reaction_added'] as const
 export type SlackTriggerEvent = typeof SLACK_TRIGGER_EVENTS[number]
+export const COMPOSIO_TRIGGER_SLUG = /^[A-Z][A-Z0-9_]{1,127}$/
 const composioTriggerConfigValue = z.union([
   z.string().max(1000),
   z.number().finite(),
@@ -83,7 +84,7 @@ const eventTriggerSchema = z.discriminatedUnion('source', [
   z.object({
     source: z.literal('composio'),
     toolkit: z.string().refine(isComposioToolkitSlug),
-    trigger: z.string().trim().regex(/^[A-Z][A-Z0-9_]{1,127}$/),
+    trigger: z.string().trim().regex(COMPOSIO_TRIGGER_SLUG),
     accountId: z.string().trim().min(1).max(255).optional(),
     config: z.record(z.string().min(1).max(128), composioTriggerConfigValue)
       .refine(value => Object.keys(value).length <= 20)

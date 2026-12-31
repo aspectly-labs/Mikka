@@ -9,6 +9,7 @@ import {
   AUTHORITY_LOST, cancellableRun, SCHEDULE_COLUMNS, scheduleOperationId, scheduleView,
   type Occurrence, type Schedule, type StoreHost, type WorkspaceAccess,
 } from './store-types'
+import { provisionComposioForDefinition } from './trigger-eval'
 
 // Page dispatches report to the same Bot checked by permission(). Chat
 // commands keep their source conversation. Unassigned schedules retain
@@ -229,15 +230,27 @@ export async function duplicateSchedule(host: StoreHost, actor: Actor, cmd: Extr
       if (old.workspace_id !== target.workspaceId) throw new ScheduleError('scheduleRequestConflict')
       return { schedule: old, cleared: [] as string[], replayed: true }
     }
-    const { definition, cleared } = await fitDefinition(host, tx, target, source.definition)
-    const paused = cleared.length > 0
-    if (!paused && definition.events?.some(trigger => trigger.source === 'composio')) {
-      await host.permission(tx, target.ownerId, target.botId, target.workspaceId, definition, { provision: true })
+    let { definition, cleared } = await fitDefinition(host, tx, target, source.definition)
+    let paused = cleared.length > 0
+    let next = paused ? null : nextTime(definition, host.clock(), true)
+    let startsPaused = paused || (!next && runsOnSchedule(definition))
+    if (!startsPaused && definition.events?.some(trigger => trigger.source === 'composio')) {
+      try {
+        await provisionComposioForDefinition(host.automation, target.ownerId, definition)
+      } catch (error) {
+        if (!(error instanceof ScheduleError) || error.code !== 'scheduleComposioUnavailable') throw error
+        const events = (definition.events ?? []).filter(trigger => trigger.source !== 'composio')
+        const { events: _events, ...rest } = definition
+        definition = definitionSchema.parse(JSON.parse(JSON.stringify(events.length ? { ...rest, events } : rest)))
+        if (!cleared.includes('composio')) cleared.push('composio')
+        paused = true
+        next = null
+        startsPaused = true
+      }
     }
-    const next = paused ? null : nextTime(definition, host.clock(), true)
     const { rows } = await tx.query<Schedule>(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,visibility,source_event_id,request_id,definition,request_definition,status,next_at,request_origin,folder,tags)
       VALUES($1,$2,$3,$10,'workspace',NULL,$4,$5,$5,$6,$7,'page',$8,$9) RETURNING ${SCHEDULE_COLUMNS}`,
-      [randomUUID(), actor.ownerId, target.workspaceId, cmd.requestId, definition, paused || (!next && runsOnSchedule(definition)) ? 'paused' : 'active', next, source.folder, source.tags, pageBot(definition, target.botId)])
+      [randomUUID(), actor.ownerId, target.workspaceId, cmd.requestId, definition, startsPaused ? 'paused' : 'active', next, source.folder, source.tags, pageBot(definition, target.botId)])
     await host.listChanged(tx, target.workspaceId)
     return { schedule: rows[0], cleared, replayed: false }
   }))

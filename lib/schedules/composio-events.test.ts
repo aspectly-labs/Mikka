@@ -5,6 +5,8 @@ import {
   composioTriggerMatches,
   describeComposioEvent,
   resolveComposioTriggerAccount,
+  stableConfigEqual,
+  toForwardableComposioPayload,
   type ComposioAutomationEvent,
 } from './composio-events'
 import type { ComposioEventTrigger } from './contract'
@@ -67,8 +69,9 @@ test('composioAutomationEvents parses V3 and V2 normalized payloads and ignores 
   assert.deepEqual(composioAutomationEvents({ id: 'evt_no_slug', triggerSlug: '   ', userId: 'user-1' }), [])
 })
 
-test('composioAutomationEvents safely bounds circular, deeply nested, and oversized payloads', () => {
-  const circular: Record<string, unknown> = { title: 'loop', count: 42n }
+test('composioAutomationEvents safely bounds circular, deeply nested, prototype keys, and oversized payloads without double-truncating in describeComposioEvent', () => {
+  const malicious = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"ok":"yes"}') as Record<string, unknown>
+  const circular: Record<string, unknown> = { title: 'loop', count: 42n, nested: malicious }
   circular.self = circular
   const [safeCircular] = composioAutomationEvents({
     id: 'trg_c',
@@ -80,6 +83,8 @@ test('composioAutomationEvents safely bounds circular, deeply nested, and oversi
   assert.equal(safeCircular?.payload.title, 'loop')
   assert.equal(safeCircular?.payload.count, '42')
   assert.equal(safeCircular?.payload.self, '[Circular]')
+  assert.deepEqual(safeCircular?.payload.nested, { ok: 'yes' })
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
 
   const oversized: Record<string, unknown> = {}
   for (let i = 0; i < 30; i += 1) oversized[`k${i}`] = 'x'.repeat(1500)
@@ -89,13 +94,26 @@ test('composioAutomationEvents safely bounds circular, deeply nested, and oversi
     toolkitSlug: 'GMAIL',
     userId: 'user-1',
     payload: oversized,
+    originalPayload: oversized,
   })
   assert.equal(bounded?.payload._truncated, true)
   assert.equal(typeof bounded?.payload.excerpt, 'string')
-  assert.ok((bounded!.payload.excerpt as string).length <= 8000)
+  assert.equal((bounded!.payload.excerpt as string).length, 8000)
+
+  // Piping an oversized event into describeComposioEvent must preserve the full 8,000-char excerpt (no double-truncation to 2,000).
+  const described = describeComposioEvent(bounded!)
+  const parsedDescribed = JSON.parse(described.replace(/^<composio_event[^>]*>\n/, '').replace(/\n<\/composio_event>$/, '')) as { _truncated: boolean; excerpt: string }
+  assert.equal(parsedDescribed._truncated, true)
+  assert.equal(parsedDescribed.excerpt.length, 8000)
+
+  // toForwardableComposioPayload omits originalPayload and stays compact for Eve forwarding.
+  const forwarded = toForwardableComposioPayload(bounded!)
+  assert.equal('originalPayload' in forwarded, false)
+  assert.ok(JSON.stringify(forwarded).length < 10_000)
+  assert.deepEqual(composioAutomationEvents(forwarded), [bounded])
 })
 
-test('composioTriggerMatches matches trigger slug and accountId even when @composio/core splits underscore toolkits', () => {
+test('composioTriggerMatches matches trigger slug, accountId, and trigger.config parity while tolerating naive underscore toolkit splits', () => {
   const calEvent: ComposioAutomationEvent = {
     source: 'composio',
     // Naive split('_')[0] produced by @composio/core for GOOGLE_CALENDAR_EVENT_CREATED.
@@ -111,11 +129,50 @@ test('composioTriggerMatches matches trigger slug and accountId even when @compo
     toolkit: 'googlecalendar',
     trigger: 'GOOGLE_CALENDAR_EVENT_CREATED',
   }
-  assert.equal(composioTriggerMatches(calTrigger, calEvent), true)
-  assert.equal(composioTriggerMatches({ ...calTrigger, accountId: 'ca_cal_1' }, calEvent), true)
-  assert.equal(composioTriggerMatches({ ...calTrigger, accountId: 'ca_cal_2' }, calEvent), false)
-  assert.equal(composioTriggerMatches({ ...calTrigger, accountId: 'ca_cal_1' }, { ...calEvent, accountId: null }), false)
-  assert.equal(composioTriggerMatches({ ...calTrigger, trigger: 'GOOGLE_CALENDAR_EVENT_DELETED' }, calEvent), false)
+  assert.equal(composioTriggerMatches(calTrigger, calEvent, {}), true)
+  assert.equal(composioTriggerMatches({ ...calTrigger, accountId: 'ca_cal_1' }, calEvent, {}), true)
+  assert.equal(composioTriggerMatches({ ...calTrigger, accountId: 'ca_cal_2' }, calEvent, {}), false)
+  assert.equal(composioTriggerMatches({ ...calTrigger, accountId: 'ca_cal_1' }, { ...calEvent, accountId: null }, {}), false)
+  assert.equal(composioTriggerMatches({ ...calTrigger, trigger: 'GOOGLE_CALENDAR_EVENT_DELETED' }, calEvent, {}), false)
+
+  // Config isolation:
+  // (a) Suggestions unfiltered `{}` instance must NOT fire a config-filtered automation.
+  const starredGmail: ComposioEventTrigger = {
+    source: 'composio',
+    toolkit: 'gmail',
+    trigger: 'GMAIL_NEW_GMAIL_MESSAGE',
+    config: { labelIds: 'STARRED' },
+  }
+  const gmailEvent: ComposioAutomationEvent = {
+    source: 'composio',
+    toolkit: 'gmail',
+    trigger: 'GMAIL_NEW_GMAIL_MESSAGE',
+    userId: 'user-1',
+    accountId: 'ca_gmail_1',
+    triggerId: 'trg_sugg',
+    payload: {},
+  }
+  assert.equal(composioTriggerMatches(starredGmail, gmailEvent, {}), false)
+  assert.equal(composioTriggerMatches(starredGmail, gmailEvent, null), false, 'unresolved triggerId fails closed for config-filtered trigger')
+  assert.equal(composioTriggerMatches(starredGmail, gmailEvent, { labelIds: 'STARRED' }), true)
+
+  // (b) config-A instance must NOT fire config-B automation or unfiltered automation.
+  const notionA: ComposioEventTrigger = { source: 'composio', toolkit: 'notion', trigger: 'NOTION_PAGE_UPDATED', config: { page_id: 'A', depth: 2 } }
+  const notionB: ComposioEventTrigger = { source: 'composio', toolkit: 'notion', trigger: 'NOTION_PAGE_UPDATED', config: { page_id: 'B' } }
+  const notionAny: ComposioEventTrigger = { source: 'composio', toolkit: 'notion', trigger: 'NOTION_PAGE_UPDATED' }
+  const notionEvent: ComposioAutomationEvent = {
+    source: 'composio',
+    toolkit: 'notion',
+    trigger: 'NOTION_PAGE_UPDATED',
+    userId: 'user-1',
+    accountId: 'ca_n1',
+    triggerId: 'trg_a',
+    payload: {},
+  }
+  assert.equal(composioTriggerMatches(notionA, notionEvent, { depth: 2, page_id: 'A' }), true, 'key order ignored')
+  assert.equal(composioTriggerMatches(notionB, notionEvent, { page_id: 'A' }), false)
+  assert.equal(composioTriggerMatches(notionAny, notionEvent, { page_id: 'A' }), false)
+  assert.equal(stableConfigEqual({ a: 1, b: 2 }, { b: 2, a: 1 }), true)
 
   const teamsEvent: ComposioAutomationEvent = {
     source: 'composio',
@@ -127,7 +184,7 @@ test('composioTriggerMatches matches trigger slug and accountId even when @compo
     payload: {},
   }
   assert.equal(
-    composioTriggerMatches({ source: 'composio', toolkit: 'microsoft_teams', trigger: 'MICROSOFT_TEAMS_NEW_MESSAGE' }, teamsEvent),
+    composioTriggerMatches({ source: 'composio', toolkit: 'microsoft_teams', trigger: 'MICROSOFT_TEAMS_NEW_MESSAGE' }, teamsEvent, {}),
     true,
   )
 })

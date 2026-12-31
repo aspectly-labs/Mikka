@@ -149,17 +149,42 @@ export async function fireSlackEvents(host: StoreHost, deliveryKey: string, even
  */
 export async function fireComposioEvents(host: StoreHost, deliveryKey: string, events: readonly ComposioAutomationEvent[]) {
   if (!events.length) return 0
-  const userId = events[0]!.userId
+  const userIds = [...new Set(events.map(event => event.userId))]
   const triggers = [...new Set(events.map(event => event.trigger.toUpperCase()))]
   const candidates = (await host.pool.query<Schedule>(`SELECT * FROM user_schedules s
     WHERE s.status='active' AND s.definition ? 'events' AND s.workspace_id IS NOT NULL
-      AND COALESCE(s.run_as_user_id,s.owner_id)=$1
+      AND COALESCE(s.run_as_user_id,s.owner_id)=ANY($1::text[])
       AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.definition->'events') t
-        WHERE t->>'source'='composio' AND upper(t->>'trigger')=ANY($2::text[]))`, [userId, triggers])).rows
+        WHERE t->>'source'='composio' AND upper(t->>'trigger')=ANY($2::text[]))`, [userIds, triggers])).rows
+  if (!candidates.length) return 0
+  const resolvedConfigs = new Map<string, Record<string, unknown> | null>()
+  const readConfig = async (triggerId: string | null): Promise<Record<string, unknown> | null> => {
+    if (!triggerId || !host.automation.composioTriggerConfig) return null
+    if (!resolvedConfigs.has(triggerId)) {
+      resolvedConfigs.set(triggerId, await host.automation.composioTriggerConfig(triggerId))
+    }
+    return resolvedConfigs.get(triggerId) ?? null
+  }
   let queued = 0
   for (const candidate of candidates) {
     const runner = candidate.run_as_user_id ?? candidate.owner_id
-    const matched = events.flatMap(event => event.userId !== runner ? [] : (candidate.definition.events ?? []).flatMap((trigger, index) => trigger.source === 'composio' && composioTriggerMatches(trigger, event) ? [{ event, index }] : []))
+    const preMatched = events.flatMap(event =>
+      event.userId !== runner
+        ? []
+        : (candidate.definition.events ?? []).flatMap((trigger, index) =>
+          trigger.source === 'composio'
+          && trigger.trigger.toUpperCase() === event.trigger.toUpperCase()
+          && (!trigger.accountId || event.accountId === trigger.accountId)
+            ? [{ event, trigger, index }]
+            : []))
+    if (!preMatched.length) continue
+    const matched: { event: ComposioAutomationEvent; index: number }[] = []
+    for (const item of preMatched) {
+      const instanceConfig = await readConfig(item.event.triggerId)
+      if (composioTriggerMatches(item.trigger, item.event, instanceConfig)) {
+        matched.push({ event: item.event, index: item.index })
+      }
+    }
     if (!matched.length) continue
     const event = matched[0]!.event
     queued += await queueEvent(host, candidate, deliveryKey, { event, triggers: [...new Set(matched.filter(item => item.event === event).map(item => item.index))] })

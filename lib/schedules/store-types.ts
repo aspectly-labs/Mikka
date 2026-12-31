@@ -46,6 +46,8 @@ export type AutomationSeams = {
   composioAccounts?: (ownerId: string) => Promise<readonly ActiveComposioAccount[] | null>
   /** Provision active Composio trigger instances on create/update/resume/restore (never on execute). */
   provisionComposioTriggers?: (ownerId: string, triggers: readonly ComposioEventTrigger[], accounts: readonly ActiveComposioAccount[]) => Promise<void>
+  /** Resolve an active Composio trigger instance's config by triggerId, or null when not found/unconfigured. */
+  composioTriggerConfig?: (triggerId: string) => Promise<Record<string, unknown> | null>
   /** 运行后发到 Slack: post a finished run to the channel, as the workspace's Slack app. */
   notify?: (input: RunNotice) => Promise<void>
   /** The channel IDs the workspace's Slack installation can see for the person, or null when they are not in it. */
