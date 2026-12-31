@@ -281,12 +281,9 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
   if (prior.attemptId && (!prior.outcome || prior.outcome === 'question')) return null
   const settings = foremanSettings.parse(prior.settings)
   delete settings.workerModel
-<<<<<<< HEAD
   carryAutomationPolicy(settings)
-=======
   delete settings.machine
   delete settings.model
->>>>>>> 353cc2e1 (fix(interop,factory): address blind-review findings on POST /api/v1/threads and delete dead conversation folding)
   if (prior.attemptId && !settings.foremanModel) throw new ActionFailureError('threadModelUnavailable')
   const runtime = await prepare(req,prior.botId,settings,prior.host)
   return threadReceipt(await deliver(await admit(req, settings, runtime, {
@@ -318,14 +315,11 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   if (previous.attemptId !== expectedTurnId) throw new ActionFailureError('threadReplaced')
   const settings = foremanSettings.parse(previous.settings)
   delete settings.reference
-<<<<<<< HEAD
   carryAutomationPolicy(settings)
-=======
   if (previous.outcome !== 'question') {
     delete settings.machine
     delete settings.model
   }
->>>>>>> 353cc2e1 (fix(interop,factory): address blind-review findings on POST /api/v1/threads and delete dead conversation folding)
   // The worker choice is private to this submission. No funding source is
   // handed to Eve, or copied to an unrelated answer or a later stage.
   settings.workerModel = parsed.data.workerModel
