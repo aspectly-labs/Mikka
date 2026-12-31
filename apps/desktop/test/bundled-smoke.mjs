@@ -97,7 +97,7 @@ try {
     ...(process.env.MIKKA_DESKTOP_EXECUTABLE ? { executablePath: process.env.MIKKA_DESKTOP_EXECUTABLE } : {}),
     args: process.env.MIKKA_DESKTOP_EXECUTABLE ? [] : [join(root, 'apps/desktop')],
     cwd: root,
-    env: { ...process.env, TZ: 'UTC', ...(picker ? { XDG_CONFIG_HOME: picker.config } : {}), MIKKA_DESKTOP_RENDERER: 'bundled', MIKKA_USER_DATA_DIR: profile },
+    env: { ...process.env, TZ: 'UTC', ...(picker ? { XDG_CONFIG_HOME: picker.config } : {}), MIKKA_USER_DATA_DIR: profile },
     timeout: 90_000,
   })
   page = await application.firstWindow({ timeout: 90_000 })

@@ -60,9 +60,9 @@ renderer already uses these components. Custom renderers using the retired
   `openExternal` origin, sign-in handoff, live ticket request and the daemon
   installed on this computer follow the current account's server. The renderer
   never chooses an unprobed server.
-- `MIKKA_DESKTOP_RENDERER=hosted` retains the previous web-session renderer for
-  explicit rollback during #1415. `Mikka Dev` uses a separate profile and never
-  checks or installs production desktop updates.
+- Desktop loads the bundled `mikka://app` renderer exclusively (the transitional
+  `MIKKA_DESKTOP_RENDERER=hosted` rollback switch has been retired). `Mikka Dev` uses a
+  separate profile and never checks or installs production desktop updates.
 - The desktop window is opaque on every platform, with no vibrancy material
   ([decision](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-17-1500-desktop-window-opaque.md)). On macOS
   the window keeps the inset traffic lights over the page's own top bar

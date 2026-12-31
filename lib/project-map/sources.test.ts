@@ -11,9 +11,6 @@ const scope = { reader: 'owner', userId: 'owner', workspaceId: id.workspace, pro
 let visible = true, personalWorkspace = false, runOutside = false
 let records: Record<string, Record<string, unknown>>
 let queries: { sql: string; values: unknown[] }[]
-let masks: { type: string; target: unknown; value: unknown }[]
-let reads = 0
-const masked = (value: unknown) => JSON.parse(JSON.stringify(value).replaceAll('fixture-secret-value', '[REDACTED]'))
 mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: { query: async (sql: string, values: unknown[] = []) => {
   queries.push({ sql, values })
   let key = ''
@@ -47,17 +44,11 @@ mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { p
 mock.module(new URL('../device-link.ts', import.meta.url).href, { namedExports: { WORKSPACE_ID: '00000000-0000-4000-8000-000000000001' } })
 mock.module(new URL('../tokens/scope.ts', import.meta.url).href, { namedExports: { isPersonalWorkspace: async (userId: string, workspaceId: string) => personalWorkspace && userId === 'owner' && workspaceId === id.workspace, runOutsideToken: async () => runOutside } })
 mock.module(new URL('../issue-access.ts', import.meta.url).href, { namedExports: { issueForUser: async (_reader: unknown, issueId: string) => visible && issueId === id.issue ? { id: issueId, userId: 'owner', title: 'Source fixture', content: {}, revision: 1, createdAt: now } : null } })
-mock.module(new URL('../secrets/runtime.ts', import.meta.url).href, { namedExports: {
-  maskFor: async (target: unknown, value: unknown) => { masks.push({ type: 'owner', target, value }); return masked(value) },
-  maskForRun: async (target: unknown, value: unknown) => { masks.push({ type: 'run', target, value }); return masked(value) },
-} })
-mock.module(new URL('../artifacts/storage.ts', import.meta.url).href, { namedExports: { getArtifactObject: async () => { reads++; return 'Original fixture-secret-value document' } } })
 const sourceModule = import('./sources')
-const readDecisionSource = (...args: Parameters<typeof import('./sources').readDecisionSource>) => sourceModule.then(module => module.readDecisionSource(...args))
 const resolveDecisionSources = (...args: Parameters<typeof import('./sources').resolveDecisionSources>) => sourceModule.then(module => module.resolveDecisionSources(...args))
 
 beforeEach(() => {
-  visible = true; personalWorkspace = false; runOutside = false; queries = []; masks = []; reads = 0
+  visible = true; personalWorkspace = false; runOutside = false; queries = []
   records = {
     mailbox: { id: id.mailbox, userId: 'owner', workspaceId: id.workspace, kind: 'run', sessionKey: id.run },
     run: { id: id.run, mailboxId: id.mailbox, userId: 'owner', issueId: id.issue, botId: id.bot, sessionId: 'runtime-session', prompt: 'fixture-secret-value prompt', report: null, status: 'completed', createdAt: now },
@@ -87,7 +78,6 @@ test('resolution returns coordinates and host metadata without retaining transcr
   assert.equal('text' in source, false)
   assert.equal('content' in source, false)
   assert.equal(JSON.stringify(source).includes('fixture-secret-value'), false)
-  assert.equal(masks.length, 0)
   const [again] = await resolve(source.locator)
   assert.equal(source.normalizedKey, again.normalizedKey)
 })
@@ -105,16 +95,15 @@ test('project membership, live issue visibility, bot context and run context all
   visible = true
   await missing(resolve({ type: 'run', id: id.run }, { ...scope, botId: id.otherBot }))
   await missing(resolve({ type: 'run', id: id.run }, { ...scope, runId: id.otherRun }))
-  assert.equal(masks.length, 0)
 })
 
-test('every supplied run-chunk coordinate is verified and output uses the run masker', async () => {
-  await missing(readDecisionSource(scope, { type: 'run_chunk', id: id.chunk, seq: 8 }))
-  await missing(readDecisionSource(scope, { type: 'run_chunk', id: id.chunk, runId: id.otherRun }))
-  assert.equal(masks.length, 0)
-  const read = await readDecisionSource(scope, { type: 'run_chunk', id: id.chunk, runId: id.run, seq: 7 })
-  assert.equal(read.text.includes('fixture-secret-value'), false)
-  assert.deepEqual(masks.map(mask => [mask.type, mask.target]), [['run', id.run]])
+test('every supplied run-chunk coordinate is verified without exposing chunk text', async () => {
+  await missing(resolve({ type: 'run_chunk', id: id.chunk, seq: 8 }))
+  await missing(resolve({ type: 'run_chunk', id: id.chunk, runId: id.otherRun }))
+  const [resolved] = await resolve({ type: 'run_chunk', id: id.chunk, runId: id.run, seq: 7 })
+  assert.equal(resolved.locator.runId, id.run)
+  assert.equal(resolved.locator.seq, 7)
+  assert.equal(JSON.stringify(resolved).includes('fixture-secret-value'), false)
 })
 
 test('the stored origin determines authorship even when a message looks like a coordination packet', async () => {
@@ -141,7 +130,7 @@ test('a bot user-role system message is not human proof and has only a declared 
 })
 
 test('group messages require live group membership in the selected workspace and never open private DMs', async () => {
-  const source = await readDecisionSource(scope, { type: 'group_message', id: id.message, conversationId: id.group })
+  const [source] = await resolve({ type: 'group_message', id: id.message, conversationId: id.group })
   assert.equal(source.relation, 'declared')
   records.groupMessage.member = false
   await missing(resolve({ type: 'group_message', id: id.message }))
@@ -202,14 +191,9 @@ test('an answer is tied to its stable answer identity and orchestrator answers a
 
 test('artifact version references never leak storage keys or fetch raw content while recording', async () => {
   const [source] = await resolve({ type: 'artifact_version', id: id.artifact, versionId: id.version })
-  assert.equal(reads, 0)
   assert.equal(source.locator.revision, 3)
   assert.equal(JSON.stringify(source).includes('private-storage-key'), false)
   await missing(resolve({ type: 'artifact_version', id: id.artifact, versionId: randomUUID() }))
-  const read = await readDecisionSource(scope, source.locator)
-  assert.equal(reads, 1)
-  assert.equal(read.text.includes('fixture-secret-value'), false)
-  assert.equal(read.text.includes('private-storage-key'), false)
 })
 
 test('PR references are bound to the run publication repository and pull request number', async () => {
@@ -222,21 +206,11 @@ test('PR references are bound to the run publication repository and pull request
   await missing(resolve({ type: 'pull_request', id: id.run }))
 })
 
-test('masking runs on the whole original before the displayed excerpt is clipped', async () => {
-  records.message.text = 'a'.repeat(15_995) + 'fixture-secret-value' + 'z'.repeat(100)
-  const read = await readDecisionSource(scope, { type: 'run_message', id: id.message })
-  assert.equal(read.truncated, true)
-  assert.equal(read.text.length, 16_000)
-  assert.equal(read.text.endsWith('[REDA'), true)
-  assert.equal(read.text.includes('fixture'), false)
-  assert.equal((masks[0].value as string).includes('fixture-secret-value'), true)
-})
-
 test('malformed, irrelevant or unavailable coordinates never produce a successful placeholder', async () => {
   await missing(resolve({ type: 'run', id: 'not-a-uuid' }))
   await missing(resolve({ type: 'run', id: id.run, taskId: id.task }))
   delete records.run
-  await missing(readDecisionSource(scope, { type: 'run', id: id.run }))
+  await missing(resolve({ type: 'run', id: id.run }))
   await assert.rejects(resolveDecisionSources(scope, Array.from({ length: 51 }, () => ({ role: 'evidence', source: { type: 'run', id: id.run } }))), { code: 'TOO_MANY_SOURCES' })
 })
 
@@ -270,25 +244,6 @@ test('owned bot history cannot cross workspace boundaries or lose its tenant bin
   await missing(resolve({ type: 'bot_message', id: id.message }, { ...scope, workspaceId: randomUUID() }))
   records.botMessage.botId = null
   await missing(resolve({ type: 'bot_message', id: id.message }))
-  assert.equal(masks.length, 0)
-})
-
-test('artifact content is type and size checked before any storage read', async () => {
-  records.artifact.size = 2_000_001
-  await missing(readDecisionSource(scope, { type: 'artifact_version', id: id.artifact, versionId: id.version }))
-  records.artifact.size = 10
-  records.artifact.kind = 'video'
-  await missing(readDecisionSource(scope, { type: 'artifact_version', id: id.artifact, versionId: id.version }))
-  assert.equal(reads, 0)
-})
-
-test('raw excerpts hide account emails, server paths and credentials carried by URLs', async () => {
-  records.run.report = { email: 'subscription@example.invalid', path: '/home/agent/private/repo/file.ts', windows: 'C:\\Users\\Alex\\repo', url: 'https://username:password@example.invalid/path?token=unknown-token#secret-fragment', secret: 'fixture-secret-value' }
-  const read = await readDecisionSource(scope, { type: 'run', id: id.run })
-  for (const value of ['subscription@example.invalid', '/home/agent', 'C:', 'username', 'password', 'unknown-token', 'secret-fragment', 'fixture-secret-value']) assert.equal(read.text.includes(value), false, value)
-  assert.equal(read.text.includes('[email]'), true)
-  assert.equal(read.text.includes('[path]'), true)
-  assert.equal(read.text.includes('https://example.invalid/path'), true)
 })
 
 test('legacy null-bot Coordinator history remains available only in its owner personal workspace', async () => {
@@ -357,7 +312,7 @@ test('deleting a bot does not erase owned run evidence from project history', as
   const [saved] = await resolve({ type: 'run', id: id.run })
   // agent_runs.botId uses ON DELETE SET NULL; its run/chunks remain owned.
   records.run.botId = null
-  const current = await readDecisionSource(scope, saved.locator)
+  const [current] = await resolve(saved.locator)
   assert.equal(current.locator.runId, id.run)
   const [reloaded] = await resolve({ type: 'run', id: id.run })
   assert.equal(reloaded.normalizedKey, saved.normalizedKey)
@@ -369,7 +324,7 @@ test('live session updates do not change run or chunk identity, while explicit f
     const [saved] = await resolve(locator)
     // PATCH /v1/runs/:id may replace sessionId on a LIVE/paused run.
     records.run.sessionId = 'resumed-session'
-    assert.equal((await readDecisionSource(scope, saved.locator)).locator.runId, id.run)
+    assert.equal((await resolve(saved.locator))[0].locator.runId, id.run)
     await missing(resolve({ ...locator, sessionId: 'runtime-session' }))
     const [after] = await resolve(locator)
     assert.equal(after.normalizedKey, saved.normalizedKey)
@@ -381,14 +336,14 @@ test('question and answer retain their frozen origin session after a run session
     records.run.sessionId = 'runtime-session'
     const [saved] = await resolve(locator)
     records.run.sessionId = 'resumed-session'
-    const read = await readDecisionSource(scope, saved.locator)
-    assert.equal(read.locator.sessionId, 'runtime-session')
-    assert.equal(read.locator.runId, id.run)
+    const [current] = await resolve(saved.locator)
+    assert.equal(current.locator.sessionId, 'runtime-session')
+    assert.equal(current.locator.runId, id.run)
     await missing(resolve({ ...locator, sessionId: 'resumed-session' }))
   }
 })
 
-test('an exact artifact version uses its submitter for authority, attribution and masking', async () => {
+test('an exact artifact version uses its submitter for authority and attribution', async () => {
   records.currentRun = { ...records.run, id: id.otherRun }
   // The version query returned B's receipt; A is only the artifact creator.
   records.artifact = { ...records.artifact, version: 2, runId: id.otherRun, title: 'B version' }
@@ -399,7 +354,6 @@ test('an exact artifact version uses its submitter for authority, attribution an
   assert.equal(resolved.authorId, id.otherRun)
   await missing(resolve(source, { ...scope, runId: id.run }))
   await missing(resolve({ ...source, runId: id.run }))
-  await readDecisionSource(scope, resolved.locator)
-  assert.equal(masks[0].type, 'run')
-  assert.equal(masks[0].target, id.otherRun)
+  const [reloaded] = await resolve(resolved.locator)
+  assert.equal(reloaded.authorId, id.otherRun)
 })

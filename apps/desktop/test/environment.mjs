@@ -34,7 +34,7 @@ Object.assign(process.env, {
   BETTER_AUTH_URL: origin, MIKKA_LOCAL_TEST_ACCOUNTS: '1',
   MIKKA_TEST_DEPLOYMENT_SHA: sha,
   MIKKA_TEST_ENVIRONMENT_FILE: process.env.MIKKA_TEST_ENVIRONMENT_FILE || '.cache/e2e/environment.json',
-  AUTH_TRUSTED_ORIGINS: `${origin},http://127.0.0.1:${port + 1},http://localhost:${port + 1}`,
+  AUTH_TRUSTED_ORIGINS: origin,
   DEVICE_GATEWAY_PUSH_SECRET: secret,
 })
 
@@ -120,7 +120,6 @@ let originalFailure
 try {
   await productionApplication(root, { expectedRevision: sha, hostname, port })
   await requireFreePort(port, '0.0.0.0')
-  await requireFreePort(port + 1, '127.0.0.1')
   worker = await startLiveWorker({ root, secret, name: 'desktop-acceptance-gateway', signal: startupAbort.signal })
   void worker.failure.catch(rejectServerExit)
   process.env.DEVICE_GATEWAY_URL = worker.origin
@@ -140,8 +139,7 @@ try {
     await loadEnvironment()
   }
   const bundled = await start(root, port, 'bundled', true)
-  const hosted = await start(root, port + 1, 'hosted', true)
-  const descriptor = { revision: sha, origin, bundled, hosted, gateway: process.env.DEVICE_GATEWAY_URL, gatewayPid: worker.pid, startedAt: new Date().toISOString() }
+  const descriptor = { revision: sha, origin, bundled, gateway: process.env.DEVICE_GATEWAY_URL, gatewayPid: worker.pid, startedAt: new Date().toISOString() }
   await writeFile('.cache/desktop-runtime/processes.json', `${JSON.stringify(descriptor, null, 2)}\n`, { mode: 0o600 })
   console.log(JSON.stringify({ status: 'ready', revision: sha, origin, gateway: descriptor.gateway }))
   const separator = process.argv.indexOf('--')

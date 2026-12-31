@@ -1,49 +1,54 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { appExternalUrl, externalUrl, isTrustedFrame, navigationDecision, trimTrailingChar } from './security'
+import { RENDERER_URL } from './bundled-policy'
+import { activatedExternalUrl, appExternalUrl, isTrustedFrame, navigationDecision, trimTrailingChar } from './security'
 import { allowBundledRequest, allowsOfficialUpdateGate, isOfficialServer, OFFICIAL_SERVER } from './server-policy'
 
 const APP = 'https://app.aspectlylabs.com/mikka'
 
-test('only the exact app origin is trusted', () => {
-  assert.equal(isTrustedFrame('https://app.aspectlylabs.com/mikka/en', APP), true)
-  assert.equal(isTrustedFrame('https://app.aspectlylabs.com.evil.example/mikka', APP), false)
-  assert.equal(isTrustedFrame('https://app.aspectlylabs.com@evil.example/mikka', APP), false)
-  assert.equal(isTrustedFrame('https://evil.example/mikka', APP), false)
-  assert.equal(isTrustedFrame(undefined, APP), false)
-  assert.equal(isTrustedFrame('not a url', APP), false)
+test('only bundled mikka://app renderer pages are trusted frames; remote HTTP(S) origins are rejected', () => {
+  assert.equal(isTrustedFrame(`${RENDERER_URL}/en`, RENDERER_URL), true)
+  assert.equal(isTrustedFrame('https://app.aspectlylabs.com/mikka/en', APP), false)
+  assert.equal(isTrustedFrame('https://app.aspectlylabs.com/mikka/en', RENDERER_URL), false)
+  assert.equal(isTrustedFrame('http://localhost:3000/mikka', 'http://localhost:3000/mikka'), false)
+  assert.equal(isTrustedFrame('mikka://app.evil.example/mikka', RENDERER_URL), false)
+  assert.equal(isTrustedFrame('mikka://user@app/mikka', RENDERER_URL), false)
+  assert.equal(isTrustedFrame(undefined, RENDERER_URL), false)
+  assert.equal(isTrustedFrame('not a url', RENDERER_URL), false)
 })
 
 test('credentials and non-URLs never grant renderer access', () => {
-  for (const input of ['https://user:pass@app.aspectlylabs.com/mikka', 'javascript:alert(1)', 'not a url']) {
-    assert.equal(isTrustedFrame(input, APP), false)
-    assert.equal(isTrustedFrame(APP, input), false)
-    assert.equal(navigationDecision(input, APP), 'deny')
+  for (const input of ['https://user:pass@app.aspectlylabs.com/mikka', 'mikka://user:pass@app/mikka', 'javascript:alert(1)', 'not a url']) {
+    assert.equal(isTrustedFrame(input, RENDERER_URL), false)
+    assert.equal(isTrustedFrame(RENDERER_URL, input), false)
+    assert.equal(navigationDecision(input, RENDERER_URL), 'deny')
     assert.equal(appExternalUrl(APP, input), null)
   }
 })
 
-test('navigation keeps only the app, opens every other HTTPS URL externally', () => {
-  assert.equal(navigationDecision('https://app.aspectlylabs.com/mikka/issue/1', APP), 'allow')
-  assert.equal(navigationDecision('https://github.com/login/oauth/authorize', APP), 'external')
-  assert.equal(navigationDecision('https://accounts.google.com/o/oauth2/auth', APP), 'external')
-  assert.equal(navigationDecision('https://docs.example/page', APP), 'external')
-  assert.equal(navigationDecision('mailto:support@example.com', APP), 'external')
-  // A lookalike host never loads in the app window; it goes to the system browser.
-  assert.equal(navigationDecision('http://evil.example/mikka', APP), 'external')
-  assert.equal(navigationDecision('file:///etc/passwd', APP), 'deny')
-  assert.equal(navigationDecision('javascript:alert(1)', APP), 'deny')
+test('navigation keeps only bundled mikka://app pages and denies every remote or external target', () => {
+  assert.equal(navigationDecision(`${RENDERER_URL}/issue/1`, RENDERER_URL), 'allow')
+  assert.equal(navigationDecision('mikka://app/', RENDERER_URL), 'allow')
+  assert.equal(navigationDecision('https://app.aspectlylabs.com/mikka/issue/1', APP), 'deny')
+  assert.equal(navigationDecision('https://github.com/login/oauth/authorize', RENDERER_URL), 'deny')
+  assert.equal(navigationDecision('https://github.com/login/oauth/authorize', APP), 'deny')
+  assert.equal(navigationDecision('https://accounts.google.com/o/oauth2/auth', RENDERER_URL), 'deny')
+  assert.equal(navigationDecision('https://docs.example/page', RENDERER_URL), 'deny')
+  assert.equal(navigationDecision('mailto:support@example.com', RENDERER_URL), 'deny')
+  assert.equal(navigationDecision('http://evil.example/mikka', RENDERER_URL), 'deny')
+  assert.equal(navigationDecision('file:///etc/passwd', RENDERER_URL), 'deny')
+  assert.equal(navigationDecision('javascript:alert(1)', RENDERER_URL), 'deny')
 })
 
 test('external opens accept only HTTP(S) and mailto without credentials', () => {
-  assert.equal(externalUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1')
-  assert.equal(externalUrl('mailto:support@example.com'), 'mailto:support@example.com')
-  assert.equal(externalUrl('http://example.com'), 'http://example.com/')
-  assert.equal(externalUrl('file:///etc/passwd'), null)
-  assert.equal(externalUrl('data:text/html,hi'), null)
-  assert.equal(externalUrl('https://user:pass@example.com'), null)
-  assert.equal(externalUrl(`https://example.com/${'a'.repeat(2_048)}`), null)
+  assert.equal(activatedExternalUrl('https://example.com/a?b=1', APP, true), 'https://example.com/a?b=1')
+  assert.equal(activatedExternalUrl('mailto:support@example.com', APP, true), 'mailto:support@example.com')
+  assert.equal(activatedExternalUrl('http://example.com', APP, true), 'http://example.com/')
+  assert.equal(activatedExternalUrl('file:///etc/passwd', APP, true), null)
+  assert.equal(activatedExternalUrl('data:text/html,hi', APP, true), null)
+  assert.equal(activatedExternalUrl('https://user:pass@example.com', APP, true), null)
+  assert.equal(activatedExternalUrl(`https://example.com/${'a'.repeat(2_048)}`, APP, true), null)
 })
 
 test('external app-origin opens stay on the app origin', () => {
@@ -99,10 +104,11 @@ test('update gate allows official Cloud when signed out or signed in, never self
   assert.equal(allowsOfficialUpdateGate(selfHosted, 'https://self.example/mikka', true), false)
 })
 
-test('plain-HTTP links open in the system browser like HTTPS; other schemes stay denied', () => {
-  assert.equal(externalUrl('http://example.com/docs'), 'http://example.com/docs')
-  assert.equal(navigationDecision('http://example.com/docs', APP), 'external')
-  assert.equal(externalUrl('http://user:pass@example.com'), null)
-  assert.equal(externalUrl('file:///etc/passwd'), null)
-  assert.equal(externalUrl('javascript:alert(1)'), null)
+test('plain-HTTP links open via activatedExternalUrl like HTTPS while renderer navigation stays denied', () => {
+  assert.equal(activatedExternalUrl('http://example.com/docs', APP, true), 'http://example.com/docs')
+  assert.equal(navigationDecision('http://example.com/docs', RENDERER_URL), 'deny')
+  assert.equal(navigationDecision('http://example.com/docs', APP), 'deny')
+  assert.equal(activatedExternalUrl('http://user:pass@example.com', APP, true), null)
+  assert.equal(activatedExternalUrl('file:///etc/passwd', APP, true), null)
+  assert.equal(activatedExternalUrl('javascript:alert(1)', APP, true), null)
 })
