@@ -60,8 +60,8 @@ export function runChainSql(scope: string, threadId?: string) {
     ), edges AS (
       SELECT c.id AS child,p.id AS parent,c.thread_id AS child_thread,p.thread_id AS parent_thread,
         (p."createdAt",p.id) >= (c."createdAt",c.id) AS reversed
-      FROM ${nodes} c CROSS JOIN LATERAL unnest(ARRAY[c.origin,c."retryOf",c."continuesRunId"]) AS u(parent)
-      JOIN ${nodes} p ON u.parent IS NOT NULL AND p.id=u.parent AND ${sameScope('c','p')}
+      FROM (SELECT c.id,c.thread_id,c."userId",c."issueId",c."workspaceId",c."createdAt",u.parent FROM ${nodes} c CROSS JOIN LATERAL unnest(ARRAY[c.origin,c."retryOf",c."continuesRunId"]) u(parent) WHERE u.parent IS NOT NULL OFFSET 0) c
+      JOIN ${nodes} p ON p.id=c.parent AND ${sameScope('c','p')}
       UNION ALL
       SELECT c.id,p.id,c.thread_id,p.thread_id,(p."createdAt",p.id)>=(c."createdAt",c.id)
       FROM runs c JOIN runs p ON p.id=${stagePredecessor('c', 'c.worker_stage')}
@@ -91,7 +91,7 @@ export function runChainSql(scope: string, threadId?: string) {
 
 /** Prefer continuations over their root even with equal or skewed timestamps. */
 export function latestThreadRunsSql(scope: string) {
-  return `${runChainSql(scope)}, latest AS (
+  return `${runChainSql(scope)}, latest AS MATERIALIZED (
     SELECT DISTINCT ON (a.root) a.root,a.thread_id,r.id,r.status,r."createdAt",
       max(greatest(r."lastReplyAt",r."updatedAt",r."createdAt")) OVER (PARTITION BY a.root) AS touched
     FROM assigned a JOIN agent_runs r ON r.id=a.id

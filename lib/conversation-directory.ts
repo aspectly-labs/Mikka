@@ -136,9 +136,9 @@ function conversationQuery(groups = false, references?: string) {
     LEFT JOIN foreman fm ON fm.id=t.id
     LEFT JOIN bots attached ON attached.id=t.bot_id AND attached."workspaceId"=${workspace} AND attached."ownerId"=${owner}
     JOIN agents ON agents.id=root."agentId"
-    LEFT JOIN issues i ON i.id=root."issueId" AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound'
-      AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
-      AND mikka_resource_acl_allowed('account',${owner},i."workspaceId",'task',i.id,'canReadContent')
+    LEFT JOIN LATERAL (SELECT i.id,i."issuedIdentifier",i.title,i.status FROM issues i WHERE root."issueId" IS NOT NULL AND i.id=root."issueId"
+      AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound' AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
+      AND mikka_resource_acl_allowed('account',${owner},i."workspaceId",'task',i.id,'canReadContent') LIMIT 1) i ON true
     CROSS JOIN thread_settings settings
     CROSS JOIN LATERAL (${facts.sql}) f
     ${directoryFactoryLateralSql(owner, workspace)}
