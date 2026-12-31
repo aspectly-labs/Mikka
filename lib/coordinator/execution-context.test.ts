@@ -23,16 +23,23 @@ const facts: ExecutionFacts = {
 }
 
 test('every configured fact reaches the prompt, with the rule not to ask about it', () => {
-  const text = executionContextText(facts)
-  assert.match(text, /Workspace of this chat: Alex \(personal\)/)
-  assert.match(text, /Alex 的 MacBook \(online, Claude Code and Codex\)/)
-  assert.match(text, /server \(offline, 参与调度 off, no Agent installed\)/)
-  assert.match(text, /anthropic subscription, openai API key/)
-  assert.match(text, /Allowed models that cannot run right now: 2\. Codex gpt-codex \(quota\); 5\. Claude Code haiku \(paused\)\./)
-  assert.doesNotMatch(text, /Allowed models \(优先使用的模型\)/, 'the list itself is in the cached prefix, not the per-turn tail')
-  assert.match(text, /no E2B key/)
-  assert.match(text, /Mikka 默认 .* points_exhausted/)
-  assert.match(text, /do not ask the person about them/)
+  const previousEdition = process.env.MIKKA_EDITION
+  process.env.MIKKA_EDITION = 'community'
+  try {
+    const text = executionContextText(facts)
+    assert.match(text, /Workspace of this chat: Alex \(personal\)/)
+    assert.match(text, /Alex 的 MacBook \(online, Claude Code and Codex\)/)
+    assert.match(text, /server \(offline, 参与调度 off, no Agent installed\)/)
+    assert.match(text, /anthropic subscription, openai API key/)
+    assert.match(text, /Allowed models that cannot run right now: 2\. Codex gpt-codex \(quota\); 5\. Claude Code haiku \(paused\)\./)
+    assert.doesNotMatch(text, /Allowed models \(优先使用的模型\)/, 'the list itself is in the cached prefix, not the per-turn tail')
+    assert.match(text, /no E2B key/)
+    assert.match(text, /Mikka 默认 .* points_exhausted/)
+    assert.match(text, /do not ask the person about them/)
+  } finally {
+    if (previousEdition === undefined) delete process.env.MIKKA_EDITION
+    else process.env.MIKKA_EDITION = previousEdition
+  }
 })
 
 test('nothing connected says what dispatch does instead of inviting a question', () => {
@@ -73,25 +80,26 @@ test('executionContextParts gives the list for the prefix and the per-turn rest 
 })
 
 test('a part that fails or is slow is left out, never claimed missing', async () => {
-  const source: ExecutionContextSource = {
-    workspace: async () => facts.workspace,
-    devices: async () => { throw new Error('db down') },
-    order: () => new Promise(() => {}),
-    e2b: async () => true,
-    hosted: async () => 'usage_in_progress',
-  }
-  const read = await readExecutionFacts('alex', 'bot', source, 20)
-  assert.equal(read.devices, null)
-  assert.equal(read.order, null)
-  const text = executionContextText(read)
-  assert.doesNotMatch(text, /computer/)
-  assert.doesNotMatch(text, /subscription|API key/)
-  assert.doesNotMatch(text, /Mikka 默认/, 'a passing busy state is not a refusal')
-  assert.match(text, /own E2B key/)
-  assert.equal(executionContextText({ workspace: null, devices: null, order: null, e2b: null, hosted: null }), '')
   const previousEdition = process.env.MIKKA_EDITION
-  process.env.MIKKA_EDITION = 'cloud'
+  process.env.MIKKA_EDITION = 'community'
   try {
+    const source: ExecutionContextSource = {
+      workspace: async () => facts.workspace,
+      devices: async () => { throw new Error('db down') },
+      order: () => new Promise(() => {}),
+      e2b: async () => true,
+      hosted: async () => 'usage_in_progress',
+    }
+    const read = await readExecutionFacts('alex', 'bot', source, 20)
+    assert.equal(read.devices, null)
+    assert.equal(read.order, null)
+    const text = executionContextText(read)
+    assert.doesNotMatch(text, /computer/)
+    assert.doesNotMatch(text, /subscription|API key/)
+    assert.doesNotMatch(text, /Mikka 默认/, 'a passing busy state is not a refusal')
+    assert.match(text, /own E2B key/)
+    assert.equal(executionContextText({ workspace: null, devices: null, order: null, e2b: null, hosted: null }), '')
+    process.env.MIKKA_EDITION = 'cloud'
     assert.doesNotMatch(executionContextText({ ...facts, e2b: false }), /E2B key/)
     assert.doesNotMatch(executionContextText({ ...facts, e2b: true }), /E2B key/)
   } finally {
