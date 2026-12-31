@@ -140,11 +140,11 @@ export async function runNativeCrypto() {
     profiles.push(join(directory, 'profile-a'), join(directory, 'profile-b'))
     await Promise.all(profiles.map(profile => mkdir(profile, { mode: 0o700 })))
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', '__CF_USER_TEXT_ENCODING'].includes(key)))
-    for (const [index, mode, phase] of [[0, 'bundled', 'create'], [1, 'hosted', 'continue'], [1, 'bundled', 'verify']]) {
+    for (const [index, phase] of [[0, 'create'], [1, 'continue'], [1, 'verify']]) {
       stage = 'launch'
-      const entry = { mode, profile: index === 0 ? 'a' : 'b', phase, passed: false }
+      const entry = { mode: 'bundled', profile: index === 0 ? 'a' : 'b', phase, passed: false }
       report.launches.push(entry)
-      application = await launchElectron({ executablePath: executable, args: [], cwd: fileURLToPath(new URL('../../..', import.meta.url)), env: { ...env, MIKKA_USER_DATA_DIR: profiles[index], MIKKA_DESKTOP_RENDERER: mode }, timeout: 60_000 })
+      application = await launchElectron({ executablePath: executable, args: [], cwd: fileURLToPath(new URL('../../..', import.meta.url)), env: { ...env, MIKKA_USER_DATA_DIR: profiles[index] }, timeout: 60_000 })
       const child = application.process()
       assert.ok(child.pid && !pids.has(child.pid), 'NATIVE_CRYPTO_REUSED_PROCESS')
       pids.add(child.pid)

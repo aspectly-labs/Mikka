@@ -6,9 +6,6 @@ import { issueForUser } from '@/lib/issue-access'
 import { isPersonalWorkspace, runOutsideToken } from '@/lib/tokens/scope'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WORKSPACE_ID } from '@/lib/device-link'
-import { maskFor, maskForRun } from '@/lib/secrets/runtime'
-import { getArtifactObject } from '@/lib/artifacts/storage'
-import { ARTIFACT_MAX_BYTES } from '@/lib/artifacts/limits'
 import { decisionSourceLocatorSchema, ProjectMapError, type DecisionSourceInput, type DecisionSourceLocator } from './contracts'
 import type { ProjectScope } from './scope'
 
@@ -21,12 +18,7 @@ type SourceMetadata = {
   authorKind?: 'human' | 'bot' | 'agent'
 }
 export type ResolvedDecisionSource = SourceMetadata & Pick<DecisionSourceInput, 'role' | 'optionId'>
-export type DecisionSourceRead = SourceMetadata & { text: string; truncated: boolean }
-type LoadedSource = Omit<SourceMetadata, 'normalizedKey'> & {
-  content: unknown | (() => Promise<unknown>)
-  ownerId?: string
-  maskRunId?: string
-}
+type LoadedSource = Omit<SourceMetadata, 'normalizedKey'>
 type Run = { id: string; userId: string; issueId: string | null; botId: string | null; sessionId: string | null; mailboxId: string | null; questionContinuation: { questionId: string; originRunId: string } | null; createdAt: Date; status: string }
 type Task = { id: string; userId: string; issueId: string; botId: string | null; revision: number; createdAt: Date; stage: string; status: string }
 type Context = { scope: ProjectScope; issues: Set<string>; runs: Map<string, Run>; tasks: Map<string, Task> }
@@ -97,12 +89,12 @@ function constrain(input: DecisionSourceLocator, actual: DecisionSourceLocator) 
   }
   return stable
 }
-function metadata(source: LoadedSource, participation?: Pick<DecisionSourceInput, 'role' | 'optionId'>): SourceMetadata {
+function metadata(source: LoadedSource, participation: Pick<DecisionSourceInput, 'role' | 'optionId'>): SourceMetadata {
   const locator = source.locator
   const canonical = Object.fromEntries(Object.entries(locator).sort(([a], [b]) => a.localeCompare(b)))
   return {
     locator,
-    normalizedKey: createHash('sha256').update(JSON.stringify(participation ? { locator: canonical, role: participation.role, optionId: participation.optionId ?? null } : canonical)).digest('hex'),
+    normalizedKey: createHash('sha256').update(JSON.stringify({ locator: canonical, role: participation.role, optionId: participation.optionId ?? null })).digest('hex'),
     relation: source.relation,
     occurredAt: source.occurredAt,
     ...(source.authorId ? { authorId: source.authorId } : {}),
@@ -145,7 +137,7 @@ async function loadConversationSource(ctx: Context, input: DecisionSourceLocator
     if (row.botId === null && !await isPersonalWorkspace(scope.userId, scope.workspaceId)) unavailable()
     const author = row.message.role === 'user' && row.humanEvent ? { authorKind: 'human' as const, authorId: row.userId }
       : row.message.role === 'assistant' ? { authorKind: 'bot' as const, authorId: row.botId ?? row.userId } : {}
-    return { locator: constrain(input, { type, id: row.id, botId: row.botId, position: row.position }), relation: 'declared', occurredAt: row.createdAt, ...author, ownerId: row.userId, content: row.message.content ?? row.message }
+    return { locator: constrain(input, { type, id: row.id, botId: row.botId, position: row.position }), relation: 'declared', occurredAt: row.createdAt, ...author }
   }
   const { rows: [row] } = await pool.query<{ id: string; conversationId: string; position: string; authorType: 'user' | 'bot' | 'agent'; authorId: string; body: string; createdAt: Date; activeRunId: string | null; turnUserId: string | null; turnBotId: string | null }>(`SELECT m.id,m."conversationId",m.position::text,m."authorType",m."authorId",m.body,m."createdAt",t."activeRunId",t."userId" AS "turnUserId",t."botId" AS "turnBotId"
     FROM conversation_messages m JOIN conversations c ON c.id=m."conversationId" AND c.kind='group' AND c."workspaceId"=$3
@@ -163,7 +155,7 @@ async function loadConversationSource(ctx: Context, input: DecisionSourceLocator
   // Merely being in the same group never opens someone else's task transcript.
   if (row.activeRunId && row.turnUserId === scope.userId && (!botScoped(scope) || row.turnBotId === scope.botId)) run = await requireRun(ctx, row.activeRunId)
   const position = Number(row.position)
-  return { locator: constrain(input, { type, id: row.id, conversationId: row.conversationId, ...(Number.isSafeInteger(position) ? { position } : {}), ...(run ? runCoordinates(run) : {}) }), relation: run ? 'host_verified' : 'declared', occurredAt: row.createdAt, authorKind: row.authorType === 'user' ? 'human' : row.authorType, authorId: row.authorId, ownerId: row.authorType === 'user' ? row.authorId : scope.userId, content: row.body }
+  return { locator: constrain(input, { type, id: row.id, conversationId: row.conversationId, ...(Number.isSafeInteger(position) ? { position } : {}), ...(run ? runCoordinates(run) : {}) }), relation: run ? 'host_verified' : 'declared', occurredAt: row.createdAt, authorKind: row.authorType === 'user' ? 'human' : row.authorType, authorId: row.authorId }
 }
 
 async function loadFactorySource(
@@ -175,7 +167,7 @@ async function loadFactorySource(
   switch (type) {
     case 'factory_task': {
       const task = await requireTask(ctx, input.id)
-      return { locator: constrain(input, { type, id: task.id, taskId: task.id, issueId: task.issueId, botId: task.botId, ...(input.revision !== undefined ? { revision: task.revision } : {}) }), relation: 'host_verified', occurredAt: task.createdAt, content: async () => (await pool.query('SELECT stage,status,reason FROM factory_tasks WHERE id=$1 AND "userId"=$2 LIMIT 1', [task.id, scope.userId])).rows[0] }
+      return { locator: constrain(input, { type, id: task.id, taskId: task.id, issueId: task.issueId, botId: task.botId, ...(input.revision !== undefined ? { revision: task.revision } : {}) }), relation: 'host_verified', occurredAt: task.createdAt }
     }
     case 'attempt': {
       const { rows: [row] } = await pool.query<{ id: string; taskId: string; runId: string | null; sessionId: string | null; stage: string; status: string; reason: string; output: unknown; evidence: unknown; createdAt: Date }>('SELECT id,"taskId","runId","sessionId",stage,status,reason,output,evidence,"createdAt" FROM factory_attempts WHERE id=$1', [input.id])
@@ -184,7 +176,7 @@ async function loadFactorySource(
       const run = row.runId ? await requireRun(ctx, row.runId) : undefined
       if (run && run.issueId !== task.issueId) unavailable()
       if (scope.runId && !run) unavailable()
-      return { locator: constrain(input, { type, id: row.id, taskId: task.id, issueId: task.issueId, botId: task.botId, ...(run ? { runId: run.id } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}) }), relation: 'host_verified', occurredAt: row.createdAt, ...(run ? { authorKind: 'agent' as const, authorId: run.id, maskRunId: run.id } : {}), content: { stage: row.stage, status: row.status, reason: row.reason, output: row.output, evidence: row.evidence } }
+      return { locator: constrain(input, { type, id: row.id, taskId: task.id, issueId: task.issueId, botId: task.botId, ...(run ? { runId: run.id } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}) }), relation: 'host_verified', occurredAt: row.createdAt, ...(run ? { authorKind: 'agent' as const, authorId: run.id } : {}) }
     }
     case 'candidate':
     case 'commit': {
@@ -196,14 +188,14 @@ async function loadFactorySource(
       const repo = repositoryKey(row.repository)
       const sha = row.sha?.toLowerCase()
       if (type === 'commit' && (row.kind !== 'repository' || !repo || !sha || !/^[a-f0-9]{40}$/.test(sha))) unavailable()
-      return { locator: constrain(input, { type, id: row.id, taskId: task.id, ...runCoordinates(run), ...(repo ? { repositoryKey: repo } : {}), ...(sha && /^[a-f0-9]{40}$/.test(sha) ? { commitSha: sha } : {}) }), relation: 'host_verified', occurredAt: row.createdAt, authorKind: 'agent', authorId: run.id, maskRunId: run.id, content: { kind: row.kind, sha: row.sha, repository: row.repository, environment: row.environment, scope: row.scope } }
+      return { locator: constrain(input, { type, id: row.id, taskId: task.id, ...runCoordinates(run), ...(repo ? { repositoryKey: repo } : {}), ...(sha && /^[a-f0-9]{40}$/.test(sha) ? { commitSha: sha } : {}) }), relation: 'host_verified', occurredAt: row.createdAt, authorKind: 'agent', authorId: run.id }
     }
     case 'factory_event': {
       if (!input.taskId) unavailable()
       const task = await requireTask(ctx, input.taskId)
       const { rows: [row] } = await pool.query<{ eventId: string; taskId: string; request: unknown; result: unknown; createdAt: Date }>('SELECT "eventId","taskId",request,result,"createdAt" FROM factory_events WHERE "eventId"=$1 AND "taskId"=$2', [input.id, task.id])
       if (!row) unavailable()
-      return { locator: constrain(input, { type, id: row.eventId, taskId: task.id, issueId: task.issueId, botId: task.botId }), relation: 'host_verified', occurredAt: row.createdAt, content: { request: row.request, result: row.result } }
+      return { locator: constrain(input, { type, id: row.eventId, taskId: task.id, issueId: task.issueId, botId: task.botId }), relation: 'host_verified', occurredAt: row.createdAt }
     }
     case 'acceptance': {
       const { rows: [row] } = await pool.query<{ id: string; taskId: string; candidateId: string; userId: string; sessionId: string; createdAt: Date }>('SELECT id,"taskId","candidateId","userId","sessionId","createdAt" FROM factory_deliverable_acceptances WHERE id=$1 AND "userId"=$2', [input.id, scope.userId])
@@ -213,7 +205,7 @@ async function loadFactorySource(
       if (!candidate) unavailable()
       const run = await requireRun(ctx, candidate.runId)
       if (run.issueId !== task.issueId) unavailable()
-      return { locator: constrain(input, { type, id: row.id, taskId: task.id, issueId: task.issueId, runId: run.id, botId: task.botId, sessionId: row.sessionId }), relation: 'host_verified', occurredAt: row.createdAt, authorKind: 'human', authorId: row.userId, maskRunId: run.id, content: { accepted: true, candidateId: row.candidateId } }
+      return { locator: constrain(input, { type, id: row.id, taskId: task.id, issueId: task.issueId, runId: run.id, botId: task.botId, sessionId: row.sessionId }), relation: 'host_verified', occurredAt: row.createdAt, authorKind: 'human', authorId: row.userId }
     }
     case 'question':
     case 'answer': {
@@ -224,7 +216,7 @@ async function loadFactorySource(
       if (row.issueId !== task.issueId || run.issueId !== task.issueId) unavailable()
       if (type === 'answer' && (!input.answerId || input.answerId !== row.answerId || !row.answeredAt)) unavailable()
       const human = type === 'answer' && (row.answerSource === 'human' || row.answerSource === 'human_event')
-      return { locator: constrain(input, { type, id: row.id, taskId: task.id, ...runCoordinates(run), sessionId: row.originSessionId, revision: row.originRevision, ...(type === 'answer' && row.answerId ? { answerId: row.answerId } : {}) }), relation: 'host_verified', occurredAt: type === 'answer' ? row.answeredAt! : row.createdAt, ...(human ? { authorKind: 'human' as const, authorId: row.userId } : type === 'question' ? { authorKind: 'agent' as const, authorId: run.id } : {}), maskRunId: run.id, content: type === 'answer' ? row.answer : { question: row.question, context: row.context, options: row.options } }
+      return { locator: constrain(input, { type, id: row.id, taskId: task.id, ...runCoordinates(run), sessionId: row.originSessionId, revision: row.originRevision, ...(type === 'answer' && row.answerId ? { answerId: row.answerId } : {}) }), relation: 'host_verified', occurredAt: type === 'answer' ? row.answeredAt! : row.createdAt, ...(human ? { authorKind: 'human' as const, authorId: row.userId } : type === 'question' ? { authorKind: 'agent' as const, authorId: run.id } : {}) }
     }
   }
 }
@@ -250,14 +242,7 @@ async function loadArtifactVersionSource(ctx: Context, input: DecisionSourceLoca
   const run = row.runId ? await requireRun(ctx, row.runId) : undefined
   if (run && run.issueId !== row.issueId) unavailable()
   if (scope.runId && !run) unavailable()
-  return { locator: constrain(input, { type: 'artifact_version', id: row.artifactId, versionId: row.versionId, revision: row.version, ...(row.issueId ? { issueId: row.issueId } : {}), ...(run ? runCoordinates(run) : {}) }), relation: 'host_verified', occurredAt: row.createdAt, ...(run ? { authorKind: 'agent' as const, authorId: run.id, maskRunId: run.id } : {}), ownerId: row.userId, content: async () => {
-    if (row.kind !== 'markdown' && row.kind !== 'html') unavailable()
-    const maxBytes = ARTIFACT_MAX_BYTES[row.kind]
-    if (!Number.isSafeInteger(row.size) || row.size < 0 || row.size > maxBytes) unavailable()
-    const content = row.inlineContent ?? (row.storageKey ? await getArtifactObject(row.storageKey) : unavailable())
-    if (Buffer.byteLength(content, 'utf8') > maxBytes) unavailable()
-    return { title: row.title, kind: row.kind, content }
-  } }
+  return { locator: constrain(input, { type: 'artifact_version', id: row.artifactId, versionId: row.versionId, revision: row.version, ...(row.issueId ? { issueId: row.issueId } : {}), ...(run ? runCoordinates(run) : {}) }), relation: 'host_verified', occurredAt: row.createdAt, ...(run ? { authorKind: 'agent' as const, authorId: run.id } : {}) }
 }
 
 async function loadPullRequestSource(ctx: Context, input: DecisionSourceLocator): Promise<LoadedSource> {
@@ -270,7 +255,7 @@ async function loadPullRequestSource(ctx: Context, input: DecisionSourceLocator)
   const url = new URL(row.pullRequest.url)
   const match = /^\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]*)\/?$/.exec(url.pathname)
   if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.username || url.password || !repo || !match || match[1].toLowerCase() !== repo) unavailable()
-  return { locator: constrain(input, { type: 'pull_request', id: run.id, ...runCoordinates(run), repositoryKey: repo, prNumber: Number(match[2]) }), relation: 'host_verified', occurredAt: row.createdAt, maskRunId: run.id, content: row.pullRequest }
+  return { locator: constrain(input, { type: 'pull_request', id: run.id, ...runCoordinates(run), repositoryKey: repo, prNumber: Number(match[2]) }), relation: 'host_verified', occurredAt: row.createdAt }
 }
 
 async function loadSource(ctx: Context, raw: DecisionSourceLocator): Promise<LoadedSource> {
@@ -287,23 +272,23 @@ async function loadSource(ctx: Context, raw: DecisionSourceLocator): Promise<Loa
       const issue = await issueForUser(scope.reader, input.id)
       if (!issue) unavailable()
       if (scope.runId && (await requireRun(ctx, scope.runId)).issueId !== issue.id) unavailable()
-      return { locator: constrain(input, { type: input.type, id: issue.id, issueId: issue.id, ...(input.revision !== undefined ? { revision: issue.revision } : {}) }), relation: 'host_verified', occurredAt: issue.createdAt, ownerId: issue.userId, content: { title: issue.title, content: issue.content } }
+      return { locator: constrain(input, { type: input.type, id: issue.id, issueId: issue.id, ...(input.revision !== undefined ? { revision: issue.revision } : {}) }), relation: 'host_verified', occurredAt: issue.createdAt }
     }
     case 'run': {
       const run = await requireRun(ctx, input.id)
-      return { locator: constrain(input, { type: input.type, id: run.id, ...runCoordinates(run) }), relation: 'host_verified', occurredAt: run.createdAt, authorKind: 'agent', authorId: run.id, maskRunId: run.id, content: async () => (await pool.query('SELECT prompt,report,status FROM agent_runs WHERE id=$1 AND "userId"=$2 LIMIT 1', [run.id, scope.userId])).rows[0] }
+      return { locator: constrain(input, { type: input.type, id: run.id, ...runCoordinates(run) }), relation: 'host_verified', occurredAt: run.createdAt, authorKind: 'agent', authorId: run.id }
     }
     case 'run_chunk': {
       const { rows: [row] } = await pool.query<{ id: string; runId: string; seq: number; chunk: unknown; createdAt: Date }>('SELECT id,"runId",seq,chunk,"createdAt" FROM run_chunks WHERE id=$1', [input.id])
       if (!row) unavailable()
       const run = await requireRun(ctx, row.runId)
-      return { locator: constrain(input, { type: input.type, id: row.id, ...runCoordinates(run), seq: row.seq }), relation: 'host_verified', occurredAt: row.createdAt, authorKind: 'agent', authorId: run.id, maskRunId: run.id, content: row.chunk }
+      return { locator: constrain(input, { type: input.type, id: row.id, ...runCoordinates(run), seq: row.seq }), relation: 'host_verified', occurredAt: row.createdAt, authorKind: 'agent', authorId: run.id }
     }
     case 'run_message': {
       const { rows: [row] } = await pool.query<{ id: string; runId: string | null; mailboxId: string | null; userId: string; text: string; origin: string; createdAt: Date }>('SELECT id,"runId","mailboxId","userId",text,origin,"createdAt" FROM run_messages WHERE id=$1 AND "userId"=$2', [input.id, scope.userId])
       if (!row) unavailable()
       const run = row.runId ? await requireRun(ctx, row.runId) : await requireMailboxRun(ctx, row.mailboxId)
-      return { locator: constrain(input, { type: input.type, id: row.id, ...runCoordinates(run) }), relation: 'host_verified', occurredAt: row.createdAt, ...(row.origin === 'owner' ? { authorKind: 'human' as const, authorId: row.userId } : {}), maskRunId: run.id, content: row.text }
+      return { locator: constrain(input, { type: input.type, id: row.id, ...runCoordinates(run) }), relation: 'host_verified', occurredAt: row.createdAt, ...(row.origin === 'owner' ? { authorKind: 'human' as const, authorId: row.userId } : {}) }
     }
     case 'bot_message':
     case 'group_message':
@@ -334,30 +319,4 @@ export async function resolveDecisionSources(scope: ProjectScope, sources: reado
     resolved.push({ ...metadata(loaded, source), role: source.role, ...(source.optionId ? { optionId: source.optionId } : {}) })
   }
   return resolved
-}
-
-/** Display privacy is applied after workspace/credential masking, never persisted. */
-function sanitizeSourceText(text: string): string {
-  return text
-    .replace(/https?:\/\/[^\s"'<>\\]+/gi, value => {
-      try {
-        const url = new URL(value)
-        url.username = ''; url.password = ''; url.search = ''; url.hash = ''
-        return url.toString()
-      } catch { return '[url]' }
-    })
-    .replace(/file:\/\/[^\s"'<>]+/gi, '[path]')
-    .replace(/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
-    .replace(/(?<![A-Za-z0-9])\/(?:home|root|Users|workspace|workspaces|tmp|private|var|etc|opt|mnt|srv|app|repo|repos|workdir|code)(?:\/[^\s"'<>\\]*)?/g, '[path]')
-    .replace(/\b[A-Z]:[\\/][^\s"'<>]*/gi, '[path]')
-}
-
-/** Read one original record after current authorization; mask before clipping it. */
-export async function readDecisionSource(scope: ProjectScope, locator: DecisionSourceLocator, options: { maxChars?: number } = {}): Promise<DecisionSourceRead> {
-  const loaded = await loadSource(context(scope), locator)
-  const raw = typeof loaded.content === 'function' ? await loaded.content() : loaded.content
-  const safe = loaded.maskRunId ? await maskForRun(loaded.maskRunId, raw) : await maskFor({ workspaceId: scope.workspaceId, ownerId: loaded.ownerId ?? scope.userId }, raw)
-  const text = sanitizeSourceText(typeof safe === 'string' ? safe : JSON.stringify(safe) ?? '')
-  const limit = Math.max(1, Math.min(131_072, options.maxChars ?? 16_000))
-  return { ...metadata(loaded), text: text.slice(0, limit), truncated: text.length > limit }
 }

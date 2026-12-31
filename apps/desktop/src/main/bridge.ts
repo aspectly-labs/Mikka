@@ -16,10 +16,9 @@ import { daemonDataDir } from './daemon-profile'
 import type { DesktopScope } from './server-policy'
 
 export interface BridgeOptions {
-  appUrl: string
+  rendererUrl: string
   scope(): DesktopScope | null
   localResources?: string
-  rendererUrl?: string
   /** The desktop's flavor: 添加这台电脑 installs the matching daemon. */
   flavor?: 'prod' | 'dev'
   mintEnrollment(signal: AbortSignal): Promise<string>
@@ -44,7 +43,7 @@ export interface BridgeOptions {
 export function registerBridge(options: BridgeOptions): () => Promise<void> {
   const trusted = (event: IpcMainInvokeEvent): boolean => {
     const frame = event.senderFrame
-    return trustedIpcSender(frame, options.rendererUrl ?? options.appUrl)
+    return trustedIpcSender(frame, options.rendererUrl)
   }
 
   function handle(channel: string, run: (...args: unknown[]) => unknown): void {

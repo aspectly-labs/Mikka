@@ -10,4 +10,3 @@ const spec = {
 } as const
 
 export const GET = defineRoute(spec, ({ request, params }) => decisionsHttp(request, params.projectId))
-export const POST = defineRoute(spec, ({ request, params }) => decisionsHttp(request, params.projectId))
