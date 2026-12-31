@@ -157,8 +157,9 @@ function threadSchemas(): OpenApiObject {
     },
     CreateThreadResponse: {
       type: 'object',
-      required: ['eventId', 'duplicate', 'botId', 'workspaceId', 'requestId', 'status'],
+      required: ['threadId', 'eventId', 'duplicate', 'botId', 'workspaceId', 'requestId', 'status'],
       properties: {
+        threadId: uuid,
         eventId: uuid,
         duplicate: { type: 'boolean' },
         botId: uuid,
