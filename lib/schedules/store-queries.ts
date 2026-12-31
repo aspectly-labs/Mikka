@@ -105,13 +105,25 @@ export async function scheduleHistory(
       WHEN pg_input_is_valid(o.result->>'id','uuid') THEN (o.result->>'id')::uuid END
       AND ${taskVisible}) THEN o.result
     END`
+  // Composio triggers carry personal external payloads (mail, calendar, docs); expose metadata only to every history reader.
+  const composioTrigger = sql`jsonb_build_object('event', jsonb_build_object(
+    'source', 'composio',
+    'toolkit', o.trigger->'event'->'toolkit',
+    'trigger', o.trigger->'event'->'trigger',
+    'accountId', o.trigger->'event'->'accountId'
+  ))`
   // Only the operator page reads the original webhook. Bot history carries ordered receipt times.
-  const trigger = actor.direct ? sql`o.trigger` : sql`CASE WHEN o.trigger ? 'webhook' THEN
-    jsonb_build_object('webhook', jsonb_build_object('requests', ARRAY(
-      SELECT jsonb_build_object('at', receipt.at)
-      FROM jsonb_path_query(o.trigger, '$.webhook.requests[*].at ? (@.type() == "string")')
-        WITH ORDINALITY AS receipt(at, position) ORDER BY position
-    ))) ELSE o.trigger END`
+  const trigger = actor.direct
+    ? sql`CASE WHEN o.trigger->'event'->>'source'='composio' THEN ${composioTrigger} ELSE o.trigger END`
+    : sql`CASE
+        WHEN o.trigger->'event'->>'source'='composio' THEN ${composioTrigger}
+        WHEN o.trigger ? 'webhook' THEN
+          jsonb_build_object('webhook', jsonb_build_object('requests', ARRAY(
+            SELECT jsonb_build_object('at', receipt.at)
+            FROM jsonb_path_query(o.trigger, '$.webhook.requests[*].at ? (@.type() == "string")')
+              WITH ORDINALITY AS receipt(at, position) ORDER BY position
+          )))
+        ELSE o.trigger END`
   const details = privileged ? sql`operation_id,event_id,${result} AS result,error,${trigger} AS trigger,
     (${sql.raw(cancellableRun)} AND version=${row.version}) AS can_cancel`
     : sql`NULL AS operation_id,NULL AS event_id,CASE WHEN ${ownThread} THEN o.result - 'turnRequestId' END AS result,

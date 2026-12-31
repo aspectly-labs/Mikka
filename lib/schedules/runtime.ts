@@ -132,6 +132,28 @@ export const automationSeams:AutomationSeams={
     try{const channels=await slackInstallationChannels(app,ownerId,workspaceId);return channels?new Set(channels.map(channel=>channel.id)):null}
     catch(error){throw new ScheduleError('scheduleSlackUnreachable',503,{cause:error})}
   },
+  /** Active enabled Composio connected accounts for the person, or null when Composio/webhook is not configured. */
+  async composioAccounts(ownerId){
+    const [{getComposio},{listActiveComposioAccounts}]=await Promise.all([import('@/lib/composio'),import('@/lib/composio-triggers')])
+    const composio=getComposio()
+    if(!composio||!readEnv('COMPOSIO_WEBHOOK_SECRET'))return null
+    try{return await listActiveComposioAccounts(composio,ownerId)}
+    catch(error){throw new ScheduleError('scheduleComposioUnreachable',503,{cause:error})}
+  },
+  /** Ensure matching active Composio trigger instances exist on create/update/resume/restore. */
+  async provisionComposioTriggers(ownerId,triggers,accounts){
+    const [{getComposio},{ensureComposioTriggers}]=await Promise.all([import('@/lib/composio'),import('@/lib/composio-triggers')])
+    const composio=getComposio()
+    if(!composio||!readEnv('COMPOSIO_WEBHOOK_SECRET'))throw new ScheduleError('scheduleComposioUnavailable',403)
+    await ensureComposioTriggers(composio,ownerId,triggers,accounts)
+  },
+  /** Resolve the firing Composio trigger instance's config by triggerId, or null when unconfigured/not found. */
+  async composioTriggerConfig(triggerId){
+    const [{getComposio},{resolveComposioTriggerConfig}]=await Promise.all([import('@/lib/composio'),import('@/lib/composio-triggers')])
+    const composio=getComposio()
+    if(!composio)return null
+    return resolveComposioTriggerConfig(composio,triggerId)
+  },
   async repository(workspaceId,repository){
     const {repositoryAvailable}=await import('@/lib/workspace-admin/bots')
     return repositoryAvailable(workspaceId,repository)
@@ -269,6 +291,31 @@ async function fireSlackRules(payload:Record<string,unknown>){
   if(queued)armDueTimerSoon('schedules')
   return queued
 }
+/** A verified Composio trigger delivery, before it is acknowledged; the delivery ID makes a retry add nothing. */
+export async function fireComposioAutomations(deliveryId:string,payload:import('./composio-events').ComposioTriggerPayloadInput){
+  const {composioAutomationEvents,toForwardableComposioPayload}=await import('./composio-events')
+  const events=composioAutomationEvents(payload)
+  if(!events.length)return 0
+  if(!eveEventSubscriptionsEnabled())return queueComposioEvents(deliveryId,events)
+  return forwardAutomationDelivery<number>({
+    source: 'composio',
+    deliveryId,
+    payload: toForwardableComposioPayload(events[0]!),
+  })
+}
+
+async function queueComposioEvents(deliveryId:string,events:readonly import('./composio-events').ComposioAutomationEvent[]){
+  const queued=await schedules().fireComposioEvents(`composio:${deliveryId}`,events)
+  if(queued)armDueTimerSoon('schedules')
+  return queued
+}
+
+async function fireComposioRules(deliveryId:string,payload:Record<string,unknown>){
+  const {composioAutomationEvents}=await import('./composio-events')
+  const events=composioAutomationEvents(payload)
+  if(!events.length)return 0
+  return queueComposioEvents(deliveryId,events)
+}
 /** The Eve channel is the only admission path for previews. Keep product rule
  * ownership, pause/delete fences and occurrence receipts in the ScheduleStore. */
 export async function dispatchAutomationDelivery(input: Exclude<AutomationDelivery, { source: 'clock' }>) {
@@ -276,6 +323,7 @@ export async function dispatchAutomationDelivery(input: Exclude<AutomationDelive
     case 'github': return fireGitHubRules(input.deliveryId, input.event, input.payload)
     case 'linear': return fireLinearRules(input.deliveryId, input.payload)
     case 'slack': return fireSlackRules(input.payload)
+    case 'composio': return fireComposioRules(input.deliveryId, input.payload)
     case 'webhook': return receiveWebhookRule(input.keyHash, input.body, input.requestKey)
   }
 }

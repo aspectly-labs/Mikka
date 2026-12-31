@@ -124,3 +124,43 @@ test('run_as is a command of its own; an action the store has no branch for is r
   assert.equal(commandSchema.safeParse({ action: 'run_as', scheduleId: id, version: 1, userId: null }).success, true)
   assert.equal(commandSchema.safeParse({ action: 'run_as_someone', scheduleId: id, version: 1, userId: null }).success, false)
 })
+
+test('composio event triggers validate toolkit slugs, trigger names, config bounds, and runWhen', () => {
+  const task = { kind: 'dispatch_task', botId: null, prompt: 'Handle the event' } as const
+  const valid: EventTrigger = {
+    source: 'composio',
+    toolkit: 'googlecalendar',
+    trigger: 'GOOGLE_CALENDAR_EVENT_CREATED',
+    accountId: 'ca_123',
+    config: { calendarId: 'primary', interval: 5, includeAllDay: true, attendees: ['ada@example.com'] },
+    runWhen: 'The event has external attendees.',
+  }
+  assert.deepEqual(definitionSchema.parse({ ...base, task, events: [valid] }).events, [valid])
+  // Own integrations cannot be used as Composio triggers.
+  for (const toolkit of ['github', 'linear', 'telegram', 'Bad-Slug', '']) {
+    assert.equal(definitionSchema.safeParse({ ...base, task, events: [{ ...valid, toolkit }] }).success, false)
+  }
+  // Trigger slug must be uppercase ASCII identifier of length 2..128.
+  for (const trigger of ['gmail_new', 'A', '1ABC', 'GMAIL-NEW', 'A'.repeat(129)]) {
+    assert.equal(definitionSchema.safeParse({ ...base, task, events: [{ ...valid, trigger }] }).success, false)
+  }
+  // Config bounds: max 20 keys, max 50 array strings, finite numbers, string <= 1000 chars.
+  const tooManyKeys = Object.fromEntries(Array.from({ length: 21 }, (_, idx) => [`k${idx}`, 'v']))
+  assert.equal(definitionSchema.safeParse({ ...base, task, events: [{ ...valid, config: tooManyKeys }] }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...base, task, events: [{ ...valid, config: { x: Number.POSITIVE_INFINITY } }] }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...base, task, events: [{ ...valid, config: { x: 'a'.repeat(1001) } }] }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...base, task, events: [{ ...valid, config: { tags: Array.from({ length: 51 }, () => 'a') } }] }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...base, task, events: [{ ...valid, unknown: true }] }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...base, events: [valid] }).success, false, 'composio triggers require dispatch_task')
+})
+
+test('webhook runWhen is optional, trimmed, and bounded to 1..500 characters', () => {
+  const task = { kind: 'dispatch_task', botId: null, prompt: 'Investigate alert' } as const
+  assert.deepEqual(
+    definitionSchema.parse({ ...base, task, webhook: { batchMinutes: 5, runWhen: '  Alert severity is critical.  ' } }).webhook,
+    { batchMinutes: 5, runWhen: 'Alert severity is critical.' },
+  )
+  assert.equal(definitionSchema.safeParse({ ...base, task, webhook: { batchMinutes: 0, runWhen: '   ' } }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...base, task, webhook: { batchMinutes: 0, runWhen: 'x'.repeat(501) } }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...base, task, webhook: { batchMinutes: 0, extra: 1 } }).success, false)
+})
