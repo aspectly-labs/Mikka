@@ -62,7 +62,9 @@ test('older custom policies inherit Web Fetch only when they granted public Web 
     const denied = { ...old, tools: without('web_search', 'web_fetch') }
     assert.ok(!platformEffectiveTools(denied, DEFAULT_AGENT_DEFINITION.tools).includes('web_fetch'))
     const explicit = { ...old, createdAt: '2026-11-28T00:00:00Z', tools: ['web_fetch'] as const }
-    assert.deepEqual(platformEffectiveTools(explicit, DEFAULT_AGENT_DEFINITION.tools), ['web_fetch'])
+    assert.deepEqual(platformEffectiveTools(explicit, DEFAULT_AGENT_DEFINITION.tools), ['web_fetch', 'render_ui'])
+    const explicitLatest = { ...old, createdAt: '2027-01-01T00:00:00Z', tools: ['web_fetch'] as const }
+    assert.deepEqual(platformEffectiveTools(explicitLatest, DEFAULT_AGENT_DEFINITION.tools), ['web_fetch'])
   }
 })
 

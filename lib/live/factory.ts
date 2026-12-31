@@ -3,7 +3,9 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import { bots, factoryTasks, issues, threads } from '@/lib/db/schema'
 import { hasCommitEffect } from '../db/commit-effects'
-import { publishLiveTargets, sendLiveTargets } from './publish'
+import { afterLiveCommit, publishLiveTargets, sendLiveTargets } from './publish'
+import { databaseCommitScope } from '../db/commit-effects'
+import { batchStreamInvalidation } from './stream-batch'
 import { workspaceScopes } from './lists'
 import { liveGatewayConfig } from './scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
@@ -63,6 +65,18 @@ export async function factoryChanged(tx: PoolClient, { id, userId, issueId }: Ta
 // Native thread attempts are driven by the execution, outside the issue watchdog.
 export function directTaskChanged(tx: object, id: string, userId: string) {
   return publishLiveTargets(tx, `factory_task:${id}`, (database, workspace) => factoryLiveTargets(database, workspace, id, userId))
+}
+
+/** Incremental Eve Foreman text/reasoning deltas push a coalesced thread invalidation (zero polling). */
+export function foremanStreamChanged(tx: object, threadId: string, ownerId: string, workspaceId: string) {
+  if (!liveGatewayConfig(runtimeEnv())) return
+  const databaseScope = databaseCommitScope(tx)
+  return afterLiveCommit(tx, `foreman-stream:${threadId}`, (database, workspace) =>
+    batchStreamInvalidation(databaseScope, `foreman:${threadId}`, async () => {
+      const [scope] = await workspaceScopes(workspace, workspaceId, [ownerId])
+      if (!scope) return
+      await sendLiveTargets(database, [{ scope, events: [{ kind: 'thread', id: threadId }] }])
+    }))
 }
 
 /** For provider outcomes and verified webhooks whose UPDATE is already autocommitted. */

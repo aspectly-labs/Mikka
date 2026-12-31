@@ -1701,6 +1701,15 @@
       "sourceHash": "60945a4911739897fc7e1e122bd7f33b3416490e0711a03727ad066e028410b3"
     },
     {
+      "path": "/mikka/api/integrations/mcp/[id]/resources",
+      "template": "/api/integrations/mcp/[id]/resources",
+      "source": "app/api/integrations/mcp/[id]/resources/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "94ae92b75792e3fcd25cbfc9639c915bbd003f6735413e614b3c4b5ed8eebbaa"
+    },
+    {
       "path": "/mikka/api/integrations/mcp/[id]/tools/[name]",
       "template": "/api/integrations/mcp/[id]/tools/[name]",
       "source": "app/api/integrations/mcp/[id]/tools/[name]/route.ts",
@@ -3558,6 +3567,15 @@
         "GET"
       ],
       "sourceHash": "ac19d46537a7787297f7df6432aabef087dbe7165d5b17530749e3e6b30d4212"
+    },
+    {
+      "path": "/mikka/api/workspaces/[workspaceId]/mcp-servers/[serverId]/resources",
+      "template": "/api/workspaces/[workspaceId]/mcp-servers/[serverId]/resources",
+      "source": "app/api/workspaces/[workspaceId]/mcp-servers/[serverId]/resources/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "c1f0da5a80d3be27d3b6cbe06aa3e9484d03eee14c429de3129cb7d06e774669"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/mcp-servers/[serverId]/tools/[name]",
