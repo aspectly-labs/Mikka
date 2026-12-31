@@ -1,10 +1,10 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { and, eq, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
-import { agentRuns, issues, threads } from '@/lib/db/schema'
+import { agentRuns, issues, runChunks, runMessages, threads } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { readRunChainCheckpoint, type RunChain } from '@/lib/threads/read'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
@@ -119,6 +119,128 @@ export async function readThreadMessages(principal: InteropPrincipal, runId: str
 
 function threadReference(chain: ThreadTarget['chain']) {
   return chain.threadId === chain.rootRunId ? {} : { threadId: chain.threadId }
+}
+
+interface ThreadStreamAttemptDelta {
+  runId: string
+  attempt: number
+  status: string
+  summary: string | null
+  nextSeq: number
+  textDelta: string
+  messages: { text: string; createdAt: string }[]
+}
+
+export interface ThreadStreamSnapshot {
+  threadId?: string
+  rootRunId: string
+  latestRunId: string
+  attempts: ThreadAttemptView[]
+  seqByRun: Record<string, number>
+}
+
+export interface ThreadStreamDelta {
+  threadId?: string
+  rootRunId: string
+  latestRunId: string
+  attempts: ThreadStreamAttemptDelta[]
+}
+
+function textFromChunkRows(rows: readonly { chunk: Record<string, unknown> }[]): string {
+  let text = ''
+  for (const row of rows) {
+    if (row.chunk.type === 'text-delta' && typeof row.chunk.delta === 'string') text += row.chunk.delta
+  }
+  return text
+}
+
+/**
+ * Reads an initial SSE thread snapshot along with exact per-attempt `run_chunks.seq`
+ * cursors so subsequent incremental reads never clamp at 8 KiB or miss deltas.
+ * Masks secrets over the full assembled text before any tail clamping.
+ */
+export async function readThreadStreamSnapshot(principal: InteropPrincipal, runId: string): Promise<ThreadStreamSnapshot> {
+  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const runIds = chain.attempts.map(attempt => attempt.runId)
+  const [reports, messages, chunks, mask] = await Promise.all([
+    db.select({ id: agentRuns.id, report: agentRuns.report }).from(agentRuns).where(inArray(agentRuns.id, runIds)),
+    db.select({ runId: runMessages.runId, text: runMessages.text, createdAt: runMessages.createdAt })
+      .from(runMessages).where(inArray(runMessages.runId, runIds)).orderBy(asc(runMessages.createdAt)),
+    db.select({ runId: runChunks.runId, seq: runChunks.seq, chunk: runChunks.chunk })
+      .from(runChunks).where(inArray(runChunks.runId, runIds)).orderBy(asc(runChunks.runId), asc(runChunks.seq)),
+    secretMaskerFor({ workspaceId, ownerId }),
+  ])
+  const summaries = new Map(reports.map(row => [row.id, typeof row.report?.summary === 'string' ? row.report.summary : null]))
+  const seqByRun: Record<string, number> = {}
+  const attempts: ThreadAttemptView[] = chain.attempts.map(attempt => {
+    const attemptChunks = chunks.filter(row => row.runId === attempt.runId)
+    seqByRun[attempt.runId] = attemptChunks.at(-1)?.seq ?? 0
+    const maskedText = mask(textFromChunkRows(attemptChunks))
+    const agentText = maskedText.length > AGENT_TEXT_TAIL ? maskedText.slice(-AGENT_TEXT_TAIL) : maskedText
+    const attemptMessages = messages
+      .filter(row => row.runId === attempt.runId)
+      .slice(-MESSAGE_LIMIT)
+      .map(row => ({ text: row.text, createdAt: row.createdAt.toISOString() }))
+    return {
+      runId: attempt.runId,
+      attempt: attempt.attempt,
+      status: attempt.status,
+      summary: summaries.get(attempt.runId) ?? null,
+      agentText,
+      messages: attemptMessages,
+    }
+  })
+  return {
+    ...maskDeep({ ...threadReference(chain), rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts }, mask),
+    seqByRun,
+  }
+}
+
+/**
+ * Reads only newly appended `run_chunks` rows past each attempt's monotonic `seq`
+ * cursor (never clamped at 8 KiB) plus current statuses and messages, masked with
+ * the owner's Secrets before emitting over SSE.
+ */
+export async function readThreadStreamDelta(
+  principal: InteropPrincipal,
+  runId: string,
+  afterSeqByRun: ReadonlyMap<string, number>,
+): Promise<ThreadStreamDelta> {
+  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const runIds = chain.attempts.map(attempt => attempt.runId)
+  const minCursor = runIds.reduce((min, id) => Math.min(min, afterSeqByRun.get(id) ?? 0), Number.POSITIVE_INFINITY)
+  const seqFloor = Number.isFinite(minCursor) ? minCursor : 0
+  const [reports, messages, chunks, mask] = await Promise.all([
+    db.select({ id: agentRuns.id, report: agentRuns.report }).from(agentRuns).where(inArray(agentRuns.id, runIds)),
+    db.select({ runId: runMessages.runId, text: runMessages.text, createdAt: runMessages.createdAt })
+      .from(runMessages).where(inArray(runMessages.runId, runIds)).orderBy(asc(runMessages.createdAt)),
+    db.select({ runId: runChunks.runId, seq: runChunks.seq, chunk: runChunks.chunk })
+      .from(runChunks)
+      .where(and(inArray(runChunks.runId, runIds), gt(runChunks.seq, seqFloor)))
+      .orderBy(asc(runChunks.runId), asc(runChunks.seq)),
+    secretMaskerFor({ workspaceId, ownerId }),
+  ])
+  const summaries = new Map(reports.map(row => [row.id, typeof row.report?.summary === 'string' ? row.report.summary : null]))
+  const attempts: ThreadStreamAttemptDelta[] = chain.attempts.map(attempt => {
+    const afterSeq = afterSeqByRun.get(attempt.runId) ?? 0
+    const freshChunks = chunks.filter(row => row.runId === attempt.runId && row.seq > afterSeq)
+    const nextSeq = freshChunks.at(-1)?.seq ?? afterSeq
+    const textDelta = mask(textFromChunkRows(freshChunks))
+    const attemptMessages = messages
+      .filter(row => row.runId === attempt.runId)
+      .slice(-MESSAGE_LIMIT)
+      .map(row => ({ text: row.text, createdAt: row.createdAt.toISOString() }))
+    return {
+      runId: attempt.runId,
+      attempt: attempt.attempt,
+      status: attempt.status,
+      summary: summaries.get(attempt.runId) ?? null,
+      nextSeq,
+      textDelta,
+      messages: attemptMessages,
+    }
+  })
+  return maskDeep({ ...threadReference(chain), rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts }, mask)
 }
 
 /**

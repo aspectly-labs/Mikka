@@ -1,7 +1,6 @@
-import { execFile as nodeExecFile } from 'node:child_process'
+import { spawn as nodeSpawn } from 'node:child_process'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
 import {
   desktopOpenInEditorInput,
   desktopOpenPathInput,
@@ -9,17 +8,34 @@ import {
   type DesktopShellResult,
 } from '@mikka/protocol/bridge'
 
-const defaultExecFile = promisify(nodeExecFile)
-const LAUNCH_OPTIONS = { timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true } as const
-
 // oxlint-disable-next-line no-control-regex -- Reject NUL and ASCII control chars in local path inputs.
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/
 
-type ExecFileFn = (
+type LaunchProcessFn = (
   file: string,
   args: readonly string[],
-  options: { cwd?: string; timeout?: number; maxBuffer?: number; windowsHide?: boolean },
-) => Promise<unknown>
+  options: { cwd?: string; detached: boolean; stdio: 'ignore'; windowsHide: boolean },
+) => Promise<void>
+
+/**
+ * Spawns a GUI editor or foreground terminal detached (never shell-interpolated,
+ * never killed by an execFile timeout, and visible on Windows). Settles as soon
+ * as the OS spawns the binary or rejects immediately on ENOENT/EACCES.
+ */
+function spawnDetached(
+  file: string,
+  args: readonly string[],
+  options: { cwd?: string; detached: boolean; stdio: 'ignore'; windowsHide: boolean },
+): Promise<void> {
+  return new Promise((resolveSpawn, rejectSpawn) => {
+    const child = nodeSpawn(file, args, options)
+    child.once('error', rejectSpawn)
+    child.once('spawn', () => {
+      child.unref()
+      resolveSpawn()
+    })
+  })
+}
 
 type LaunchCandidate = {
   bin: string
@@ -103,22 +119,27 @@ function resolveRealRoots(roots: readonly string[]): string[] {
   const resolved: string[] = []
   for (const root of roots) {
     if (!root || !isAbsolute(root) || CONTROL_CHARS.test(root) || !existsSync(root)) continue
-    const real = realpathSync(root)
-    if (!resolved.includes(real)) resolved.push(real)
+    try {
+      const real = realpathSync(root)
+      if (!resolved.includes(real)) resolved.push(real)
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      console.warn('Skipping unreadable enrolled root', typeof code === 'string' ? code : 'unknown')
+    }
   }
   return resolved
 }
 
-export type ResolvedLocalTarget =
+type ResolvedLocalTarget =
   | { ok: true; realPath: string; isFile: boolean }
   | { ok: false; code: 'invalid_input' | 'path_not_allowed' | 'path_not_found' }
 
 /**
  * Resolves a renderer-supplied repo/worktree path + optional relative filePath and verifies
  * that its canonical `realpath` stays strictly inside an enrolled local repository root or
- * active daemon worktree root. Rejects traversal, symlink escapes, and non-enrolled paths.
+ * active daemon worktree root. Rejects traversal, symlink escapes, special files, and non-enrolled paths.
  */
-export function resolveAllowedLocalPath(
+function resolveAllowedLocalPath(
   input: { path: string; filePath?: string },
   allowedRoots: readonly string[],
 ): ResolvedLocalTarget {
@@ -148,11 +169,17 @@ export function resolveAllowedLocalPath(
 
   let realTarget: string
   let isFile: boolean
+  let isDirectory: boolean
   try {
     realTarget = realpathSync(candidate)
-    isFile = statSync(realTarget).isFile()
+    const stat = statSync(realTarget)
+    isFile = stat.isFile()
+    isDirectory = stat.isDirectory()
   } catch {
     return { ok: false, code: 'path_not_found' }
+  }
+  if (!isFile && !isDirectory) {
+    return { ok: false, code: 'path_not_allowed' }
   }
   if (!isInsideRoot(realBase, realTarget) || !roots.some(root => isInsideRoot(root, realTarget))) {
     return { ok: false, code: 'path_not_allowed' }
@@ -166,7 +193,7 @@ function isMissingBinary(error: unknown): boolean {
 }
 
 async function runFirstCandidate(
-  execFile: ExecFileFn,
+  launch: LaunchProcessFn,
   candidates: readonly LaunchCandidate[],
   target: string,
   line: number | undefined,
@@ -175,8 +202,10 @@ async function runFirstCandidate(
   let sawMissing = false
   for (const candidate of candidates) {
     try {
-      await execFile(candidate.bin, candidate.args(target, line), {
-        ...LAUNCH_OPTIONS,
+      await launch(candidate.bin, candidate.args(target, line), {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
         ...(candidate.cwd ? { cwd: candidate.cwd(target) } : {}),
       })
       return { ok: true }
@@ -194,12 +223,12 @@ async function runFirstCandidate(
 export interface DesktopShellBridgeOptions {
   allowedRoots: () => Promise<readonly string[]>
   reveal: (path: string) => void | Promise<void>
-  execFile?: ExecFileFn
+  launch?: LaunchProcessFn
   platform?: NodeJS.Platform
 }
 
 export function createDesktopShellBridge(options: DesktopShellBridgeOptions) {
-  const execFile = options.execFile ?? defaultExecFile
+  const launch = options.launch ?? spawnDetached
   const platform = options.platform ?? process.platform
 
   return {
@@ -209,7 +238,7 @@ export function createDesktopShellBridge(options: DesktopShellBridgeOptions) {
       const target = resolveAllowedLocalPath(parsed.data, await options.allowedRoots())
       if (!target.ok) return target
       const table = EDITOR_CANDIDATES[platform] ?? EDITOR_CANDIDATES.default
-      return runFirstCandidate(execFile, table[parsed.data.editor], target.realPath, parsed.data.line, 'editor_not_installed')
+      return runFirstCandidate(launch, table[parsed.data.editor], target.realPath, parsed.data.line, 'editor_not_installed')
     },
 
     async openInTerminal(raw: unknown): Promise<DesktopShellResult> {
@@ -219,7 +248,7 @@ export function createDesktopShellBridge(options: DesktopShellBridgeOptions) {
       if (!target.ok) return target
       const directory = target.isFile ? dirname(target.realPath) : target.realPath
       const key = platform === 'darwin' || platform === 'win32' ? platform : 'linux'
-      return runFirstCandidate(execFile, TERMINAL_CANDIDATES[key], directory, undefined, 'terminal_not_available')
+      return runFirstCandidate(launch, TERMINAL_CANDIDATES[key], directory, undefined, 'terminal_not_available')
     },
 
     async revealPath(raw: unknown): Promise<DesktopShellResult> {

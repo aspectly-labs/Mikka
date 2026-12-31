@@ -9,7 +9,7 @@ import type { DesktopTrayState } from '@mikka/protocol/bridge'
 const TRAY_THREADS = 5
 const TITLE_MAX = 48
 
-export function trayCopy(locale: string) {
+function trayCopy(locale: string) {
   return locale.toLowerCase().startsWith('zh')
     ? {
       tooltip: 'Mikka',
@@ -60,7 +60,7 @@ export interface TraySummary {
 const INBOX_HREF = '/?view=inbox'
 const THREADS_HREF = '/?view=threads'
 
-export function trayActiveCount(state: DesktopTrayState): number {
+function trayActiveCount(state: DesktopTrayState): number {
   return Math.min(9_999, Math.max(0, state.activeCount ?? state.activeRuns ?? 0))
 }
 

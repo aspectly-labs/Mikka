@@ -11,6 +11,7 @@ import { liveGatewayConfig, type LiveScope } from './scope'
 import { batchStreamInvalidation } from './stream-batch'
 import { wakeTokens, wakeWorkflowAfterCommit } from '../workflow-wake'
 import { armDueTimerAfterCommit } from '../due-timer'
+import { notifyThreadStreamAfterCommit } from '../interop/thread-stream'
 
 type Database = Pick<PoolClient, 'query'>
 type Source = { id: string; userId: string; workspaceId: string }
@@ -161,6 +162,7 @@ export const runChanged = (executor: object, runId: string) => {
   // Publication retries wake on a committed run transition instead of waiting for the next backoff.
   wakeWorkflowAfterCommit(executor, wakeTokens.runPublication(runId))
   armDueTimerAfterCommit(executor, 'run-recovery')
+  notifyThreadStreamAfterCommit(executor, runId, 'status')
   return publishLiveTargets(executor, `run:${runId}`, (database, workspace) => runChangeTargets(database, workspace, runId))
 }
 /** Private titles update the owner's open detail and lists in one delivery. */
@@ -169,6 +171,7 @@ export const threadTitleChanged = (executor: object, runId: string) =>
 
 /** Stream chunks use a separate key so one final state change need not wait for the text cadence. */
 export async function threadChanged(executor: object, runId: string) {
+  notifyThreadStreamAfterCommit(executor, runId, 'delta')
   if (!liveGatewayConfig(runtimeEnv())) return
   const databaseScope = databaseCommitScope(executor)
   return afterLiveCommit(executor, `thread:${runId}`, (database, workspace) =>

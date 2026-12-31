@@ -5,7 +5,6 @@ import { linearConnections, linearOAuthStates } from '@/lib/db/schema'
 import {
   hasLinearOAuthConfig,
   linearAuthAttemptParam,
-  readLinearAuthCompletion,
 } from '@/lib/linear-sync/oauth-completion'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
@@ -14,9 +13,9 @@ const NO_STORE_HEADERS = { 'cache-control': 'private, no-store' }
 
 /**
  * Returns disabled with zero session or DB reads when Linear OAuth is not configured.
- * When configured, returns the signed-in user's connection state plus an explicit
- * OAuth completion receipt (`reauthorizedAt` / `authAttemptId`) so unrelated settings
- * updates never prematurely clear a pending re-authorization link (#5177).
+ * When configured, returns the signed-in user's connection state plus the durable
+ * OAuth completion receipt (`reauthorizedAt` / `authAttemptId`) stored in PostgreSQL
+ * so unrelated settings updates never prematurely clear a pending re-auth link (#5177).
  */
 export const GET = defineRoute(
   {
@@ -55,6 +54,8 @@ export const GET = defineRoute(
         organizationName: linearConnections.organizationName,
         revokedAt: linearConnections.revokedAt,
         createdAt: linearConnections.createdAt,
+        authAttemptId: linearConnections.authAttemptId,
+        reauthorizedAt: linearConnections.reauthorizedAt,
       }).from(linearConnections).where(eq(linearConnections.userId, session.user.id)).limit(1),
       db.select({ stateHash: linearOAuthStates.stateHash })
         .from(linearOAuthStates)
@@ -63,9 +64,8 @@ export const GET = defineRoute(
     ])
     const connected = Boolean(connection && !connection.revokedAt)
     const state = connected ? 'connected' : connection?.revokedAt ? 'revoked' : 'disconnected'
-    const completion = connected ? readLinearAuthCompletion(session.user.id) : null
-    const authAttemptId = completion?.authAttemptId ?? null
-    const reauthorizedAt = completion?.reauthorizedAt ?? null
+    const authAttemptId = connected ? (connection!.authAttemptId ?? null) : null
+    const reauthorizedAt = connected ? (connection!.reauthorizedAt?.toISOString() ?? null) : null
     return Response.json({
       enabled: true,
       state,

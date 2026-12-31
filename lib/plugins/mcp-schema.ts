@@ -29,14 +29,7 @@ export const batchUpdateMcpToolsSchema = z.strictObject({
 )
 export type BatchUpdateMcpToolsInput = z.infer<typeof batchUpdateMcpToolsSchema>
 
-export const attachBotMcpSchema = z.strictObject({
-  serverId: z.uuid(),
-  scope: z.enum(['personal', 'workspace']),
-  attached: z.boolean(),
-})
-export type AttachBotMcpInput = z.infer<typeof attachBotMcpSchema>
-
-export interface NormalizedMcpToolAnnotations {
+interface NormalizedMcpToolAnnotations {
   readOnlyHint?: boolean
   destructiveHint?: boolean
   idempotentHint?: boolean
@@ -114,7 +107,7 @@ function sanitizeJsonValue(
     if (FORBIDDEN_KEYS.has(key) || key.length > 128) continue
     if (filterSchemaKeys && !ALLOWED_SCHEMA_KEYS.has(key)) continue
     if (kept >= MAX_SCHEMA_KEYS) { state.truncated = true; break }
-    const childFilter = key === 'properties' ? false : key === 'default' || key === 'enum' || key === 'const' ? false : filterSchemaKeys
+    const childFilter = key === 'properties' || key === 'default' || key === 'enum' || key === 'const' ? false : filterSchemaKeys
     const normalized = key === 'properties' && entry && typeof entry === 'object' && !Array.isArray(entry)
       ? sanitizePropertyMap(entry as Record<string, unknown>, depth + 1, state, seen)
       : sanitizeJsonValue(entry, depth + 1, state, seen, childFilter)
@@ -158,7 +151,7 @@ function sanitizePropertyMap(
  * Safely normalizes an untrusted MCP tool JSON Schema into a bounded, plain
  * JSON-serializable object schema free of prototype-pollution keys or cycles.
  */
-export function normalizeMcpInputSchema(raw: unknown): { schema: Record<string, unknown>; truncated: boolean } {
+function normalizeMcpInputSchema(raw: unknown): { schema: Record<string, unknown>; truncated: boolean } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { schema: { type: 'object', properties: {} }, truncated: false }
   }
@@ -168,8 +161,8 @@ export function normalizeMcpInputSchema(raw: unknown): { schema: Record<string, 
     ? (normalized as Record<string, unknown>)
     : {}
   const schema: Record<string, unknown> = {
-    type: typeof record.type === 'string' ? record.type : 'object',
     ...record,
+    type: typeof record.type === 'string' ? record.type : 'object',
   }
   return { schema, truncated: state.truncated }
 }

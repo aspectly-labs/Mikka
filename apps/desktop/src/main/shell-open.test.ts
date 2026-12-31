@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createDesktopShellBridge, resolveAllowedLocalPath } from './shell-open'
+import { createDesktopShellBridge } from './shell-open'
 
 function withTempWorkspace(run: (ctx: { enrolledRepo: string; outsideDir: string; worktreeDir: string }) => Promise<void> | void) {
   const base = mkdtempSync(join(tmpdir(), 'mikka-shell-open-'))
@@ -21,14 +21,16 @@ function withTempWorkspace(run: (ctx: { enrolledRepo: string; outsideDir: string
     .finally(() => rmSync(base, { recursive: true, force: true }))
 }
 
-test('openInEditor launches allowlisted editor binary via execFile with validated enrolled path and line', async () => {
+test('openInEditor launches allowlisted editor binary detached with validated enrolled path and line', async () => {
   await withTempWorkspace(async ({ enrolledRepo }) => {
-    const calls: { file: string; args: readonly string[] }[] = []
+    const calls: { file: string; args: readonly string[]; detached: boolean; windowsHide: boolean }[] = []
     const bridge = createDesktopShellBridge({
       allowedRoots: async () => [enrolledRepo],
       reveal: () => {},
       platform: 'linux',
-      execFile: async (file, args) => { calls.push({ file, args }) },
+      launch: async (file, args, options) => {
+        calls.push({ file, args, detached: options.detached, windowsHide: options.windowsHide })
+      },
     })
     const expectedFile = realpathSync(join(enrolledRepo, 'src', 'index.ts'))
     const result = await bridge.openInEditor({
@@ -38,7 +40,7 @@ test('openInEditor launches allowlisted editor binary via execFile with validate
       editor: 'vscode',
     })
     assert.deepEqual(result, { ok: true })
-    assert.deepEqual(calls, [{ file: 'code', args: ['--goto', `${expectedFile}:42`] }])
+    assert.deepEqual(calls, [{ file: 'code', args: ['--goto', `${expectedFile}:42`], detached: true, windowsHide: false }])
   })
 })
 
@@ -49,7 +51,7 @@ test('openInEditor falls back across platform candidates when first binary is EN
       allowedRoots: async () => [enrolledRepo],
       reveal: () => {},
       platform: 'darwin',
-      execFile: async file => {
+      launch: async file => {
         attempted.push(file)
         if (file !== 'open') throw Object.assign(new Error('not found'), { code: 'ENOENT' })
       },
@@ -62,7 +64,7 @@ test('openInEditor falls back across platform candidates when first binary is EN
       allowedRoots: async () => [enrolledRepo],
       reveal: () => {},
       platform: 'linux',
-      execFile: async () => { throw Object.assign(new Error('not found'), { code: 'ENOENT' }) },
+      launch: async () => { throw Object.assign(new Error('not found'), { code: 'ENOENT' }) },
     })
     assert.deepEqual(await missingBridge.openInEditor({ path: enrolledRepo, editor: 'zed' }), {
       ok: false,
@@ -71,18 +73,27 @@ test('openInEditor falls back across platform candidates when first binary is EN
   })
 })
 
-test('openInTerminal opens directory directly and resolves parent directory for enrolled files', async () => {
+test('openInTerminal launches detached visible terminals and resolves parent directory for enrolled files', async () => {
   await withTempWorkspace(async ({ enrolledRepo }) => {
-    const calls: { file: string; args: readonly string[] }[] = []
+    const calls: { file: string; args: readonly string[]; cwd?: string; detached: boolean; windowsHide: boolean }[] = []
     const bridge = createDesktopShellBridge({
       allowedRoots: async () => [enrolledRepo],
       reveal: () => {},
-      platform: 'darwin',
-      execFile: async (file, args) => { calls.push({ file, args }) },
+      platform: 'win32',
+      launch: async (file, args, options) => {
+        if (file === 'wt.exe') throw Object.assign(new Error('not found'), { code: 'ENOENT' })
+        calls.push({ file, args, cwd: options.cwd, detached: options.detached, windowsHide: options.windowsHide })
+      },
     })
     const result = await bridge.openInTerminal({ path: enrolledRepo, filePath: 'src/index.ts' })
     assert.deepEqual(result, { ok: true })
-    assert.deepEqual(calls, [{ file: 'open', args: ['-a', 'Terminal', realpathSync(join(enrolledRepo, 'src'))] }])
+    assert.deepEqual(calls, [{
+      file: 'cmd.exe',
+      args: ['/K'],
+      cwd: realpathSync(join(enrolledRepo, 'src')),
+      detached: true,
+      windowsHide: false,
+    }])
   })
 })
 
@@ -112,13 +123,11 @@ test('security denial: rejects arbitrary paths, traversal, symlink escapes, shel
       allowedRoots: async () => [enrolledRepo],
       reveal: target => { calls.push(['reveal', target]) },
       platform: 'linux',
-      execFile: async (file, args) => { calls.push(['exec', file, args]) },
+      launch: async (file, args) => { calls.push(['launch', file, args]) },
     })
 
-    // Arbitrary path outside enrolled roots
     assert.deepEqual(await bridge.openInEditor({ path: outsideDir }), { ok: false, code: 'path_not_allowed' })
     assert.deepEqual(await bridge.openInTerminal({ path: '/etc' }), { ok: false, code: 'path_not_allowed' })
-    // Traversal via filePath
     assert.deepEqual(await bridge.openInEditor({ path: enrolledRepo, filePath: '../outside-secret/secret.txt' }), {
       ok: false,
       code: 'path_not_allowed',
@@ -127,16 +136,14 @@ test('security denial: rejects arbitrary paths, traversal, symlink escapes, shel
       ok: false,
       code: 'path_not_allowed',
     })
-    // Symlink inside enrolled repo pointing outside allowed root
     assert.deepEqual(await bridge.openInEditor({ path: enrolledRepo, filePath: 'src/escape.txt' }), {
       ok: false,
       code: 'path_not_allowed',
     })
-    assert.deepEqual(resolveAllowedLocalPath({ path: escapeLink }, [enrolledRepo]), {
+    assert.deepEqual(await bridge.openInEditor({ path: escapeLink }), {
       ok: false,
       code: 'path_not_allowed',
     })
-    // Command injection / non-allowlisted editor or extra fields
     assert.deepEqual(await bridge.openInEditor({ path: enrolledRepo, editor: 'cursor; rm -rf /' }), {
       ok: false,
       code: 'invalid_input',

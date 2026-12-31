@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
-import { publishThreadStream, threadStreamSubscriberCount } from './thread-stream'
+import { publishThreadStream } from './thread-stream'
 
 const rootRunId = randomUUID()
 const workspaceId = randomUUID()
@@ -11,7 +11,9 @@ let authState:
   | { kind: 'account'; scopes: readonly string[] }
   | { kind: 'forbidden' } = { kind: 'account', scopes: ['threads:read'] }
 
-let currentSnapshot = {
+const largePrefix = 'x'.repeat(9_000)
+let deltaSeq = 10
+let currentDelta = {
   threadId: rootRunId,
   rootRunId,
   latestRunId: rootRunId,
@@ -20,11 +22,14 @@ let currentSnapshot = {
     attempt: 1,
     status: 'running',
     summary: null as string | null,
-    agentText: 'Starting',
+    nextSeq: 10,
+    textDelta: '',
     messages: [{ text: 'Initial prompt', createdAt: '2026-12-31T00:00:00.000Z' }],
   }],
 }
-let readCount = 0
+let snapshotReads = 0
+let deltaReads = 0
+const observedAfterSeqs: number[] = []
 
 mock.module('@/lib/interop/http', {
   namedExports: {
@@ -43,14 +48,33 @@ mock.module('@/lib/interop/threads', {
   namedExports: {
     listThreads: async () => [],
     readRunDiff: async () => ({ rootRunId, patch: '', truncated: false }),
+    readThreadMessages: async () => ({ rootRunId, latestRunId: rootRunId, attempts: [] }),
     sendToThread: async () => ({ runId: rootRunId, continued: false }),
     authorizedThread: async () => {
       if (authState.kind === 'forbidden') throw new InteropError('interop_not_found')
       return { ownerId: 'alice', workspaceId, chain: { rootRunId, latestRunId: rootRunId, threadId: rootRunId, attempts: [] } }
     },
-    readThreadMessages: async () => {
-      readCount += 1
-      return structuredClone(currentSnapshot)
+    readThreadStreamSnapshot: async () => {
+      snapshotReads += 1
+      return {
+        threadId: rootRunId,
+        rootRunId,
+        latestRunId: rootRunId,
+        attempts: [{
+          runId: rootRunId,
+          attempt: 1,
+          status: 'running',
+          summary: null,
+          agentText: largePrefix.slice(-8_000),
+          messages: [{ text: 'Initial prompt', createdAt: '2026-12-31T00:00:00.000Z' }],
+        }],
+        seqByRun: { [rootRunId]: deltaSeq },
+      }
+    },
+    readThreadStreamDelta: async (_principal: unknown, _runId: string, afterSeqByRun: ReadonlyMap<string, number>) => {
+      deltaReads += 1
+      observedAfterSeqs.push(afterSeqByRun.get(rootRunId) ?? 0)
+      return structuredClone(currentDelta)
     },
   },
 })
@@ -68,9 +92,11 @@ test('thread SSE stream rejects unauthenticated, missing scope, and unauthorized
   assert.equal((await GET(new Request(`https://mikka.test/api/v1/threads/${rootRunId}/stream`), { params: Promise.resolve({ runId: rootRunId }) })).status, 404)
 })
 
-test('thread SSE stream pushes snapshot then incremental delta/message/status on publishThreadStream with zero polling and cleans up on abort', async () => {
+test('thread SSE stream tracks monotonic run_chunks.seq past 8KB with zero polling and cleans up on cancel/abort', async () => {
   authState = { kind: 'account', scopes: ['threads:read'] }
-  readCount = 0
+  snapshotReads = 0
+  deltaReads = 0
+  observedAfterSeqs.length = 0
   const controller = new AbortController()
   const response = await GET(
     new Request(`https://mikka.test/api/v1/threads/${rootRunId}/stream?closeOnTerminal=1`, {
@@ -81,27 +107,39 @@ test('thread SSE stream pushes snapshot then incremental delta/message/status on
   )
   assert.equal(response.status, 200)
   assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/)
-  assert.equal(threadStreamSubscriberCount(rootRunId), 1)
-  assert.equal(readCount, 1, 'initial snapshot performs a single read with zero polling')
+  assert.equal(snapshotReads, 1)
+  assert.equal(deltaReads, 0)
 
   const reader = response.body!.getReader()
   const decoder = new TextDecoder()
-  const readChunk = async () => decoder.decode((await reader.read()).value)
-
-  const first = await readChunk()
+  const first = decoder.decode((await reader.read()).value)
   assert.match(first, /^event: snapshot\n/)
-  assert.match(first, /"agentText":"Starting"/)
+  assert.equal(first.includes('seqByRun'), false, 'internal seq cursors stay server-side')
 
-  // Push incremental delta + new user message + terminal status
-  currentSnapshot = {
-    ...currentSnapshot,
+  // First push past 8KB boundary (seq 10 -> 11)
+  currentDelta = {
+    ...currentDelta,
     attempts: [{
-      ...currentSnapshot.attempts[0]!,
+      ...currentDelta.attempts[0]!,
+      nextSeq: 11,
+      textDelta: ' delta-past-8kb-part1',
+    }],
+  }
+  publishThreadStream(rootRunId, { kind: 'delta', runId: rootRunId })
+  const second = decoder.decode((await reader.read()).value)
+  assert.match(second, /event: delta\ndata: .*"delta":" delta-past-8kb-part1"/)
+
+  // Second push (seq 11 -> 12) + message + terminal status
+  currentDelta = {
+    ...currentDelta,
+    attempts: [{
+      ...currentDelta.attempts[0]!,
       status: 'succeeded',
       summary: 'All done',
-      agentText: 'Starting... finished!',
+      nextSeq: 12,
+      textDelta: ' delta-past-8kb-part2',
       messages: [
-        ...currentSnapshot.attempts[0]!.messages,
+        ...currentDelta.attempts[0]!.messages,
         { text: 'Ship it', createdAt: '2026-12-31T00:01:00.000Z' },
       ],
     }],
@@ -116,8 +154,24 @@ test('thread SSE stream pushes snapshot then incremental delta/message/status on
   }
   assert.match(rest, /event: status\ndata: .*"status":"succeeded"/)
   assert.match(rest, /event: message\ndata: .*"text":"Ship it"/)
-  assert.match(rest, /event: delta\ndata: .*"delta":"\.\.\. finished!"/)
+  assert.match(rest, /event: delta\ndata: .*"delta":" delta-past-8kb-part2"/)
   assert.match(rest, /event: done\ndata: .*"status":"succeeded"/)
-  assert.equal(readCount, 2, 'exactly one push-driven refresh occurred (no polling)')
-  assert.equal(threadStreamSubscriberCount(rootRunId), 0, 'subscriber cleaned up cleanly on stream end')
+  assert.deepEqual(observedAfterSeqs, [10, 11], 'monotonic run_chunks.seq advances cleanly past 8KB')
+
+  // Verify cancel() on an open stream removes abort listener and does not trigger reads after close
+  const cancelController = new AbortController()
+  const openRes = await GET(
+    new Request(`https://mikka.test/api/v1/threads/${rootRunId}/stream`, {
+      headers: { accept: 'text/event-stream' },
+      signal: cancelController.signal,
+    }),
+    { params: Promise.resolve({ runId: rootRunId }) },
+  )
+  const openReader = openRes.body!.getReader()
+  await openReader.read()
+  await openReader.cancel()
+  const readsBefore = deltaReads
+  publishThreadStream(rootRunId, { kind: 'delta', runId: rootRunId })
+  cancelController.abort()
+  assert.equal(deltaReads, readsBefore, 'cancelled stream does not react to later publishes')
 })

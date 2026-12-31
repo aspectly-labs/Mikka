@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { CliIO } from './cli'
 
-export const threadSummarySchema = z.object({
+const threadSummarySchema = z.object({
   runId: z.string(),
   rootRunId: z.string(),
   threadId: z.string().optional(),
@@ -15,7 +15,7 @@ export const threadListResponseSchema = z.object({
   threads: z.array(threadSummarySchema),
 })
 
-export const threadAttemptSchema = z.object({
+const threadAttemptSchema = z.object({
   runId: z.string(),
   attempt: z.number().int(),
   status: z.string(),
@@ -37,12 +37,12 @@ export const sendResponseSchema = z.object({
   continued: z.boolean(),
 })
 
-export const sseDeltaSchema = z.object({ runId: z.string(), delta: z.string() })
-export const sseMessageSchema = z.object({ runId: z.string(), text: z.string(), createdAt: z.string() })
-export const sseStatusSchema = z.object({ runId: z.string(), status: z.string(), summary: z.string().nullable().optional() })
-export const sseDoneSchema = z.object({ status: z.string().optional() })
+const sseDeltaSchema = z.object({ runId: z.string(), delta: z.string() })
+const sseMessageSchema = z.object({ runId: z.string(), text: z.string(), createdAt: z.string() })
+const sseStatusSchema = z.object({ runId: z.string(), status: z.string(), summary: z.string().nullable().optional() })
+const sseDoneSchema = z.object({ status: z.string().optional() })
 
-export interface SseFrame {
+interface SseFrame {
   event: string
   data: string
 }
@@ -109,24 +109,36 @@ export function renderThreadSnapshot(data: z.infer<typeof threadMessagesResponse
 }
 
 export function renderSseFrame(frame: SseFrame, json: boolean, io: CliIO): boolean {
+  let payload: unknown
+  try {
+    payload = JSON.parse(frame.data)
+  } catch (error) {
+    io.err(`Malformed SSE ${frame.event} frame: ${error instanceof Error ? error.message : 'invalid JSON'}`)
+    return false
+  }
   if (json) {
-    io.out(JSON.stringify({ event: frame.event, data: JSON.parse(frame.data) }))
+    io.out(JSON.stringify({ event: frame.event, data: payload }))
     return frame.event !== 'error'
   }
-  const payload: unknown = JSON.parse(frame.data)
   if (frame.event === 'snapshot') {
-    renderThreadSnapshot(threadMessagesResponseSchema.parse(payload), io)
+    const parsed = threadMessagesResponseSchema.safeParse(payload)
+    if (!parsed.success) { io.err('Malformed SSE snapshot payload.'); return false }
+    renderThreadSnapshot(parsed.data, io)
   } else if (frame.event === 'delta') {
-    io.out(sseDeltaSchema.parse(payload).delta)
+    const parsed = sseDeltaSchema.safeParse(payload)
+    if (!parsed.success) { io.err('Malformed SSE delta payload.'); return false }
+    io.out(parsed.data.delta)
   } else if (frame.event === 'message') {
-    const msg = sseMessageSchema.parse(payload)
-    io.out(`[user ${msg.createdAt}] ${msg.text}`)
+    const parsed = sseMessageSchema.safeParse(payload)
+    if (!parsed.success) { io.err('Malformed SSE message payload.'); return false }
+    io.out(`[user ${parsed.data.createdAt}] ${parsed.data.text}`)
   } else if (frame.event === 'status') {
-    const st = sseStatusSchema.parse(payload)
-    io.out(`[status] ${st.status}${st.summary ? ` — ${st.summary}` : ''}`)
+    const parsed = sseStatusSchema.safeParse(payload)
+    if (!parsed.success) { io.err('Malformed SSE status payload.'); return false }
+    io.out(`[status] ${parsed.data.status}${parsed.data.summary ? ` — ${parsed.data.summary}` : ''}`)
   } else if (frame.event === 'done') {
-    const done = sseDoneSchema.parse(payload)
-    if (done.status) io.out(`[done] ${done.status}`)
+    const parsed = sseDoneSchema.safeParse(payload)
+    if (parsed.success && parsed.data.status) io.out(`[done] ${parsed.data.status}`)
   } else if (frame.event === 'error') {
     io.err(`Stream error: ${frame.data}`)
     return false

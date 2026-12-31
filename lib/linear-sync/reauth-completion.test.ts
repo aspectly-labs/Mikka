@@ -13,6 +13,8 @@ type StoredConnection = {
   refreshToken: string
   expiresAt: Date
   revokedAt: Date | null
+  authAttemptId: string | null
+  reauthorizedAt: Date | null
   createdAt: Date
   updatedAt: Date
 }
@@ -31,7 +33,7 @@ function makeDb() {
           for: () => ({
             limit: async () => {
               dbReads++
-              if (table === linearOAuthStates) return [...oauthStates.values()].slice(0, 1)
+              if (table === linearOAuthStates) return [...oauthStates.values()].slice(-1)
               return []
             },
           }),
@@ -76,6 +78,8 @@ function makeDb() {
               ...input,
               createdAt: existing?.createdAt ?? new Date('2026-12-01T00:00:00.000Z'),
               revokedAt: set.revokedAt ?? null,
+              authAttemptId: set.authAttemptId ?? input.authAttemptId ?? null,
+              reauthorizedAt: set.reauthorizedAt ?? input.reauthorizedAt ?? null,
               updatedAt: set.updatedAt ?? new Date(),
             })
           },
@@ -88,7 +92,11 @@ function makeDb() {
         ...api,
         delete: (table: unknown) => ({
           where: async () => {
-            if (table === linearOAuthStates) oauthStates.clear()
+            if (table === linearOAuthStates) {
+              for (const [key, row] of oauthStates) {
+                if (row.userId === currentSessionUser) oauthStates.delete(key)
+              }
+            }
             if (table === linearConnections && currentSessionUser) connections.delete(currentSessionUser)
           },
         }),
@@ -151,7 +159,7 @@ test('Linear status returns disabled with zero DB reads when Linear OAuth env va
   }
 })
 
-test('re-authorizing an already-connected Linear integration correlates completion by authAttemptId and reauthorizedAt without premature clearing on unrelated updates', async () => {
+test('re-authorizing persists authAttemptId/reauthorizedAt durably in DB, clears superseded attempts, and ignores unrelated refreshes', async () => {
   process.env.LINEAR_CLIENT_ID = 'linear-client-id'
   process.env.LINEAR_CLIENT_SECRET = 'linear-client-secret'
   process.env.LINEAR_TOKEN_ENCRYPTION_KEY = randomBytes(32).toString('hex')
@@ -161,7 +169,6 @@ test('re-authorizing an already-connected Linear integration correlates completi
   connections.clear()
   liveBroadcasts.length = 0
 
-  // Seed an already-connected Linear account before reconnect begins.
   connections.set('alice', {
     userId: 'alice',
     linearUserId: 'lin-user-1',
@@ -171,6 +178,8 @@ test('re-authorizing an already-connected Linear integration correlates completi
     refreshToken: 'old-refresh',
     expiresAt: new Date(Date.now() + 3600_000),
     revokedAt: null,
+    authAttemptId: null,
+    reauthorizedAt: null,
     createdAt: new Date('2026-12-01T00:00:00.000Z'),
     updatedAt: new Date('2026-12-01T00:00:00.000Z'),
   })
@@ -178,12 +187,13 @@ test('re-authorizing an already-connected Linear integration correlates completi
   const { createLinearAuthorizationUrl, exchangeLinearCode, disconnectLinear } = await import('./oauth')
   const { GET } = await import('../../app/api/integrations/linear/status/route')
 
-  // Step 1: Start re-auth while already connected.
+  // User clicks Re-authorize twice before completing the second flow (creating 2 unexpired oauth states).
+  const firstClick = await createLinearAuthorizationUrl('alice')
   const attempt = await createLinearAuthorizationUrl('alice')
-  assert.match(attempt.authAttemptId, /^[A-Za-z0-9_-]{32}$/)
-  assert.notEqual(attempt.authAttemptId, attempt.state)
+  assert.notEqual(firstClick.authAttemptId, attempt.authAttemptId)
+  assert.equal(oauthStates.size, 2)
 
-  // Step 2: Unrelated settings refresh triggers GET /status before OAuth callback finishes.
+  // Unrelated settings refresh while pending: still connected, pendingReauth=true, attemptCompleted=false.
   const duringPending = await GET(
     new Request(`https://mikka.test/api/integrations/linear/status?attempt=${attempt.authAttemptId}`),
   )
@@ -196,26 +206,24 @@ test('re-authorizing an already-connected Linear integration correlates completi
   assert.equal(pendingBody.reauthorizedAt, null)
   assert.equal(pendingBody.attemptCompleted, false)
 
-  // Malformed attempt parameter is rejected with 400 Stripe VALIDATION_ERROR.
+  // Malformed attempt parameter rejected with 400 Stripe VALIDATION_ERROR.
   const badAttempt = await GET(new Request('https://mikka.test/api/integrations/linear/status?attempt=bad!'))
   assert.equal(badAttempt.status, 400)
   assert.ok(badAttempt.headers.get('X-Request-Id'))
 
-  // Step 3: OAuth callback exchanges the code -> broadcasts live event & records completion receipt.
+  // Completing the second attempt clears ALL superseded oauth_states and persists receipt in DB row.
   const completed = await exchangeLinearCode(attempt.state, 'oauth-code-1', 'alice')
-  assert.equal(completed.userId, 'alice')
-  assert.equal(completed.authAttemptId, attempt.authAttemptId)
-  assert.ok(Date.parse(completed.reauthorizedAt) > 0)
+  assert.equal(oauthStates.size, 0, 'superseded linear_oauth_states rows must be cleared on exchange')
+  assert.equal(connections.get('alice')?.authAttemptId, attempt.authAttemptId)
+  assert.equal(connections.get('alice')?.reauthorizedAt?.toISOString(), completed.reauthorizedAt)
   assert.deepEqual(
     liveBroadcasts.filter(e => e.kind === 'linear_auth'),
     [{ kind: 'linear_auth', userId: 'alice', attemptId: attempt.authAttemptId }],
   )
 
-  // Step 4: Status read with matching attempt nonce confirms THIS re-auth completed.
   const afterComplete = await GET(
     new Request(`https://mikka.test/api/integrations/linear/status?attempt=${attempt.authAttemptId}`),
   )
-  assert.equal(afterComplete.status, 200)
   const completedBody = await afterComplete.json()
   assert.equal(completedBody.state, 'connected')
   assert.equal(completedBody.pendingReauth, false)
@@ -223,18 +231,16 @@ test('re-authorizing an already-connected Linear integration correlates completi
   assert.equal(completedBody.reauthorizedAt, completed.reauthorizedAt)
   assert.equal(completedBody.attemptCompleted, true)
 
-  // A different/new attempt nonce still reports attemptCompleted: false.
-  const otherAttempt = await createLinearAuthorizationUrl('alice')
-  const secondPending = await GET(
-    new Request(`https://mikka.test/api/integrations/linear/status?attempt=${otherAttempt.authAttemptId}`),
+  // Stale first attempt nonce does not match the completed second attempt.
+  const staleCheck = await GET(
+    new Request(`https://mikka.test/api/integrations/linear/status?attempt=${firstClick.authAttemptId}`),
   )
-  const secondBody = await secondPending.json()
-  assert.equal(secondBody.pendingReauth, true)
-  assert.equal(secondBody.authAttemptId, attempt.authAttemptId)
-  assert.equal(secondBody.attemptCompleted, false)
+  assert.equal((await staleCheck.json()).attemptCompleted, false)
 
-  // Step 5: Disconnecting clears the completion receipt so stale nonces never match.
+  // Disconnect clears both connection and any pending states.
+  await createLinearAuthorizationUrl('alice')
   await disconnectLinear('alice')
+  assert.equal(oauthStates.size, 0)
   const afterDisconnect = await GET(
     new Request(`https://mikka.test/api/integrations/linear/status?attempt=${attempt.authAttemptId}`),
   )

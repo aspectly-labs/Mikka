@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { writeJsonAtomic } from '../src/fs-util'
 import { daemonPaths } from '../src/paths'
-import { createSseParser, resolveThreadCliConnection, runThreadCli } from '../src/thread-cli'
+import { runThreadCli } from '../src/thread-cli'
 import { cleanupTempDirs, tempDir } from './helpers'
 
 afterEach(() => {
@@ -23,13 +23,13 @@ function makeIo() {
 }
 
 describe('mikka interactive thread CLI', () => {
-  it('lists threads against a self-hosted server from saved device profile without ever touching official cloud', async () => {
+  it('lists threads against a self-hosted server from saved profile without ever touching official cloud', async () => {
     const dir = tempDir()
     const selfHosted = 'https://mikka.internal.example/app'
     writeJsonAtomic(daemonPaths(dir).device, {
       serverUrl: selfHosted,
       ownerId: 'alice',
-      credential: 'mkp_selfhosted_saved_token',
+      credential: 'orv_daemon_only_token',
     })
 
     const threadId = randomUUID()
@@ -53,36 +53,57 @@ describe('mikka interactive thread CLI', () => {
     const { io, stdout, stderr } = makeIo()
     const code = await runThreadCli(['threads', '--limit', '10', '--data-dir', dir], io, {
       fetch: mockFetch,
-      env: {},
+      env: { MIKKA_API_TOKEN: 'mkp_selfhosted_pat_token' },
     })
     expect(code).toBe(0)
     expect(stderr).toEqual([])
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe(`${selfHosted}/api/v1/threads?limit=10`)
     expect(calls[0]!.url).not.toContain('aspectlylabs.com')
-    expect(calls[0]!.headers.get('authorization')).toBe('Bearer mkp_selfhosted_saved_token')
+    expect(calls[0]!.headers.get('authorization')).toBe('Bearer mkp_selfhosted_pat_token')
     expect(calls[0]!.headers.get('x-mikka-api-version')).toBe('1')
     expect(stdout[0]).toContain(threadId)
     expect(stdout[0]).toContain('[running]')
     expect(stdout[0]).toContain('Fix OAuth sync')
   })
 
-  it('refuses cross-server credential reuse when --server differs from --data-dir profile', () => {
-    const dir = tempDir()
-    writeJsonAtomic(daemonPaths(dir).device, {
+  it('fails closed on mismatched or missing profile serverUrl and refuses daemon device tokens for /api/v1', async () => {
+    const dirMismatch = tempDir()
+    writeJsonAtomic(daemonPaths(dirMismatch).device, {
       serverUrl: 'https://self-a.example/mikka',
       ownerId: 'alice',
-      credential: 'mkp_token_a',
     })
-    const result = resolveThreadCliConnection({
-      server: 'https://self-b.example/mikka',
-      'data-dir': dir,
-    }, {})
-    expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.error).toContain('different server')
+    const mockFetch = vi.fn()
+
+    const mismatchIo = makeIo()
+    expect(await runThreadCli(
+      ['threads', '--server', 'https://self-b.example/mikka', '--data-dir', dirMismatch, '--token', 'mkp_valid'],
+      mismatchIo.io,
+      { fetch: mockFetch, env: {} },
+    )).toBe(1)
+    expect(mismatchIo.stderr[0]).toContain('different server')
+
+    const dirMissingServer = tempDir()
+    writeJsonAtomic(daemonPaths(dirMissingServer).device, { ownerId: 'alice' })
+    const missingIo = makeIo()
+    expect(await runThreadCli(
+      ['threads', '--data-dir', dirMissingServer, '--token', 'mkp_valid'],
+      missingIo.io,
+      { fetch: mockFetch, env: {} },
+    )).toBe(1)
+    expect(missingIo.stderr[0]).toContain('missing its serverUrl')
+
+    const deviceTokenIo = makeIo()
+    expect(await runThreadCli(
+      ['threads', '--server', 'https://self.example/mikka', '--token', 'orv_not_an_interop_token'],
+      deviceTokenIo.io,
+      { fetch: mockFetch, env: {} },
+    )).toBe(1)
+    expect(deviceTokenIo.stderr[0]).toContain('mkp_...')
+    expect(mockFetch).not.toHaveBeenCalled()
   })
 
-  it('streams thread --follow over SSE across split chunks with zero polling', async () => {
+  it('streams thread --follow over SSE across split multi-line chunks with zero polling and handles malformed JSON frames gracefully', async () => {
     const threadId = randomUUID()
     const encoder = new TextEncoder()
     const mockFetch: typeof fetch = vi.fn(async (input, init) => {
@@ -133,6 +154,19 @@ describe('mikka interactive thread CLI', () => {
     expect(stdout.join('\n')).toContain('Continue')
     expect(stdout.join('\n')).toContain('[status] succeeded — Green build')
     expect(stdout.join('\n')).toContain('[done] succeeded')
+
+    // Malformed SSE frame reports a clean error exit code instead of throwing an uncaught SyntaxError.
+    const badFetch: typeof fetch = vi.fn(async () => new Response('event: delta\ndata: {not-json}\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+    }))
+    const badIo = makeIo()
+    expect(await runThreadCli(
+      ['thread', threadId, '--follow', '--server', 'https://self.example/mikka', '--token', 'mksvc_test'],
+      badIo.io,
+      { fetch: badFetch, env: {} },
+    )).toBe(1)
+    expect(badIo.stderr[0]).toContain('Malformed SSE delta frame')
   })
 
   it('sends follow-up and --steer messages with Stripe Idempotency-Key and fails closed on HTTP 426', async () => {
@@ -174,14 +208,5 @@ describe('mikka interactive thread CLI', () => {
     )
     expect(upgradeCode).toBe(1)
     expect(upgradeIo.stderr[0]).toContain('HTTP 426')
-  })
-
-  it('parses multi-line SSE data frames cleanly across chunk splits', () => {
-    const frames: { event: string; data: string }[] = []
-    const parser = createSseParser(frame => frames.push(frame))
-    parser.push('event: delta\ndata: line1\n')
-    parser.push('data: line2\n\n: comment\n\n')
-    parser.end()
-    expect(frames).toEqual([{ event: 'delta', data: 'line1\nline2' }])
   })
 })

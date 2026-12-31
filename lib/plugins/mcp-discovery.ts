@@ -6,19 +6,15 @@ import {
   batchUpdateMcpToolsSchema,
   discoverMcpToolsSchema,
   normalizeDiscoveredTool,
-  type AttachBotMcpInput,
   type BatchUpdateMcpToolsInput,
   type DiscoveredMcpTool,
   type DiscoverMcpToolsInput,
 } from './mcp-schema'
-import { BotMcpService, type BotMcpAttachmentView, type BotReader } from './bot-mcp'
 import type { PersonalPluginStore } from './store'
 import { saveToolSnapshot } from './tool-snapshot'
 import type { WorkspaceMcpServers } from './workspace-servers'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { ownerIntegrationSettingsChanged, workspaceListChanged } from '@/lib/live/lists'
-
-export type { BotMcpAttachmentView } from './bot-mcp'
 
 export interface DiscoverMcpToolsResult {
   serverId: string
@@ -33,17 +29,12 @@ export interface DiscoverMcpToolsResult {
 const MAX_DISCOVERY_PAGES = 20
 
 export class McpDiscoveryService {
-  private readonly botMcp: BotMcpService
-
   constructor(
     readonly pool: Pool,
     readonly personal: Pick<PersonalPluginStore, 'listMcp' | 'mcpConnection' | 'membership'>,
     readonly workspaceServers: Pick<WorkspaceMcpServers, 'member' | 'detail' | 'connection'>,
     readonly dependencies: McpDependencies = {},
-    readBot?: BotReader,
-  ) {
-    this.botMcp = new BotMcpService(pool, personal.membership, readBot)
-  }
+  ) {}
 
   private async resolveWorkspaceServerTarget(userId: string, workspaceId: string, serverId: string) {
     const detail = await this.workspaceServers.detail(userId, workspaceId, serverId)
@@ -275,6 +266,8 @@ export class McpDiscoveryService {
     const isWorkspace = input.scope === 'workspace'
     if (isWorkspace) await this.workspaceServers.member(userId, input.workspaceId!)
 
+    // Acquire row locks in deterministic tool_name order to prevent concurrent batch deadlocks.
+    const sortedTools = [...input.tools].sort((a, b) => a.name.localeCompare(b.name))
     const changed = await withPoolTransaction(this.pool, async client => {
       const serverCheck = isWorkspace
         ? await client.query('SELECT 1 FROM workspace_mcp_servers WHERE id=$1 AND workspace_id=$2 FOR SHARE', [serverId, input.workspaceId!])
@@ -283,7 +276,7 @@ export class McpDiscoveryService {
 
       let anyChanged = false
       const toolTable = isWorkspace ? 'workspace_mcp_server_tools' : 'mcp_server_tools'
-      for (const item of input.tools) {
+      for (const item of sortedTools) {
         const { rows: [row] } = await client.query<{ enabled: boolean }>(
           `SELECT enabled FROM ${toolTable} WHERE server_id=$1 AND tool_name=$2 FOR UPDATE`,
           [serverId, item.name],
@@ -309,18 +302,5 @@ export class McpDiscoveryService {
       else await ownerIntegrationSettingsChanged(this.pool, userId)
     }
     return this.listTools(userId, serverId, input.scope, input.workspaceId)
-  }
-
-  listBotMcp(userId: string, botId: string): Promise<{
-    botId: string
-    workspaceId: string
-    environmentId: string | null
-    servers: BotMcpAttachmentView[]
-  }> {
-    return this.botMcp.listBotMcp(userId, botId)
-  }
-
-  setBotMcpAttachment(userId: string, botId: string, rawInput: AttachBotMcpInput) {
-    return this.botMcp.setBotMcpAttachment(userId, botId, rawInput)
   }
 }

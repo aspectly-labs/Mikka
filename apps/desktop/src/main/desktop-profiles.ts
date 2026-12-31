@@ -1,5 +1,6 @@
 import { app, powerSaveBlocker, shell } from 'electron'
 import { join } from 'node:path'
+import { z } from 'zod'
 import { unknownQuotaReport } from '@mikka/protocol/quota'
 import { AppSettings } from './app-settings'
 import type { BundledAuth } from './bundled-auth'
@@ -13,26 +14,28 @@ import { createDesktopShellBridge } from './shell-open'
 import type { DesktopTelemetry } from './telemetry'
 import type { Updates } from './updates'
 
+const deviceRepositoriesSchema = z.object({
+  repositories: z.array(z.object({ localPath: z.string().nullable().optional() })).default([]),
+})
+
 async function resolveAllowedLocalRoots(auth: () => BundledAuth | null): Promise<string[]> {
   const scope = auth()?.account() ?? null
   if (!scope) return []
   const roots = [join(daemonDataDir(scope), 'worktrees')]
   const device = await localDeviceStatus(scope)
   const currentAuth = auth()
-  if (device.deviceId && currentAuth && sameAccount(scope, currentAuth.account())) {
-    try {
-      const response = await currentAuth.request(`/api/devices/${encodeURIComponent(device.deviceId)}/repositories`, {
-        cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5_000),
-      })
-      if (response.ok && sameAccount(scope, auth()?.account() ?? null)) {
-        const data = await response.json() as { repositories?: { localPath?: unknown }[] }
-        for (const repo of data.repositories ?? []) {
-          if (typeof repo.localPath === 'string' && repo.localPath) roots.push(repo.localPath)
-        }
-      }
-    } catch (error) {
-      console.warn('Enrolled repository roots unavailable', error instanceof Error ? error.name : 'unknown')
+  if (!device.deviceId || !currentAuth || !sameAccount(scope, currentAuth.account())) return roots
+  try {
+    const response = await currentAuth.request(`/api/devices/${encodeURIComponent(device.deviceId)}/repositories`, {
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5_000),
+    })
+    if (!response.ok || !sameAccount(scope, auth()?.account() ?? null)) return []
+    const parsed = deviceRepositoriesSchema.safeParse(await response.json())
+    if (parsed.success) {
+      for (const repo of parsed.data.repositories) if (repo.localPath) roots.push(repo.localPath)
     }
+  } catch (error) {
+    console.warn('Enrolled repository roots unavailable', error instanceof Error ? error.name : 'unknown')
   }
   return sameAccount(scope, auth()?.account() ?? null) ? roots : []
 }
@@ -110,7 +113,6 @@ export function desktopProfiles(options: {
         reveal: target => { shell.showItemInFolder(target) },
       }),
     },
-    allowedLocalRoots,
     verifiedAccount,
     refresh: () => runActivity?.refresh(),
     close: () => runActivity?.close(),

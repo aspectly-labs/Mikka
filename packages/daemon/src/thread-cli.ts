@@ -7,7 +7,7 @@ import type { CliIO } from './cli'
 import { loadDeviceFile } from './device-file'
 import { canonicalDeviceServer, CLOUD_SERVER } from './device-server'
 import { readJson } from './fs-util'
-import { accountDataDir, daemonPaths } from './paths'
+import { daemonPaths } from './paths'
 import {
   createSseParser,
   renderSseFrame,
@@ -17,16 +17,16 @@ import {
   threadMessagesResponseSchema,
 } from './thread-cli-format'
 
-export { createSseParser } from './thread-cli-format'
-
-export const THREAD_USAGE = `  mikka threads [--limit <n>] [--issue <id>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>] [--owner-id <id>]
-  mikka thread <id> [--follow] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>] [--owner-id <id>]
-  mikka send <threadId> <message> [--steer] [--key <key>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>] [--owner-id <id>]`
+export const THREAD_USAGE = `  mikka threads [--limit <n>] [--issue <id>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]
+  mikka thread <id> [--follow] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]
+  mikka send <threadId> <message> [--steer] [--key <key>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]`
 
 const SERVER_URLS: Record<Flavor, string> = {
   prod: CLOUD_SERVER,
   dev: 'http://localhost:4000',
 }
+
+const INTEROP_TOKEN_RE = /^(?:mkp_|mksvc_)[A-Za-z0-9_-]+$/i
 
 export interface ThreadCliDeps {
   fetch?: typeof fetch
@@ -39,35 +39,31 @@ interface ResolvedCliConnection {
   token: string
 }
 
-function readSavedProfile(dataDir: string): { serverUrl?: string; credential?: string } | null {
+function readSavedServerProfile(dataDir: string): { exists: boolean; serverUrl?: string } {
   const file = daemonPaths(dataDir).device
-  if (!existsSync(file)) return null
+  if (!existsSync(file)) return { exists: false }
   const raw = readJson(file)
-  if (!raw) return null
+  if (!raw) return { exists: true }
   const loaded = loadDeviceFile(raw)
-  return { serverUrl: loaded.serverUrl, credential: loaded.credential }
+  return { exists: true, serverUrl: loaded.serverUrl }
 }
 
 /**
- * Resolves the target Mikka server and bearer credential while strictly isolating
- * self-hosted profiles from official cloud and refusing cross-server token reuse.
+ * Resolves the target Mikka server and `/api/v1` bearer token (`mkp_` PAT or `mksvc_` service key).
+ * Self-hosted profiles stay strictly isolated from official cloud, fail closed when a saved profile
+ * lacks or disagrees on `serverUrl`, and reject daemon device tokens (`orv_`).
  */
-export function resolveThreadCliConnection(
+function resolveThreadCliConnection(
   values: {
     dev?: boolean
     server?: string
     token?: string
     'data-dir'?: string
-    'owner-id'?: string
   },
   env: NodeJS.ProcessEnv = process.env,
 ): { ok: true; connection: ResolvedCliConnection } | { ok: false; error: string; exitCode: number } {
   const flavor: Flavor = values.dev ? 'dev' : 'prod'
   const explicitServer = values.server ?? env.MIKKA_PUBLIC_URL
-  const ownerId = values['owner-id']
-  if (ownerId !== undefined && (!ownerId.trim() || ownerId.length > 256)) {
-    return { ok: false, error: 'Expected a valid --owner-id.', exitCode: 2 }
-  }
 
   let parsedExplicitServer: string | undefined
   if (explicitServer !== undefined) {
@@ -75,43 +71,46 @@ export function resolveThreadCliConnection(
     catch { return { ok: false, error: 'Expected an HTTPS or loopback server URL.', exitCode: 2 } }
   }
 
-  const savedFromExplicitDir = values['data-dir'] ? readSavedProfile(values['data-dir']) : null
   let savedServerUrl: string | undefined
-  if (savedFromExplicitDir?.serverUrl) {
-    try { savedServerUrl = canonicalDeviceServer(savedFromExplicitDir.serverUrl) }
-    catch { return { ok: false, error: 'Saved device profile contains an invalid server URL.', exitCode: 1 } }
+  if (values['data-dir']) {
+    const profile = readSavedServerProfile(values['data-dir'])
+    if (profile.exists) {
+      if (!profile.serverUrl) {
+        return {
+          ok: false,
+          error: 'The selected --data-dir profile is missing its serverUrl; refusing to guess target server.',
+          exitCode: 1,
+        }
+      }
+      try { savedServerUrl = canonicalDeviceServer(profile.serverUrl) }
+      catch { return { ok: false, error: 'Saved device profile contains an invalid server URL.', exitCode: 1 } }
+    }
   }
 
-  const serverUrl = parsedExplicitServer ?? savedServerUrl ?? SERVER_URLS[flavor]
   if (parsedExplicitServer && savedServerUrl && parsedExplicitServer !== savedServerUrl) {
     return {
       ok: false,
-      error: 'The selected --data-dir belongs to a different server. Pass matching --server or --token.',
+      error: 'The selected --data-dir belongs to a different server. Pass a matching --server or omit --data-dir.',
       exitCode: 1,
     }
   }
 
-  let token = values.token ?? env.MIKKA_API_TOKEN
-  if (!token) {
-    const profileDir = values['data-dir'] ?? accountDataDir(flavor, serverUrl, ownerId ?? null)
-    const profile = values['data-dir'] ? savedFromExplicitDir : readSavedProfile(profileDir)
-    if (profile?.credential) {
-      let profileServer: string | undefined
-      if (profile.serverUrl) {
-        try { profileServer = canonicalDeviceServer(profile.serverUrl) }
-        catch { return { ok: false, error: 'Saved device profile contains an invalid server URL.', exitCode: 1 } }
-      }
-      if (profileServer && profileServer !== serverUrl) {
-        return { ok: false, error: 'The saved credential belongs to a different server.', exitCode: 1 }
-      }
-      token = profile.credential
-    }
-  }
+  // Self-hosted isolation: explicit --server / MIKKA_PUBLIC_URL wins, then saved --data-dir serverUrl;
+  // only fall back to official cloud when neither configures a self-hosted server.
+  const serverUrl = parsedExplicitServer ?? savedServerUrl ?? SERVER_URLS[flavor]
 
-  if (!token || /[\r\n\0]/.test(token)) {
+  const token = (values.token ?? env.MIKKA_API_TOKEN)?.trim()
+  if (!token) {
     return {
       ok: false,
-      error: 'Authentication required. Pass --token <token>, set MIKKA_API_TOKEN, or sign in with `mikka daemon login`.',
+      error: 'Authentication required. Pass a Personal Access Token (`mkp_...`) or service key (`mksvc_...`) via --token or MIKKA_API_TOKEN.',
+      exitCode: 1,
+    }
+  }
+  if (/[\r\n\0]/.test(token) || !INTEROP_TOKEN_RE.test(token)) {
+    return {
+      ok: false,
+      error: 'Invalid API token for `/api/v1/threads`. Expected a Personal Access Token (`mkp_...`) or service key (`mksvc_...`), not a daemon device credential.',
       exitCode: 1,
     }
   }
@@ -128,7 +127,7 @@ async function handleErrorResponse(response: Response, io: CliIO): Promise<numbe
     return 1
   }
   if (response.status === 401) {
-    io.err('Authentication failed (HTTP 401). Check your --token / MIKKA_API_TOKEN or run `mikka daemon login`.')
+    io.err('Authentication failed (HTTP 401). Check your `mkp_...` / `mksvc_...` token in --token or MIKKA_API_TOKEN.')
     return 1
   }
   if (response.status === 403) {
@@ -329,7 +328,6 @@ export async function runThreadCli(
         server: { type: 'string' },
         token: { type: 'string' },
         'data-dir': { type: 'string' },
-        'owner-id': { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     })

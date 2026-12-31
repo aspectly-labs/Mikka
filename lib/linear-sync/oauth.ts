@@ -10,7 +10,7 @@ import { LOCALHOST_HOSTNAME } from '@/lib/env/hosts'
 import { readEnv } from '@/lib/env/server'
 import { hashValue, seal, unseal } from './crypto'
 import { linearIdentity } from './client'
-import { clearLinearAuthCompletion, linearAuthAttemptId, recordLinearAuthCompletion } from './oauth-completion'
+import { linearAuthAttemptId } from './oauth-completion'
 import { oauthCredentials, postToken } from './tokens'
 export const LINEAR_OAUTH_STATE_COOKIE = 'linear-oauth-state'
 const LINEAR_OAUTH_CALLBACK_PATH = withBasePath('/api/integrations/linear/callback')
@@ -57,7 +57,9 @@ export async function exchangeLinearCode(state: string, code: string, userId: st
   const grant = await db.transaction(async tx => {
     const [row] = await tx.select().from(linearOAuthStates).where(and(eq(linearOAuthStates.stateHash, hashValue(state)), eq(linearOAuthStates.userId, userId), gt(linearOAuthStates.expiresAt, new Date()))).for('update').limit(1)
     if (!row || row.expiresAt <= new Date()) throw new Error('Linear OAuth state is invalid or expired')
-    await tx.delete(linearOAuthStates).where(eq(linearOAuthStates.stateHash, row.stateHash))
+    // Clear the matched grant and any superseded pending grants for this user so
+    // clicking Re-authorize twice never leaves stale rows keeping pendingReauth=true.
+    await tx.delete(linearOAuthStates).where(eq(linearOAuthStates.userId, row.userId))
     return { userId: row.userId, verifier: unseal(row.verifier) }
   })
   const token = await postToken(new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: grant.verifier }))
@@ -78,6 +80,8 @@ export async function exchangeLinearCode(state: string, code: string, userId: st
       accessToken: seal(token.access_token),
       refreshToken: seal(token.refresh_token),
       expiresAt: new Date(completedAt.getTime() + token.expires_in * 1000),
+      authAttemptId,
+      reauthorizedAt: completedAt,
       updatedAt: completedAt,
     }).onConflictDoUpdate({
       target: linearConnections.userId,
@@ -89,13 +93,14 @@ export async function exchangeLinearCode(state: string, code: string, userId: st
         refreshToken: seal(token.refresh_token),
         expiresAt: new Date(completedAt.getTime() + token.expires_in * 1000),
         revokedAt: null,
+        authAttemptId,
+        reauthorizedAt: completedAt,
         updatedAt: completedAt,
       },
     })
     await ownerWorkspaceSettingsChanged(tx, grant.userId)
     await ownerLinearAuthChanged(tx, grant.userId, authAttemptId)
   })
-  recordLinearAuthCompletion(grant.userId, { authAttemptId, reauthorizedAt })
   return { userId: grant.userId, authAttemptId, reauthorizedAt }
 }
 
@@ -114,9 +119,9 @@ export async function disconnectLinear(userId: string) {
   }
   await db.transaction(async tx => {
     await tx.update(linearTeamSyncs).set({ active: false, updatedAt: new Date() }).where(eq(linearTeamSyncs.ownerId, userId))
+    await tx.delete(linearOAuthStates).where(eq(linearOAuthStates.userId, userId))
     await tx.delete(linearConnections).where(eq(linearConnections.userId, userId))
     await ownerWorkspaceSettingsChanged(tx, userId)
     await ownerIntegrationSettingsChanged(tx, userId)
   })
-  clearLinearAuthCompletion(userId)
 }

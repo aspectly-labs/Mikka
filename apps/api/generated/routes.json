@@ -338,16 +338,6 @@
       "sourceHash": "338e6b96214f4c958189a56f8e63302b63ba6d0b25407f6a6ba540e63eaf7db1"
     },
     {
-      "path": "/mikka/api/bots/[botId]/mcp",
-      "template": "/api/bots/[botId]/mcp",
-      "source": "app/api/bots/[botId]/mcp/route.ts",
-      "methods": [
-        "GET",
-        "PUT"
-      ],
-      "sourceHash": "adc7cf84980f40087a10e4d0a7bb8c380839500bf9767b67273032a22aee0123"
-    },
-    {
       "path": "/mikka/api/bots/[botId]/subagents",
       "template": "/api/bots/[botId]/subagents",
       "source": "app/api/bots/[botId]/subagents/route.ts",
@@ -1623,7 +1613,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "5b2abf5c3af594fcc5da71e7f4e1b5aecc0fa5c6214d5934c79f186447c9e9d9"
+      "sourceHash": "8ddba58a6a67f012e64f85560810d990e870a9b1fa0596aed45748bc7e4be9c8"
     },
     {
       "path": "/mikka/api/integrations/mcp",
@@ -1646,6 +1636,15 @@
         "POST"
       ],
       "sourceHash": "951ae10135c8e4673ea4d42da82e4d7452819c4a00cdaadc86702dea7af2185a"
+    },
+    {
+      "path": "/mikka/api/integrations/mcp/import",
+      "template": "/api/integrations/mcp/import",
+      "source": "app/api/integrations/mcp/import/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "c7fe8dac5f29d853b405f8565c7ac752373e5fe0995bb0233534b637c0ac887c"
     },
     {
       "path": "/mikka/api/integrations/mcp/refresh",
@@ -3321,7 +3320,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "1c87a792e6630f9090ee5ef98bbb6a477bb9e026aa3ce9aa6b5dc95a1213b436"
+      "sourceHash": "d78a3979b80256ff00486ecb58ace62c0e23abd8f719c7b003bf53424ea86b4e"
     },
     {
       "path": "/mikka/api/version",
@@ -3566,6 +3565,15 @@
         "POST"
       ],
       "sourceHash": "284522d69c0bf129e62955f5263617af1f2d806d4cf9d7137b1c889a3e32326d"
+    },
+    {
+      "path": "/mikka/api/workspaces/[workspaceId]/mcp-servers/import",
+      "template": "/api/workspaces/[workspaceId]/mcp-servers/import",
+      "source": "app/api/workspaces/[workspaceId]/mcp-servers/import/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "7a482a0a1699fea03c6a8869fd0637cd2656e627b94533391aae7fde0a507af7"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/mcp-servers/[serverId]",
