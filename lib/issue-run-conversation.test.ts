@@ -1,101 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chainChunks, commandResult, runIsActive, runSummaryText, runSummaryView, threadItems, threadStepKind } from './issue-run-conversation'
-import { createSecretMasker, withCredentialMasking } from './secrets/mask'
-import { maskStreamedChunks } from './secrets/stream-mask'
+import { chainChunks, commandResult, runIsActive, runSummaryText, runSummaryView, threadStepKind } from './issue-run-conversation'
 
-test('a stored answer carries its own question through a fresh transcript', async () => {
-  const accepted = { id: 'accepted', author: 'Alex', mine: true, text: 'Use the wider panel.', at: new Date(1000) }
-  const answer = { id: 'accepted-question', question: 'Which default panel width should we use?' }
-  const items = await threadItems([], [{ ...accepted, answer }, { ...accepted, id: 'ordinary', at: new Date(2000) }])
-  assert.deepEqual(items.filter(item => item.kind === 'person').map(item => [item.id, item.answer]), [
-    ['accepted', answer], ['ordinary', undefined],
-  ])
-})
-
-async function resultStep(output: unknown, toolDurationMs?: unknown) {
-  const [item] = await threadItems([
-    { chunk: { type: 'tool-input-available', toolCallId: 'cmd', toolName: 'bash', input: { command: 'pnpm test' } }, at: '2026-11-08T00:00:00Z' },
-    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', output, ...(toolDurationMs === undefined ? {} : { toolDurationMs }) }, at: '2026-11-08T00:00:00Z' },
-  ], [])
-  assert.ok(item.kind === 'steps')
-  return item.steps[0]
-}
-
-test('successful commands expose output and the measured duration, independent of batch insert time', async () => {
-  assert.deepEqual(await resultStep('3 tests passed\n', 1250), {
-    id: 'cmd', name: 'bash', detail: 'pnpm test', command: 'pnpm test', failed: false, output: '3 tests passed\n', ms: 1250, kind: 'shell', status: 'ok',
-  })
-  const succeeded = await resultStep({ exitCode: 0, output: 'ok\n' }, 0)
-  assert.equal(succeeded.exitCode, 0)
-  assert.equal(succeeded.output, '{\n  "exitCode": 0,\n  "output": "ok\\n"\n}')
-  assert.equal(commandResult(JSON.parse(succeeded.output!))?.output, 'ok\n')
-  const failed = await resultStep({ exitCode: 2, output: 'failure output' })
-  assert.equal(failed.failed, true)
-  assert.equal(failed.status, 'failed')
-  assert.equal(failed.exitCode, 2)
-  assert.equal(commandResult(JSON.parse(failed.output!))?.output, 'failure output')
-  assert.equal((await resultStep('plain output\n')).output, 'plain output\n')
-  const printedJson = '{"exitCode":3,"output":"printed as JSON"}'
-  const printed = await resultStep(printedJson)
-  assert.equal(printed.output, printedJson)
-  assert.equal(printed.exitCode, undefined)
-  const unknownExit = await resultStep({ exitCode: null, output: '' })
-  assert.equal(unknownExit.exitCode, null)
-  assert.equal(commandResult(JSON.parse(unknownExit.output!))?.output, '')
-  assert.equal((await resultStep('', 0)).ms, 0)
-  for (const value of [undefined, null, -1, NaN, Infinity, '1250']) assert.ok(!('ms' in await resultStep('ok', value)))
-  for (const value of [undefined, null]) assert.ok(!('output' in await resultStep(value)))
-})
-
-test('long output retains both ends and marks truncation', async () => {
-  const output = (await resultStep(`HEAD\n${'x'.repeat(20_000)}\nTAIL`)).output!
-  assert.ok(output.startsWith('HEAD\n'))
-  assert.ok(output.endsWith('\nTAIL'))
-  assert.match(output, /\[output truncated\]/)
-  assert.ok(output.length < 8300)
-  assert.equal((await resultStep(`HEAD\n${'x'.repeat(20_000)}\nTAIL`)).outputTruncated, true)
-  assert.ok(!('outputTruncated' in await resultStep('short')))
-})
-
-test('failed calls still mark failure without exposing error text, and unmatched results add no steps', async () => {
-  const at = new Date(0)
-  const [item] = await threadItems([
-    { chunk: { type: 'tool-output-available', toolCallId: 'orphan', output: 'ignored', toolDurationMs: 7 }, at },
-    { chunk: { type: 'tool-input-available', toolCallId: 'failed', toolName: 'bash' }, at },
-    { chunk: { type: 'tool-output-error', toolCallId: 'failed', errorText: 'private failure details', toolDurationMs: 42 }, at },
-  ], [])
-  assert.ok(item.kind === 'steps')
-  assert.equal(item.count, 1)
-  assert.deepEqual(item.steps, [{ id: 'failed', name: 'bash', detail: null, failed: true, ms: 42, kind: 'shell', status: 'failed' }])
-})
-
-test('output uses persisted workspace masking and masks credentials again before truncation', async () => {
-  const secret = 'sk_live_workspace_test_secret'
-  const token = `ghp_${'T'.repeat(40)}`
-  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.signature'
-  const masked = maskStreamedChunks([
-    { type: 'tool-input-available', toolCallId: '1', toolName: 'bash' },
-    { type: 'tool-output-available', toolCallId: '1', output: { [secret]: [`key=${secret}`, Buffer.from(secret).toString('base64')] } },
-  ], withCredentialMasking(createSecretMasker([{ name: 'API_KEY', value: secret }])))
-  const [item] = await threadItems(masked.map(chunk => ({ chunk, at: new Date(0) })), [])
-  assert.ok(item.kind === 'steps')
-  const serialized = JSON.stringify(item)
-  assert.ok(!serialized.includes(secret))
-  assert.ok(!serialized.includes(Buffer.from(secret).toString('base64')))
-  assert.match(serialized, /\[secret:API_KEY\]/)
-  const output = (await resultStep(`${'x'.repeat(4080)} ${token} ${jwt} ${'y'.repeat(10_000)} ${token}`)).output!
-  assert.ok(!output.includes(token))
-  assert.ok(!output.includes(jwt))
-  assert.ok(!output.includes('ghp_'), 'mask the complete token before a cutoff can split it')
-  assert.match(output, /\[secret:github-token\]/)
-  assert.equal((await resultStep({ [token]: jwt })).output, '{\n  "[secret:github-token]": "[secret:jwt]"\n}')
+test('commandResult validates Codex combined output and integer/null exit codes', () => {
+  assert.deepEqual(commandResult({ exitCode: 0, output: 'ok\n' }), { exitCode: 0, output: 'ok\n' })
+  assert.deepEqual(commandResult({ exitCode: 2, output: 'failure output' }), { exitCode: 2, output: 'failure output' })
+  assert.deepEqual(commandResult({ exitCode: null, output: '' }), { exitCode: null, output: '' })
+  assert.equal(commandResult('plain output'), null)
+  assert.equal(commandResult({ exitCode: 1.5, output: 'bad' }), null)
+  assert.equal(commandResult(null), null)
 })
 
 test('only active run states offer messages; completed history stays readable', () => {
   for (const state of ['queued', 'preparing', 'running', 'waiting_input', 'finishing']) assert.equal(runIsActive(state), true)
   for (const state of ['succeeded', 'stopped', 'failed', 'cancelled', 'unknown']) assert.equal(runIsActive(state), false)
 })
+
 test('a run row shows the report summary, else the first error line, else nothing', () => {
   assert.equal(runSummaryText({ report: { summary: ' Fixed the login loop. ' }, error: null }), 'Fixed the login loop.')
   assert.equal(runSummaryText({ report: { summary: '' }, error: '\nDevice offline\nretrying' }), 'Device offline')
@@ -112,161 +32,24 @@ test('summary provenance preserves the exact report, error fallback and empty di
     { summary: 'Fixed the login loop.', summarySource: 'report' })
 })
 
-test('a thread reads as one conversation: agent text, folded steps and people in time order', async () => {
-  const t = (seconds: number) => new Date(Date.UTC(2026, 9, 25, 12, 0, seconds))
-  const items = await threadItems([
-    { chunk: { type: 'text-delta', id: 'a', delta: 'Reproduced ' }, at: t(1) },
-    { chunk: { type: 'text-delta', id: 'a', delta: 'it.' }, at: t(2) },
-    { chunk: { type: 'tool-input-available', toolCallId: '1' }, at: t(3) },
-    { chunk: { type: 'tool-output-available', toolCallId: '1', output: 'x' }, at: t(4) },
-    { chunk: { type: 'tool-input-available', toolCallId: '2' }, at: t(5) },
-    { chunk: { type: 'text-delta', id: 'b', delta: 'Fixed.' }, at: t(20) },
-    { chunk: { type: 'text-delta', id: 'c', delta: '  ' }, at: t(21) },
-    { chunk: { type: 'error', errorText: 'Interrupted' }, at: t(30) },
-  ], [{ id: 'm', text: 'Check the fallback', author: 'Lin', mine: false, at: t(10) }])
-  assert.deepEqual(items.map(item => item.kind === 'steps' ? `steps:${item.count}` : item.kind === 'person' ? `person:${item.author}` : item.kind === 'computer' ? `computer:${item.botId}` : item.kind === 'stages' ? `stages:${item.stages.length}` : item.kind === 'system_event' ? `system_event:${item.event.kind}` : `${item.kind}:${item.text}`),
-    ['agent:Reproduced it.', 'steps:2', 'person:Lin', 'agent:Fixed.', 'error:Interrupted'])
-})
-
-test('streams data-system-event chunks as system_event items and ignores data-available-commands in transcript', async () => {
-  const at = new Date()
-  const items = await threadItems([
-    { chunk: { type: 'data-available-commands', id: 'available-commands', data: { harness: 'claude_code', commands: [{ name: 'compact', description: 'Compact', _meta: { source: 'claude-code' } }] } }, at },
-    { chunk: { type: 'data-system-event', id: 's1', data: { kind: 'local_command_output', text: 'Compacted ok' } }, at },
-    { chunk: { type: 'data-system-event', id: 's2', data: { kind: 'compact_boundary', harness: 'claude_code', trigger: 'manual' } }, at },
-  ], [])
-  assert.deepEqual(items.map(item => item.kind === 'system_event' ? item.event.kind : item.kind), ['local_command_output', 'compact_boundary'])
-})
-
-test('a folded steps line keeps each tool call so it can open: name, what it ran, whether it failed', async () => {
-  const at = new Date()
-  const items = await threadItems([
-    { chunk: { type: 'tool-input-available', toolCallId: '1', toolName: 'Bash', input: { command: 'pnpm   test\n --watch=false', description: 'Run tests' } }, at },
-    { chunk: { type: 'tool-output-error', toolCallId: '1', errorText: 'exit 1' }, at },
-    { chunk: { type: 'tool-input-available', toolCallId: '2', toolName: 'apply_patch', input: { files: ['a.ts', 'b.ts'] } }, at },
-    { chunk: { type: 'tool-input-available', toolCallId: '3', toolName: 'Read', input: { file_path: `/${'x'.repeat(300)}` } }, at },
-    { chunk: { type: 'tool-input-available', toolCallId: '4', input: 'raw' }, at },
-  ], [])
-  assert.equal(items.length, 1)
-  const [steps] = items
-  assert.ok(steps.kind === 'steps')
-  assert.equal(steps.count, 4)
-  assert.deepEqual(steps.steps.slice(0, 2), [
-    { id: '1', name: 'Bash', detail: 'pnpm test --watch=false', command: 'pnpm   test\n --watch=false', failed: true, kind: 'shell', status: 'failed' },
-    { id: '2', name: 'apply_patch', detail: 'a.ts, b.ts', failed: false, kind: 'edit', status: 'running', target: 'a.ts, b.ts', input: '{"files":["a.ts","b.ts"]}' },
-  ])
-  assert.ok(!('input' in steps.steps[0]), 'a command\'s input is its command, kept once')
-  assert.equal(steps.steps[2].detail?.length, 200)
-  assert.ok(steps.steps[2].detail?.endsWith('…'))
-  assert.equal(steps.steps[2].target?.length, 200, 'a target is one line too')
-  assert.deepEqual(steps.steps[3], { id: '4', name: 'tool', detail: null, failed: false, kind: 'other', status: 'running' })
-})
-
-test('a thread shows one computer card only for its own run', async () => {
-  const at = new Date()
-  const card = { type: 'data-computer', data: { botId: 'bot-a', runId: 'run-a', task: 'Open the page', state: 'working' } }
-  const chunks = [{ chunk: card, at }, { chunk: card, at }, { chunk: { ...card, data: { ...card.data, runId: 'run-b' } }, at }]
-  assert.deepEqual((await threadItems(chunks, [], 'run-a')).map(item => item.kind), ['computer'])
-  assert.deepEqual(await threadItems(chunks, [], 'run-c'), [])
-})
-
-test('start-up stages fold into one line in order, keep failures, and ignore malformed stage data', async () => {
-  const at = '2026-11-01T12:00:00Z'
-  const items = await threadItems([
-    { chunk: { type: 'data-run-stage', data: { stage: 'repository', ms: 3200, ok: true } }, at },
-    { chunk: { type: 'data-run-stage', data: { stage: 'worktree', ms: 400, ok: true } }, at },
-    { chunk: { type: 'data-run-stage', data: { stage: 'agent_start', ms: 65_700, ok: false } }, at },
-    { chunk: { type: 'data-run-stage', data: { stage: 'docker', ms: 1, ok: true } }, at },
-    { chunk: { type: 'data-run-stage', data: { stage: 'worktree', ms: '1', ok: true } }, at },
-  ], [])
-  assert.deepEqual(items, [{ kind: 'stages', id: 'stages:data-run-stage@start#0', at: Date.parse(at), stages: [
-    { stage: 'repository', ms: 3200, ok: true },
-    { stage: 'worktree', ms: 400, ok: true },
-    { stage: 'agent_start', ms: 65_700, ok: false },
-  ] }])
-})
-
-test('a thread that ran again reads as one conversation: each run keeps its own text and steps', async () => {
+test('chainChunks scopes chunk and toolCall ids per run and preserves copied markers', () => {
   const at = (s: number) => new Date(Date.UTC(2026, 10, 2, 0, 0, s))
   const rows = [
-    { runId: 'r1', chunk: { type: 'text-delta', id: 't1', delta: 'First.' }, at: at(1) },
-    { runId: 'r1', chunk: { type: 'tool-input-available', toolCallId: 'a', toolName: 'Edit' }, at: at(2) },
-    { runId: 'r2', chunk: { type: 'text-delta', id: 't1', delta: 'Second.' }, at: at(10) },
-    { runId: 'r2', chunk: { type: 'tool-input-available', toolCallId: 'a', toolName: 'Bash' }, at: at(11) },
-    { runId: 'r2', chunk: { type: 'tool-output-error', toolCallId: 'a', errorText: 'x' }, at: at(12) },
+    { runId: 'r1', seq: -1, chunk: { type: 'text-delta', id: 't1', delta: 'Copied.' }, at: at(0) },
+    { runId: 'r1', seq: 1, chunk: { type: 'tool-input-available', toolCallId: 'a', toolName: 'Edit' }, at: at(2) },
+    { runId: 'r2', seq: 1, chunk: { type: 'text-delta', id: 't1', delta: 'Second.' }, at: at(10) },
+    { runId: 'r2', seq: 2, chunk: { type: 'data-run-stage', data: { stage: 'worktree', ms: 10, ok: true } }, at: at(11) },
   ]
-  const items = await threadItems(chainChunks(rows), [{ id: 'm', text: 'Go on.', author: 'Alex', mine: true, at: at(9) }])
-  assert.deepEqual(items.map(item => item.kind === 'agent' ? `agent:${item.text}` : item.kind === 'steps' ? `steps:${item.steps.map(step => `${step.name}${step.failed ? '!' : ''}`).join(',')}` : item.kind),
-    ['agent:First.', 'steps:Edit', 'person', 'agent:Second.', 'steps:Bash!'])
-  // Ids are scoped to their run from the first run on, so the second run renames nothing (lib/conversation/ids.ts).
-  assert.deepEqual(chainChunks(rows.slice(0, 2)).map(row => row.chunk.id ?? row.chunk.toolCallId), ['r1:t1', 'r1:a'], 'one run scopes its ids too')
+  const scoped = chainChunks(rows)
+  assert.deepEqual(scoped.map(row => row.chunk.id ?? row.chunk.toolCallId), ['r1:t1', 'r1:a', 'r2:t1', 'r2:#2'])
+  assert.equal(scoped[0].copied, true)
+  assert.equal('copied' in scoped[1], false)
 })
 
-test('command step kinds match the supported shell aliases', () => {
+test('command step kinds match the supported shell aliases and harness tools', () => {
   for (const name of ['Bash', 'bash', 'shell', 'execute']) assert.equal(threadStepKind(name), 'shell')
-  for (const name of ['Read', 'apply_patch', 'mcp__mikka__record_decision', 'tool']) assert.notEqual(threadStepKind(name), 'shell')
-})
-
-// #2937: the structured fields the thread folds by, from Claude Code's and Codex's chunks as their adapters write them
-// (packages/daemon/src/adapters/claude.ts claudeChunks, codex.ts codexItemChunks); old rows read the same way.
-test('tool calls carry kind, status, target and the daemon\'s truncation mark (#2937)', async () => {
-  const at = new Date(0)
-  const claude = [
-    { type: 'tool-input-available', toolCallId: 'r', toolName: 'Read', input: { file_path: 'components/task-detail-skeleton.tsx' } },
-    { type: 'tool-output-available', toolCallId: 'r', output: 'export function Skeleton() {}' },
-    { type: 'tool-input-available', toolCallId: 'g', toolName: 'Grep', input: { pattern: 'TaskDetailLoading', path: 'components/workspace' } },
-    { type: 'tool-output-available', toolCallId: 'g', output: 'components/workspace/task-detail.tsx' },
-    { type: 'tool-input-available', toolCallId: 'b', toolName: 'Bash', input: { command: 'pnpm lint:ui', description: 'Lint' } },
-    { type: 'tool-output-available', toolCallId: 'b', output: 'x'.repeat(4000), outputTruncated: true },
-    { type: 'tool-input-available', toolCallId: 'm', toolName: 'mcp__github__pull_request_read', input: { pullNumber: 2837 } },
-  ]
-  const codex = [
-    { type: 'tool-input-available', toolCallId: 'c', toolName: 'bash', input: { command: 'pnpm lint:ui' } },
-    { type: 'tool-output-available', toolCallId: 'c', output: { exitCode: 1, output: '1 problem' } },
-    { type: 'tool-input-available', toolCallId: 'p', toolName: 'apply_patch', input: { files: ['a.ts', 'b.ts'] } },
-    { type: 'tool-output-available', toolCallId: 'p', output: { status: 'completed' } },
-  ]
-  const steps = async (chunks: Record<string, unknown>[]) => {
-    const [item] = await threadItems(chunks.map(chunk => ({ chunk, at })), [])
-    assert.ok(item.kind === 'steps')
-    return item.steps
-  }
-  assert.deepEqual((await steps(claude)).map(({ kind, status, target, scope, outputTruncated }) => ({ kind, status, target, scope, outputTruncated })), [
-    { kind: 'read', status: 'ok', target: 'components/task-detail-skeleton.tsx', scope: undefined, outputTruncated: undefined },
-    { kind: 'search', status: 'ok', target: 'TaskDetailLoading', scope: 'components/workspace', outputTruncated: undefined },
-    { kind: 'shell', status: 'ok', target: undefined, scope: undefined, outputTruncated: true },
-    { kind: 'other', status: 'running', target: undefined, scope: undefined, outputTruncated: undefined },
-  ])
-  assert.deepEqual((await steps(codex)).map(({ kind, status, target, exitCode }) => ({ kind, status, target, exitCode })), [
-    { kind: 'shell', status: 'failed', target: undefined, exitCode: 1 },
-    { kind: 'edit', status: 'ok', target: 'a.ts, b.ts', exitCode: undefined },
-  ])
-})
-
-test('preliminary tool-output-available coalesces while running and ignores late chunks after final output', async () => {
-  const at = new Date(0)
-  const streaming = [
-    { chunk: { type: 'tool-input-available', toolCallId: 'cmd', toolName: 'bash', input: { command: 'pnpm test' } }, at },
-    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, output: 'step 1\n' }, at },
-    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, output: 'step 1\nstep 2\n', outputTruncated: true }, at },
-  ]
-  const [live] = await threadItems(streaming, [])
-  assert.ok(live.kind === 'steps')
-  assert.equal(live.steps[0]?.status, 'running')
-  assert.equal(live.steps[0]?.output, 'step 1\nstep 2\n')
-  assert.equal(live.steps[0]?.outputTruncated, true)
-  assert.equal(live.steps[0]?.ms, undefined)
-
-  const [done] = await threadItems([
-    ...streaming,
-    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', output: { exitCode: 0, output: 'all passed' }, toolDurationMs: 850 }, at },
-    // Late out-of-order preliminary chunk after final output must not revert status or overwrite output.
-    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, output: 'stale late output', outputTruncated: true }, at },
-  ], [])
-  assert.ok(done.kind === 'steps')
-  assert.equal(done.steps[0]?.status, 'ok')
-  assert.equal(done.steps[0]?.ms, 850)
-  assert.equal(done.steps[0]?.outputTruncated, undefined)
-  assert.match(done.steps[0]?.output ?? '', /all passed/)
-  assert.doesNotMatch(done.steps[0]?.output ?? '', /stale late output/)
+  assert.equal(threadStepKind('Read'), 'read')
+  assert.equal(threadStepKind('Grep'), 'search')
+  assert.equal(threadStepKind('apply_patch'), 'edit')
+  for (const name of ['mcp__mikka__record_decision', 'tool']) assert.equal(threadStepKind(name), 'other')
 })

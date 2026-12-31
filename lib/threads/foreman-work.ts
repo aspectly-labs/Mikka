@@ -51,13 +51,15 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   const { repositoryKey: requestedRepo, delivery, workerModel, automation, machine: authorizedMachine, model: requestedModel } = foremanSettings.parse(row.settings)
   const repositoryKey = requestedRepo ?? automation?.repositoryKey
   const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
+  const initialOverride = !decision.continuation && (authorizedMachine !== undefined || requestedModel !== undefined)
   const machine=await executionTarget(client,input,decision,authorizedMachine)
   const key = 'standalone:' + row.request_id
   const message = row.message
   const brief = workerBrief?.trim() && workerBrief.trim() !== message.trim() ? workerBrief.trim() : undefined
   const target = {
     userId, workspaceId, threadId, botId, machine, environmentId: row.environment_id, message, workerBrief: brief,
-    ...(requestedModel ? { requestedModel } : {}),
+    ...(initialOverride && requestedModel ? { requestedModel } : {}),
+    ...(initialOverride ? { directOverride: true as const } : {}),
   }
   const chain = await readOwnedThread(client, { ownerId: userId, workspaceId, threadId })
   if (decision.continuation?.runId !== chain?.latestRunId) throw new ActionFailureError('threadReplaced')

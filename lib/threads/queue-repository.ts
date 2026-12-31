@@ -179,6 +179,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
     issueId, stage: decision.stage, profileId: (planning ? defaults?.defaultPlannerId : defaults?.defaultProfileId) ?? undefined,
     defaultHarness: defaults?.defaultAgent ?? undefined,
     requestedModel: input.requestedModel,
+    directOverride: input.directOverride,
     withoutCloud: Boolean(device), location: device ? 'local' : 'cloud', deviceId: device?.deviceId, agentId: device?.agentId,
     cloudPurpose: !remote ? 'desktop' : machine.kind === 'cloud' && (machine.provider === 'cloudflare' || taskProviderSelectionConfigured(workspaceId))
       ? 'repository_admission' : 'task',

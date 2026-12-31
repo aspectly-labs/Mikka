@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
-import { taskDestinationSchema } from '@/lib/task-destination'
+import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
 import { taskRunSettingsSchema } from '@/lib/task-run-settings-schema'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
 import { readOwnedBotEnvironment } from '@/lib/tenant-data/bot-ownership'
@@ -14,6 +14,16 @@ import { InteropError } from './errors'
 import { admitPrincipal, type InteropPrincipal } from './principal'
 
 const normalizedUuid = z.uuid().transform(value => value.toLowerCase())
+
+function normalizeMachine(machine?: TaskDestination): TaskDestination | undefined {
+  if (!machine) return undefined
+  if (machine.kind === 'cloud') return machine
+  return {
+    kind: 'device',
+    deviceId: machine.deviceId.toLowerCase(),
+    ...(machine.agentId ? { agentId: machine.agentId.toLowerCase() } : {}),
+  }
+}
 
 /**
  * Direct Thread creation payload for `POST /api/v1/threads` (#4072 / #4066).
@@ -25,7 +35,7 @@ const createThreadInputSchema = z.strictObject({
   environmentId: normalizedUuid.optional(),
   botId: normalizedUuid.optional(),
   model: taskRunSettingsSchema.shape.model,
-  machine: taskDestinationSchema.optional(),
+  machine: taskDestinationSchema.transform(normalizeMachine).optional(),
 })
 type CreateThreadInput = z.infer<typeof createThreadInputSchema>
 
@@ -62,9 +72,21 @@ export async function createDirectThread(
 ) {
   await admitPrincipal(principal)
   const { userId, workspaceId } = principal
-  const { message, environmentId, model, machine } = input
+  const { message, model } = input
   const requestId = (input.requestId ?? randomUUID()).toLowerCase()
-  const botId = await chatBotId(userId, input.botId, workspaceId)
+  const environmentId = input.environmentId?.toLowerCase()
+  const requestedBotId = input.botId?.toLowerCase()
+  const machine = normalizeMachine(input.machine)
+
+  if (machine?.kind === 'cloud' && machine.provider === 'cloudflare')
+    throw new InteropError('interop_invalid_request')
+
+  let botId: string
+  try {
+    botId = (await chatBotId(userId, requestedBotId, workspaceId)).toLowerCase()
+  } catch (error) {
+    mapStartThreadError(error)
+  }
 
   if (environmentId) {
     const environment = await workspacePool.query(
@@ -85,10 +107,10 @@ export async function createDirectThread(
   const owner = { ownerId: userId, workspaceId }
   const bot = await readOwnedBotEnvironment(pool, owner, botId)
   if (!bot) throw new InteropError('interop_not_found')
-  if (!bot.environmentId || (environmentId && environmentId.toLowerCase() !== bot.environmentId.toLowerCase()))
+  if (!bot.environmentId || (environmentId && environmentId !== bot.environmentId.toLowerCase()))
     throw new InteropError('interop_invalid_request')
 
-  let started: { threadId: string; duplicate: boolean }
+  let started: { threadId: string; attemptId: string; duplicate: boolean }
   try {
     started = await startFactoryThread(
       owner,
@@ -108,6 +130,7 @@ export async function createDirectThread(
 
   return {
     threadId: started.threadId,
+    eventId: started.attemptId,
     duplicate: started.duplicate,
     botId,
     workspaceId,

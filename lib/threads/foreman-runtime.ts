@@ -165,7 +165,10 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
       row.acceptedWork = {issueId,runId,title:maskFactoryNote(title,mask),
         ...(summary ? {summary:maskFactoryNote(summary,mask)} : {})}
     }
-    return enqueueForemanWork(client,work,row,decision,result.text)
+    const workRow = child && row.settings && typeof row.settings === 'object'
+      ? { ...row, settings: Object.fromEntries(Object.entries(row.settings as Record<string, unknown>).filter(([key]) => key !== 'machine' && key !== 'model')) }
+      : row
+    return enqueueForemanWork(client,work,workRow,decision,result.text)
   }) : null
   if (worker) await client.query(...copyThreadOrganization(work, worker.runId))
   const response = kind === 'answer' || kind === 'question' ? result.text : null
@@ -186,7 +189,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
   if (child && worker) {
     await client.query(`INSERT INTO factory_thread_turns (attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,
         request_id,request_hash,message,settings,runtime,execution_device_id,outcome,worker_run_id,created_at,finished_at)
-      SELECT $2,$3,owner_id,workspace_id,bot_id,environment_id,$2,request_hash,message,settings,runtime,execution_device_id,
+      SELECT $2,$3,owner_id,workspace_id,bot_id,environment_id,$2,request_hash,message,settings - 'machine' - 'model',runtime,execution_device_id,
         'execution',$4,created_at,finished_at FROM factory_thread_turns WHERE attempt_id=$1`,
     [input.attemptId,work.attemptId,work.threadId,worker.runId])
   }
