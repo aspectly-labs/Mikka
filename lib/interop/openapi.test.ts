@@ -12,7 +12,7 @@ import {
 import { API_SCOPES, LEGACY_SCOPE } from '@/lib/tokens/format'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { BASE_PATH } from '@/lib/base-path'
-import { buildInteropOpenApiSpec, INTEROP_OPENAPI_VERSION, renderInteropLlmsTxt } from './openapi'
+import { buildInteropOpenApiSpec, renderInteropLlmsTxt } from './openapi'
 import {
   HEADER_API_FLOOR,
   HEADER_API_VERSION,
@@ -78,6 +78,21 @@ function resolvePointer(doc: Record<string, unknown>, pointer: string): unknown 
   return current
 }
 
+function collectReachableRefs(doc: Record<string, unknown>, root: unknown): Set<string> {
+  const visited = new Set<string>()
+  const queue = [...collectRefs(root)]
+  while (queue.length > 0) {
+    const pointer = queue.pop()!
+    if (visited.has(pointer)) continue
+    visited.add(pointer)
+    const target = resolvePointer(doc, pointer)
+    for (const next of collectRefs(target)) {
+      if (!visited.has(next)) queue.push(next)
+    }
+  }
+  return visited
+}
+
 test('buildInteropOpenApiSpec emits deterministic OpenAPI 3.1.0 with Stripe headers, Bearer auth, and MikkaErrorContract', () => {
   assert.equal(HEADER_REQUEST_ID, REQUEST_ID_HEADER)
   assert.equal(HEADER_API_VERSION, API_VERSION_HEADER)
@@ -88,7 +103,7 @@ test('buildInteropOpenApiSpec emits deterministic OpenAPI 3.1.0 with Stripe head
   const first = buildInteropOpenApiSpec('https://api.example.test/')
   const second = buildInteropOpenApiSpec(`https://api.example.test${BASE_PATH}`)
   assert.equal(JSON.stringify(first), JSON.stringify(second))
-  assert.equal(first.openapi, INTEROP_OPENAPI_VERSION)
+  assert.equal(first.openapi, '3.1.0')
   assert.deepEqual(first.servers, [{ url: expectedServer, description: 'Mikka API server' }])
 
   const components = first.components as Record<string, Record<string, Record<string, unknown>>>
@@ -103,12 +118,38 @@ test('buildInteropOpenApiSpec emits deterministic OpenAPI 3.1.0 with Stripe head
   assert.deepEqual(errorContract.properties.code.enum, Object.keys(errorCatalog))
   assert.deepEqual(errorContract.required, ['code', 'category', 'httpStatus', 'retryable', 'primaryAction'])
 
-  // Every $ref pointer inside the generated OpenAPI spec must resolve cleanly.
+  // POST /api/v1/threads preserves per-route 400/413 overrides and echoes Idempotency-Key;
+  // message POST routes without defineRoute idempotency do not claim echoed Idempotency-Key headers.
+  const paths = first.paths as Record<string, Record<string, { operationId: string; responses: Record<string, Record<string, unknown>> }>>
+  const createThreadResponses = paths['/api/v1/threads'].post.responses
+  assert.deepEqual(createThreadResponses['400'], { $ref: '#/components/responses/BadRequest' })
+  assert.deepEqual(createThreadResponses['413'], { $ref: '#/components/responses/RequestPayloadTooLarge' })
+  assert.ok(HEADER_IDEMPOTENCY_KEY in (createThreadResponses['202'].headers as Record<string, unknown>))
+  assert.ok(!(HEADER_IDEMPOTENCY_KEY in (paths['/api/v1/threads/{runId}/messages'].post.responses['202'].headers as Record<string, unknown>)))
+  assert.ok(!(HEADER_IDEMPOTENCY_KEY in (paths['/api/v1/bots/{botId}/messages'].post.responses['202'].headers as Record<string, unknown>)))
+  assert.deepEqual(paths['/api/v1/drive/volumes'].put.responses['413'], { $ref: '#/components/responses/PayloadTooLarge' })
+
+  const badRequestSchema = ((components.responses.BadRequest.content as Record<string, { schema: { oneOf: unknown[] } }>)['application/json']).schema
+  assert.deepEqual(badRequestSchema.oneOf, [{ $ref: '#/components/schemas/MikkaErrorEnvelope' }, { $ref: '#/components/schemas/InteropError' }])
+  const requestTooLargeSchema = ((components.responses.RequestPayloadTooLarge.content as Record<string, { schema: unknown }>)['application/json']).schema
+  assert.deepEqual(requestTooLargeSchema, { $ref: '#/components/schemas/MikkaErrorEnvelope' })
+  const driveTooLargeSchema = ((components.responses.PayloadTooLarge.content as Record<string, { schema: unknown }>)['application/json']).schema
+  assert.deepEqual(driveTooLargeSchema, { $ref: '#/components/schemas/InteropError' })
+
+  // Every $ref pointer inside the generated OpenAPI spec must resolve cleanly,
+  // and every component schema/response must be actively reachable from paths.
   for (const ref of collectRefs(first)) resolvePointer(first, ref)
+  const reachable = collectReachableRefs(first, first.paths)
+  for (const name of Object.keys(components.schemas)) {
+    assert.ok(reachable.has(`#/components/schemas/${name}`), `unreferenced schema ${name}`)
+  }
+  for (const name of Object.keys(components.responses)) {
+    assert.ok(reachable.has(`#/components/responses/${name}`), `unreferenced response ${name}`)
+  }
 
   // Every operation must declare a unique operationId.
   const seenOpIds = new Set<string>()
-  for (const [path, methods] of Object.entries(first.paths as Record<string, Record<string, { operationId: string }>>)) {
+  for (const [path, methods] of Object.entries(paths)) {
     for (const [method, op] of Object.entries(methods)) {
       assert.equal(typeof op.operationId, 'string', `${method} ${path} missing operationId`)
       assert.ok(!seenOpIds.has(op.operationId), `duplicate operationId ${op.operationId}`)

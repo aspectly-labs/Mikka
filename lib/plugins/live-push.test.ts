@@ -74,6 +74,7 @@ stub('../db/index.ts', {
 })
 
 let PersonalPluginStore: typeof import('./store').PersonalPluginStore
+let McpConnectionStore: typeof import('./connection-store').McpConnectionStore
 let WorkspaceMcpServers: typeof import('./workspace-servers').WorkspaceMcpServers
 let composioRoute: typeof import('../../app/api/integrations/composio/route')
 let composioCallbackRoute: typeof import('../../app/api/integrations/composio/callback/route')
@@ -82,12 +83,14 @@ let telegramActions: typeof import('../../app/actions/telegram')
 before(async () => {
   ;[
     { PersonalPluginStore },
+    { McpConnectionStore },
     { WorkspaceMcpServers },
     composioRoute,
     composioCallbackRoute,
     telegramActions,
   ] = await Promise.all([
     import('./store'),
+    import('./connection-store'),
     import('./workspace-servers'),
     import('../../app/api/integrations/composio/route'),
     import('../../app/api/integrations/composio/callback/route'),
@@ -130,7 +133,7 @@ test('PersonalPluginStore emits ownerIntegrationSettingsChanged on MCP CRUD and 
   assert.deepEqual(ownerEvents, ['live-owner', 'live-owner', 'live-owner'])
 })
 
-test('WorkspaceMcpServers emits workspace_settings invalidation on workspace MCP CRUD, disconnect, and tool toggle', async () => {
+test('WorkspaceMcpServers emits workspace_settings invalidation on workspace MCP CRUD, disconnect, and real tool toggle (skipping no-op)', async () => {
   workspaceEvents.length = 0
   const env = { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') }
   const workspaceId = randomUUID()
@@ -152,6 +155,8 @@ test('WorkspaceMcpServers emits workspace_settings invalidation on workspace MCP
   const servers = new WorkspaceMcpServers(pool, env, pool)
   await servers.create('live-owner', workspaceId, createWorkspaceMcpSchema.parse({ name: 'Docs', url: 'https://mcp.acme.dev/rpc' }))
   await servers.update('live-owner', workspaceId, serverId, { name: 'Team Docs' })
+  // No-op toggle (already enabled=true) must not emit a redundant push.
+  await servers.setTool('live-owner', workspaceId, serverId, 'search', true)
   await servers.setTool('live-owner', workspaceId, serverId, 'search', false)
   await servers.disconnect('live-owner', workspaceId, serverId)
   await servers.remove('live-owner', workspaceId, serverId)
@@ -160,6 +165,84 @@ test('WorkspaceMcpServers emits workspace_settings invalidation on workspace MCP
   for (const event of workspaceEvents) {
     assert.deepEqual(event, { workspaceId, kinds: ['workspace_settings'] })
   }
+})
+
+test('McpConnectionStore.setTool skips no-op toggles and WorkspaceMcpServers.connect emits push on direct OAuth connect of a disabled server', async () => {
+  ownerEvents.length = 0
+  workspaceEvents.length = 0
+  const env = { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') }
+  const serverId = randomUUID()
+  const workspaceId = randomUUID()
+
+  const personalPool = fakePool(sql => {
+    if (sql.includes('SELECT 1 FROM personal_mcp_servers')) return { rows: [{ '?column?': 1 }], rowCount: 1 }
+    if (sql.includes('SELECT enabled FROM mcp_server_tools')) return { rows: [{ enabled: true }], rowCount: 1 }
+    if (sql.includes('SELECT enabled,connection_status')) {
+      return { rows: [{ enabled: true, connection_status: 'connected', last_checked_at: null, check_failure: null }], rowCount: 1 }
+    }
+    return { rows: [], rowCount: 0 }
+  })
+  const personalStore = new PersonalPluginStore(personalPool, env)
+  const connections = new McpConnectionStore(personalStore)
+  await connections.setTool('live-owner', serverId, 'search', true)
+  assert.deepEqual(ownerEvents, [])
+  await connections.setTool('live-owner', serverId, 'search', false)
+  assert.deepEqual(ownerEvents, ['live-owner'])
+
+  const disabledRow = {
+    id: serverId, workspace_id: workspaceId, server_key: 'docs', name: 'Docs', url: 'https://mcp.acme.dev/rpc',
+    transport: 'http', environment_id: null, connection_mode: 'shared', auth_kind: 'oauth', enabled: false, revision: 1,
+    auth_header: null, ciphertext: null, iv: null, key_version: null, connection_status: 'connected',
+    last_checked_at: null, check_failure: null, created_by: 'live-owner', created_at: new Date(), updated_at: new Date(),
+  }
+  const workspacePool = fakePool(sql => {
+    if (sql.includes('FROM mikka_workspaces')) return { rows: [{ kind: 'team' }], rowCount: 1 }
+    if (sql.includes('FROM workspace_mcp_servers WHERE id=$1')) return { rows: [disabledRow], rowCount: 1 }
+    return { rows: [], rowCount: 0 }
+  })
+  const servers = new WorkspaceMcpServers(workspacePool, env, workspacePool)
+  servers.oauth.startSlot = async () => ({ status: 'connected', authorizationUrl: null })
+  await servers.connect('live-owner', workspaceId, serverId)
+  assert.deepEqual(workspaceEvents, [{ workspaceId, kinds: ['workspace_settings'] }])
+})
+
+test('404 deletes and rolled-back transactions emit zero live pushes', async () => {
+  ownerEvents.length = 0
+  workspaceEvents.length = 0
+  const env = { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') }
+  const workspaceId = randomUUID()
+  const serverId = randomUUID()
+
+  let personalRollbacks = 0
+  const failingPersonalPool = fakePool(sql => {
+    if (sql === 'ROLLBACK') { personalRollbacks += 1; return { rows: [], rowCount: 0 } }
+    if (sql.includes('DELETE FROM personal_mcp_servers')) return { rows: [], rowCount: 0 }
+    if (sql.includes('DELETE FROM personal_skills')) return { rows: [], rowCount: 0 }
+    if (sql.includes('SELECT 1 FROM personal_mcp_servers WHERE user_id=$1')) return { rows: [], rowCount: 20 }
+    return { rows: [], rowCount: 0 }
+  })
+  const personal = new PersonalPluginStore(failingPersonalPool, env)
+  await assert.rejects(() => personal.deleteMcp('live-owner', serverId), { code: 'mcpNotFound', status: 404 })
+  await assert.rejects(() => personal.deleteSkill('live-owner', serverId), { code: 'skillNotFound', status: 404 })
+  await assert.rejects(
+    () => personal.createMcp('live-owner', createMcpSchema.parse({ name: 'Docs', url: 'https://mcp.acme.dev/rpc' })),
+    { code: 'mcpLimitReached', status: 409 },
+  )
+  assert.equal(personalRollbacks, 1)
+  assert.deepEqual(ownerEvents, [])
+
+  let workspaceRollbacks = 0
+  const failingWorkspacePool = fakePool(sql => {
+    if (sql === 'ROLLBACK') { workspaceRollbacks += 1; return { rows: [], rowCount: 0 } }
+    if (sql.includes('FROM mikka_workspaces')) return { rows: [{ kind: 'team' }], rowCount: 1 }
+    if (sql.includes('FROM workspace_mcp_servers WHERE id=$1')) return { rows: [], rowCount: 0 }
+    return { rows: [], rowCount: 0 }
+  })
+  const workspaceServers = new WorkspaceMcpServers(failingWorkspacePool, env, failingWorkspacePool)
+  await assert.rejects(() => workspaceServers.remove('live-owner', workspaceId, serverId), { code: 'mcpNotFound', status: 404 })
+  await assert.rejects(() => workspaceServers.update('live-owner', workspaceId, serverId, { name: 'Nope' }), { code: 'mcpNotFound', status: 404 })
+  assert.equal(workspaceRollbacks, 2)
+  assert.deepEqual(workspaceEvents, [])
 })
 
 test('Composio routes and Telegram actions emit ownerIntegrationSettingsChanged on connect, callback, update, and disconnect', async () => {

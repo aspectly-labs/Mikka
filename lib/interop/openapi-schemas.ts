@@ -361,11 +361,11 @@ function artifactDriveAndGrantSchemas(): OpenApiObject {
   }
 }
 
-function errorResponse(description: string, schemaRef: string): OpenApiObject {
+function errorResponse(description: string, schema: string | OpenApiObject): OpenApiObject {
   return {
     description,
     headers: STANDARD_RESPONSE_HEADERS,
-    content: { 'application/json': { schema: { $ref: schemaRef } } },
+    content: { 'application/json': { schema: typeof schema === 'string' ? { $ref: schema } : schema } },
   }
 }
 
@@ -427,13 +427,16 @@ export function buildInteropComponents(basePath: string): OpenApiObject {
       ...artifactDriveAndGrantSchemas(),
     },
     responses: {
-      BadRequest: errorResponse('Invalid request payload or parameters.', '#/components/schemas/MikkaErrorEnvelope'),
+      BadRequest: errorResponse('Invalid request payload, headers, or parameters.', {
+        oneOf: [{ $ref: '#/components/schemas/MikkaErrorEnvelope' }, { $ref: '#/components/schemas/InteropError' }],
+      }),
       InteropBadRequest: errorResponse('Invalid interop request payload or parameters.', '#/components/schemas/InteropError'),
       Unauthorized: errorResponse('Missing, invalid, expired, or revoked bearer credential.', '#/components/schemas/InteropError'),
       Forbidden: errorResponse('Credential lacks the required scope or permission.', '#/components/schemas/InteropError'),
       NotFound: errorResponse('Resource does not exist or is not accessible to this credential.', '#/components/schemas/InteropError'),
       Conflict: errorResponse('Resource conflict or compare-and-swap digest mismatch.', '#/components/schemas/InteropError'),
-      PayloadTooLarge: errorResponse('Request or file exceeds the allowed byte limit.', '#/components/schemas/InteropError'),
+      RequestPayloadTooLarge: errorResponse('Request body exceeds the allowed byte limit.', '#/components/schemas/MikkaErrorEnvelope'),
+      PayloadTooLarge: errorResponse('Drive file exceeds the allowed byte limit.', '#/components/schemas/InteropError'),
       UpgradeRequired: errorResponse('Client API version is invalid or below the server floor.', '#/components/schemas/UpgradeRequiredError'),
     },
   }

@@ -115,11 +115,11 @@ export const POST = defineRoute(
       const composioSession = await composio.create(session.user.id)
       const connection = await composioSession.authorize(toolkit)
       if (!connection.redirectUrl) return RouteResponse.json({ error: 'integrationStartFailed' }, { status: 502 })
-      await ownerIntegrationSettingsChanged(pool, session.user.id)
       const response = RouteResponse.json({ redirectUrl: connection.redirectUrl }, { headers: { 'Cache-Control': 'no-store' } })
       // Bound to this link: the callback acts on `replace` only when it completes `link`.
       const returnTo = safeReturnPath(body.returnTo) ?? undefined
       response.cookies.set(COMPOSIO_FLOW_COOKIE, encodeComposioFlow({ link: connection.id, replace: replacing?.id, returnTo }), composioFlowCookieOptions(request.url, 600))
+      await ownerIntegrationSettingsChanged(pool, session.user.id)
       return response
     } catch (error) {
       if (error instanceof PluginError) return RouteResponse.json({ error: error.code }, { status: error.status })

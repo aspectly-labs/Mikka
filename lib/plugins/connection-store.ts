@@ -93,16 +93,18 @@ export class McpConnectionStore {
   async setTool(userId: string, serverId: string, name: string, enabled: boolean, options: { expectedEnabled?: boolean } = {}) {
     const toolName = mcpToolName.parse(name)
     if (typeof enabled !== 'boolean' || options.expectedEnabled !== undefined && typeof options.expectedEnabled !== 'boolean') throw new PluginError('invalidPluginInput', 400)
-    await withPoolTransaction(this.personal.pool, async client => {
+    const changed = await withPoolTransaction(this.personal.pool, async client => {
       // FOR SHARE: switches on different tools do not wait on each other, but a check or a
       // connection change (both FOR UPDATE) does not interleave with one.
       if (!(await client.query('SELECT 1 FROM personal_mcp_servers WHERE id=$1 AND user_id=$2 FOR SHARE', [serverId, userId])).rowCount) throw new PluginError('mcpNotFound', 404)
       const { rows: [tool] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM mcp_server_tools WHERE server_id=$1 AND tool_name=$2 FOR UPDATE', [serverId, toolName])
       if (!tool) throw new PluginError('mcpToolNotFound', 404)
       if (options.expectedEnabled !== undefined && tool.enabled !== options.expectedEnabled) throw new PluginError('mcpConnectionChanged', 409)
-      if (tool.enabled !== enabled) await client.query('UPDATE mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
+      if (tool.enabled === enabled) return false
+      await client.query('UPDATE mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
+      return true
     })
-    await ownerIntegrationSettingsChanged(this.personal.pool, userId)
+    if (changed) await ownerIntegrationSettingsChanged(this.personal.pool, userId)
     return this.detail(userId, serverId)
   }
 

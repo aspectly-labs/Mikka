@@ -11,17 +11,16 @@ import {
   type OpenApiObject,
 } from './openapi-schemas'
 
-export const INTEROP_OPENAPI_VERSION = '3.1.0' as const
+const INTEROP_OPENAPI_VERSION = '3.1.0' as const
 
-function normalizeServerUrl(origin?: string): string {
-  const trimmed = origin?.trim().replace(/\/+$/, '') ?? ''
-  if (!trimmed) return BASE_PATH || '/'
+function normalizeServerUrl(origin: string): string {
+  const trimmed = origin.trim().replace(/\/+$/, '')
   if (BASE_PATH && trimmed.endsWith(BASE_PATH)) return trimmed
   return `${trimmed}${BASE_PATH}`
 }
 
 /** Deterministic OpenAPI 3.1.0 specification covering all public `/api/v1/**` routes and `/api/mcp`. */
-export function buildInteropOpenApiSpec(origin?: string): OpenApiObject {
+export function buildInteropOpenApiSpec(origin: string): OpenApiObject {
   const serverUrl = normalizeServerUrl(origin)
   return {
     openapi: INTEROP_OPENAPI_VERSION,

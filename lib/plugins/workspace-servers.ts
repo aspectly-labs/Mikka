@@ -132,9 +132,9 @@ export class WorkspaceMcpServers {
     await this.member(userId, workspaceId)
     const row = await this.row(this.pool, workspaceId, serverId)
     const result = await this.oauth.startSlot(this.slot(workspaceId, serverId, this.principal(row, userId), userId))
+    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     await this.member(userId, workspaceId)
     if (result.authorizationUrl) {
-      await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
       return { ...await this.detail(userId, workspaceId, serverId), authorizationUrl: result.authorizationUrl }
     }
     return this.check(userId, workspaceId, serverId)
@@ -308,15 +308,17 @@ export class WorkspaceMcpServers {
   async setTool(userId: string, workspaceId: string, serverId: string, name: string, enabled: boolean, options: { expectedEnabled?: boolean } = {}) {
     const toolName = mcpToolName.parse(name)
     await this.member(userId, workspaceId)
-    await withPoolTransaction(this.pool, async client => {
+    const changed = await withPoolTransaction(this.pool, async client => {
       await this.row(client, workspaceId, serverId, 'FOR SHARE')
       const { rows: [tool] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM workspace_mcp_server_tools WHERE server_id=$1 AND tool_name=$2 FOR UPDATE', [serverId, toolName])
       if (!tool) throw new PluginError('mcpToolNotFound', 404)
       if (options.expectedEnabled !== undefined && tool.enabled !== options.expectedEnabled) throw new PluginError('mcpConnectionChanged', 409)
-      if (tool.enabled !== enabled) await client.query('UPDATE workspace_mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
+      const updated = tool.enabled !== enabled
+      if (updated) await client.query('UPDATE workspace_mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
       await this.member(userId, workspaceId)
+      return updated
     })
-    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
+    if (changed) await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     return this.detail(userId, workspaceId, serverId)
   }
 
