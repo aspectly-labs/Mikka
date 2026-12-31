@@ -33,6 +33,7 @@ import {
   wakeThreadDelivery,
 } from './run-completion-effects'
 import { completionFailureDetails } from './run-failure-details'
+import { isSafePointSettled } from './run-safe-point'
 import { providerFailureSchema } from '@mikka/protocol/provider-failure'
 import { turnFiles } from './thread-turn-patch'
 import { readStandaloneCompletion, standaloneRunBound } from './tenant-data/thread-bindings'
@@ -193,7 +194,15 @@ async function applyFirstRunCompletion(
     failureDetails: completionFailureDetails(completion, runId, { status, stopRequested: Boolean(args.run.stopRequestedAt), sensitiveText: [args.run.prompt, args.run.agentDefinition?.instructions ?? '', args.run.agentDefinition?.agentProfile?.instructions ?? ''] }),
     ...(quota ? { quotaResetsAt: resetsAt ? new Date(resetsAt) : null } : {}),
     ...(paused || completion.report?.safePoint?.session === 'not_started' ||
-      (!args.run.issueId && args.run.threadId && (report?.safePoint?.session === 'exited' || report?.safePoint?.session === 'idle')) ? { leaseExpiresAt: null } : {}),
+      (!args.run.issueId && args.run.threadId && (
+        report?.safePoint?.session === 'exited' ||
+        (status === 'succeeded' && isSafePointSettled({
+          session: report?.safePoint?.session,
+          stopRequestedAt: args.run.stopRequestedAt,
+          pauseReason: paused ? 'quota_exhausted' : null,
+          stopReason: completion.stopReason,
+        }))
+      )) ? { leaseExpiresAt: null } : {}),
     finishedAt: paused ? null : sql`clock_timestamp()`, updatedAt: new Date(),
   }).where(and(eq(agentRuns.id, runId), isNull(agentRuns.deletedAt))).returning()
   if (!run) return null

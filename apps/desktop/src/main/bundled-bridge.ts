@@ -50,7 +50,11 @@ export function registerBundledBridge(auth: BundledAuth, live: BundledLive, serv
   handle(BUNDLED_IPC.serverSelect, (_owner, url) => { live.closeAll(); return servers.select(url) })
   handle(BUNDLED_IPC.serverDisconnect, (_owner, url) => {
     const parsed = typeof url === 'string' ? URL.parse(url) : null
-    if (parsed && `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}` === auth.serverUrl()) live.closeAll()
+    if (parsed && !parsed.search && !parsed.hash) {
+      let pathname = parsed.pathname
+      while (pathname.endsWith('/')) pathname = pathname.slice(0, -1)
+      if (`${parsed.origin}${pathname}` === auth.serverUrl()) live.closeAll()
+    }
     return servers.disconnect(url)
   })
   // Only the isolated preload emits this event. Never forward the URL via

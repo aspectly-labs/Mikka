@@ -13,6 +13,7 @@ import { logThreadLifecycle, threadLifecycleErrorKind } from './thread-lifecycle
 import { taskActivityChanged } from '../factory/activity-live'
 import { deviceSessionOpenSql } from '../device-presence'
 import { jsonbSafeBigIntSql, jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
+import { safePointSettledSql } from '../run-safe-point'
 import {
   isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
   type E2bProviderInfo, type ParkThreadMachineResult,
@@ -247,12 +248,10 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
         AND s."workspaceId"=m."workspaceId" AND s."sandboxId"=m."sandboxId" AND s."machineEpoch"=m.epoch
         AND s."machineOperationId"=m."operationId" AND s."deviceId"=m."deviceId" AND s."taskId"=m."issueId"
         AND s."revokedAt" IS NULL AND s."expiresAt">clock_timestamp()) AS "reviewExpiresAt",
-      COALESCE(r.report->'safePoint'->>'session'='exited'
-        OR (r.report->'safePoint'->>'session'='idle' AND r."pauseReason" IS DISTINCT FROM 'quota_exhausted'
-          AND r."stopRequestedAt" IS NULL AND r."stopReason" IS DISTINCT FROM 'device_lost'),false) AS "safeExit",
+      COALESCE(${safePointSettledSql('r')},false) AS "safeExit",
       (m."issueId" IS NOT NULL AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate')
         OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)) AS "taskClosed",
-      COALESCE(r.report->'safePoint'->>'session' IN ('exited','idle') AND r.report->'safePoint'->>'checkpoint'='ready'
+      COALESCE(${safePointSettledSql('r')} AND r.report->'safePoint'->>'checkpoint'='ready'
         AND c."unavailableReason" IS NULL
         AND r.report->'safePoint'->>'checkpointTakenAt'=to_char(c."takenAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         AND r.report->'safePoint'->>'observedAt'>=r.report->'safePoint'->>'checkpointTakenAt'

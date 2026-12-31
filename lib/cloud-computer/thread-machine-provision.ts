@@ -127,8 +127,10 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
     machine = checked.machine
   }
   if (isTimestampLive(machine?.workerLeaseUntil) && machine?.state !== 'paused') throw new ComputerError(409, 'Thread provisioning in progress')
-  if ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
-    || await e2bCanReplaceOperation(client, actor.userId, machine.operationId)))) {
+  const lostRetainedMachine = Boolean(machine && !machine.sandboxId && (machine.issueId ?? null) === (run.issueId ?? null) &&
+    (machine.deviceId || machine.state === 'restore' || machine.snapshotState === 'unavailable'))
+  if (!lostRetainedMachine && ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
+    || await e2bCanReplaceOperation(client, actor.userId, machine.operationId))))) {
     machine = await adoptOrAllocateThreadMachine(st, run, { targetKind, standaloneSource, requiresPortableSource, checkPlacement, machineSize, planner, repositoryTask, freshTemplate })
   }
   if (planner && machine.sandboxId !== planner.sandboxId) throw new FactoryHandoffClosed()
@@ -168,7 +170,9 @@ async function deferFailedStart(st: ProvisionContext, failedSandboxId: string | 
       observedClosed = !issue || ['done', 'canceled', 'duplicate'].includes(issue.status) || Boolean(issue.content?.attrs?.mikka?.deletedAt)
     }
   } finally {
-    // Release this exact lease even if reading the task failed.
+    // Release this exact lease even if reading the task failed. Snapshot
+    // restore clears sandboxId before provider I/O, so match NULL sandboxId
+    // under the exact workerLeaseId fence as well.
     const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','startFailures')},0)+1,16)`
     const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
     await pool.query(`UPDATE thread_machines m SET state=CASE WHEN observer.status='queued'
@@ -178,7 +182,7 @@ async function deferFailedStart(st: ProvisionContext, failedSandboxId: string | 
         'observedStatus',observer.status,'observedStop',(observer."stopRequestedAt" IS NOT NULL),'observedClosed',(m."issueId" IS NOT NULL AND $6::boolean)),
       "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
       FROM agent_runs observer
-      WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
+      WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND (m."sandboxId" IS NOT DISTINCT FROM $4 OR m."sandboxId" IS NULL) AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
       [runId,actor.userId,actor.workspaceId,failedSandboxId,leaseId,observedClosed])
   }
 }
@@ -210,9 +214,12 @@ async function handleProvisionFailure(st: ProvisionContext, error: unknown, star
     : st.exactQuestionMachine
       ? pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "workerLeaseId"=$2', [runId, leaseId])
       : null
+  const lostRetainedFailure = st.reservedStartLease && Boolean(
+    st.machine && !st.machine.sandboxId && (st.machine.deviceId || st.machine.state === 'restore' || st.machine.snapshotState === 'unavailable'),
+  )
   if (leaseCleanup) {
     await leaseCleanup.catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
-  } else if (st.retainedSandboxId || (typeof startMode === 'object' && st.reservedStartLease)) {
+  } else if (st.retainedSandboxId || lostRetainedFailure || (typeof startMode === 'object' && st.reservedStartLease)) {
     const failedSandboxId = st.retainedSandboxId ?? (typeof startMode === 'object' ? startMode.sandboxId : null)
     await deferFailedStart(st, failedSandboxId).catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
     throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })

@@ -22,17 +22,35 @@ const HOP_BY_HOP = new Set([
   'upgrade',
 ])
 
-function headerValue(headers: IncomingHttpHeaders, name: string): string | undefined {
+function singleHeader(headers: IncomingHttpHeaders, name: string): { ok: true; value: string | undefined } | { ok: false } {
   const value = headers[name]
-  if (typeof value === 'string') return value
-  if (Array.isArray(value) && value.length === 1) return value[0]
-  return undefined
+  if (value === undefined) return { ok: true, value: undefined }
+  if (typeof value === 'string') return { ok: true, value }
+  if (Array.isArray(value) && value.length === 1) return { ok: true, value: value[0] }
+  return { ok: false }
 }
 
 function bearerToken(authorization: string | undefined): string | undefined {
   if (!authorization) return undefined
   const match = /^Bearer\s+(\S+)$/i.exec(authorization.trim())
   return match?.[1]
+}
+
+function hasUnsafePathSegment(rawPath: string): boolean {
+  if (rawPath.includes('\\') || rawPath.includes('\0')) return true
+  for (const segment of rawPath.split('/')) {
+    if (segment === '.' || segment === '..') return true
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      return true
+    }
+    if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) {
+      return true
+    }
+  }
+  return false
 }
 
 function connectionTokens(headers: IncomingHttpHeaders): Set<string> {
@@ -51,13 +69,14 @@ function connectionTokens(headers: IncomingHttpHeaders): Set<string> {
 function copyHeaders(
   headers: IncomingHttpHeaders,
   extraSkip: Set<string>,
-  skipHost: boolean,
+  forRequest: boolean,
 ): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {}
   for (const [key, value] of Object.entries(headers)) {
     if (value === undefined) continue
     const lower = key.toLowerCase()
-    if (HOP_BY_HOP.has(lower) || extraSkip.has(lower) || (skipHost && lower === 'host')) continue
+    if (HOP_BY_HOP.has(lower) || extraSkip.has(lower)) continue
+    if (forRequest && (lower === 'host' || lower === 'authorization' || lower === 'x-api-key')) continue
     out[lower] = value
   }
   return out
@@ -147,17 +166,32 @@ export class SessionGateway {
   private handle(req: import('node:http').IncomingMessage, res: ServerResponse) {
     const rawUrl = req.url ?? '/'
     const queryIndex = rawUrl.indexOf('?')
-    const pathname = queryIndex >= 0 ? rawUrl.slice(0, queryIndex) : rawUrl
-    const search = queryIndex >= 0 ? rawUrl.slice(queryIndex) : ''
+    const rawPathname = queryIndex >= 0 ? rawUrl.slice(0, queryIndex) : rawUrl
+    if (!rawPathname.startsWith('/') || rawPathname.startsWith('//') || hasUnsafePathSegment(rawPathname)) {
+      writeJson(res, 400, { error: 'bad_request' })
+      return
+    }
+    const parsedReq = URL.parse(rawUrl, 'http://127.0.0.1')
+    if (!parsedReq || parsedReq.origin !== 'http://127.0.0.1') {
+      writeJson(res, 400, { error: 'bad_request' })
+      return
+    }
+    const { pathname, search } = parsedReq
 
     if (pathname !== this.prefix && !pathname.startsWith(`${this.prefix}/`)) {
       writeJson(res, 404, { error: 'not_found' })
       return
     }
 
-    const authHeader = headerValue(req.headers, 'authorization')
+    const authEntry = singleHeader(req.headers, 'authorization')
+    const apiKeyEntry = singleHeader(req.headers, 'x-api-key')
+    if (!authEntry.ok || !apiKeyEntry.ok) {
+      writeJson(res, 401, { error: 'unauthorized' })
+      return
+    }
+    const authHeader = authEntry.value
     const bearer = bearerToken(authHeader)
-    const apiKey = headerValue(req.headers, 'x-api-key')
+    const apiKey = apiKeyEntry.value
     const hasAuthHeader = authHeader !== undefined || apiKey !== undefined
     const authValid = hasAuthHeader
       && (authHeader === undefined || (bearer !== undefined && this.matchesSecret(bearer)))
@@ -173,8 +207,21 @@ export class SessionGateway {
       return
     }
 
+    const normalizedBase = trimTrailingSlashes(target.baseUrl)
+    const baseUrl = URL.parse(normalizedBase)
     const suffix = pathname.slice(this.prefix.length)
-    const upstreamUrl = new URL(`${trimTrailingSlashes(target.baseUrl)}${suffix}${search}`)
+    const upstreamUrl = baseUrl ? URL.parse(`${normalizedBase}${suffix}${search}`) : null
+    const basePath = baseUrl ? trimTrailingSlashes(baseUrl.pathname) : ''
+    const pathWithinBase = Boolean(
+      upstreamUrl && baseUrl && upstreamUrl.origin === baseUrl.origin &&
+      (upstreamUrl.protocol === 'http:' || upstreamUrl.protocol === 'https:') &&
+      (upstreamUrl.pathname === basePath || upstreamUrl.pathname.startsWith(`${basePath}/`)),
+    )
+    if (!upstreamUrl || !pathWithinBase) {
+      writeJson(res, 400, { error: 'bad_request' })
+      return
+    }
+
     const reqHeaders = copyHeaders(req.headers, connectionTokens(req.headers), true)
     if (bearer !== undefined) reqHeaders.authorization = `Bearer ${target.key}`
     if (apiKey !== undefined) reqHeaders['x-api-key'] = target.key

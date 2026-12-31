@@ -97,6 +97,92 @@ describe('SessionGateway loopback credential proxy', () => {
       { path: '/api/model-gateway/openai/v1/responses', auth: `Bearer ${key2}`, apiKey: undefined },
     ])
   })
+
+  it('rejects path traversal, encoded dot segments, and duplicate auth headers without forwarding upstream', async () => {
+    const upstreamHits: string[] = []
+    const upstream = createServer((req, res) => {
+      upstreamHits.push(req.url ?? '')
+      res.writeHead(200)
+      res.end('ok')
+    })
+    await new Promise<void>(accept => upstream.listen(0, '127.0.0.1', accept))
+    cleanups.push(() => new Promise<void>(accept => upstream.close(() => accept())))
+    const upPort = (upstream.address() as AddressInfo).port
+
+    const gateway = new SessionGateway('openai')
+    const local = await gateway.listen()
+    cleanups.push(() => gateway.close())
+    const gwPort = Number(new URL(local.baseUrl).port)
+    gateway.bind({
+      kind: 'provider',
+      protocol: 'openai',
+      baseUrl: `http://127.0.0.1:${upPort}/api/model-gateway/openai/v1`,
+      key: 'mkg_' + 'c'.repeat(43),
+    })
+
+    const { request: httpRequest } = await import('node:http')
+    const rawReq = (path: string, headers: Record<string, string | string[]>) =>
+      new Promise<number>((accept, reject) => {
+        const req = httpRequest({ host: '127.0.0.1', port: gwPort, path, headers }, res => {
+          res.resume()
+          res.once('end', () => accept(res.statusCode ?? 0))
+        })
+        req.once('error', reject)
+        req.end()
+      })
+
+    expect(await rawReq('/api/model-gateway/openai/v1/../../admin', { authorization: `Bearer ${local.key}` })).toBe(400)
+    expect(await rawReq('/api/model-gateway/openai/v1/%2e%2e/admin', { authorization: `Bearer ${local.key}` })).toBe(400)
+    expect(await rawReq('/api/model-gateway/openai/v1/responses', {
+      'x-api-key': [local.key, 'spoofed'],
+    })).toBe(401)
+    expect(upstreamHits).toEqual([])
+  })
+
+  it('syncs Cursor isolated cursor-home on detach and rolls back lastRunId when a warm send rejects', async () => {
+    const stateDir = tempDir(), cwd = await makeRepo()
+    const baseOpts = (runId: string): StartOptions => ({
+      runId, cwd, prompt: 'test', localCli: true as const,
+      env: buildChildEnv({ runId }), log: createLogger({ level: 'silent' }),
+      toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+    })
+
+    const rootDir = join(stateDir, 'runs', 'cursor-r1', 'cursor-home', 'chats')
+    mkdirSync(rootDir, { recursive: true })
+    writeFileSync(join(rootDir, 'thread.json'), '{"id":"c1"}')
+    const turns = new LocalTurns('cursor', stateDir, baseOpts('cursor-r1'))
+    cleanups.push(() => turns.close())
+
+    const queue = new EventQueue()
+    expect(turns.idle(queue, { outcome: 'succeeded' })).toBe(true)
+
+    const okSession = {
+      sessionId: 'cursor-sess-1',
+      events: async function* () {},
+      async cancel() {},
+      async send() {},
+    }
+    await turns.next(okSession, {
+      ...baseOpts('cursor-r2'),
+      continueSession: { runId: 'cursor-r1', sessionId: 'cursor-sess-1', message: 'turn 2' },
+    }, stateDir, 'cursor')
+
+    const queue2 = new EventQueue()
+    expect(turns.idle(queue2, { outcome: 'succeeded' })).toBe(true)
+    const failingSession = {
+      ...okSession,
+      async send() { throw new Error('warm pipe broken') },
+    }
+    await expect(turns.next(failingSession, {
+      ...baseOpts('cursor-r3-failed'),
+      continueSession: { runId: 'cursor-r2', sessionId: 'cursor-sess-1', message: 'turn 3' },
+    }, stateDir, 'cursor')).rejects.toThrow('warm pipe broken')
+
+    // Detach must sync cursor-home into cursor-r2 (last succeeded turn), NOT cursor-r3-failed.
+    turns.syncHistoryAfterDetach()
+    expect(readFileSync(join(stateDir, 'runs', 'cursor-r2', 'cursor-home', 'chats', 'thread.json'), 'utf8')).toBe('{"id":"c1"}')
+    expect(() => readFileSync(join(stateDir, 'runs', 'cursor-r3-failed', 'cursor-home', 'chats', 'thread.json'), 'utf8')).toThrow()
+  })
 })
 
 describe('Persistent session edge cases (dead-process fallback, pauseGoal, quota, safePoint)', () => {

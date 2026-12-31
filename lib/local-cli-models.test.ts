@@ -83,6 +83,16 @@ test('a local CLI assignment has no managed account lookup, even for a model als
   await assert.rejects(runCredentialSource(query, { ...request, keyId: randomUUID() }), { code: 'executionAccountUnavailable' })
   await assert.rejects(cloudRunCredentials(query, { userId: ownerId, workspaceId: scope.workspaceId },
     { agentId, modelDispatch }, entry.harness, model), { status: 409 })
+  const cursorModelDispatch = { mode: 'picked' as const, location: 'local' as const, entry: { harness: 'cursor' as const, source, id: agentId, model } }
+  assert.deepEqual(await runCredentialSource(query, { ...scope, harness: 'cursor', model, subscription: null, selection: { modelDispatch: cursorModelDispatch } }), { subscription: null })
+  await assert.rejects(runCredentialSource(query, {
+    ...scope, harness: 'cursor', model, subscription: null,
+    selection: { modelDispatch: { ...cursorModelDispatch, entry: { ...cursorModelDispatch.entry, harness: 'codex' } } },
+  }), { code: 'executionAccountUnavailable' })
+  await assert.rejects(runCredentialSource(query, {
+    ...scope, harness: 'cursor', model, subscription: null,
+    selection: { modelDispatch: { ...cursorModelDispatch, entry: { ...cursorModelDispatch.entry, model: 'other/model' } } },
+  }), { code: 'executionAccountUnavailable' })
 })
 
 test('local continuation retains the exact registration and device and cannot inherit a managed session', async () => {

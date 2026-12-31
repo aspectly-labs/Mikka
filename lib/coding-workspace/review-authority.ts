@@ -13,6 +13,7 @@ import { readIssueMetadata } from '../issue-metadata'
 import { writeTransaction } from '../operations/write-transaction'
 import { tokenWorkspace } from '../tokens/principal'
 import { primaryTaskThreadRunPredicate } from '../task-thread-run'
+import { safePointSettledRawSql } from '../run-safe-point'
 
 type ReviewAuthorityCode = 'review_auth_required' | 'review_not_found' | 'not_owner_terminal'
   | 'review_scope_denied' | 'review_machine_gone' | 'review_binding_changed' | 'review_checkout_unavailable'
@@ -47,7 +48,7 @@ export type ReviewAuthorityExpectation = { runId?: string; bindingId?: string; w
 type Run = {
   id: string; userId: string; issueId: string; deviceId: string | null; deviceRepoId: string | null
   deviceTokenId: string | null; worktreePath: string | null; status: string; pauseReason: string | null
-  leaseExpiresAt: Date | null; stopRequestedAt: Date | null; startedAt: Date | null; finishedAt: Date | null
+  stopReason: string | null; leaseExpiresAt: Date | null; stopRequestedAt: Date | null; startedAt: Date | null; finishedAt: Date | null
   sessionId: string | null; attempt: number; machineAuthority: boolean
   storedWorkspace: string | null; frozenWorkspace: string | null; admissionWorkspace: string | null; admissionDevice: string | null
   admissionOwner: string | null; admissionTask: string | null; frozenKey: string | null; botWorkspace: string | null
@@ -72,7 +73,7 @@ const TIMEOUTS_SQL = "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='
 const denied = () => new ReviewAuthorityError('review_scope_denied')
 
 const RUN_COLUMNS = `r.id,r."userId",r."issueId",r."deviceId",r."deviceRepoId",r."deviceTokenId",r."worktreePath",
-  r.status,r."pauseReason",r."leaseExpiresAt",r."stopRequestedAt",r."startedAt",r."finishedAt",r."sessionId",r.attempt,r."machineAuthority",
+  r.status,r."pauseReason",r."stopReason",r."leaseExpiresAt",r."stopRequestedAt",r."startedAt",r."finishedAt",r."sessionId",r.attempt,r."machineAuthority",
   r."workspaceId" AS "storedWorkspace",r."agentDefinition"#>>'{taskMachine,provider}' AS "taskProvider",
   r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",
   r."agentDefinition"#>>'{repositoryAdmission,workspaceId}' AS "admissionWorkspace",
@@ -81,7 +82,7 @@ const RUN_COLUMNS = `r.id,r."userId",r."issueId",r."deviceId",r."deviceRepoId",r
   r."agentDefinition"#>>'{repositoryAdmission,issueId}' AS "admissionTask",
   r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",
   b."workspaceId" AS "botWorkspace",c."workspaceId" AS "bindingWorkspace",c."ownerId" AS "bindingOwner",
-  COALESCE(r.report->'safePoint'->>'session' IN ('exited','idle'),false) AS "safeExit",r.report->'safePoint'->>'observedAt' AS "exitObservedAt"`
+  COALESCE(${safePointSettledRawSql('r')},false) AS "safeExit",r.report->'safePoint'->>'observedAt' AS "exitObservedAt"`
 const RUN_JOINS = `LEFT JOIN bots b ON b.id=r."botId" LEFT JOIN computer_run_bindings c ON c."runId"=r.id`
 const MACHINE_COLUMNS = '"runId","ownerId","workspaceId","issueId","deviceId","repoId","sandboxId","snapshotId",epoch,"operationId",state,lifecycle'
 

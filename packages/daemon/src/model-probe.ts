@@ -165,16 +165,12 @@ const HOME_PREFIX = "model-probe-"
  * start, before any probe: only `model-probe-*` dirs directly in `scratchDir`.
  */
 export function sweepModelProbeHomes(scratchDir: string) {
-  if (
-    typeof scratchDir !== "string" ||
-    !scratchDir ||
-    scratchDir.includes("\0") ||
-    !isAbsolute(scratchDir) ||
-    scratchDir.split(/[\\/]/).includes("..")
-  ) {
+  let safeScratch: string
+  try {
+    safeScratch = assertSafeAbsolutePath(scratchDir, "model probe scratchDir")
+  } catch {
     return
   }
-  const safeScratch = assertSafeAbsolutePath(scratchDir, "model probe scratchDir")
   let names: string[]
   try {
     names = readdirSync(safeScratch)
@@ -209,12 +205,16 @@ function cursorProbeArgs(binary: string): string[] {
 }
 
 function exchange(harness: ProbedHarness, binary: string, home: string, options: ProbeOptions): Promise<ModelReport | null> {
-  if (!binary || binary.includes("\0") || binary.split(/[\\/]/).includes("..")) return Promise.resolve(null)
   let safeHome: string
   let safeBinary: string
   try {
     safeHome = assertSafeAbsolutePath(home, "model probe home")
-    safeBinary = options.spawnImpl ? (isAbsolute(binary) ? resolve(binary) : binary) : assertSafeAbsolutePath(binary, "model probe binary")
+    if (options.spawnImpl) {
+      if (!binary || binary.includes("\0") || binary.split(/[\\/]/).includes("..")) return Promise.resolve(null)
+      safeBinary = isAbsolute(binary) ? resolve(binary) : binary
+    } else {
+      safeBinary = assertSafeAbsolutePath(binary, "model probe binary")
+    }
   } catch {
     return Promise.resolve(null)
   }

@@ -15,6 +15,7 @@ import { cloudflareReview, reviewReply } from './cloudflare-review'
 import type { ReviewSessionLease } from './review-sessions'
 import type { TaskReviewAuthority } from './review-authority'
 import { readEnv } from '@/lib/env/server'
+import { safePointSettledSql } from '@/lib/run-safe-point'
 
 type Lease = ReviewSessionLease
 type Dependencies = { database: Pick<Pool, 'connect' | 'query'>; resume: (scope: TaskReviewAuthority & { sandboxId: string }, milliseconds: number, signal?: AbortSignal) => Promise<void | number> }
@@ -56,7 +57,7 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
     AND m."sandboxId"=${scope.sandboxId} AND m.epoch=${scope.machineEpoch} AND m."operationId"=${scope.machineOperationId}
     AND r.id=m."runId" AND r."userId"=${scope.ownerId} AND r."stopRequestedAt" IS NULL
     AND r.status IN ('succeeded','failed')
-    AND r.report->'safePoint'->>'session' IN ('exited','idle')
+    AND ${safePointSettledSql('r')}
     AND i.id=m."issueId" AND i.status NOT IN ('done','canceled','duplicate')
     AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
     AND d.id=m."deviceId" AND d."ownerId"=${scope.ownerId} AND d.enabled=true AND d."removedAt" IS NULL

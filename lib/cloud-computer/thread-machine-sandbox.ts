@@ -103,6 +103,23 @@ async function createFromEnvironmentOrTemplate(
   return { sandbox: started, machine }
 }
 
+async function loadPortableWorkspaceIfNeeded(st: ProvisionContext, run: any) {
+  const { client, actor } = st
+  const { rows: [last] } = await drizzle(client).execute<{ state: string; runId: string; epoch: string | null; operationId: string | null }>(sql`
+    SELECT m.lifecycle->>'portableWorkspaceCapture' AS state, m."runId",
+      m.lifecycle->>'portableWorkspaceSourceEpoch' AS epoch, m.lifecycle->>'portableWorkspaceSourceOperationId' AS "operationId"
+    FROM thread_machines m JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+    JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
+    WHERE m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."issueId"=${run.issueId} AND repo."repoPath"=${run.repoPath}
+      AND ${taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)}
+      AND m.lifecycle ? 'portableWorkspaceCapture' ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1`)
+  if (last?.state === 'pending' || last?.state === 'writing') throw new ComputerError(409, 'Latest task workspace archive is incomplete')
+  if (last) st.portableTransfer.archive = await loadTaskWorkspaceArchive(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, repositoryKey: run.repoPath }, last.runId, AbortSignal.timeout(120_000))
+  const source = st.portableTransfer.archive?.source
+  if (last?.state === 'ready' && (!source || source.epoch !== Number(last.epoch) || source.operationId !== last.operationId))
+    throw new ComputerError(409, 'Latest task workspace archive is unavailable')
+}
+
 export async function acquireAndRecordSandbox(
   st: ProvisionContext,
   run: any,
@@ -137,19 +154,7 @@ export async function acquireAndRecordSandbox(
   const pendingPortableRestore = machine.lifecycle?.portableWorkspaceRestorePending === true
   if ((!connected || pendingPortableRestore) && !st.refreshRuntime && !st.exactQuestionMachine && !run.retryOf && !run.questionContinuation && repositoryTask && run.issueId
     && (!run.agentDefinition?.readOnly || requiresPortableSource || pendingPortableRestore) && portableTaskArchiveEnabled()) {
-    const { rows: [last] } = await drizzle(client).execute<{ state: string; runId: string; epoch: string | null; operationId: string | null }>(sql`
-      SELECT m.lifecycle->>'portableWorkspaceCapture' AS state, m."runId",
-        m.lifecycle->>'portableWorkspaceSourceEpoch' AS epoch, m.lifecycle->>'portableWorkspaceSourceOperationId' AS "operationId"
-      FROM thread_machines m JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
-      JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
-      WHERE m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."issueId"=${run.issueId} AND repo."repoPath"=${run.repoPath}
-        AND ${taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)}
-        AND m.lifecycle ? 'portableWorkspaceCapture' ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1`)
-    if (last?.state === 'pending' || last?.state === 'writing') throw new ComputerError(409, 'Latest task workspace archive is incomplete')
-    if (last) st.portableTransfer.archive = await loadTaskWorkspaceArchive(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, repositoryKey: run.repoPath }, last.runId, AbortSignal.timeout(120_000))
-    const source = st.portableTransfer.archive?.source
-    if (last?.state === 'ready' && (!source || source.epoch !== Number(last.epoch) || source.operationId !== last.operationId))
-      throw new ComputerError(409, 'Latest task workspace archive is unavailable')
+    await loadPortableWorkspaceIfNeeded(st, run)
   }
   const portableWorkspace = st.portableTransfer.archive
   if (requiresPortableSource && !connected && portableWorkspace?.source.runId !== priorSource!.runId)
@@ -167,12 +172,17 @@ export async function acquireAndRecordSandbox(
   }
   if (st.retainedSandboxId && portableWorkspace) st.retainedSandboxId = undefined
   if (st.retainedSandboxId && (!connected || connected.sandboxId !== st.retainedSandboxId) && !restored) throw new ComputerError(409, 'Retained task machine unavailable')
-  if (machine.sandboxId && !connected && !restored) {
-    const sameTaskRow = (machine.issueId ?? null) === (run.issueId ?? null)
-    const hadPriorWork = sameTaskRow && Boolean(run.startedAt || run.sessionId || run.worktreePath || run.continuesRunId || run.retryOf || machine.deviceId)
-    if (hadPriorWork && !portableWorkspace) throw new ComputerError(409, 'Retained task machine unavailable')
-    machine = await replaceGoneSandbox(pool, runId, freshTemplate(), leaseId)
-    if (!machine) throw new ComputerError(409, 'Thread provisioning cancelled')
+  const sameTaskRow = (machine.issueId ?? null) === (run.issueId ?? null)
+  const hadPriorWork = sameTaskRow && Boolean(run.startedAt || run.sessionId || run.worktreePath || run.continuesRunId || run.retryOf || machine.deviceId)
+  const unusableSnapshot = sameTaskRow && (machine.snapshotState === 'unavailable' || Boolean(restoreCandidate && !restored))
+  if (!connected && !restored) {
+    if ((((machine.sandboxId || machine.deviceId || machine.state === 'restore') && hadPriorWork) || unusableSnapshot) && !portableWorkspace) {
+      throw new ComputerError(409, 'Retained task machine unavailable')
+    }
+    if (machine.sandboxId) {
+      machine = await replaceGoneSandbox(pool, runId, freshTemplate(), leaseId)
+      if (!machine) throw new ComputerError(409, 'Thread provisioning cancelled')
+    }
   }
   if (restored) machine = restored.machine
   const fresh = !connected && !restored && !machine.sandboxId && !machine.deviceId

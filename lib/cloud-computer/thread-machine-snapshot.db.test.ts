@@ -323,7 +323,7 @@ test("thread filesystem snapshots and worker claims stay with the assigned task 
       assert.deepEqual(restored, [], 'a different harness template must not restore');
     });
 
-    await t.test('an unusable snapshot fails closed and never silently creates a blank sandbox', async () => {
+    await t.test('an unusable snapshot fails closed, releases its lease, and never creates a blank sandbox on retry', async () => {
       const issueId = await task(), seededRun = await seeded(issueId, { sandboxId: 'gone-vm-unusable', snapshotId: 'snap-missing', snapshotState: 'ready', status: 'queued' });
       const created: string[] = [];
       t.mock.method(threadLifecycleProvider, 'createFromSnapshot', async () => { throw { status: 404 }; });
@@ -336,6 +336,16 @@ test("thread filesystem snapshots and worker claims stay with the assigned task 
       assert.deepEqual(created, [], 'unusable snapshot must never silently boot a blank template');
       const row = await machine(seededRun.runId);
       assert.equal(row.snapshotState, 'unavailable');
+      assert.equal(row.sandboxId, null);
+      assert.equal(row.state, 'error');
+      assert.equal(row.workerLeaseId, null, 'deferFailedStart must release workerLeaseId even after restore cleared sandboxId');
+      // A subsequent retry with sandboxId=NULL and snapshotState=unavailable must also fail closed, not allocate a blank template.
+      await assert.rejects(ensureThreadMachine(pool, actor, seededRun.runId, provider), /Retained task machine unavailable/);
+      assert.deepEqual(created, [], 'retry after unusable snapshot must still refuse blank template fallback');
+      const afterRetry = await machine(seededRun.runId);
+      assert.equal(afterRetry.snapshotState, 'unavailable');
+      assert.equal(afterRetry.state, 'error');
+      assert.equal(afterRetry.workerLeaseId, null);
     });
 
     await t.test('a paused sandbox the provider still has resumes without restoring', async () => {

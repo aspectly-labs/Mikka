@@ -19,6 +19,7 @@ import { hostedSnapshot } from './sponsored-task'
 import type { Actor } from './subagents'
 import { COMPUTE_SECONDS_SQL, RetainedTaskMachineUnavailable, revokeDeviceTokens, THREAD_MACHINE_SQL } from './thread-machines'
 import { type ThreadSnapshotRow } from './thread-machine-snapshots'
+import { safePointSettledSql } from '../run-safe-point'
 
 // Only the original machine may carry an acknowledged prelaunch cancellation
 // forward. This receipt never proves a checkpoint or permits a new placement.
@@ -41,7 +42,7 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
   const { rows: [run] } = await drizzle(client).execute<{ id: string; agentDefinition: typeof agentRuns.$inferSelect['agentDefinition'] }>(sql`
     SELECT r.id,r."agentDefinition" FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId"
       WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status IN ('succeeded','failed','stopped','cancelled')
-        AND r."stopRequestedAt" IS NULL AND r.report->'safePoint'->>'session' IN ('exited','idle')
+        AND r."stopRequestedAt" IS NULL AND ${safePointSettledSql('r')}
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
         AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
         AND EXISTS (SELECT 1 FROM ${agentRuns} n JOIN computer_run_bindings b ON b."runId"=n.id
@@ -226,7 +227,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
   const lost = sql`r.status='failed' AND r."stopReason"='device_lost'`
   const exhausted = sql`r.status='failed' AND r."stopReason" IN ('quota_exhausted','provider_failure')`
   const exited = sql`r.report->'safePoint'->>'session'='exited'`
-  const settled = sql`r.report->'safePoint'->>'session' IN ('exited','idle')`
+  const settled = safePointSettledSql('r')
   let eligible = terminal
   if (request === 'quota') {
     eligible = sql`r."stopRequestedAt" IS NULL AND ${exited}

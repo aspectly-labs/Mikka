@@ -140,7 +140,7 @@ export class LocalTurns {
     this.rootRunId = options.runId
     this.lastRunId = options.runId
     this.lastLog = options.log
-    this.nativeHome = Boolean(options.localCli || options.machineEnvironment)
+    this.nativeHome = harness !== 'cursor' && Boolean(options.localCli || options.machineEnvironment)
     if (computer) this.computer = new SessionMcp()
     if (options.modelCredential?.kind === 'provider') {
       this.gateway = new SessionGateway(options.modelCredential.protocol)
@@ -187,20 +187,10 @@ export class LocalTurns {
   }
 
   idle(queue: EventQueue, event: Omit<ExitEvent, 'type'>) {
-    if (
-      !this.active ||
-      !this.keepAlive ||
-      this.expired ||
-      this.gate.revoked ||
-      event.outcome !== 'succeeded' ||
-      event.quota !== undefined ||
-      event.providerFailure !== undefined ||
-      event.stopReason === 'quota_exhausted' ||
-      event.stopReason === 'goal_stopped' ||
-      event.stopReason === 'cancelled' ||
-      event.stopReason === 'error' ||
-      event.stopReason === 'provider_failure'
-    ) return false
+    const blockedStop = event.stopReason === 'quota_exhausted' || event.stopReason === 'goal_stopped'
+      || event.stopReason === 'cancelled' || event.stopReason === 'error' || event.stopReason === 'provider_failure'
+    if (!this.active || !this.keepAlive || this.expired || this.gate.revoked || event.outcome !== 'succeeded'
+      || event.quota !== undefined || event.providerFailure !== undefined || blockedStop) return false
     this.disconnect?.()
     this.active = this.disconnect = this.context = this.activeHandInTools = undefined
     this.gateway?.unbind()
@@ -225,23 +215,35 @@ export class LocalTurns {
     const tools = harness === 'codex'
       ? new Set<string>(mikkaMcpToolCatalogue(runMcpProfile(ctxOptions)).map((tool: { name: string }) => tool.name))
       : undefined
+    const previousRunId = this.lastRunId
+    const previousLog = this.lastLog
+    const hadRun = this.trackedRuns.has(options.runId)
     this.queue!.beginTurn()
     this.queue = undefined
     this.activate(options, computer)
     this.mcp.gitEnvironment(options.githubEnvironment)
     this.bind(ctx, tools)
-    if (harness === 'codex' && options.mailbox) {
-      propagateCodexMailboxReceipt(stateDir, options.continueSession!.runId, options.runId, session.sessionId)
-    }
-    if (control?.kind === 'compact') {
-      if (!session.compact) throw new Error('Native compaction unavailable')
-      await session.compact(control.instructions)
-    } else {
-      await session.send(message, {
-        inputContext,
-        ...(control?.kind === 'client_composed' ? { clientComposed: true } : {}),
-        ...(control?.kind === 'slash' ? { slashCommand: { name: control.name, args: control.args } } : {}),
-      })
+    try {
+      if (control?.kind === 'compact') {
+        if (!session.compact) throw new Error('Native compaction unavailable')
+        await session.compact(control.instructions)
+      } else {
+        await session.send(message, {
+          inputContext,
+          ...(control?.kind === 'client_composed' ? { clientComposed: true } : {}),
+          ...(control?.kind === 'slash' ? { slashCommand: { name: control.name, args: control.args } } : {}),
+        })
+      }
+      if (harness === 'codex' && options.mailbox) {
+        propagateCodexMailboxReceipt(stateDir, options.continueSession!.runId, options.runId, session.sessionId)
+      }
+    } catch (error) {
+      this.disconnect?.()
+      this.active = this.disconnect = this.context = this.activeHandInTools = undefined
+      this.lastRunId = previousRunId
+      this.lastLog = previousLog
+      if (!hadRun) this.trackedRuns.delete(options.runId)
+      throw error
     }
   }
 

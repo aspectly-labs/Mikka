@@ -3,6 +3,7 @@ import { deviceSessionOpenSql } from '../device-presence'
 import type { ThreadLifecycleRow } from './thread-lifecycle-decision'
 import type { Pool, PoolClient } from 'pg'
 import { PgDialect } from 'drizzle-orm/pg-core'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { sql } from 'drizzle-orm'
 import { agentRuns } from '../db/schema'
 import { runChanged } from '../live/panels'
@@ -21,6 +22,7 @@ import { isTerminalRunStatus, isTimestampLive, type ThreadLifecycleStopCause, ty
 import { COMPUTE_SECONDS_SQL, releaseOwnedCloudflareTaskMachine, revokeDeviceTokens, sandboxGone, THREAD_MACHINE_SQL, threadMachineProvider, type ThreadMachineFence } from './thread-machines'
 import { releaseEndedThreadSnapshot } from './thread-machine-snapshots'
 import { cancelledBeforeLaunch, standaloneMachineSource, transferStandaloneMachine } from './thread-machine-handoff'
+import { isSafePointSettled, safePointSettledSql } from '../run-safe-point'
 
 export async function requestLifecycleStop(pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: ThreadLifecycleStopCause, claimId: string, now: number): Promise<boolean> {
   const { notifyDeviceWork, runControlChanged } = await import('@/lib/device-gateway-notify')
@@ -239,7 +241,7 @@ function transferredStandaloneMachineProof() {
         AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId"
         AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId"
         AND old.state='ended' AND old."sandboxId" IS NULL AND old.lifecycle->>'transferredAt' IS NOT NULL
-        AND (p.report->'safePoint'->>'session' IN ('exited','idle') OR old.lifecycle->>'stoppedBeforeClaim'='true'
+        AND (${safePointSettledSql('p')} OR old.lifecycle->>'stoppedBeforeClaim'='true'
           OR (${cancelledBeforeLaunch('p')})))`
 }
 
@@ -319,7 +321,13 @@ export async function prepareEndThreadMachine(
   const issue = expectedFence?.requireClosedTask && machine.issueId
     ? (await client.query(THREAD_MACHINE_SQL.lockEndIssue, [machine.issueId])).rows[0]
     : undefined
-  const lockedRun = (await client.query(THREAD_MACHINE_SQL.lockEndRun, [runId, actor.userId])).rows[0]
+  const lockedRun = (await drizzle(client).execute<{
+    status: string
+    stopRequestedAt: Date | null
+    stopReason: string | null
+    pauseReason: string | null
+    report: { safePoint?: { session?: string; checkpoint?: string; checkpointTakenAt?: string; observedAt?: string } } | null
+  }>(sql`SELECT status,"stopRequestedAt","stopReason","pauseReason",report FROM ${agentRuns} WHERE id=${runId} AND "userId"=${actor.userId} FOR UPDATE`)).rows[0]
   const locked = (await client.query<ThreadMachineRecord>('SELECT "sandboxId","deviceId","operationId","snapshotId","workerLeaseId","workerLeaseUntil",epoch,state,"filesystemSnapshotId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
   if (!locked) throw new ComputerError(404, 'Thread unavailable')
   if (expectedFence && (locked.epoch !== expectedFence.epoch || locked.sandboxId !== expectedFence.sandboxId)) {
@@ -333,7 +341,13 @@ export async function prepareEndThreadMachine(
     const checkpoint = (await client.query(THREAD_MACHINE_SQL.endCheckpoint, [runId, actor.userId])).rows[0]
     const checkpointAt = typeof proof?.checkpointTakenAt === 'string' ? new Date(proof.checkpointTakenAt).getTime() : NaN
     const observedAt = typeof proof?.observedAt === 'string' ? new Date(proof.observedAt).getTime() : NaN
-    if (!isTerminalRunStatus(lockedRun?.status) || (proof?.session !== 'exited' && proof?.session !== 'idle') || proof.checkpoint !== 'ready' ||
+    const settled = isSafePointSettled({
+      session: proof?.session,
+      stopRequestedAt: lockedRun?.stopRequestedAt,
+      pauseReason: lockedRun?.pauseReason,
+      stopReason: lockedRun?.stopReason,
+    })
+    if (!isTerminalRunStatus(lockedRun?.status) || !settled || proof?.checkpoint !== 'ready' ||
       !checkpoint || checkpoint.unavailableReason || !Number.isFinite(checkpointAt) || !Number.isFinite(observedAt) ||
       checkpointAt !== new Date(checkpoint.takenAt).getTime() || observedAt < checkpointAt || observedAt > Date.now()) {
       return { early: { runId, state: locked.state } }
