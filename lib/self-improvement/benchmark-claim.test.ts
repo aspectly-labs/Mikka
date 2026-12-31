@@ -21,6 +21,7 @@ import { z } from 'zod'
 import * as blueprintSpec from '../factory/blueprint-spec'
 import * as blueprintEngine from '../factory/blueprint-engine'
 import * as profileNativeSession from '../factory/profile-native-session'
+import { localCliModels } from '../model-order-plan'
 import { constrainedAssignmentPolicy, intersectRunPolicy } from '../run-assignment-policy'
 import { serverRunFailure } from '../run-failure-details'
 import { ModelAdmissionError } from '../model-admission/contract'
@@ -173,6 +174,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/run-completion-effects':{afterRunEnded:async()=>{calls.push('runEnded');return 0}},
     '@/lib/factory/profile-admission':{AgentProfileAdmissionError:class extends Error {},refreshProfileQuota:async()=>{}},
     '@/lib/factory/profile-native-session':profileNativeSession,
+    '@/lib/model-order-plan':{localCliModels},
     '@/lib/factory/runtime':{guardFactoryClaim:async()=>{calls.push('guard');if(stopped)throw new FactoryError('stopped');return {preserveQuestionWorktree:true}}},
     '@mikka/protocol/agent-policy':{defaultRunPolicy},
     '@/lib/computer/local-authority':{localComputerAuthority:async()=>null},

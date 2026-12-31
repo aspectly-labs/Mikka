@@ -83,12 +83,17 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
  * machine that does not have their worktree.
  */
 export async function latestCheckpoint(retryOf: string): Promise<RunCheckpoint | null> {
+  // Changing providers does not spend an infrastructure retry. Bound its
+  // history separately, while retaining the existing three-attempt limit.
+  const maxProviderAttempts = 128, visited = new Set<string>()
   type SnapshotSource = Pick<LeaseRun, 'id' | 'retryOf' | 'userId' | 'workspaceId' | 'issueId' | 'botId' | 'deviceRepoId' | 'stopReason' | 'report'> & {
     repoOwner: string | null; repoPath: string | null; remoteUrl: string | null
     baseCommit: string | null; patch: Buffer | null; files: number | null; takenAt: Date | null; unavailableReason: string | null
   }
   let source: SnapshotSource | undefined, current: string | null = retryOf
-  for (let attempt = 0; current && attempt < MAX_RUN_ATTEMPTS; attempt++) {
+  let providerAttempts = 0, infrastructureAttempts = 0
+  while (current && !visited.has(current)) {
+    visited.add(current)
     const { rows }: { rows: SnapshotSource[] } = await pool.query<SnapshotSource>(`SELECT r.id,r."retryOf",r."userId",r."workspaceId",r."issueId",r."botId",r."deviceRepoId",r."stopReason",r.report,
       repo."userId" AS "repoOwner",repo."repoPath",repo."remoteUrl",c."baseCommit",c.patch,c.files,c."updatedAt" AS "takenAt",c."unavailableReason"
       FROM agent_runs r LEFT JOIN device_repos repo ON repo.id=r."deviceRepoId"
@@ -101,8 +106,12 @@ export async function latestCheckpoint(retryOf: string): Promise<RunCheckpoint |
     if (row.deviceRepoId !== origin.deviceRepoId && !(row.repoPath && origin.repoPath && row.repoPath === origin.repoPath &&
       repositoryBindingMatches(row.repoPath, row.remoteUrl, { allowFile: daemonTestMode(runtimeEnv()) }) &&
       repositoryBindingMatches(origin.repoPath, origin.remoteUrl, { allowFile: daemonTestMode(runtimeEnv()) }))) break
-    // A failed final upload invalidates older snapshots of this workspace.
-    if (row.report?.providerCheckpoint === 'unavailable') break
+    if (row.stopReason === 'provider_failure') {
+      if (++providerAttempts > maxProviderAttempts) break
+      // A failed final upload invalidates any older tree, even when reached
+      // through a later infrastructure retry which has no checkpoint yet.
+      if (row.report?.providerCheckpoint === 'unavailable') break
+    } else if (++infrastructureAttempts > MAX_RUN_ATTEMPTS) break
     if (row.baseCommit && row.patch && row.files !== null && row.takenAt) {
       return { baseCommit: row.baseCommit, patch: row.patch.toString('base64'), files: row.files, takenAt: row.takenAt.toISOString(),
         ...(row.unavailableReason ? { unavailableReason: 'too_large' as const } : {}) }

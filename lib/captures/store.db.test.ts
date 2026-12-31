@@ -487,6 +487,8 @@ dbTest('captures stay with their run\'s owner, uploads are checked, and recordin
           : new Response(new Uint8Array(bytes))
       }
       await t.test('buffered self-hosted capture upload and resume stay on the authenticated API', async () => {
+        const savedEdition = process.env.MIKKA_EDITION
+        process.env.MIKKA_EDITION = 'community'
         await pool.query('INSERT INTO device_tokens (id,"userId",name,"tokenHash") VALUES ($1,$2,$3,$4)', [tokenId, alice, 'relay', hashDeviceToken(token)])
         const captureId = randomUUID()
         try {
@@ -504,6 +506,8 @@ dbTest('captures stay with their run\'s owner, uploads are checked, and recordin
           assert.equal((await completeRoute(new Request(`${url}/${captureId}/complete`, { method: 'POST', headers }), { params })).status, 200)
           assert.deepEqual((await store.readCapture(alice, captureId))?.bytes, PNG)
         } finally {
+          if (savedEdition === undefined) delete process.env.MIKKA_EDITION
+          else process.env.MIKKA_EDITION = savedEdition
           await pool.query('DELETE FROM run_captures WHERE id=$1', [captureId])
           await pool.query('DELETE FROM device_tokens WHERE id=$1', [tokenId])
         }

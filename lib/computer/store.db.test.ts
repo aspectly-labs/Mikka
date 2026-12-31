@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { getTableColumns, is, SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { escapeIdentifier, escapeLiteral, Pool } from 'pg'
-import { agentRuns } from '../db/schema'
+import { agentRuns, bots, threads } from '../db/schema'
 import { bindFixtureAppDatabase, bindFixtureWorkspaceDatabase, createFixtureWorkspaceTables } from '../../tests/helpers/workspace-database'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { builtinGateway } from '../builtin-gateway/runtime'
@@ -20,6 +20,8 @@ import { rebindExecutionDevice } from '../execution-identity'
 import { authorizedAccessName } from '../subscription-access-snapshot'
 import { ensureBotRuntime } from './bot-runtime'
 import { bindBotSubscription } from './bot-subscription'
+import { blueprintDigest, CORE_FACTORY_BLUEPRINT } from '../factory/blueprint-spec'
+import { resolveBlueprintIntake } from '../factory/blueprint-engine'
 import { ComputerBroker } from '@mikka/daemon/computer-broker'
 import type * as provider from './e2b-provider'
 
@@ -136,23 +138,35 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     // queue INSERT names every Run column, including defaulted fields. Use the
     // actual schema for those missing fields rather than shadowing a full Run table.
     const dialect = new PgDialect()
-    const { rows: present } = await pool.query<{ attname: string }>(`SELECT attname FROM pg_attribute
-      WHERE attrelid='agent_runs'::regclass AND attnum>0 AND NOT attisdropped`)
-    const names = new Set(present.map(({ attname }) => attname))
-    const missing = Object.values(getTableColumns(agentRuns)).filter(column => !names.has(column.name))
-    if (missing.length) await pool.query(`ALTER TABLE agent_runs ${missing.map(column => {
-      const value = column.default
-      const provision = value === undefined ? '' : ` DEFAULT ${is(value, SQL) ? dialect.sqlToQuery(value).sql : typeof value === 'string' ? escapeLiteral(value) : String(value)}`
-      return `ADD COLUMN ${escapeIdentifier(column.name)} ${column.getSQLType()}${provision}`
-    }).join(', ')}`)
+    const syncColumns = async (tableName: 'agent_runs' | 'bots' | 'threads', table: typeof agentRuns | typeof bots | typeof threads) => {
+      const { rows: present } = await pool.query<{ attname: string }>(`SELECT attname FROM pg_attribute
+        WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped`, [tableName])
+      const names = new Set(present.map(({ attname }) => attname))
+      const missing = Object.values(getTableColumns(table)).filter(column => !names.has(column.name))
+      if (missing.length) await pool.query(`ALTER TABLE ${tableName} ${missing.map(column => {
+        const value = column.default
+        const provision = value === undefined ? '' : ` DEFAULT ${is(value, SQL) ? dialect.sqlToQuery(value).sql : typeof value === 'string' ? escapeLiteral(value) : typeof value === 'object' && value !== null ? escapeLiteral(JSON.stringify(value)) : String(value)}`
+        return `ADD COLUMN ${escapeIdentifier(column.name)} ${column.getSQLType()}${provision}`
+      }).join(', ')}`)
+    }
+    await syncColumns('agent_runs', agentRuns)
+    await syncColumns('threads', threads)
+    await pool.query(`CREATE TABLE factory_tasks (id uuid PRIMARY KEY, "userId" text NOT NULL, "workspaceId" uuid, "botId" uuid, "issueId" uuid, "threadId" uuid, "sourceEventId" uuid, status text NOT NULL, stage text NOT NULL, "attemptId" uuid NOT NULL, "candidateId" uuid, reason text NOT NULL DEFAULT '');
+      CREATE TABLE factory_attempts (id uuid PRIMARY KEY, "taskId" uuid NOT NULL, "runId" uuid, stage text NOT NULL, status text NOT NULL, "candidateId" uuid, output jsonb NOT NULL DEFAULT '{}', position integer NOT NULL DEFAULT 1)`)
+    const { stage: blueprintStage, transitionIds: blueprintTransitions } = resolveBlueprintIntake(CORE_FACTORY_BLUEPRINT, { needsSpec: false })
+    const blueprintReceipt = { digest: blueprintDigest(CORE_FACTORY_BLUEPRINT), transitionIds: blueprintTransitions }
+    const authorizeRun = async (targetRunId: string) => {
+      const { rows: [row] } = await pool.query<{ userId: string; workspaceId: string; botId: string | null; issueId: string | null; threadId: string | null }>(
+        'SELECT "userId","workspaceId","botId","issueId",thread_id AS "threadId" FROM agent_runs WHERE id=$1', [targetRunId])
+      const taskId = randomUUID(), attemptId = randomUUID(), sourceEventId = randomUUID()
+      await pool.query(`INSERT INTO factory_tasks (id,"userId","workspaceId","botId","issueId","threadId","sourceEventId",status,stage,"attemptId")
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'running',$8,$9)`, [taskId, row.userId, row.workspaceId, row.botId, row.issueId, row.threadId, sourceEventId, blueprintStage, attemptId])
+      await pool.query(`INSERT INTO factory_attempts (id,"taskId","runId",stage,status,output,position)
+        VALUES ($1,$2,$3,$4,'running',$5,1)`, [attemptId, taskId, targetRunId, blueprintStage, { requestEpoch: sourceEventId, blueprint: blueprintReceipt }])
+    }
     // The Computer API now uses the same full Bot creation service as web/mobile.
-    await pool.query(`CREATE TABLE workspace_settings ("workspaceId" uuid PRIMARY KEY, "defaultModel" text, "defaultRepository" text);
-      ALTER TABLE bots ADD COLUMN IF NOT EXISTS "publicRole" text DEFAULT '', ADD COLUMN IF NOT EXISTS instructions text DEFAULT '',
-        ADD COLUMN IF NOT EXISTS color text, ADD COLUMN IF NOT EXISTS shape text, ADD COLUMN IF NOT EXISTS model text,
-        ADD COLUMN IF NOT EXISTS repository text, ADD COLUMN IF NOT EXISTS alias text, ADD COLUMN IF NOT EXISTS "crewTarget" jsonb,
-        ADD COLUMN IF NOT EXISTS "defaultAgent" text, ADD COLUMN IF NOT EXISTS "defaultProfileId" uuid,
-        ADD COLUMN IF NOT EXISTS "runsOn" jsonb, ADD COLUMN IF NOT EXISTS "monthlyCreditLimit" integer,
-        ADD COLUMN IF NOT EXISTS "updatedAt" timestamptz DEFAULT now()`)
+    await pool.query(`CREATE TABLE workspace_settings ("workspaceId" uuid PRIMARY KEY, "defaultModel" text, "defaultRepository" text)`)
+    await syncColumns('bots', bots)
     await pool.query(`INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy")
       VALUES ($1,$2,'Shared environment','{}',$3,$3)`, [randomUUID(), actor.workspaceId, actor.userId])
     const store = new ComputerStore(pool, runtime)
@@ -363,6 +377,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     await pool.query('INSERT INTO device_repos (id,"userId","deviceId","baseBranch","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5,$6)', [remoteRepo, actor.userId, worker.deviceId, 'main', 'v2/example.test/octo/repo', 'https://example.test/octo/repo.git'])
     const repositoryInput = { ...cloudInput, issueId: await queueTask(), deviceRepoId: remoteRepo, body: 'Fix the bug' }
     const allowedRepository = await queueCloudRun(pool, actor, repositoryInput)
+    await authorizeRun(allowedRepository.runId)
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [allowedRepository.runId])).rows[0].status, 'queued', 'an allow workspace queues a repository task')
     await assert.rejects(queueCloudRun(pool, otherWorkspace, cloudInput), { status: 409 })
     await assert.rejects(queueCloudRun(pool, bob, cloudInput), { status: 409 })
@@ -383,7 +398,9 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     await assert.rejects(queueCloudRun(pool, actor, { ...cloudInput, model: 'other-model' }), { status: 409 })
     assert.equal(await runCount(), beforeMissing, 'a run without its model writes nothing')
     const queued = await queueCloudRun(pool, actor, cloudInput)
+    await authorizeRun(queued.runId)
     const { runId: cloudRun } = await queueCloudRun(pool, actor, { ...cloudInput, issueId: await queueTask() })
+    await authorizeRun(cloudRun)
     await assert.rejects(authorizedAccessName(pool, credentialScope, { ...credentialUse, runId: cloudRun }, 1), 'queued or unbound runs cannot read a projection')
     const queuedBinding = (await pool.query('SELECT b."botId",r.status,r.prompt,r."workspaceId" FROM computer_run_bindings b JOIN agent_runs r ON r.id=b."runId" WHERE r.id=$1', [queued.runId])).rows[0]
     assert.equal(queuedBinding.botId, bot.id)
@@ -421,6 +438,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     const idempotent = { ...cloudInput, idempotencyKey: 'durable-tool-call-1' }
     const [first, retry] = await Promise.all([queueCloudRun(pool, actor, idempotent), queueCloudRun(pool, actor, idempotent)])
     assert.equal(first.runId, retry.runId, 'a retried tool call queues exactly one task')
+    await authorizeRun(first.runId)
     await assert.rejects(queueCloudRun(pool, actor, { ...idempotent, note: 'changed' }), { status: 409 })
     const deadline = new Date(Date.now() + 30000)
     const cloudThread = await onThreadMachine(cloudRun)
@@ -454,7 +472,8 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     assert.equal(await claimLocalRun(pool, runId, worker.deviceId, deadline), 'cloud-required')
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [runId])).rows[0].status, 'queued')
     const localRun = randomUUID()
-    await pool.query('INSERT INTO agent_runs (id,"userId",status,"deviceId","workspaceId") VALUES ($1,$2,$3,$4,$5)', [localRun, actor.userId, 'queued', deviceId, actor.workspaceId])
+    await pool.query('INSERT INTO agent_runs (id,"userId","issueId",kind,status,"deviceId","workspaceId") VALUES ($1,$2,$3,\'implement\',$4,$5,$6)', [localRun, actor.userId, await queueTask(), 'queued', deviceId, actor.workspaceId])
+    await authorizeRun(localRun)
     const lease = new Date(Date.now() + 30000)
     await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [localRun])
     assert.equal(await claimLocalRun(pool, localRun, deviceId, lease), 'unavailable')
@@ -466,7 +485,8 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     const localClaims = await Promise.all([claimLocalRun(pool, localRun, deviceId, new Date(Date.now() + 30000)), claimLocalRun(pool, localRun, deviceId, new Date(Date.now() + 30000))])
     assert.deepEqual(localClaims.sort(), ['claimed', 'unavailable'])
     const subscriptionRun = randomUUID(), bindingId = randomUUID()
-    await pool.query('INSERT INTO agent_runs (id,"userId",status,"deviceId","workspaceId") VALUES ($1,$2,$3,$4,$5)', [subscriptionRun, actor.userId, 'queued', deviceId, actor.workspaceId])
+    await pool.query('INSERT INTO agent_runs (id,"userId","issueId",kind,status,"deviceId","workspaceId") VALUES ($1,$2,$3,\'implement\',$4,$5,$6)', [subscriptionRun, actor.userId, await queueTask(), 'queued', deviceId, actor.workspaceId])
+    await authorizeRun(subscriptionRun)
     await assert.rejects(claimLocalRun(pool, subscriptionRun, deviceId, new Date(Date.now() + 30000), bindingId), { code: '23503' })
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [subscriptionRun])).rows[0].status, 'queued', 'failed subscription binding cannot claim the run')
     await pool.query('INSERT INTO byos_bindings(id) VALUES ($1)', [bindingId])
@@ -581,6 +601,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     await store.setPolicy(actor.workspaceId, 'deny')
     await store.setPolicy(actor.workspaceId, 'allow')
     const { runId: allowedRun } = await queueCloudRun(pool, actor, { ...cloudInput, issueId: await queueTask() })
+    await authorizeRun(allowedRun)
     assert.deepEqual(await claimCloudRun(pool, actor, allowedRun, await onThreadMachine(allowedRun), new Date(Date.now() + 30000), cloudSubscription), { botId: bot.id, ownerId: actor.userId, display: ':1', policyVersion: 4, permission: 'allow' })
     const directLocal = randomUUID()
     await pool.query(`INSERT INTO agent_runs (id,"userId","botId","deviceId",status,"machineAuthority","leaseExpiresAt","workspaceId")

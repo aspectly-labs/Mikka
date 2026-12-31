@@ -144,6 +144,8 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
 
   await t.test('the watchdog ignores queued local work until the selected device reconnects', async () => {
     const task = randomUUID(), attempt = randomUUID(), device = randomUUID(), issue = randomUUID()
+    await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt")
+      VALUES('owner','Fixture','owner@example.invalid',true,now(),now())`)
     await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,'owner','Device')`, [device])
     const runId = await run({ status: 'queued', retryOf: randomUUID(), deviceId: device, issueId: issue })
     await pool.query(`INSERT INTO factory_attempts (id,"taskId","runId",stage,ordinal,position,status,reason)
