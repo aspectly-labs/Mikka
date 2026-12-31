@@ -142,6 +142,20 @@ test('a trusted click opens a PR or mail outside the app, without a page-callabl
   click('https://team.example/mikka/forgot-password?next=elsewhere')
   click('https://team.example/mikka/forgot-password')
   assert.deepEqual(urls, [pr, mail, 'https://team.example/mikka/forgot-password'])
+
+  // Remote HTTP(S) documents never receive window.mikka even if passed as --mikka-app-origin.
+  const remoteWindow = { location: new URL('https://app.aspectlylabs.com/mikka'), addEventListener() {} }
+  remoteWindow.top = remoteWindow
+  const remoteElectron = {
+    contextBridge: { exposeInMainWorld: (name, surface) => { remoteWindow[name] = surface } },
+    ipcRenderer: electron.ipcRenderer,
+  }
+  runInNewContext(output.outputFiles[0].text, {
+    window: remoteWindow, document: { documentElement: { dataset: {} } }, HTMLAnchorElement,
+    process: { argv: ['--mikka-app-origin=https://app.aspectlylabs.com', '--mikka-window-kind=main'] },
+    __MIKKA_APP_VERSION__: 'test', __MIKKA_FLAVOR__: 'dev', require: () => remoteElectron,
+  })
+  assert.equal(remoteWindow.mikka, undefined)
 })
 
 test('the active server and the current trusted top-level document must still own a link activation', async () => {

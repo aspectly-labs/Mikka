@@ -17,12 +17,12 @@ function subscribe<T>(channel: string, listener: (value: T) => void): () => void
   return () => { ipcRenderer.removeListener(channel, handler) }
 }
 
+const RENDERER_ORIGIN = 'mikka://app'
 const localOrigin = `${window.location.protocol}//${window.location.host}`
-const bundled = appOrigin === 'mikka://app'
 let decodedPath = ''
 try { decodedPath = decodeURIComponent(window.location.pathname) } catch { /* Malformed paths never get native privileges. */ }
 const localPage = (decodedPath === '/mikka' || decodedPath.startsWith('/mikka/')) && !/^\/mikka\/(?:api|assets)(?:\/|$)/.test(decodedPath)
-if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin && localPage : window.location.origin === appOrigin)) {
+if (appOrigin === RENDERER_ORIGIN && window.top === window && localOrigin === RENDERER_ORIGIN && localPage) {
   // Lets the page reserve room for the macOS traffic lights and draw its own drag region.
   // The preload runs before <html> exists, so wait for the document.
   const windowKind = windowKindFromArgv(process.argv)
@@ -47,7 +47,7 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       flavor: __MIKKA_FLAVOR__,
       runtime: 'electron',
       // The current account's server (#1557), read once: switching servers reloads the page.
-      serverUrl: bundled ? String(ipcRenderer.sendSync(BUNDLED_IPC.serverUrl) ?? '') : __MIKKA_APP_URL__,
+      serverUrl: String(ipcRenderer.sendSync(BUNDLED_IPC.serverUrl) ?? ''),
       zeroUrl: '',
       openExternal: (url: unknown) => ipcRenderer.invoke(IPC.appOpenExternal, url),
       updateReady: () => ipcRenderer.invoke(IPC.appUpdateReady),
@@ -96,7 +96,7 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
   // whichever account happens to be active by the time main gets the IPC.
   let ownerId: string | undefined
   let sessionId: string | undefined
-  if (bundled && (windowKind === 'main' || windowKind === 'child')) {
+  if (windowKind === 'main' || windowKind === 'child') {
     ipcRenderer.on(BUNDLED_IPC.sessionChanged, () => { ownerId = sessionId = undefined })
     const activate = (event: MouseEvent) => {
       const url = activatedLink(event)
@@ -135,5 +135,5 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       onEvent: listener => subscribe(BUNDLED_IPC.liveEvent, listener),
     },
   }
-  contextBridge.exposeInMainWorld('mikka', { ...bridge, ...(bundled ? { bundled: bundledBridge } : {}) })
+  contextBridge.exposeInMainWorld('mikka', { ...bridge, bundled: bundledBridge })
 }
