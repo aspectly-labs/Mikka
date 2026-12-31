@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { commandSchema, ScheduleError, type Actor, type Command, type Definition, type EventTrigger, type ScheduledRead } from './contract'
-import { describeGitHubEvent, type GitHubAutomationEvent } from './github-events'
-import { describeLinearEvent, type LinearAutomationEvent } from './linear-events'
-import { describeSlackEvent, type SlackAutomationEvent } from './slack-events'
-import { describeWebhook } from './webhook'
+import { commandSchema, ScheduleError, type Actor, type Command, type Definition, type ScheduledRead } from './contract'
+import type { ComposioAutomationEvent } from './composio-events'
+import type { GitHubAutomationEvent } from './github-events'
+import type { LinearAutomationEvent } from './linear-events'
+import type { SlackAutomationEvent } from './slack-events'
+import { checkTriggerPermissions, describeOccurrenceTrigger, evaluateRunWhen } from './trigger-eval'
 import { nextTime } from './time'
 import { botChatChanged } from '../live/chats'
 import { observePoolCommits } from '../db/commit-effects'
@@ -20,7 +21,7 @@ import {
   type Schedule, type StoreHost, type WorkspaceAccess, type WorkspaceGuard,
 } from './store-types'
 import { listSchedules, recordScheduleSource, scheduleHistory, scheduleUsage } from './store-queries'
-import { closeWebhookBatch, fireGitHubEvents, fireLinearEvents, fireSlackEvents, receiveWebhook } from './store-ingress'
+import { closeWebhookBatch, fireComposioEvents, fireGitHubEvents, fireLinearEvents, fireSlackEvents, receiveWebhook } from './store-ingress'
 import {
   cancelQueuedRun, createSchedule, duplicateSchedule, mutateScheduleState,
   organizeSchedule, pinSchedule, restoreSchedule, rotateWebhookKey,
@@ -62,7 +63,7 @@ export class ScheduleStore {
       consented: (actor, access, row) => this.consented(actor, access, row),
       postAsConsented: (actor, before, def, runner) => this.postAsConsented(actor, before, def, runner),
       source: (tx, actor, workspaceId) => this.source(tx, actor, workspaceId),
-      permission: (tx, owner, botId, workspaceId, def) => this.permission(tx, owner, botId, workspaceId, def),
+      permission: (tx, owner, botId, workspaceId, def, options) => this.permission(tx, owner, botId, workspaceId, def, options),
       lockChat: (tx, row) => this.lockChat(tx, row),
       report: (tx, row, o, status, result, error, streamId) => this.report(tx, row, o, status, result, error, streamId),
       cancelPendingOccurrences: (tx, row) => this.cancelPendingOccurrences(tx, row),
@@ -112,28 +113,14 @@ export class ScheduleStore {
     if (actor.direct) return
     if (!actor.sourceEventId || !(await tx.query(`SELECT 1 FROM coordinator_events e LEFT JOIN bots b ON b.id=e."botId" WHERE e.id=$1 AND e."userId"=$2 AND e.kind='user_message' AND (e."botId" IS NULL OR b."workspaceId" IS NOT DISTINCT FROM $3::uuid)`, [actor.sourceEventId, actor.ownerId, workspaceId])).rowCount) throw new ScheduleError('scheduleUserSourceRequired', 403)
   }
-  private async permission(tx: PoolClient, owner: string, botId: string | null, workspaceId: string | null, def: Definition) {
+  private async permission(tx: PoolClient, owner: string, botId: string | null, workspaceId: string | null, def: Definition, options?: { provision?: boolean }) {
     if (def.task.kind === 'agent_read' && !await this.agentAvailable(owner, botId)) throw new ScheduleError('scheduleAgentReadUnavailable', 503)
     if (def.task.kind === 'dispatch_task') {
       if (!workspaceId || !this.automation.check) throw new ScheduleError('scheduleDispatchUnavailable', 503)
       await this.automation.check(tx, owner, workspaceId, def.task, def.environmentId)
       if (def.environmentId && (!this.automation.environment || !await this.automation.environment(workspaceId, def.environmentId, owner))) throw new ScheduleError('scheduleEnvironmentUnavailable', 403)
       if (def.singleThreadId && (!this.automation.thread || !await this.automation.thread(owner, workspaceId, def.singleThreadId, def.task))) throw new ScheduleError('scheduleThreadUnavailable', 403)
-      for (const repository of new Set((def.events ?? []).flatMap(trigger => trigger.source === 'github' ? trigger.repositories : []))) {
-        if (!this.automation.repository || !await this.automation.repository(workspaceId, repository)) throw new ScheduleError('scheduleRepositoryUnavailable', 403)
-      }
-      const teams = new Set((def.events ?? []).flatMap(trigger => trigger.source === 'linear' ? trigger.teams : []))
-      if (teams.size) {
-        // A Linear trigger names teams the creator's own Linear connection can see.
-        const visible = this.automation.linearTeams ? await this.automation.linearTeams(owner) : null
-        if (!visible || [...teams].some(team => !visible.has(team))) throw new ScheduleError('scheduleLinearUnavailable', 403)
-      }
-      const channels = new Set([...(def.events ?? []).flatMap(trigger => trigger.source === 'slack' ? trigger.channels : []), ...(def.notify?.slack ? [def.notify.slack.channel] : [])])
-      if (channels.size) {
-        // A Slack trigger names channels of the workspace's Slack installation, which the creator is a member of.
-        const visible = this.automation.slackChannels ? await this.automation.slackChannels(owner, workspaceId) : null
-        if (!visible || [...channels].some(channel => !visible.has(channel))) throw new ScheduleError('scheduleSlackUnavailable', 403)
-      }
+      await checkTriggerPermissions(this.automation, owner, workspaceId, def, options)
       return null
     }
     if (def.task.kind !== 'issue_snapshot') return null
@@ -296,11 +283,10 @@ export class ScheduleStore {
   private async finishDispatch(row: Schedule, o: Occurrence, runner: string) {
     const d = o.definition, task = d.task, workspaceId = row.workspace_id
     if (!this.automation.dispatch || !workspaceId || task.kind !== 'dispatch_task') throw new ScheduleError('scheduleDispatchUnavailable', 503)
-    const source = !o.trigger ? undefined : 'event' in o.trigger ? o.trigger.event.source : 'webhook' as const
-    const event = !o.trigger ? undefined : 'event' in o.trigger ? (o.trigger.event.source === 'linear' ? describeLinearEvent(o.trigger.event) : o.trigger.event.source === 'slack' ? describeSlackEvent(o.trigger.event) : describeGitHubEvent(o.trigger.event)) : describeWebhook(o.trigger.webhook.requests)
-    if (o.trigger && 'event' in o.trigger && event && !await this.runWhenHolds(row, o, event)) return this.skipQuietly(row, o, 'runWhenNotMet')
+    const described = o.trigger ? describeOccurrenceTrigger(o.trigger) : undefined
+    if (described && !await evaluateRunWhen(this.automation, row, o, described.event)) return this.skipQuietly(row, o, 'runWhenNotMet')
     const result = await this.automation.dispatch({
-      ownerId: runner, workspaceId, scheduleId: row.id, occurrenceId: o.id, task, ...(event && source ? { event, source } : {}),
+      ownerId: runner, workspaceId, scheduleId: row.id, occurrenceId: o.id, task, ...(described ? { event: described.event, source: described.source } : {}),
       ...(o.trigger && 'event' in o.trigger && o.trigger.event.source === 'github' ? { repositoryKey: o.trigger.event.repository } : {}),
       ...(d.eachRun === 'same_task' ? { single: true as const } : {}), ...(d.eachRun === 'existing_thread' && d.singleThreadId ? { thread: d.singleThreadId } : {}), environmentId: d.environmentId,
     })
@@ -320,27 +306,6 @@ export class ScheduleStore {
     // Only authenticated external events are waiting in the Bot outbox.
     return result.eventId ? runner : undefined
   }
-  /**
-   * 满足任一条件就运行: the run goes ahead when any trigger that took the event has no condition, or one of their
-   * conditions holds. No answer from the Decision model is a retryable failure, never a silent pass or skip.
-   */
-  private async runWhenHolds(row: Schedule, o: Occurrence, event: string) {
-    const triggers = (o.trigger && 'triggers' in o.trigger ? o.trigger.triggers : []).map(index => o.definition.events?.[index]).filter((trigger): trigger is EventTrigger => Boolean(trigger))
-    if (!triggers.length || triggers.some(trigger => !trigger.runWhen)) return true
-    if (!this.automation.runWhen || !row.workspace_id) throw new ScheduleError('scheduleRunWhenUnavailable', 503)
-    // runWhen judgments for one occurrence share admission/billing reads (decisionBatchCache).
-    const { decisionBatchCache } = await import('@/lib/abuse/context')
-    const workspaceId = row.workspace_id
-    const runOwnerId = row.run_as_user_id ?? row.owner_id
-    return decisionBatchCache.run(new Map(), async () => {
-      for (const trigger of triggers) {
-        const holds = await this.automation.runWhen!({ ownerId: runOwnerId, workspaceId, condition: trigger.runWhen!, event })
-        if (holds === null) throw new ScheduleError('scheduleRunWhenUnavailable', 503)
-        if (holds) return true
-      }
-      return false
-    })
-  }
   /** An event that did not need a run: recorded in the history, not posted to the chat. */
   private async skipQuietly(row: Schedule, o: Occurrence, reason: string) {
     await this.transaction(async tx => {
@@ -353,6 +318,7 @@ export class ScheduleStore {
   async fireEvents(deliveryKey: string, events: readonly GitHubAutomationEvent[]) { return fireGitHubEvents(this.getHost(), deliveryKey, events) }
   async fireLinearEvents(deliveryKey: string, events: readonly LinearAutomationEvent[]) { return fireLinearEvents(this.getHost(), deliveryKey, events) }
   async fireSlackEvents(deliveryKey: string, events: readonly SlackAutomationEvent[]) { return fireSlackEvents(this.getHost(), deliveryKey, events) }
+  async fireComposioEvents(deliveryKey: string, events: readonly ComposioAutomationEvent[]) { return fireComposioEvents(this.getHost(), deliveryKey, events) }
   async receiveWebhook(keyHash: string, body: string, requestKey?: string) { return receiveWebhook(this.getHost(), keyHash, body, requestKey) }
 
   /**

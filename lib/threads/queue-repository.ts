@@ -116,6 +116,7 @@ function repositoryExecutionEnvelope(input: {
       ...(automation.source === 'webhook' ? { webhook: true as const }
         : automation.source === 'linear' ? { linear: true as const }
         : automation.source === 'slack' ? { slack: true as const }
+        : automation.source === 'composio' ? { composio: true as const }
         : { event: true as const }),
     },
   } : undefined

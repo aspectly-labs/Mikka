@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { WebhookBatch } from './automation-view'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
-import type { Actor, Definition, DispatchTask, ScheduledRead } from './contract'
+import type { Actor, ComposioEventTrigger, Definition, DispatchTask, ScheduledRead } from './contract'
+import type { ActiveComposioAccount, ComposioAutomationEvent } from './composio-events'
 import type { GitHubAutomationEvent } from './github-events'
 import type { LinearAutomationEvent } from './linear-events'
 import type { SlackAutomationEvent } from './slack-events'
@@ -20,9 +21,9 @@ export type DispatchResult = { title: string; requestedBy: string } & (
   | { threadId: string; turnRequestId: string; continued?: true; id?: never; eventId?: never }
   | { id: string; status: string; identifier: string | null; eventId: string; threadId?: never }
 )
-export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'webhook'; single?: true; thread?: string; environmentId?: string; /** Host-derived, never a schedule form field. */ codeReview?: true; /** Host-derived from the trigger or review repository, never a form field. */ repositoryKey?: string }
-/** What started a run: a GitHub event and the indexes of the triggers that took it, or the webhook requests it batched. */
-export type OccurrenceTrigger = { event: GitHubAutomationEvent | LinearAutomationEvent | SlackAutomationEvent; triggers: number[] } | { webhook: { requests: WebhookRequest[] } }
+export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'composio' | 'webhook'; single?: true; thread?: string; environmentId?: string; /** Host-derived, never a schedule form field. */ codeReview?: true; /** Host-derived from the trigger or review repository, never a form field. */ repositoryKey?: string }
+/** What started a run: an external event and the indexes of the triggers that took it, or the webhook requests it batched. */
+export type OccurrenceTrigger = { event: GitHubAutomationEvent | LinearAutomationEvent | SlackAutomationEvent | ComposioAutomationEvent; triggers: number[] } | { webhook: { requests: WebhookRequest[] } }
 /** One finished run to post: the automation, how it ended, and the task it made or added to. */
 export type RunNotice = {
   ownerId: string; workspaceId: string; scheduleId: string; title: string; channel: string; locale: 'zh-CN' | 'en'; status: 'succeeded' | 'failed'
@@ -41,6 +42,10 @@ export type AutomationSeams = {
   changed?: (tx: PoolClient, workspaceId: string) => Promise<void>
   /** The Linear team IDs the person's own Linear connection can see, or null without one. */
   linearTeams?: (ownerId: string) => Promise<Set<string> | null>
+  /** Active enabled Composio connected accounts for the person, or null when Composio/webhook is not configured. */
+  composioAccounts?: (ownerId: string) => Promise<readonly ActiveComposioAccount[] | null>
+  /** Provision active Composio trigger instances on create/update/resume/restore (never on execute). */
+  provisionComposioTriggers?: (ownerId: string, triggers: readonly ComposioEventTrigger[], accounts: readonly ActiveComposioAccount[]) => Promise<void>
   /** 运行后发到 Slack: post a finished run to the channel, as the workspace's Slack app. */
   notify?: (input: RunNotice) => Promise<void>
   /** The channel IDs the workspace's Slack installation can see for the person, or null when they are not in it. */
@@ -74,7 +79,7 @@ export interface StoreHost {
   consented(actor: Actor, access: WorkspaceAccess, row: Pick<Schedule, 'run_as_user_id'>): void
   postAsConsented(actor: Actor, before: Pick<Schedule, 'owner_id' | 'run_as_user_id' | 'definition'>, def: Definition, runner: string): void
   source(tx: PoolClient, actor: Actor, workspaceId: string | null): Promise<void>
-  permission(tx: PoolClient, owner: string, botId: string | null, workspaceId: string | null, def: Definition): Promise<{ id: string; title: string; status: string } | null>
+  permission(tx: PoolClient, owner: string, botId: string | null, workspaceId: string | null, def: Definition, options?: { provision?: boolean }): Promise<{ id: string; title: string; status: string } | null>
   lockChat(tx: PoolClient, row: Schedule): Promise<void>
   report(tx: PoolClient, row: Schedule, o: Occurrence, status: string, result: unknown, error: string | null, streamId?: string): Promise<void>
   cancelPendingOccurrences(tx: PoolClient, row: Schedule): Promise<void>
@@ -121,7 +126,7 @@ export const MAX_ATTEMPTS = 3
 // The frozen request key is internal; keep the existing tool-response fields.
 export const SCHEDULE_COLUMNS = 'id,owner_id,run_as_user_id,workspace_id,bot_id,visibility,source_event_id,request_id,definition,request_definition,status,status_before_delete IS NOT NULL AS deleted,version,next_at,disabled_reason,webhook_key_hash IS NOT NULL AS webhook_key_set,folder,tags,created_at,updated_at'
 /** A run that fails one of these lost its creator's authority: the automation is paused with the code as its reason. */
-export const AUTHORITY_LOST = new Set(['scheduleStandingTaskUnavailable','scheduleWorkspaceAccessDenied','scheduleOwnerUnavailable','scheduleConversationUnavailable','scheduleBotUnavailable','scheduleRepositoryUnavailable','scheduleLinearUnavailable','scheduleSlackUnavailable','scheduleDeviceUnavailable','scheduleEnvironmentUnavailable','scheduleThreadUnavailable','scheduleRunAsUnavailable'])
+export const AUTHORITY_LOST = new Set(['scheduleStandingTaskUnavailable','scheduleWorkspaceAccessDenied','scheduleOwnerUnavailable','scheduleConversationUnavailable','scheduleBotUnavailable','scheduleRepositoryUnavailable','scheduleLinearUnavailable','scheduleSlackUnavailable','scheduleComposioUnavailable','scheduleDeviceUnavailable','scheduleEnvironmentUnavailable','scheduleThreadUnavailable','scheduleRunAsUnavailable'])
 /** Runs that count toward maxRunsPerDay: queued, running and finished, not skipped or cancelled. */
 export const COUNTED = "status IN ('pending','running','succeeded','failed')"
 

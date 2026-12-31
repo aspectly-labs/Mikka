@@ -83,6 +83,7 @@ export type PersonalSubmissionOptions = {
     webhook?: true
     linear?: true
     slack?: true
+    composio?: true
     codeReview?: true
   }
 }
@@ -111,7 +112,7 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
   const taskRequestSourceEventId=z.uuid().optional().parse(options.taskRequestSourceEventId)
   const factoryExecution = factoryExecutionEnvelopeSchema.optional().parse(options.factoryExecution)
   // An automation's run: the person's own request, sent by their schedule.
-  const schedule=z.object({ scheduleId: z.uuid(), occurrenceId: z.uuid(), evidence: z.string().min(1), event: z.literal(true).optional(), webhook: z.literal(true).optional(), linear: z.literal(true).optional(), slack: z.literal(true).optional(), codeReview: z.literal(true).optional() }).strict().optional().parse(options.schedule)
+  const schedule=z.object({ scheduleId: z.uuid(), occurrenceId: z.uuid(), evidence: z.string().min(1), event: z.literal(true).optional(), webhook: z.literal(true).optional(), linear: z.literal(true).optional(), slack: z.literal(true).optional(), composio: z.literal(true).optional(), codeReview: z.literal(true).optional() }).strict().optional().parse(options.schedule)
   const dedupeKey = submissionId
     ? submissionKey(userId, botId, submissionId)
     : `user_message:${randomUUID()}`

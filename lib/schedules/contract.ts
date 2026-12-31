@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isComposioToolkitSlug } from '@/lib/composio-accounts'
 import { SCHEDULE_READ_TOOL_IDS } from '@/lib/coordinator/scheduled-read-tools'
 import { slackUserId } from '@/lib/slack/user-id'
 import { taskTitleInputSchema } from '@/lib/task-title-input'
@@ -47,6 +48,12 @@ const slackReactionName = z.string().trim().regex(/^[a-z0-9_+'-]{1,100}$/)
 /** Slack events an automation can run on (decision 2026-11-15-2010); reaction_added needs the app's reactions subscription. */
 const SLACK_TRIGGER_EVENTS = ['message', 'mention', 'reaction_added'] as const
 export type SlackTriggerEvent = typeof SLACK_TRIGGER_EVENTS[number]
+const composioTriggerConfigValue = z.union([
+  z.string().max(1000),
+  z.number().finite(),
+  z.boolean(),
+  z.array(z.string().max(256)).max(50),
+])
 const eventTriggerSchema = z.discriminatedUnion('source', [
   z.object({
     source: z.literal('github'), event: z.enum(GITHUB_TRIGGER_EVENTS),
@@ -73,9 +80,20 @@ const eventTriggerSchema = z.discriminatedUnion('source', [
     reactions: z.array(slackReactionName).max(20).optional(),
     runWhen: z.string().trim().min(1).max(500).optional(),
   }).strict(),
+  z.object({
+    source: z.literal('composio'),
+    toolkit: z.string().refine(isComposioToolkitSlug),
+    trigger: z.string().trim().regex(/^[A-Z][A-Z0-9_]{1,127}$/),
+    accountId: z.string().trim().min(1).max(255).optional(),
+    config: z.record(z.string().min(1).max(128), composioTriggerConfigValue)
+      .refine(value => Object.keys(value).length <= 20)
+      .optional(),
+    runWhen: z.string().trim().min(1).max(500).optional(),
+  }).strict(),
 ]).refine(value => value.source !== 'github' || !value.pullAuthors?.length || supportsPullAuthors(value.event))
 export type EventTrigger = z.infer<typeof eventTriggerSchema>
 export type GitHubEventTrigger = Extract<EventTrigger, { source: 'github' }>
+export type ComposioEventTrigger = Extract<EventTrigger, { source: 'composio' }>
 export const MAX_AUTOMATION_EVENT_TRIGGERS = 20
 export const definitionSchema = z.object({
   title: z.string().trim().min(1).max(200), timezone: z.string().min(1).max(100), timing: timingSchema, task: taskSchema,
@@ -95,7 +113,7 @@ export const definitionSchema = z.object({
   /** 满足任一条件就运行: event triggers beside the timing. Only an automation that hands a Bot a task has them. */
   events: z.array(eventTriggerSchema).min(1).max(MAX_AUTOMATION_EVENT_TRIGGERS).optional(),
   /** Webhook: the automation's own URL starts a run; requests within `batchMinutes` of the first go to one run. */
-  webhook: z.object({ batchMinutes: z.number().int().min(0).max(60) }).strict().optional(),
+  webhook: z.object({ batchMinutes: z.number().int().min(0).max(60), runWhen: z.string().trim().min(1).max(500).optional() }).strict().optional(),
   /** 运行后发到 Slack: each finished run is posted to this channel of the workspace's Slack, in the locale saved here. */
   notify: z.object({ slack: z.object({
     channel: z.string().regex(/^[CG][A-Z0-9]{2,30}$/), locale: z.enum(['zh-CN', 'en']),

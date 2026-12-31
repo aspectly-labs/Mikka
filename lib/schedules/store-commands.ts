@@ -35,7 +35,7 @@ export async function createSchedule(
     if (!isDeepStrictEqual(old.request_definition, def) || old.workspace_id !== actor.workspaceId) throw new ScheduleError('scheduleRequestConflict')
     return { schedule: old, replayed: true }
   }
-  await host.permission(tx, actor.ownerId, actor.botId, actor.workspaceId, def)
+  await host.permission(tx, actor.ownerId, actor.botId, actor.workspaceId, def, { provision: true })
   const next = nextTime(def, host.clock(), true)
   const botId = actor.direct ? pageBot(def, actor.botId) : actor.botId
   const { rows } = await tx.query<Schedule>(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,visibility,source_event_id,request_id,definition,request_definition,status,next_at,request_origin) VALUES($1,$2,$3,$4,'workspace',$5,$6,$7,$7,'active',$8,$9) RETURNING ${SCHEDULE_COLUMNS}`, [randomUUID(), actor.ownerId, actor.workspaceId, botId, actor.direct ? null : actor.sourceEventId, cmd.requestId, def, next, origin])
@@ -119,7 +119,7 @@ export async function restoreSchedule(host: StoreHost, tx: PoolClient, actor: Ac
       await access.requireActiveMember(row.owner_id)
     }
     await host.conversation(tx, { ownerId: row.owner_id, workspaceId: row.workspace_id, botId: row.bot_id })
-    await host.permission(tx, await host.runner(access, row, row.definition), row.bot_id, row.workspace_id, row.definition)
+    await host.permission(tx, await host.runner(access, row, row.definition), row.bot_id, row.workspace_id, row.definition, { provision: true })
     next = nextTime(row.definition, host.clock())
     if (!next && runsOnSchedule(row.definition)) status = 'completed'
   }
@@ -172,7 +172,7 @@ export async function mutateScheduleState(
       throw new ScheduleError('scheduleRunAsConsentRequired', 403)
     const runner = await host.runner(access, row, def)
     host.postAsConsented(actor, row, def, runner)
-    await host.permission(tx, runner, row.bot_id, row.workspace_id, def)
+    await host.permission(tx, runner, row.bot_id, row.workspace_id, def, { provision: !metadataOnly })
     if (def.task.kind === 'dispatch_task' && actor.direct && !row.source_event_id && row.visibility === 'workspace' && runner === row.owner_id) {
       reportBot = pageBot(def, actor.ownerId === runner ? actor.botId : row.bot_id)
     }
@@ -190,7 +190,7 @@ export async function mutateScheduleState(
   } else {
     if (status !== 'paused') throw new ScheduleError('scheduleNotPaused')
     host.consented(actor, access, row)
-    await host.permission(tx, await host.runner(access, row, def), row.bot_id, row.workspace_id, def)
+    await host.permission(tx, await host.runner(access, row, def), row.bot_id, row.workspace_id, def, { provision: true })
     next = nextTime(def, host.clock())
     status = next || !runsOnSchedule(def) ? 'active' : 'completed'
   }
@@ -231,6 +231,9 @@ export async function duplicateSchedule(host: StoreHost, actor: Actor, cmd: Extr
     }
     const { definition, cleared } = await fitDefinition(host, tx, target, source.definition)
     const paused = cleared.length > 0
+    if (!paused && definition.events?.some(trigger => trigger.source === 'composio')) {
+      await host.permission(tx, target.ownerId, target.botId, target.workspaceId, definition, { provision: true })
+    }
     const next = paused ? null : nextTime(definition, host.clock(), true)
     const { rows } = await tx.query<Schedule>(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,visibility,source_event_id,request_id,definition,request_definition,status,next_at,request_origin,folder,tags)
       VALUES($1,$2,$3,$10,'workspace',NULL,$4,$5,$5,$6,$7,'page',$8,$9) RETURNING ${SCHEDULE_COLUMNS}`,
@@ -260,6 +263,7 @@ async function fitDefinition(host: StoreHost, tx: PoolClient, actor: Actor, orig
         scheduleThreadUnavailable: () => { const { singleThreadId: _id, ...rest } = definition; definition = { ...rest, eachRun: 'new_task' }; return 'thread' },
         scheduleLinearUnavailable: () => (drop('linear'), 'linear'),
         scheduleSlackUnavailable: () => { drop('slack'); const { notify: _notify, ...rest } = definition; definition = rest; return 'slack' },
+        scheduleComposioUnavailable: () => (drop('composio'), 'composio'),
         // A Bot's repository, or a repository a GitHub trigger names.
         scheduleRepositoryUnavailable: () => definition.events?.some(trigger => trigger.source === 'github') ? (drop('github'), 'github') : task.botId ? (definition = { ...definition, task: { ...task, botId: null } }, 'bot') : null,
       } as Record<string, () => string | null>)[error.code]?.()
@@ -290,7 +294,7 @@ export async function runAsSchedule(host: StoreHost, tx: PoolClient, actor: Acto
   const def: Definition = slack?.postAsRunner && actor.ownerId !== (target ?? row.owner_id)
     ? { ...row.definition, notify: { slack: (({ postAsRunner: _off, ...rest }) => rest)(slack) } } : row.definition
   const next = { ...row, run_as_user_id: target }
-  if (row.status === 'active') await host.permission(tx, await host.runner(access, next, def), row.bot_id, row.workspace_id, def)
+  if (row.status === 'active') await host.permission(tx, await host.runner(access, next, def), row.bot_id, row.workspace_id, def, { provision: true })
   else if (target) await host.runner(access, next, def)
   await host.cancelPendingOccurrences(tx, row)
   const updated = (await tx.query<Schedule>(`UPDATE user_schedules SET run_as_user_id=$2,definition=$4,webhook_key_hash=NULL,version=version+1,updated_at=$3 WHERE id=$1 RETURNING ${SCHEDULE_COLUMNS}`, [row.id, target, host.clock(), def])).rows[0]
@@ -313,7 +317,7 @@ export async function takeOverSchedule(host: StoreHost, tx: PoolClient, actor: A
   let reason: string | null = null
   if (status === 'active' || (status === 'paused' && row.disabled_reason)) {
     try {
-      await host.permission(tx, actor.ownerId, actor.botId, row.workspace_id, row.definition)
+      await host.permission(tx, actor.ownerId, actor.botId, row.workspace_id, row.definition, { provision: true })
       if (status === 'paused') { next = nextTime(row.definition, host.clock()); status = next || !runsOnSchedule(row.definition) ? 'active' : 'completed' }
     } catch (error) {
       if (!(error instanceof ScheduleError) || !AUTHORITY_LOST.has(error.code)) throw error

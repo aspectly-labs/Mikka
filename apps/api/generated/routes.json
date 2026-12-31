@@ -1381,6 +1381,15 @@
       "sourceHash": "47c6dcac131317b151a186e25a44735cbe5eae4070ad735a3115aa6ece6ee105"
     },
     {
+      "path": "/mikka/api/integrations/composio/triggers",
+      "template": "/api/integrations/composio/triggers",
+      "source": "app/api/integrations/composio/triggers/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "ae98018182adeca6a013dce65079a031d986be72b723854ac661563557d3b7f2"
+    },
+    {
       "path": "/mikka/api/integrations/github",
       "template": "/api/integrations/github",
       "source": "app/api/integrations/github/route.ts",
@@ -1614,6 +1623,15 @@
         "GET"
       ],
       "sourceHash": "8ddba58a6a67f012e64f85560810d990e870a9b1fa0596aed45748bc7e4be9c8"
+    },
+    {
+      "path": "/mikka/api/integrations/linear/teams",
+      "template": "/api/integrations/linear/teams",
+      "source": "app/api/integrations/linear/teams/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "e763a58448d9b3d1fbfb022a7e26e0faf3fd07907b78512588d849174c10ba92"
     },
     {
       "path": "/mikka/api/integrations/mcp",
@@ -3392,7 +3410,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "c2c4eaec97143df823eb74c898df65173a928e039495ea209668713d79da4736"
+      "sourceHash": "074f2ebdd6cef2c5cb6005599f0fe5077876ef22aa1b3dc306b1868854983f7e"
     },
     {
       "path": "/mikka/api/webhooks/github",
