@@ -128,8 +128,15 @@ export async function scheduleHistory(
     (${sql.raw(cancellableRun)} AND version=${row.version}) AS can_cancel`
     : sql`NULL AS operation_id,NULL AS event_id,CASE WHEN ${ownThread} THEN o.result - 'turnRequestId' END AS result,
       NULL AS error,NULL AS trigger,false AS can_cancel`
-  const { rows } = await drizzle(tx).execute(sql`SELECT id,schedule_id,version,due_at,status,attempts,started_at,finished_at,reported_at,${details}
-    FROM schedule_occurrences o WHERE schedule_id=${row.id} ORDER BY due_at DESC LIMIT 100`)
+  // drizzle(tx).execute returns raw PG timestamptz text ("YYYY-MM-DD HH:MM:SS+00"); format as UTC ISO-8601 for wire clients.
+  const { rows } = await drizzle(tx).execute(sql`SELECT id,schedule_id,version,
+    to_char(o.due_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS due_at,
+    status,attempts,
+    to_char(o.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS started_at,
+    to_char(o.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS finished_at,
+    to_char(o.reported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS reported_at,
+    ${details}
+    FROM schedule_occurrences o WHERE schedule_id=${row.id} ORDER BY o.due_at DESC LIMIT 100`)
   return { occurrences: rows }
 }
 
