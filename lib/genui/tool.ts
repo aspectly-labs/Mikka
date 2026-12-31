@@ -222,10 +222,36 @@ function executeRenderUi(rawInput: unknown, callId?: string): RenderUiOutput {
   return cardResponse(buildShorthandCard(input, defaultId))
 }
 
+/** Provider-universal object-root schema (OpenAI/Anthropic/Gemini require root `type: "object"`). */
+const renderUiToolSchema = z.object({
+  kind: z.enum(['card', 'choice', 'form', 'table', 'metric', 'checklist', 'diff', 'chart', 'preview'])
+    .describe('UI payload kind. Provide the fields matching the chosen kind.'),
+  id: nonEmpty.optional(),
+  title: nonEmpty.optional(),
+  card: z.record(z.string(), z.unknown()).optional().describe('For kind="card": canonical Mikka v1 StructuredCard.'),
+  question: nonEmpty.optional().describe('For kind="choice": question prompt.'),
+  multiSelect: z.boolean().optional(),
+  options: z.array(z.object({ id: nonEmpty, label: nonEmpty, description: z.string().max(1000).optional(), recommended: z.boolean().optional() })).min(1).max(12).optional(),
+  fields: z.array(z.object({ name: nonEmpty, label: nonEmpty, value: z.string().max(1000).optional(), required: z.boolean().optional(), detail: z.string().max(500).optional() })).min(1).max(20).optional(),
+  columns: z.array(nonEmpty).min(1).max(MAX_TABLE_COLUMNS).optional(),
+  rows: z.array(z.array(z.string().max(2000)).max(MAX_TABLE_COLUMNS)).max(MAX_TABLE_ROWS).optional(),
+  metrics: z.array(z.object({ id: nonEmpty.optional(), label: nonEmpty, value: nonEmpty, delta: z.string().max(400).optional(), tone: tone.optional(), progress: z.number().min(0).max(100).optional() })).min(1).max(12).optional(),
+  items: z.array(z.object({ id: nonEmpty, label: nonEmpty, detail: z.string().max(2000).optional(), status: z.enum(['pending', 'in_progress', 'done', 'blocked']), checkable: z.boolean().optional() })).min(1).max(40).optional(),
+  path: nonEmpty.optional(),
+  patch: z.string().max(64_000).optional(),
+  status: z.enum(['added', 'modified', 'deleted', 'renamed', 'untracked']).optional(),
+  chartType: z.enum(['bar', 'line']).optional(),
+  unit: z.string().max(24).optional(),
+  points: z.array(z.object({ label: nonEmpty, value: z.number().finite() })).min(1).max(24).optional(),
+  format: z.enum(['html', 'svg']).optional(),
+  source: z.string().min(1).max(MAX_PREVIEW_BYTES).optional(),
+  interactive: z.boolean().optional(),
+})
+
 export function createRenderUiTool() {
   return tool({
     description: 'Emit a validated structured UI card (choice, form, table, metric, chart, checklist, diff, or canonical ui_spec) or a sandboxed HTML/SVG preview widget. Layer 1 cards auto-render from mikka.ui.v1; for Layer 2 previews, include the returned fallbackMarkdown fenced block in your reply. Never use for permission or consent prompts.',
-    inputSchema: renderUiInputSchema,
+    inputSchema: renderUiToolSchema,
     execute: (input, ctx) => executeRenderUi(input, ctx.toolCallId),
   })
 }

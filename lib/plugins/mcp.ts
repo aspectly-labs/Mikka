@@ -94,9 +94,9 @@ export async function runMcpCommand(target: () => Promise<McpTarget>, command: M
     }
   } catch (error) {
     if (dispatched) return { error: 'mcpOutcomeUnknown' }
-    if (error instanceof PluginError) return { error: error.code }
     const code = hooks.code?.(error)
     if (code) return { error: code }
+    if (error instanceof PluginError) return { error: error.code }
     console.warn(redact(JSON.stringify({ event: 'mcp_unavailable', ...mcpFailure(error, stage, host) }), secrets))
     return { error: 'mcpUnavailable' }
   } finally {
