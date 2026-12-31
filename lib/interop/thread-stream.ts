@@ -1,10 +1,7 @@
-import { z } from 'zod'
 import { afterDatabaseCommit } from '@/lib/db/commit-effects'
-import { openPgListenClient, type PgListenHandle } from '@/lib/db/listen'
+import { notifyChannel, subscribeSharedCallback, THREAD_STREAM_CHANNEL } from '@/lib/db/listen'
 import { pool } from '@/lib/db'
 import { readEnv } from '@/lib/env/server'
-
-const THREAD_STREAM_CHANNEL = 'mikka_thread_stream_v1'
 
 export type ThreadStreamSignal = {
   kind: 'message' | 'status' | 'delta'
@@ -12,71 +9,14 @@ export type ThreadStreamSignal = {
   at: string
 }
 
-const wireSignalSchema = z.object({
-  id: z.uuid(),
-  kind: z.enum(['message', 'status', 'delta']),
-  runId: z.uuid().optional(),
-  at: z.string().optional(),
-})
-
 type Listener = (signal: ThreadStreamSignal) => void
 
 const listenersByKey = new Map<string, Set<Listener>>()
-let pgHandle: PgListenHandle | null = null
-let pgConnecting: Promise<void> | null = null
 
 function dispatchLocal(id: string, signal: ThreadStreamSignal): void {
   const bucket = listenersByKey.get(id)
   if (!bucket?.size) return
   for (const listener of bucket) listener(signal)
-}
-
-function handlePgNotification(payload: string | undefined): void {
-  if (!payload) return
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(payload)
-  } catch (error) {
-    console.warn('[thread-stream] invalid pg notification payload', error instanceof Error ? error.name : 'unknown')
-    return
-  }
-  const result = wireSignalSchema.safeParse(parsed)
-  if (!result.success) return
-  const signal: ThreadStreamSignal = {
-    kind: result.data.kind,
-    runId: result.data.runId ?? result.data.id,
-    at: result.data.at ?? new Date().toISOString(),
-  }
-  dispatchLocal(result.data.id, signal)
-  if (signal.runId !== result.data.id) dispatchLocal(signal.runId, signal)
-}
-
-async function ensurePgListener(): Promise<void> {
-  if (pgHandle || !listenersByKey.size) return
-  if (pgConnecting) return pgConnecting
-  pgConnecting = (async () => {
-    let handle: PgListenHandle | null = null
-    handle = await openPgListenClient(
-      THREAD_STREAM_CHANNEL,
-      'mikka-thread-stream',
-      handlePgNotification,
-      () => { if (pgHandle === handle) pgHandle = null },
-    )
-    if (!handle) return
-    if (!listenersByKey.size) {
-      await handle.close()
-      return
-    }
-    pgHandle = handle
-  })().finally(() => { pgConnecting = null })
-  return pgConnecting
-}
-
-function releasePgListenerIfIdle(): void {
-  if (listenersByKey.size > 0 || !pgHandle) return
-  const handle = pgHandle
-  pgHandle = null
-  void handle.close()
 }
 
 export interface ThreadStreamSubscription {
@@ -86,17 +26,24 @@ export interface ThreadStreamSubscription {
 
 /**
  * Multi-instance push subscription for `/api/v1/threads/[runId]/stream`.
- * Uses PostgreSQL `LISTEN mikka_thread_stream_v1` via `lib/db/listen.ts` while any
- * subscriber is active (zero idle connections, zero DB polling) and tears down cleanly when idle.
+ * Reuses Mikka's canonical shared PostgreSQL `LISTEN` session (`lib/db/listen.ts`)
+ * on `THREAD_STREAM_CHANNEL` (row IDs only, zero DB polling, automatic idle teardown).
  */
 export function subscribeThreadStream(
   initialKeys: readonly string[],
   listener: Listener,
 ): ThreadStreamSubscription {
   const trackedKeys = new Set<string>()
+  const shared = readEnv('MIKKA_DATABASE_URL') && pool?.options
+    ? subscribeSharedCallback(pool, THREAD_STREAM_CHANNEL, initialKeys, payload => {
+        listener({ kind: 'delta', runId: payload, at: new Date().toISOString() })
+      })
+    : null
+
   const addKey = (key: string) => {
     if (trackedKeys.has(key)) return
     trackedKeys.add(key)
+    shared?.addKey(key)
     let bucket = listenersByKey.get(key)
     if (!bucket) {
       bucket = new Set()
@@ -105,11 +52,11 @@ export function subscribeThreadStream(
     bucket.add(listener)
   }
   for (const key of initialKeys) addKey(key)
-  void ensurePgListener()
 
   return {
     addKey,
     unsubscribe() {
+      shared?.close()
       for (const key of trackedKeys) {
         const bucket = listenersByKey.get(key)
         if (!bucket) continue
@@ -117,12 +64,11 @@ export function subscribeThreadStream(
         if (bucket.size === 0) listenersByKey.delete(key)
       }
       trackedKeys.clear()
-      releasePgListenerIfIdle()
     },
   }
 }
 
-/** Dispatches locally immediately and broadcasts across replicas via PostgreSQL `NOTIFY`. */
+/** Dispatches locally immediately and broadcasts row IDs across replicas via `lib/db/listen.ts`. */
 export function publishThreadStream(
   id: string,
   signal: Omit<ThreadStreamSignal, 'at' | 'runId'> & { runId?: string },
@@ -134,8 +80,8 @@ export function publishThreadStream(
   if (runId !== id) dispatchLocal(runId, payload)
 
   if (!readEnv('MIKKA_DATABASE_URL') || typeof pool?.query !== 'function') return
-  const wire = JSON.stringify({ id, kind: signal.kind, runId, at })
-  void pool.query('SELECT pg_notify($1, $2)', [THREAD_STREAM_CHANNEL, wire]).catch(error => {
+  const ids = runId === id ? [id] : [id, runId]
+  void notifyChannel(pool, THREAD_STREAM_CHANNEL, ids).catch(error => {
     console.warn('[thread-stream] pg_notify unavailable', error instanceof Error ? error.name : 'unknown')
   })
 }
