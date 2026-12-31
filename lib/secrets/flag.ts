@@ -13,5 +13,9 @@ export class E2BKeyError extends Error {
 /** Personal E2B credentials are a self-hosted setting. */
 export const byoE2BKeyEnabled = (env: Readonly<Record<string, string | undefined>> = runtimeEnv()) => !isCloudEdition(env)
 
+/** Official Cloud hides personal-key error codes behind generic service unavailability. */
+export const publicE2BErrorCode = (code: E2BKeyErrorCode, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): E2BKeyErrorCode =>
+  !byoE2BKeyEnabled(env) && (code === 'e2b_key_missing' || code === 'e2b_key_invalid') ? 'e2b_unavailable' : code
+
 /** Storage cannot create secrets without this deployment encryption key. */
 export const workspaceSecretsConfigured = (env: Readonly<Record<string, string | undefined>> = runtimeEnv()) => Boolean(env.WORKSPACE_SECRETS_KEY?.trim())

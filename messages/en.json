@@ -2556,6 +2556,7 @@
     "messages": "Messages",
     "needsModelNoDevice": "No computer can run any preferred model",
     "needsMachineDescription": "Connect or turn on a computer first, or add your E2B API key to run in the cloud.",
+    "needsMachineDescriptionCloud": "Connect or turn on a computer first.",
     "AdditionalAnswer": ": additional answer",
     "textParagraph": "Text paragraph",
     "theQuestionDidNotFinishRetryIn": "The question did not finish. Retry in the original component.",
