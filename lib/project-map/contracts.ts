@@ -82,7 +82,7 @@ export type DecisionOption = z.output<typeof decisionOptionSchema>
 export type DecisionSourceLocator = z.output<typeof decisionSourceLocatorSchema>
 export type DecisionSourceInput = z.output<typeof decisionSourceSchema>
 export type DecisionActor =
-  | { kind: 'human'; user: IssueReader; workspaceId: string; originalMessageAt?: Date }
+  | { kind: 'human'; user: IssueReader; workspaceId: string }
   | { kind: 'bot'; userId: string; workspaceId: string; botId: string | null; sessionId?: string | null; messagePosition?: number; modelId?: string | null; harness?: string | null }
   | { kind: 'run'; userId: string; runId: string; workspaceId?: string; leaseId?: string | null; token?: string }
 
