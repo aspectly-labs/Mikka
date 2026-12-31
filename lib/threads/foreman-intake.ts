@@ -242,7 +242,7 @@ export async function startFactoryThread(
   })
   if (options?.afterCommit) {
     options.afterCommit(async () => { await deliver(receipt) })
-    return { threadId: receipt.input.threadId, duplicate: receipt.duplicate }
+    return { threadId: receipt.input.threadId, attemptId: receipt.input.attemptId, duplicate: receipt.duplicate }
   }
   return deliver(receipt)
 }
