@@ -86,6 +86,27 @@ new acp.AgentSideConnection(
           await say(params.sessionId, JSON.stringify({ computer: server ? { command: server.command, args: server.args, env: Object.fromEntries(server.env.map(e => [e.name, e.value])) } : null }))
           return { stopReason: 'end_turn' }
         }
+        const holdLine = text.split("\n").find(line => line.startsWith("STRESS_HOLD "))
+        if (holdLine) {
+          const { releaseFile, label = "hold", submit = false } = JSON.parse(holdLine.slice("STRESS_HOLD ".length))
+          await say(params.sessionId, `streaming:${label} `)
+          let cancelled = false
+          await new Promise(resolve => {
+            session.abort = () => { cancelled = true; resolve() }
+            const poll = () => {
+              if (cancelled || existsSync(releaseFile)) return resolve()
+              setTimeout(poll, 10)
+            }
+            poll()
+          })
+          if (cancelled) return { stopReason: "cancelled", usage: { totalTokens: 15, inputTokens: 10, outputTokens: 5 } }
+          if (submit) {
+            const server = session.mcp.find((s) => s.name === "mikka")
+            await callMcpTool({ command: server.command, args: server.args, env: Object.fromEntries(server.env.map((e) => [e.name, e.value])) }, "submit", { summary: `acp-${label}` })
+          }
+          await say(params.sessionId, `finished:${label}`)
+          return { stopReason: "end_turn", usage: { totalTokens: 15, inputTokens: 10, outputTokens: 5 } }
+        }
         const cancellation = text.includes("HANG") ? new Promise(resolve => {
           if (!text.endsWith("IGNORE_CANCEL")) session.abort = resolve
         }) : null

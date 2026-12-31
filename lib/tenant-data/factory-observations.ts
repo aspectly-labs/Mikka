@@ -40,6 +40,7 @@ export function executionObservations(task: TaskScope, candidateId: string, prod
     JOIN ${factoryTasks} t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=${task.userId} AND t."issueId"=${task.issueId}
     WHERE i.chunk->>'type'='tool-input-available' AND lower(i.chunk->>'toolName') IN ('bash','shell','mcp__mikka__verify_command')
       AND o.chunk->>'type' IN ('tool-output-available','tool-output-error')
+      AND coalesce(o.chunk->'preliminary', 'false'::jsonb) <> 'true'::jsonb
       AND i."createdAt">=r."startedAt" AND o."createdAt">=i."createdAt" AND o."createdAt"<=r."finishedAt"
     ORDER BY i.seq DESC,o.seq DESC LIMIT 33`)
 }

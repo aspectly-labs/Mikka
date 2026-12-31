@@ -49,6 +49,7 @@ function normalize(runId: string, rows: readonly ChunkRow[]): Normalized {
   const payloads = new Map<string, unknown>()
   const openText = new Map<string, Group>(), openReasoning = new Map<string, Group>()
   const calls = new Map<string, Group>()
+  const settled = new Set<string>()
   const dataParts = new Map<string, Group>()
   let lastKey = 'start'
   let unnamed = 0
@@ -103,11 +104,19 @@ function normalize(runId: string, rows: readonly ChunkRow[]): Normalized {
       if (raw.toolCallId === undefined) continue
       const id = scope(raw.toolCallId)
       const current = calls.get(id)
-      if (!current) continue
-      if (typeof raw.toolDurationMs === 'number' && Number.isFinite(raw.toolDurationMs) && raw.toolDurationMs >= 0) current.meta.durationMs = raw.toolDurationMs
-      if (raw.outputTruncated === true) current.meta.outputTruncated = true
-      current.chunks.push(type === 'tool-output-available' ? { type, toolCallId: id, output: ref(raw.output, `${id}:output`), dynamic: true }
-        : { type, toolCallId: id, errorText: typeof raw.errorText === 'string' ? raw.errorText : '', dynamic: true })
+      const preliminary = type === 'tool-output-available' && raw.preliminary === true
+      if (!current || (preliminary && settled.has(id))) continue
+      if (!preliminary) {
+        settled.add(id)
+        if (typeof raw.toolDurationMs === 'number' && Number.isFinite(raw.toolDurationMs) && raw.toolDurationMs >= 0) current.meta.durationMs = raw.toolDurationMs
+      }
+      current.meta.outputTruncated = raw.outputTruncated === true ? true : undefined
+      const next: UIMessageChunk = type === 'tool-output-available'
+        ? { type, toolCallId: id, output: ref(raw.output, `${id}:output`), dynamic: true, ...(preliminary ? { preliminary: true } : {}) }
+        : { type, toolCallId: id, errorText: typeof raw.errorText === 'string' ? raw.errorText : '', dynamic: true }
+      const last = current.chunks.at(-1) as { type?: string; preliminary?: boolean } | undefined
+      if (last?.type === 'tool-output-available' && last.preliminary === true) current.chunks[current.chunks.length - 1] = next
+      else current.chunks.push(next)
       continue
     }
     if (type === 'error') {

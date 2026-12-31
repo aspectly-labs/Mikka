@@ -133,7 +133,7 @@ export class RunRuntimeObservation {
     if (chunk.type.startsWith("tool-input-")) {
       if (this.tools.size < TOOL_LIMIT) this.tools.add(hash)
       else if (!this.tools.has(hash)) this.truncated = true
-    } else if (this.tools.has(hash) && !this.completedTools.has(hash)) {
+    } else if (!(chunk.type === "tool-output-available" && chunk.preliminary === true) && this.tools.has(hash) && !this.completedTools.has(hash)) {
       this.completedTools.add(hash)
       if (chunk.type === "tool-output-error") this.toolCallsFailed++
     }

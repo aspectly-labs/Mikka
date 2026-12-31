@@ -74,6 +74,10 @@ export interface RunMasker {
   add(secrets: ReadonlyArray<{ name: string; value: string }>): void
   /** Masks one string. */
   text(value: string): string
+  /** Splits a streaming buffer into `[maskedCommittedHead, rawHoldbackTail]` without slicing partial or overlapping secrets. */
+  split(value: string): [committed: string, tail: string]
+  /** Masks a live streaming snapshot, trimming any trailing prefix that could grow into a secret. */
+  preview(value: string): string
   /** Masks every string (values and object keys) in a JSON-like value. */
   deep<T>(value: T): T
   /** One chunk in, the chunks to persist out (in order). Holds back a possible secret start per streamed part. */
@@ -139,6 +143,11 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
     }
     return cut
   }
+  const split = (value: string): [string, string] => {
+    const cut = safeCut(value)
+    return [text(value.slice(0, cut)), value.slice(cut)]
+  }
+  const preview = (value: string) => split(value)[0]
   const deep = <T,>(value: T): T => {
     const walk = (input: unknown): unknown => {
       if (typeof input === "string") return text(input)
@@ -170,6 +179,8 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
   return {
     add,
     text,
+    split,
+    preview,
     deep,
     flush,
     chunk(input) {
@@ -182,6 +193,9 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
         const cut = safeCut(raw)
         if (cut < raw.length) pending.set(key, raw.slice(cut)); else pending.delete(key)
         return [{ ...deep({ ...chunk, [delta.textField]: "" }), [delta.textField]: text(raw.slice(0, cut)) } as unknown as RunChunk]
+      }
+      if (type === "tool-output-available" && chunk.preliminary === true && typeof chunk.output === "string") {
+        return [{ ...deep({ ...chunk, output: "" }), output: preview(chunk.output) } as unknown as RunChunk]
       }
       const end = ENDS[type]
       if (end && typeof chunk[end.idField] === "string") {
