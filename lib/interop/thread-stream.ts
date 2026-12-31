@@ -1,10 +1,9 @@
-import { eq } from 'drizzle-orm'
-import { afterDatabaseCommit } from '@/lib/db/commit-effects'
+import { afterDatabaseCommit, canObserveDatabaseCommit } from '@/lib/db/commit-effects'
 import { notifyChannel, subscribeSharedCallback, THREAD_STREAM_CHANNEL } from '@/lib/db/listen'
 import { withoutDatabaseClient } from '@/lib/db/request-scope'
-import { db, pool } from '@/lib/db'
-import { agentRuns } from '@/lib/db/schema'
 import { readEnv } from '@/lib/env/server'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export type ThreadStreamSignal = {
   kind: 'message' | 'status' | 'delta'
@@ -35,6 +34,11 @@ export interface ThreadStreamSubscription {
   unsubscribe(): void
 }
 
+async function loadAppPool() {
+  const mod = await import('@/lib/db/request-scope')
+  return mod.pool
+}
+
 /**
  * Multi-instance push subscription for `/api/v1/threads/[runId]/stream`.
  * Reuses Mikka's canonical shared PostgreSQL `LISTEN` session (`lib/db/listen.ts`)
@@ -46,15 +50,8 @@ export function subscribeThreadStream(
   onLost?: () => void,
 ): ThreadStreamSubscription {
   const trackedKeys = new Set<string>()
-  const shared = readEnv('MIKKA_DATABASE_URL') && pool?.options
-    ? subscribeSharedCallback(
-        pool,
-        THREAD_STREAM_CHANNEL,
-        initialKeys,
-        payload => { listener({ kind: 'delta', runId: payload, at: new Date().toISOString() }) },
-        onLost,
-      )
-    : null
+  let shared: { addKey(key: string): void; ready: Promise<boolean>; close(): void } | null = null
+  let unsubscribed = false
 
   const addKey = (key: string) => {
     if (trackedKeys.has(key)) return
@@ -69,10 +66,32 @@ export function subscribeThreadStream(
   }
   for (const key of initialKeys) addKey(key)
 
+  const ready = readEnv('MIKKA_DATABASE_URL')
+    ? loadAppPool()
+        .then(pool => {
+          if (unsubscribed) return false
+          if (!pool?.options) return true
+          const sub = subscribeSharedCallback(
+            pool,
+            THREAD_STREAM_CHANNEL,
+            [...trackedKeys],
+            payload => { listener({ kind: 'delta', runId: payload, at: new Date().toISOString() }) },
+            onLost,
+          )
+          shared = sub
+          return sub.ready
+        })
+        .catch(error => {
+          console.warn(JSON.stringify({ event: 'thread_stream_subscribe_unavailable', error: error instanceof Error ? error.name : 'unknown' }))
+          return false
+        })
+    : Promise.resolve(true)
+
   return {
     addKey,
-    ready: shared ? shared.ready : Promise.resolve(true),
+    ready,
     unsubscribe() {
+      unsubscribed = true
       shared?.close()
       for (const key of trackedKeys) {
         const bucket = listenersByKey.get(key)
@@ -96,15 +115,23 @@ export function publishThreadStream(
   const payload: ThreadStreamSignal = { kind: signal.kind, runId, at }
   dispatchLocal(ids, payload)
 
-  if (!readEnv('MIKKA_DATABASE_URL') || typeof pool?.query !== 'function') return
-  void notifyChannel(pool, THREAD_STREAM_CHANNEL, ids).catch(error => {
-    console.warn('[thread-stream] pg_notify unavailable', error instanceof Error ? error.name : 'unknown')
-  })
+  if (!readEnv('MIKKA_DATABASE_URL') || !UUID_RE.test(runId)) return
+  void loadAppPool()
+    .then(pool => (typeof pool?.query === 'function' ? notifyChannel(pool, THREAD_STREAM_CHANNEL, ids) : undefined))
+    .catch(error => {
+      console.warn(JSON.stringify({ event: 'thread_stream_notify_unavailable', error: error instanceof Error ? error.name : 'unknown' }))
+    })
 }
 
 async function resolveThreadStreamKeys(runId: string): Promise<string[]> {
-  if (!readEnv('MIKKA_DATABASE_URL') || typeof db?.select !== 'function') return [runId]
+  if (!readEnv('MIKKA_DATABASE_URL') || !UUID_RE.test(runId)) return [runId]
   try {
+    const [{ eq }, { db }, { agentRuns }] = await Promise.all([
+      import('drizzle-orm'),
+      import('@/lib/db/request-scope'),
+      import('@/lib/db/schema'),
+    ])
+    if (typeof db?.select !== 'function') return [runId]
     const [row] = await db
       .select({
         threadId: agentRuns.threadId,
@@ -118,7 +145,7 @@ async function resolveThreadStreamKeys(runId: string): Promise<string[]> {
     if (!row) return [runId]
     return [runId, row.threadId, row.retryOf, row.continuesRunId, row.parentRunId].filter((value): value is string => Boolean(value))
   } catch (error) {
-    console.warn('[thread-stream] thread key resolution unavailable', error instanceof Error ? error.name : 'unknown')
+    console.warn(JSON.stringify({ event: 'thread_stream_keys_unavailable', error: error instanceof Error ? error.name : 'unknown' }))
     return [runId]
   }
 }
@@ -133,6 +160,7 @@ export function notifyThreadStreamAfterCommit(
   runId: string,
   kind: ThreadStreamSignal['kind'],
 ): void {
+  if (!UUID_RE.test(runId) || !canObserveDatabaseCommit(executor)) return
   afterDatabaseCommit(executor, `thread-stream:${kind}:${runId}`, () =>
     withoutDatabaseClient(async () => {
       const keys = await resolveThreadStreamKeys(runId)

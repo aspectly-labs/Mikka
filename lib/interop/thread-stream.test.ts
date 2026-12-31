@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mock, test } from 'node:test'
+import { after, mock, test } from 'node:test'
 import { createSecretMasker, maskStreamStep } from '@/lib/secrets/mask'
 import { publishThreadStream } from './thread-stream'
+
+const savedMikkaDatabaseUrl = process.env.MIKKA_DATABASE_URL
+delete process.env.MIKKA_DATABASE_URL
+after(() => {
+  if (savedMikkaDatabaseUrl === undefined) delete process.env.MIKKA_DATABASE_URL
+  else process.env.MIKKA_DATABASE_URL = savedMikkaDatabaseUrl
+})
 
 const rootRunId = randomUUID()
 const durableThreadId = randomUUID()
