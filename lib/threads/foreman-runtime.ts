@@ -130,6 +130,27 @@ export async function recordForemanStream(input: ThreadForemanInput, sessionId: 
 
 type Authority = { deviceId: string; tokenId: string } | 'stop'
 
+async function persistSettledForemanOutput(
+  client: PoolClient,
+  input: ThreadForemanInput,
+  kind: string,
+  result: ThreadForemanResult,
+) {
+  // Always clear ephemeral streaming deltas on settlement so the settled reply is never duplicated.
+  const settledCards = (kind === 'answer' || kind === 'question') && 'cards' in result
+    ? extractValidForemanCards(maskDeep(result.cards, credentialMasker))
+    : []
+  if (settledCards.length) {
+    await assertCredentialSafeChat(input.ownerId, settledCards, drizzle(client))
+    await client.query(
+      `UPDATE factory_attempts SET output=(output - 'foremanStream') || jsonb_build_object('foremanCards', $2::jsonb) WHERE id=$1`,
+      [input.attemptId, JSON.stringify(settledCards)],
+    )
+    return
+  }
+  await client.query(`UPDATE factory_attempts SET output=output - 'foremanStream' WHERE id=$1`, [input.attemptId])
+}
+
 async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: string | null,
   result: ThreadForemanResult, authority?: Authority, failureCode?: string) {
   if (authority && authority !== 'stop') {
@@ -184,19 +205,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     needsSpec: !research && !sealedReadOnly && needsSpec === true,
   }) : null
   await settleForemanTurn(client, input, input.attemptId, kind)
-  // Always clear ephemeral streaming deltas on settlement so the settled reply is never duplicated.
-  const settledCards = (kind === 'answer' || kind === 'question') && 'cards' in result
-    ? extractValidForemanCards(maskDeep(result.cards, credentialMasker))
-    : []
-  if (settledCards.length) {
-    await assertCredentialSafeChat(input.ownerId, settledCards, drizzle(client))
-    await client.query(
-      `UPDATE factory_attempts SET output=(output - 'foremanStream') || jsonb_build_object('foremanCards', $2::jsonb) WHERE id=$1`,
-      [input.attemptId, JSON.stringify(settledCards)],
-    )
-  } else {
-    await client.query(`UPDATE factory_attempts SET output=output - 'foremanStream' WHERE id=$1`, [input.attemptId])
-  }
+  await persistSettledForemanOutput(client, input, kind, result)
   const work = decision && (row.home_event_id || (previous && !decision.continuation))
     ? await admitChildThread(client,input,row.environment_id,row.message,decision) : input
   const child = work.threadId !== input.threadId
