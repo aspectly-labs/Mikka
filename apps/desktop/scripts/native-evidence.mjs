@@ -49,7 +49,7 @@ const cryptoResult = z.strictObject({
   }).optional(),
 }).refine(value => value.passed ? value.identityMatches && value.available && value.encrypted && value.decrypted && !value.failure : Boolean(value.failure))
 const launch = z.strictObject({
-  mode: z.enum(['bundled', 'hosted']), profile: z.enum(['a', 'b']), phase: z.enum(['create', 'continue', 'verify']),
+  mode: z.literal('bundled'), profile: z.enum(['a', 'b']), phase: z.enum(['create', 'continue', 'verify']),
   passed: z.boolean(), crypto: cryptoResult.optional(), processExited: optionalYes,
   keychainLog: z.strictObject({
     observation: z.literal('after-launch-return'), lookupFailureCount: z.number().int().min(0).max(100),
@@ -71,7 +71,7 @@ const cryptoReport = z.strictObject({
   cleanup: z.enum(['passed', 'failed']),
 }).refine(value => !value.passed || (value.package?.passed && value.sameImmutablePackage && value.distinctProcesses === 3
   && value.cleanup === 'passed' && !value.failure && value.launches.length === 3
-  && value.launches.every((item, index) => item.passed && item.mode === ['bundled', 'hosted', 'bundled'][index]
+  && value.launches.every((item, index) => item.passed && item.mode === 'bundled'
     && item.profile === ['a', 'b', 'b'][index] && item.phase === ['create', 'continue', 'verify'][index]
     && item.crypto?.verifiedCanaries === index)))
 

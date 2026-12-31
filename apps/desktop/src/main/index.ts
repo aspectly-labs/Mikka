@@ -3,7 +3,6 @@
 import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, nativeTheme, net, protocol, safeStorage, session, shell, webContents } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { mkdir } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
 import { IPC, BUNDLED_IPC } from '@mikka/protocol/ipc'
@@ -13,12 +12,11 @@ import { nativeFactoryItem } from './native-factory-menu'
 import { desktopProfiles } from './desktop-profiles'
 import { registerBridge } from './bridge'
 import { allowBundledRequest, allowsOfficialUpdateGate, officialAccount } from './server-policy'
-import { AppLoadState, offlineReason, offlineRetryDelay } from './offline'
 import { NotificationCenter } from './notification-center'
-import { appExternalUrl, externalUrl, isTrustedFrame, navigationDecision } from './security'
+import { appExternalUrl, isTrustedFrame, navigationDecision } from './security'
 import { Updates, updateCopy, updateFailure } from './updates'
 import { UpdateGate, gateCopy, gateView, type GateState } from './launch-update'
-import { HOSTED_API_HEADERS, meetsMinimumVersion } from '@mikka/protocol/version'
+import { meetsMinimumVersion } from '@mikka/protocol/version'
 import { desktopTrayState } from '@mikka/protocol/bridge'
 import { windowAppearance } from './window-appearance'
 import { windowKindArgument } from '../window-kind'
@@ -45,7 +43,6 @@ import { DesktopTelemetry } from './telemetry'
 const APP_URL = __MIKKA_APP_URL__
 const APP_VERSION = __MIKKA_APP_VERSION__
 const FLAVOR = __MIKKA_FLAVOR__
-const APP_ORIGIN = new URL(APP_URL).origin
 
 // Custom schemes need an explicit opt-in to V8's normal code cache.
 protocol.registerSchemesAsPrivileged([
@@ -60,14 +57,8 @@ else if (FLAVOR === 'dev') app.setPath('userData', join(app.getPath('appData'), 
 if (process.platform === 'win32') app.setAppUserModelId('com.aspectlylabs.mikka')
 app.enableSandbox()
 
-// The hosted renderer remains a loopback development fixture only. A launch
-// flag may never bypass a saved server or replace production's local UI.
-const BUNDLED = FLAVOR !== 'dev' || process.env.MIKKA_DESKTOP_RENDERER !== 'hosted'
-  || !['localhost', '127.0.0.1', '[::1]'].includes(new URL(APP_URL).hostname)
-  || existsSync(join(app.getPath('userData'), 'servers.json'))
-const PARTITION = `${FLAVOR === 'dev' ? 'persist:mikka-dev' : 'persist:mikka'}${BUNDLED ? '-bundled' : ''}`
-const PAGE_URL = BUNDLED ? RENDERER_URL : APP_URL
-const PAGE_ORIGIN = BUNDLED ? RENDERER_ORIGIN : APP_ORIGIN
+// Desktop always loads the local bundled renderer on mikka://app.
+const PARTITION = FLAVOR === 'dev' ? 'persist:mikka-dev-bundled' : 'persist:mikka-bundled'
 
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', event => event.preventDefault())
@@ -75,7 +66,6 @@ app.on('web-contents-created', (_event, contents) => {
 
 let mainWindow: BrowserWindow | null = null
 let pendingClick: string | null = null
-let retrying: NodeJS.Timeout | null = null
 let bundledAuth: BundledAuth | null = null
 let telemetry: DesktopTelemetry | null = null
 let bundledLive: BundledLive | null = null
@@ -121,7 +111,7 @@ function deliverClick(href: string): void {
 /** Every Mikka page this app shows (main and child windows), for pushes the page subscribes to. */
 function sendToPages(channel: string, value: unknown): void {
   for (const contents of webContents.getAllWebContents()) {
-    if (!contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(channel, value)
+    if (!contents.isDestroyed() && isTrustedFrame(contents.getURL(), RENDERER_URL)) contents.send(channel, value)
   }
 }
 
@@ -157,31 +147,20 @@ async function openNotificationSettings(): Promise<void> {
 }
 
 function registerSession(): void {
-  // The launch gate, update and offline windows use the default session and need no permission; deny by default.
+  // The launch gate and update windows use the default session and need no permission; deny by default.
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
   const appSession = session.fromPartition(PARTITION)
   appSession.setPermissionRequestHandler((contents, permission, callback) => {
-    callback(permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
+    callback(permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), RENDERER_URL))
   })
-  appSession.setPermissionCheckHandler((contents, permission) => permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), PAGE_URL))
-  if (BUNDLED) {
-    appSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, ({ url }, done) => {
-      done({ cancel: !allowBundledRequest(currentAccount(), url) })
-    })
-    return
-  }
-  appSession.webRequest.onBeforeSendHeaders(({ url, requestHeaders }, callback) => {
-    if (URL.parse(url)?.origin === APP_ORIGIN) {
-      requestHeaders['x-mikka-client'] = 'desktop'
-      requestHeaders['x-mikka-client-version'] = APP_VERSION
-      Object.assign(requestHeaders, HOSTED_API_HEADERS)
-    }
-    callback({ requestHeaders })
+  appSession.setPermissionCheckHandler((contents, permission) => permission === 'clipboard-sanitized-write' && contents !== null && isTrustedFrame(contents.getURL(), RENDERER_URL))
+  appSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, ({ url }, done) => {
+    done({ cancel: !allowBundledRequest(currentAccount(), url) })
   })
 }
 
-/** The current account's server (#1557), or the sign-in page's; the build's server in hosted mode. */
+/** The current account's server (#1557), or the sign-in page's selected server. */
 function currentServer(): string {
   return bundledAuth?.serverUrl() ?? APP_URL
 }
@@ -217,16 +196,7 @@ function reloadForServer(): boolean {
 }
 
 function handleNavigation(event: Electron.Event, url: string): void {
-  const decision = navigationDecision(url, PAGE_URL)
-  if (decision === 'allow') return
-  event.preventDefault()
-  if (decision === 'external') openOutside(url)
-}
-
-/** HTTP(S) and mailto go to the system browser; other schemes are denied. */
-function openOutside(url: string): void {
-  const target = externalUrl(url)
-  if (target) void shell.openExternal(target)
+  if (navigationDecision(url, RENDERER_URL) !== 'allow') event.preventDefault()
 }
 
 function closeBundledScope(options: { notify?: boolean; change?: BundledSessionChange } = {}): void {
@@ -237,7 +207,7 @@ function closeBundledScope(options: { notify?: boolean; change?: BundledSessionC
     artifactPreviews,
     workspaceWindows: workspaceWindows(),
     main: mainWindow,
-    pageURL: PAGE_URL,
+    pageURL: RENDERER_URL,
     notify: options.notify ?? true,
     change: options.change,
   })
@@ -245,8 +215,8 @@ function closeBundledScope(options: { notify?: boolean; change?: BundledSessionC
 
 function openChild(url: string): void {
   if (gate) { bringToFront(); return }
-  const trusted = isTrustedFrame(url, PAGE_URL)
-  const artifact = BUNDLED && trusted && isArtifactPreviewUrl(url, RENDERER_URL)
+  const trusted = isTrustedFrame(url, RENDERER_URL)
+  const artifact = trusted && isArtifactPreviewUrl(url, RENDERER_URL)
   const child = new BrowserWindow({
     width: 1100,
     height: 800,
@@ -261,11 +231,11 @@ function openChild(url: string): void {
       devTools: !app.isPackaged,
       ...(trusted ? {
         preload: join(__dirname, 'preload.cjs'),
-        additionalArguments: [`--mikka-app-origin=${PAGE_ORIGIN}`, windowKindArgument(artifact ? 'artifact' : 'child')],
+        additionalArguments: [`--mikka-app-origin=${RENDERER_ORIGIN}`, windowKindArgument(artifact ? 'artifact' : 'child')],
       } : {}),
     },
   })
-  if (BUNDLED && trusted) {
+  if (trusted) {
     const bucket = artifact ? artifactPreviews : workspaceChildren
     bucket.add(child)
     child.once('closed', () => bucket.delete(child))
@@ -281,35 +251,12 @@ function openChild(url: string): void {
 }
 
 function openWindow(url: string): void {
-  const decision = navigationDecision(url, PAGE_URL)
-  if (decision === 'allow') openChild(url)
-  else if (decision === 'external') openOutside(url)
+  if (navigationDecision(url, RENDERER_URL) === 'allow') openChild(url)
 }
 
-let offlineAttempt = 0
-const appLoad = new AppLoadState(APP_ORIGIN)
-
-function loadApp(): void {
-  if (retrying) { clearTimeout(retrying); retrying = null }
-  if (mainWindow && !mainWindow.isDestroyed()) void mainWindow.loadURL(PAGE_URL)
-}
-
-function showOffline(reason: 'network' | 'server'): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return
-  const delay = offlineRetryDelay(offlineAttempt++)
-  if (!mainWindow.webContents.getURL().startsWith('file:')) {
-    const lang = /^zh\b/i.test(app.getLocale()) ? 'zh-CN' : 'en'
-    void mainWindow.loadFile(join(__dirname, 'offline.html'), { query: { app: currentServer(), reason, lang } })
-  }
-  if (retrying) clearTimeout(retrying)
-  retrying = setTimeout(() => { retrying = null; loadApp() }, delay)
-}
-
-/** Reload goes back to the app, never to the offline file it is showing. */
 function reloadApp(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
-  if (mainWindow.webContents.getURL().startsWith('file:')) loadApp()
-  else mainWindow.webContents.reload()
+  mainWindow.webContents.reload()
 }
 
 /**
@@ -358,7 +305,7 @@ function sendMenuCommand(command: DesktopMenuCommand): void {
     return
   }
   const contents = target.webContents
-  if (!contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(IPC.appMenuCommand, command)
+  if (!contents.isDestroyed() && isTrustedFrame(contents.getURL(), RENDERER_URL)) contents.send(IPC.appMenuCommand, command)
 }
 
 function factoryMenuItem() {
@@ -393,7 +340,7 @@ function commandWhenOpen(command: DesktopMenuCommand): void {
   createMainWindow()
   const contents = mainWindow?.webContents
   contents?.once('did-finish-load', () => {
-    if (!gate && !contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) {
+    if (!gate && !contents.isDestroyed() && isTrustedFrame(contents.getURL(), RENDERER_URL)) {
       contents.send(IPC.appMenuCommand, command)
     }
   })
@@ -439,7 +386,7 @@ function updateTray(raw: unknown): void {
 function closeTabOrWindow(): void {
   const target = commandTarget()
   if (!target) return
-  closeWindowTarget(target === mainWindow, isTrustedFrame(target.webContents.getURL(), PAGE_URL),
+  closeWindowTarget(target === mainWindow, isTrustedFrame(target.webContents.getURL(), RENDERER_URL),
     () => target.webContents.send(IPC.appMenuCommand, { type: 'tab.close' } satisfies DesktopMenuCommand), () => target.close())
 }
 
@@ -468,7 +415,7 @@ function createMainWindow(): void {
       experimentalFeatures: false,
       devTools: !app.isPackaged,
       partition: PARTITION,
-      additionalArguments: [`--mikka-app-origin=${PAGE_ORIGIN}`, windowKindArgument('main')],
+      additionalArguments: [`--mikka-app-origin=${RENDERER_ORIGIN}`, windowKindArgument('main')],
     },
   })
   markStartup('main.window.created')
@@ -484,30 +431,9 @@ function createMainWindow(): void {
   mainWindow.webContents.on('will-navigate', (event, url) => handleNavigation(event, url))
   mainWindow.webContents.on('will-redirect', (event, url) => handleNavigation(event, url))
   mainWindow.webContents.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument) {
-      resetTray()
-      appLoad.started(details.url)
-    }
+    if (details.isMainFrame && !details.isSameDocument) resetTray()
   })
-  mainWindow.webContents.on('did-finish-load', () => {
-    if (appLoad.finished(mainWindow?.webContents.getURL() ?? '')) {
-      offlineAttempt = 0
-      if (retrying) { clearTimeout(retrying); retrying = null }
-    }
-  })
-  mainWindow.webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown' || !mainWindow?.webContents.getURL().startsWith('file:')) return
-    const reload = input.key === 'F5' || ((input.control || input.meta) && input.key.toLowerCase() === 'r')
-    if (!reload) return
-    event.preventDefault()
-    loadApp()
-  })
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, _description, validatedURL, isMainFrame) => {
-    if (BUNDLED || !isMainFrame || errorCode === -3 || !validatedURL.startsWith(APP_ORIGIN)) return
-    appLoad.failedLoad()
-    showOffline(offlineReason(errorCode, net.isOnline()))
-  })
-  void mainWindow.loadURL(PAGE_URL)
+  void mainWindow.loadURL(RENDERER_URL)
 }
 
 function messageBox(options: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> {
@@ -533,7 +459,7 @@ const updates = new Updates(autoUpdater, {
   failed: error => { void messageBox({ type: 'error', ...updateFailure(copy(), error), buttons: [copy().ok] }) },
 }, version => {
   for (const contents of webContents.getAllWebContents()) {
-    if (!contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(IPC.appUpdateReady, version)
+    if (!contents.isDestroyed() && isTrustedFrame(contents.getURL(), RENDERER_URL)) contents.send(IPC.appUpdateReady, version)
   }
 })
 
@@ -594,12 +520,12 @@ function runUpdateGate(minimum: string): void {
  * itself, so a page cannot force an update the server does not require.
  */
 async function enforceMinimumVersion(): Promise<void> {
-  const allowed = () => allowsOfficialUpdateGate(currentAccount(), currentServer(), bundledAuth?.canConnect() ?? true)
+  const allowed = () => allowsOfficialUpdateGate(currentAccount(), currentServer(), bundledAuth?.canConnect() ?? false)
   if (!app.isPackaged || FLAVOR === 'dev' || gate || !allowed()) return
   let minimum: string
   try {
     const server = currentServer()
-    const requestSession = session.fromPartition(BUNDLED ? `${PARTITION}-backend` : PARTITION)
+    const requestSession = session.fromPartition(`${PARTITION}-backend`)
     const response = await requestSession.fetch(`${server.replace(/\/$/, '')}/api/version`, { headers: { origin: new URL(server).origin }, redirect: 'error', cache: 'no-store' })
     if (!response.ok) return
     const { minDesktopVersion } = await response.json() as { minDesktopVersion?: unknown }
@@ -650,7 +576,7 @@ function installMenu(): void {
     packaged: app.isPackaged,
     command: guardAppAction(() => gate !== null, bringToFront, sendMenuCommand),
     closeTab: guardAppAction(() => gate !== null, bringToFront, closeTabOrWindow),
-    newWindow: guardAppAction(() => gate !== null, bringToFront, () => openChild(PAGE_URL)),
+    newWindow: guardAppAction(() => gate !== null, bringToFront, () => openChild(RENDERER_URL)),
     reload: reloadApp,
     checkForUpdates: guardAppAction(() => gate !== null, bringToFront, () => { void checkForUpdates(true) }),
     openWebsite: () => { if (bundledAuth?.canConnect()) void shell.openExternal(officialAccount(currentAccount()) ? 'https://aspectlylabs.com/mikka' : currentServer()) },
@@ -665,83 +591,80 @@ async function start(): Promise<void> {
   // this makes this build its default handler. An unpackaged run would register Electron itself.
   if (app.isPackaged) app.setAsDefaultProtocolClient(appLinks.scheme)
   registerSession()
-  if (BUNDLED) {
-    const backend = session.fromPartition(`${PARTITION}-backend`)
-    // Which server the sign-in page targets; public facts only (server-directory.ts).
-    const directory = new ServerDirectory(join(app.getPath('userData'), 'servers.json'), APP_URL)
-    const vault = new SessionVault(join(app.getPath('userData'), 'credentials'), APP_URL, {
-      available: async () => await safeStorage.isAsyncEncryptionAvailable() && (process.platform !== 'linux' || !['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend())),
-      encrypt: value => safeStorage.encryptStringAsync(value),
-      decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
-    })
-    bundledAuth = new BundledAuth({
-      serverUrl: APP_URL, version: APP_VERSION, vault,
-      fetch: (url, init) => backend.fetch(url, init),
-      openExternal: url => shell.openExternal(url),
-      appLink: () => appLinks.issue(),
-      target: directory.restored,
-      targetChanged: url => directory.follow(url),
-      changed: change => {
-        const serverChanged = shownServer !== null && currentServer() !== shownServer
-        closeBundledScope({ notify: !serverChanged, change })
-        profiles.apply()
-        installMenu()
-        renderTray()
-        if (serverChanged) reloadForServer()
-      },
-      scopeChanged: () => closeBundledScope(),
-      retire: scope => { closeBundledScope({ notify: false }); return profiles.retire(scope, stopInstaller) },
-      returned: async next => {
-        if (!mainWindow || mainWindow.isDestroyed()) return
-        bringToFront()
-        const path = next === '/' ? '/mikka' : next === '/mikka' || next.startsWith('/mikka/') || next.startsWith('/mikka?') ? next : `/mikka${next}`
-        await mainWindow.loadURL(`${RENDERER_ORIGIN}${path}`)
-      },
-    })
-    markStartup('main.restore.start')
-    await bundledAuth.restore()
-    shownServer = bundledAuth.serverUrl()
-    markStartup('main.restore.end')
-    bundledLive = new BundledLive(bundledAuth, (owner, event) => {
-      const contents = webContents.fromId(owner)
-      if (contents && !contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(BUNDLED_IPC.liveEvent, event)
-    })
-    telemetry = new DesktopTelemetry({
-      key: typeof __MIKKA_POSTHOG_KEY__ === 'string' ? __MIKKA_POSTHOG_KEY__ : '',
-      host: typeof __MIKKA_POSTHOG_HOST__ === 'string' ? __MIKKA_POSTHOG_HOST__ : '',
-      version: APP_VERSION, flavor: FLAVOR,
-      publicSha: typeof __MIKKA_PUBLIC_SHA__ === 'string' ? __MIKKA_PUBLIC_SHA__ : '',
-      overlaySha: typeof __MIKKA_OVERLAY_SHA__ === 'string' ? __MIKKA_OVERLAY_SHA__ : '',
-    }, currentAccount, { file: join(app.getPath('userData'), 'telemetry.json'), send: (url, init) => net.fetch(url, init) })
-    const reporter = telemetry
-    process.on('uncaughtExceptionMonitor', error => reporter.mainError(error, 'uncaught_exception'))
-    process.on('unhandledRejection', reason => {
-      console.error('Unhandled rejection in main', reason instanceof Error ? reason.name : typeof reason)
-      reporter.mainError(reason, 'unhandled_rejection')
-    })
-    app.on('render-process-gone', (_event, _contents, details) => reporter.processGone('renderer', details.reason))
-    app.on('child-process-gone', (_event, details) => reporter.processGone(['GPU', 'Utility', 'Zygote', 'Sandbox helper', 'Pepper Plugin'].includes(details.type) ? details.type.toLowerCase().replace(' ', '-') : 'unknown', details.reason))
-    registerBundledBridge(bundledAuth, bundledLive, new BundledServers(bundledAuth, directory, {
-      fetch: (url, init) => backend.fetch(url, init),
-      appVersion: APP_VERSION,
-      enforceMinimum: app.isPackaged && FLAVOR === 'prod',
-    }), telemetry)
-    registerBundledProtocol(session.fromPartition(PARTITION), bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
-  }
+  const backend = session.fromPartition(`${PARTITION}-backend`)
+  // Which server the sign-in page targets; public facts only (server-directory.ts).
+  const directory = new ServerDirectory(join(app.getPath('userData'), 'servers.json'), APP_URL)
+  const vault = new SessionVault(join(app.getPath('userData'), 'credentials'), APP_URL, {
+    available: async () => await safeStorage.isAsyncEncryptionAvailable() && (process.platform !== 'linux' || !['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend())),
+    encrypt: value => safeStorage.encryptStringAsync(value),
+    decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
+  })
+  bundledAuth = new BundledAuth({
+    serverUrl: APP_URL, version: APP_VERSION, vault,
+    fetch: (url, init) => backend.fetch(url, init),
+    openExternal: url => shell.openExternal(url),
+    appLink: () => appLinks.issue(),
+    target: directory.restored,
+    targetChanged: url => directory.follow(url),
+    changed: change => {
+      const serverChanged = shownServer !== null && currentServer() !== shownServer
+      closeBundledScope({ notify: !serverChanged, change })
+      profiles.apply()
+      installMenu()
+      renderTray()
+      if (serverChanged) reloadForServer()
+    },
+    scopeChanged: () => closeBundledScope(),
+    retire: scope => { closeBundledScope({ notify: false }); return profiles.retire(scope, stopInstaller) },
+    returned: async next => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      bringToFront()
+      const path = next === '/' ? '/mikka' : next === '/mikka' || next.startsWith('/mikka/') || next.startsWith('/mikka?') ? next : `/mikka${next}`
+      await mainWindow.loadURL(`${RENDERER_ORIGIN}${path}`)
+    },
+  })
+  markStartup('main.restore.start')
+  await bundledAuth.restore()
+  shownServer = bundledAuth.serverUrl()
+  markStartup('main.restore.end')
+  bundledLive = new BundledLive(bundledAuth, (owner, event) => {
+    const contents = webContents.fromId(owner)
+    if (contents && !contents.isDestroyed() && isTrustedFrame(contents.getURL(), RENDERER_URL)) contents.send(BUNDLED_IPC.liveEvent, event)
+  })
+  telemetry = new DesktopTelemetry({
+    key: typeof __MIKKA_POSTHOG_KEY__ === 'string' ? __MIKKA_POSTHOG_KEY__ : '',
+    host: typeof __MIKKA_POSTHOG_HOST__ === 'string' ? __MIKKA_POSTHOG_HOST__ : '',
+    version: APP_VERSION, flavor: FLAVOR,
+    publicSha: typeof __MIKKA_PUBLIC_SHA__ === 'string' ? __MIKKA_PUBLIC_SHA__ : '',
+    overlaySha: typeof __MIKKA_OVERLAY_SHA__ === 'string' ? __MIKKA_OVERLAY_SHA__ : '',
+  }, currentAccount, { file: join(app.getPath('userData'), 'telemetry.json'), send: (url, init) => net.fetch(url, init) })
+  const reporter = telemetry
+  process.on('uncaughtExceptionMonitor', error => reporter.mainError(error, 'uncaught_exception'))
+  process.on('unhandledRejection', reason => {
+    console.error('Unhandled rejection in main', reason instanceof Error ? reason.name : typeof reason)
+    reporter.mainError(reason, 'unhandled_rejection')
+  })
+  app.on('render-process-gone', (_event, _contents, details) => reporter.processGone('renderer', details.reason))
+  app.on('child-process-gone', (_event, details) => reporter.processGone(['GPU', 'Utility', 'Zygote', 'Sandbox helper', 'Pepper Plugin'].includes(details.type) ? details.type.toLowerCase().replace(' ', '-') : 'unknown', details.reason))
+  registerBundledBridge(bundledAuth, bundledLive, new BundledServers(bundledAuth, directory, {
+    fetch: (url, init) => backend.fetch(url, init),
+    appVersion: APP_VERSION,
+    enforceMinimum: app.isPackaged && FLAVOR === 'prod',
+  }), telemetry)
+  registerBundledProtocol(session.fromPartition(PARTITION), bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
   profiles = desktopProfiles({
     auth: () => bundledAuth, telemetry: () => telemetry, updates, disconnect: disconnectDeviceProfile,
     tray: enabled => { if (enabled) installTray(); else { tray?.destroy(); tray = null } },
   })
   stopInstaller = registerBridge({
     ...profiles.bridge,
-    appUrl: APP_URL,
-    rendererUrl: PAGE_URL,
+    rendererUrl: RENDERER_URL,
     flavor: FLAVOR,
     openExternal: async url => {
       const server = currentServer()
       const target = appExternalUrl(url, server)
-      if (!target || (bundledAuth && !bundledAuth.canConnect())) throw new Error('openExternal accepts only app-origin HTTP(S) URLs')
-      if (bundledAuth && await openBundledWebPage(target, { serverUrl: server, auth: bundledAuth, openExternal: page => shell.openExternal(page) })) return
+      if (!target || !bundledAuth?.canConnect()) throw new Error('openExternal accepts only app-origin HTTP(S) URLs')
+      if (await openBundledWebPage(target, { serverUrl: server, auth: bundledAuth, openExternal: page => shell.openExternal(page) })) return
       await shell.openExternal(target)
     },
     pickRepo,

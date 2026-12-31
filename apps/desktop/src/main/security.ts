@@ -4,29 +4,32 @@
 import { normalizedRendererPath, RENDERER_ORIGIN } from './bundled-policy'
 import { OFFICIAL_SERVER } from './server-policy'
 
-export type NavigationDecision = 'allow' | 'external' | 'deny'
+export type NavigationDecision = 'allow' | 'deny'
 
-function appOrigin(url: URL | null): string | null {
+function rendererOrigin(url: URL | null): string | null {
   if (!url || url.username || url.password) return null
-  if (`${url.protocol}//${url.host}` === RENDERER_ORIGIN) return RENDERER_ORIGIN
+  return `${url.protocol}//${url.host}` === RENDERER_ORIGIN ? RENDERER_ORIGIN : null
+}
+
+function httpOrigin(url: URL | null): string | null {
+  if (!url || url.username || url.password) return null
   return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null
 }
 
-function sameAppUrl(candidate: string, appUrl: string): URL | null {
+function sameRendererUrl(candidate: string, appUrl: string): URL | null {
   const url = URL.parse(candidate)
-  const origin = appOrigin(url)
-  return origin && origin === appOrigin(URL.parse(appUrl)) ? url : null
+  const origin = rendererOrigin(url)
+  return origin && origin === rendererOrigin(URL.parse(appUrl)) ? url : null
 }
 
 function rendererPage(url: URL): boolean {
-  if (url.protocol !== 'mikka:') return true
   const path = normalizedRendererPath(url.pathname)
   return path !== null && !/^\/(?:api|assets)(?:\/|$)/.test(path)
 }
 
-/** True only for the app's own origin and, when bundled, a renderer page. */
+/** True only for a bundled `mikka://app` renderer page. */
 export function isTrustedFrame(frameUrl: string | undefined, appUrl: string): boolean {
-  const frame = frameUrl && sameAppUrl(frameUrl, appUrl)
+  const frame = frameUrl && sameRendererUrl(frameUrl, appUrl)
   return !!frame && rendererPage(frame)
 }
 
@@ -35,26 +38,23 @@ export function trustedIpcSender(frame: { url: string; parent: unknown } | null,
 }
 
 /**
- * `allow` keeps the navigation in the renderer: only the app's own origin.
- * Only the hosted development page may trigger external navigation. Bundled
- * clicks arrive through the isolated preload. A redirect or window.open
- * carries no proof of a click. Third-party sign-in (Google, GitHub) must
- * run in the system browser: embedded webviews are not an allowed OAuth
- * user-agent for those providers.
+ * `allow` keeps the navigation in the bundled renderer: only `mikka://app`.
+ * External clicks arrive through the isolated preload (`ACTIVATE_LINK`).
+ * A redirect or `window.open` carries no proof of a click and is denied.
+ * Third-party sign-in (Google, GitHub) runs in the system browser.
  */
 export function navigationDecision(
   candidate: string,
   appUrl: string
 ): NavigationDecision {
-  const target = sameAppUrl(candidate, appUrl)
+  const target = sameRendererUrl(candidate, appUrl)
   // The bundled root redirects to /mikka but has no IPC privileges itself.
   if (target) return target.pathname === '/' || rendererPage(target) ? 'allow' : 'deny'
-  const origin = appOrigin(URL.parse(appUrl))
-  return origin && origin !== RENDERER_ORIGIN && externalUrl(candidate) ? 'external' : 'deny'
+  return 'deny'
 }
 
 /** The URL handed to `shell.openExternal`, or null when it is not safe to open. */
-export function externalUrl(candidate: string): string | null {
+function externalUrl(candidate: string): string | null {
   if (!candidate || candidate.length > 2_048) return null
   const url = URL.parse(candidate)
   if (!url || url.username || url.password) return null
@@ -68,10 +68,11 @@ export function trimTrailingChar(value: string, char: string): string {
   return end === value.length ? value : value.slice(0, end)
 }
 
-/** The app-origin URL handed to `shell.openExternal` for OAuth, or null. */
+/** The app-origin URL handed to `shell.openExternal` for OAuth or server web pages, or null. */
 export function appExternalUrl(candidate: string, appUrl: string): string | null {
-  const url = sameAppUrl(candidate, appUrl)
-  if (!url || !['http:', 'https:'].includes(url.protocol)) return null
+  const url = URL.parse(candidate)
+  const origin = httpOrigin(url)
+  if (!url || !origin || origin !== httpOrigin(URL.parse(appUrl))) return null
   const path = trimTrailingChar(new URL(appUrl).pathname, '/')
   return url.pathname === path || url.pathname.startsWith(`${path}/`) ? url.href : null
 }

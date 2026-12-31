@@ -28,7 +28,7 @@ function validPackage() {
 function validCrypto() {
   return { version: 1, passed: true, platform: 'darwin', architecture: 'arm64', revision: 'a'.repeat(40), package: validPackage(),
     sameImmutablePackage: true, distinctProcesses: 3, cleanup: 'passed',
-    launches: ['create', 'continue', 'verify'].map((phase, index) => ({ mode: index === 1 ? 'hosted' : 'bundled', profile: index === 0 ? 'a' : 'b', phase, passed: true, processExited: true,
+    launches: ['create', 'continue', 'verify'].map((phase, index) => ({ mode: 'bundled', profile: index === 0 ? 'a' : 'b', phase, passed: true, processExited: true,
       crypto: { passed: true, phase, identityMatches: true, available: true, verifiedCanaries: index, encrypted: true, decrypted: true },
       keychainLog: { observation: 'after-launch-return', lookupFailureCount: 0, knownStatusCodes: [], truncated: false } })) }
 }
