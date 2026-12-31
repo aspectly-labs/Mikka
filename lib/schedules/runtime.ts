@@ -56,32 +56,43 @@ export const automationSeams:AutomationSeams={
   async dispatch(input){
     const { withWorkspaceFactorJob } = await import('@/lib/enterprise/workspace-factor-job')
     const { configuredReviewDispatch } = await import('@/lib/code-review/automation')
-    return withWorkspaceFactorJob(input.ownerId, input.workspaceId, () => configuredReviewDispatch(input, async configured => {
-      const { ownerId, workspaceId, task, event, source, single, thread, codeReview, repositoryKey } = configured
+    return withWorkspaceFactorJob(input.ownerId, input.workspaceId, () => configuredReviewDispatch(input, async (configured, afterCommit) => {
+      const { ownerId, workspaceId, task, event, source, single, thread, codeReview, repositoryKey, environmentId } = configured
       const botId = await dispatchBot(ownerId, workspaceId, task)
-      if (event && (!source || single || thread)) throw new ScheduleError('scheduleDispatchUnavailable', 403)
       let factoryExecution: ReturnType<typeof buildFactoryExecutionEnvelope> | undefined
+      let resolvedRepoKey: string | undefined = repositoryKey
       if (event) {
-        const [{ db }, { and, eq, isNull }, { bots }, { botRepository }] = await Promise.all([
+        if (!source || single || thread) throw new ScheduleError('scheduleDispatchUnavailable', 403)
+        // Device Foreman protocol does not yet carry untrusted external trigger evidence or read-only sealing.
+        const { hasDeviceForeman } = await import('../threads/device-models')
+        if (await hasDeviceForeman(ownerId, botId)) throw new ScheduleError('scheduleDeviceUnavailable', 403)
+        const [{ db }, { and, eq, isNull }, { bots }, { botRepository }, { projectRepositoryKey }] = await Promise.all([
           import('@/lib/db'), import('drizzle-orm'), import('@/lib/db/schema'), import('@/lib/bot-environment'),
+          import('@/lib/project-resources/contracts'),
         ])
         const [botRow] = await db.select({ repository: bots.repository, environmentId: bots.environmentId })
           .from(bots)
           .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
           .limit(1)
         const resolvedRepo = repositoryKey ?? (botRow
-          ? await botRepository({ workspaceId, environmentId: botRow.environmentId, repository: botRow.repository })
+          ? await botRepository({ workspaceId, environmentId: environmentId ?? botRow.environmentId, repository: botRow.repository })
           : null)
+        resolvedRepoKey = resolvedRepo ? projectRepositoryKey.safeParse(resolvedRepo).data : undefined
         factoryExecution = buildFactoryExecutionEnvelope({
           entrypoint: 'automation',
           taskKind: task.kind,
           codeReview: Boolean(codeReview),
           readOnly: Boolean(codeReview),
-          hasRepository: Boolean(resolvedRepo),
+          hasRepository: Boolean(resolvedRepoKey ?? resolvedRepo),
         })
       }
       const { submitAutomation } = await import('./standing-task')
-      return submitAutomation(configured, botId, factoryExecution)
+      return submitAutomation(
+        resolvedRepoKey ? { ...configured, repositoryKey: resolvedRepoKey } : configured,
+        botId,
+        factoryExecution,
+        afterCommit,
+      )
     }))
   },
   async changed(tx,workspaceId){await (await import('@/lib/live/lists')).scheduleListChanged(tx,workspaceId)},

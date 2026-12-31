@@ -308,6 +308,68 @@ test('dispatch_task automations run as their creator through their Factory', { s
     settings: { automation?: { scheduleId: string; occurrenceId: string; source: string; event?: string; codeReview?: true; repositoryKey?: string; factoryExecution: Record<string, unknown> } }
   }>('SELECT owner_id, bot_id, thread_id, environment_id, message, execution_device_id, outcome, settings FROM factory_thread_turns WHERE request_id=$1', [factoryRequest(id)])).rows[0]
 
+  const withHostedForeman = async (work: (sent: Array<{ content: unknown; options: unknown }>, bindBot: (botId: string) => Promise<void>) => Promise<void>) => {
+    const { randomBytes } = await import('node:crypto')
+    const { localRunFixture } = await import('../../tests/support/local-run-fixture')
+    const { handleForemanRequest } = await import('../eve/foreman/channel')
+    const { foremanHost } = await import('../eve/foreman/host')
+    const { handleEveProductRequest } = await import('../eve/product-gateway')
+    const origin = 'http://127.0.0.1:3100'
+    const savedEnv = Object.fromEntries(['BETTER_AUTH_SECRET', 'MIKKA_APP_ORIGIN', 'MIKKA_EVE_ORIGIN', 'WORKSPACE_SECRETS_KEY'].map(k => [k, process.env[k]]))
+    process.env.BETTER_AUTH_SECRET = randomUUID()
+    process.env.MIKKA_APP_ORIGIN = origin
+    process.env.MIKKA_EVE_ORIGIN = origin + '/mikka/api/agents'
+    process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
+    const sent: Array<{ content: unknown; options: unknown }> = []
+    const session = { id: 'wrun_' + randomUUID(), stream: () => [], async send(content: unknown, options: unknown) { sent.push({ content, options }); return { deliveryId: randomUUID() } } }
+    const args = { resolveSession: async () => session } as unknown as import('eve/channels').RouteHandlerArgs
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+      const pathname = new URL(request.url).pathname
+      if (pathname === '/mikka/api/internal/eve/tools') return handleEveProductRequest(request)
+      if (pathname === '/mikka/api/agents/eve/v1/mikka/thread-foreman') return handleForemanRequest(request, args, foremanHost)
+      return prevFetch(input as Parameters<typeof fetch>[0], init)
+    }) as typeof fetch
+    const { addKey } = await localRunFixture(fixture, [owner], 'schedule-hosted')
+    const key = await addKey(owner, 'anthropic', ['test-model'])
+    const bindBot = async (botId: string) => {
+      await fixture.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,$4,'test-model')
+        ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL`,
+        [owner, workspace.id, botId, key.id])
+    }
+    await bindBot(chat)
+    await bindBot(builder)
+    await configure(device, false)
+    try {
+      await work(sent, bindBot)
+    } finally {
+      await configure(device)
+      await fixture.query('DELETE FROM bot_model_choices WHERE "ownerId"=$1', [owner])
+      await fixture.query('DELETE FROM model_api_keys WHERE "ownerId"=$1', [owner])
+      globalThis.fetch = prevFetch
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+  }
+
+  await t.test('a GitHub event fails closed when a Device Foreman is paired', async () => {
+    await fixture.query(`INSERT INTO github_repository_installations("userId","remoteKey","githubAccountId","installationId","repositoryId") VALUES($1,'v2/github.com/acme/device-guard','1',1,99) ON CONFLICT DO NOTHING`, [owner])
+    const { schedule } = await create({ ...definition(builder), events: [{ source: 'github', event: 'pull_request_opened', repositories: ['v2/github.com/acme/device-guard'] }] })
+    assert.equal(await runtime.fireGitHubAutomations('github:dev-guard', 'pull_request', {
+      action: 'opened', sender: { login: 'ada', type: 'User' }, repository: { full_name: 'acme/device-guard' },
+      pull_request: { number: 1, title: 'PR 1', base: { ref: 'main' }, labels: [] },
+    }), 1)
+    const [run] = (await fixture.query<{ id: string }>('SELECT id FROM schedule_occurrences WHERE schedule_id=$1', [schedule.id])).rows
+    await tick()
+    const failed = await occurrence(run!.id)
+    assert.equal(failed.status, 'failed')
+    assert.equal(failed.error, 'scheduleDeviceUnavailable')
+  })
+
+  await withHostedForeman(async sent => {
   await t.test('a GitHub event runs each automation that takes it once, with the event marked as GitHub data', async () => {
     for (const repo of ['acme/web', 'acme/limits', 'acme/gate']) await fixture.query(`INSERT INTO github_repository_installations("userId","remoteKey","githubAccountId","installationId","repositoryId") VALUES($1,$2,'1',1,$3)`, [owner, `v2/github.com/${repo}`, repo.length])
     const triggered = (repository: string, extra: Partial<GitHubEventTrigger> = {}, max = 1): Definition => ({
@@ -341,6 +403,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
     assert.equal(turn.settings.automation?.factoryExecution.entrypoint, 'automation')
     assert.match(turn.settings.automation?.event ?? '', /^<github_event>\nevent: pull_request_opened\nrepository: acme\/web\nnumber: #7/)
     assert.equal((await fixture.query(`SELECT 1 FROM coordinator_events WHERE payload#>>'{schedule,occurrenceId}'=$1`, [run!.id])).rowCount, 0)
+    assert.ok(sent.some(entry => Array.isArray(entry.content) && entry.content.length === 2 && String(entry.content[0].text).includes('<github_event>')))
 
     const limited = (await create(triggered('acme/limits'))).schedule
     assert.equal(await runtime.fireGitHubAutomations('github:d4', 'pull_request', pr('acme/limits', 1)), 1)
@@ -398,6 +461,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
     const seen = await page<{ days: { costMicroUsd: number | null }[] }>(member, memberChat, { action: 'usage', scheduleId: capped.id })
     assert.equal(seen.days[0]!.costMicroUsd, null, 'another member sees runs, not spend')
   })
+  })
   await t.test('接手: an admin makes a member’s automation theirs; it runs as them, or waits paused when it uses what is not theirs', async () => {
     const memberBuilder = await seedBot(fixture, workspace.id, member, 'Member builder')
     const asMember = (def: Definition) => page<{ schedule: Schedule }>(member, memberChat, { action: 'create', requestId: randomUUID(), definition: def })
@@ -438,6 +502,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
     assert.notEqual(made.result!.threadId, before, '追加到同一个任务 starts a task of the admin’s own, not the member’s')
   })
 
+  await withHostedForeman(async (_sent, bindBot) => {
   await t.test('webhook: its own URL starts a run, batches within the window, takes a request ID once, and the old URL stops on a new one', async () => {
     const { schedule } = await create({ ...definition(null), maxConcurrent: 3, webhook: { batchMinutes: 0 } })
     const made = await page<{ schedule: Schedule & { webhook_key_set: boolean }; key: string }>(owner, chat, { action: 'webhook_key', scheduleId: schedule.id, version: schedule.version })
@@ -644,6 +709,25 @@ test('dispatch_task automations run as their creator through their Factory', { s
       runtime.automationSeams.slackChannels = seen
       await fixture.query('DELETE FROM mikka_slack_installations WHERE id=$1', [installation])
     }
+  })
+  await t.test('non-GitHub event automations on a repository-bound Bot forward the Bot repository into Foreman intake', async () => {
+    const repoEnvId = randomUUID()
+    await fixture.query(`INSERT INTO workspace_environments(id,"workspaceId","createdBy","updatedBy",name,scope,configuration)
+      VALUES($1,$2,$3,$3,'Repo env','workspace','{"repositoryKeys":["v2/github.com/acme/web"]}'::jsonb)`, [repoEnvId, workspace.id, owner])
+    const repoBot = await seedBoundBot(fixture, workspace.id, owner, { name: 'Repo webhook bot', environmentId: repoEnvId })
+    await bindBot(repoBot)
+    const { schedule } = await create({ ...definition(repoBot), maxConcurrent: 2, webhook: { batchMinutes: 0 } })
+    const { key } = await page<{ key: string }>(owner, chat, { action: 'webhook_key', scheduleId: schedule.id, version: schedule.version })
+    assert.equal((await runtime.receiveAutomationWebhook(key, '{"alert":"build red"}', 'repo-hook-1')).status, 'queued')
+    await tick()
+    const [ran] = (await fixture.query<{ id: string; status: string; result: { threadId: string } }>(`SELECT id,status,result FROM schedule_occurrences WHERE schedule_id=$1`, [schedule.id])).rows
+    assert.equal(ran!.status, 'succeeded')
+    const turn = await admittedTurn(ran!.id)
+    assert.ok(turn)
+    assert.equal(turn.settings.automation?.source, 'webhook')
+    assert.equal(turn.settings.automation?.repositoryKey, 'v2/github.com/acme/web')
+    assert.equal(turn.settings.automation?.factoryExecution.githubWriteAllowed, true)
+  })
   })
   await t.test('运行后发到 Slack: each finished run is posted once to its channel; a failed post never changes the run', async () => {
     const seenChannels = runtime.automationSeams.slackChannels, seenNotify = runtime.automationSeams.notify

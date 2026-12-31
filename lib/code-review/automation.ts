@@ -13,7 +13,10 @@ import { codeReviewInstructions } from './configuration'
 
 /** The normal schedule worker reads the live administrator configuration at
  * dispatch, then freezes it on its ordinary authenticated request event. */
-export async function configuredReviewDispatch<T>(input: DispatchInput, dispatch: (configured: DispatchInput) => Promise<T>): Promise<T> {
+export async function configuredReviewDispatch<T>(
+  input: DispatchInput,
+  dispatch: (configured: DispatchInput, afterCommit?: (fn: () => Promise<void>) => void) => Promise<T>,
+): Promise<T> {
   const [repository] = await db.select().from(workspaceCodeReviewRepositories).where(eq(workspaceCodeReviewRepositories.scheduleId, input.scheduleId))
   // A restored schedule whose configuration was deleted is still a review automation; without the
   // administrator's configuration it would run as an ordinary task, without the review restrictions.
@@ -24,8 +27,9 @@ export async function configuredReviewDispatch<T>(input: DispatchInput, dispatch
   }
   if (!repository.enabled || repository.workspaceId !== input.workspaceId || repository.ownerId !== input.ownerId
     || input.source !== 'github' || !input.event) throw new ScheduleError('scheduleDispatchUnavailable', 403)
-  return withProjectResourceLease(input.ownerId, input.workspaceId, async tx => {
-    await requireWorkspace(tx, input.workspaceId, input.ownerId, true)
+  const postCommit: Array<() => Promise<void>> = []
+  const value = await withProjectResourceLease(input.ownerId, input.workspaceId, async tx => {
+    await requireWorkspace(tx, input.workspaceId, input.ownerId, true, undefined, 'share')
     if (!await repositoryAvailable(input.workspaceId, repository.repository)) throw new ScheduleError('scheduleRepositoryUnavailable', 403)
     const client = await connectForCommitEffects(pool)
     try { return await withDatabaseClient(client, () => db.transaction(database => withDatabaseTransaction(database, async () => {
@@ -48,7 +52,12 @@ export async function configuredReviewDispatch<T>(input: DispatchInput, dispatch
         ? 'The workspace administrator authorized posting the concrete review findings to this pull request through the normal GitHub capability. Keep its existing permission gates. Never post credentials, private configuration or unrelated workspace content.'
         : 'Keep the review in this task report. No GitHub write is authorized by summary mode.',
     ].join('\n\n')
-    return dispatch({ ...input, codeReview: true, repositoryKey: repository.repository, task: { ...input.task, prompt } })
+    return dispatch(
+      { ...input, codeReview: true, repositoryKey: repository.repository, task: { ...input.task, prompt } },
+      fn => { postCommit.push(fn) },
+    )
     }))) } finally { client.release() }
   })
+  for (const run of postCommit) await run()
+  return value
 }

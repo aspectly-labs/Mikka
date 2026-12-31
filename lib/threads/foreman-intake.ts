@@ -201,6 +201,7 @@ export async function startFactoryThread(
   input: unknown,
   source?: NonNullable<ForemanSettings['reference']> & { sourceRunId: string; messageId: string | null },
   automation?: ForemanSettings['automation'],
+  afterCommit?: (fn: () => Promise<void>) => void,
 ) {
   const parsed = factoryThreadStart.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
@@ -214,11 +215,16 @@ export async function startFactoryThread(
   }
   const req = { ...request(owner, data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
   const existing = await replay(pool, req)
-  if (existing) return deliver(existing)
   const reference = source && { threadId: source.threadId, quote: source.quote }
   const settings: ForemanSettings = { delivery, needsSpec, repositoryKey, foremanModel, reference, automation: parsedAutomation }
-  const runtime = await prepare(req, botId, settings)
-  return deliver(await admit(req, settings, runtime, { botId, environmentId, surface:parsed.data.surface, expectedQuestionId:parsed.data.expectedQuestionId }))
+  const receipt = existing ?? await admit(req, settings, await prepare(req, botId, settings), {
+    botId, environmentId, surface: parsed.data.surface, expectedQuestionId: parsed.data.expectedQuestionId,
+  })
+  if (afterCommit) {
+    afterCommit(async () => { await deliver(receipt) })
+    return { threadId: receipt.input.threadId, duplicate: receipt.duplicate }
+  }
+  return deliver(receipt)
 }
 
 function carryAutomationPolicy(settings: ForemanSettings) {

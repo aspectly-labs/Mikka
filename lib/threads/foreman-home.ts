@@ -6,10 +6,11 @@ import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { recordPersonalSubmission } from '../coordinator/record-submission'
-import { agentRuns, coordinatorMessages, threads } from '../db/schema'
+import { agentRuns, coordinatorEvents, coordinatorMessages, factoryAttempts, factoryTasks, threads } from '../db/schema'
 import type { ThreadForemanInput, ThreadForemanResult } from '../eve/foreman/contract'
 import type { Delegation } from '../factory/foreman-decision'
 import { admitForemanTurn, authorizeForemanDelegation, settleForemanTurn, waitForForemanAnswer, type ForemanOutcome } from '../factory/foreman'
+import { activeFactoryQuestion } from '../factory/public-flow'
 import { historyModelLabel } from '../history-model'
 import { botChatChanged } from '../live/chats'
 import { coordinatorSessionChanged } from '../live/coordinator-session'
@@ -113,10 +114,11 @@ export async function waitForBotAnswer(scope: Home & { surface?: string }, event
   await db.transaction(async tx => {
     await lockBotChat(tx, scope)
     const { rows: [row] } = await tx.execute<{ threadId: string }>(sql`
-      SELECT t."threadId" FROM factory_tasks t
-      JOIN factory_attempts intake ON intake.id=t."attemptId" AND intake."taskId"=t.id
+      SELECT t."threadId" FROM ${factoryTasks} t
+      JOIN ${factoryAttempts} intake ON intake.id=t."attemptId" AND intake."taskId"=t.id
       JOIN ${threads} home ON home.id=t."threadId" AND home.owner_id=t."userId"
-        AND home.bot_id=t."botId" AND home.kind='bot_home' AND home.archived_at IS NULL
+        AND home.bot_id=t."botId" AND home.workspace_id=t."workspaceId"
+        AND home.kind='bot_home' AND home.archived_at IS NULL
       WHERE t."userId"=${scope.ownerId} AND t."workspaceId"=${scope.workspaceId}::uuid
         AND t."botId"=${scope.botId}::uuid AND t."issueId" IS NULL AND t.reason='foreman'
         AND intake.id=${eventId}::uuid`)
@@ -145,24 +147,33 @@ export async function settleHostedBotTurn(
   }>(sql`
     SELECT t."threadId", t."workspaceId", intake.output ? 'delegation' AS reserved,
       (t.status='waiting' AND intake.status='waiting') AS "awaitingAnswer",
-      (SELECT r.id FROM factory_tasks child JOIN factory_attempts a ON a.id=child."attemptId" AND a."taskId"=child.id
-        JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=child."userId" AND r."botId"=child."botId" AND r."workspaceId"=child."workspaceId"
-        JOIN ${threads} th ON th.id=r.thread_id AND th.owner_id=r."userId" AND th.workspace_id=r."workspaceId" AND th.bot_id=r."botId"
-        WHERE child."userId"=t."userId" AND child."botId"=t."botId" AND child."workspaceId"=t."workspaceId"
+      (SELECT r.id FROM ${factoryTasks} child JOIN ${factoryAttempts} a ON a."taskId"=child.id
+        JOIN ${agentRuns} r ON r.id=a."runId" AND r."issueId"=child."issueId" AND r."userId"=child."userId"
+          AND r."workspaceId"=child."workspaceId" AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
+        JOIN ${threads} work ON work.id=r.thread_id AND work.kind='work' AND work.archived_at IS NULL
+          AND work.owner_id=r."userId" AND work.workspace_id=r."workspaceId" AND work.bot_id=r."botId" AND work.issue_id=r."issueId"
+        WHERE child."userId"=t."userId" AND child."workspaceId"=t."workspaceId" AND child."botId"=t."botId"
           AND child.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`, 'taskId')}
           AND a.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`, 'attemptId')}
           AND r.id=${jsonbSafeUuid(sql`intake.output->'botDelegation'`, 'runId')}
-          AND child."issueId" IS NOT NULL LIMIT 1) AS "delegatedRunId",
-      EXISTS (SELECT 1 FROM factory_tasks child WHERE child."userId"=t."userId" AND child."botId"=t."botId" AND child."workspaceId"=t."workspaceId"
-        AND child."issueId" IS NOT NULL
-        AND (child."sourceEventId"=e.id OR EXISTS (SELECT 1 FROM coordinator_events root
-          WHERE root.id=${jsonbSafeUuid(sql`e.payload`, 'taskRequestSourceEventId')} AND root."userId"=e."userId" AND root."botId"=e."botId" AND child."sourceEventId"=root.id))
-        AND ((child.stage='clarify' AND child.status='waiting') OR EXISTS (
-          SELECT 1 FROM factory_questions q WHERE q."taskId"=child.id AND q."userId"=child."userId" AND q.status IN ('open','escalated')))) AS question
-    FROM factory_tasks t JOIN factory_attempts intake ON intake.id=t."attemptId" AND intake."taskId"=t.id
-    JOIN ${threads} home ON home.id=t."threadId" AND home.owner_id=t."userId" AND home.bot_id=t."botId" AND home.kind='bot_home' AND home.archived_at IS NULL
-    JOIN coordinator_events e ON e.id=intake.id AND e."userId"=t."userId" AND e."botId"=t."botId" AND e.kind='user_message'
-    WHERE t."userId"=${scope.ownerId} AND t."botId"=${scope.botId}::uuid AND t."issueId" IS NULL AND t.reason='foreman' AND intake.id=${eventId}::uuid`)
+          AND a.stage=intake.output#>>'{delegation,stage}'
+        LIMIT 1) AS "delegatedRunId",
+      EXISTS (SELECT 1 FROM ${factoryTasks} child
+        WHERE child."sourceEventId"=COALESCE(${jsonbSafeUuid(sql`e.payload`, 'taskRequestSourceEventId')},e.id)
+          AND child."userId"=t."userId" AND child."workspaceId"=t."workspaceId"
+          AND child."botId"=t."botId" AND ((child.stage='clarify' AND child.status='waiting') OR EXISTS (
+            SELECT 1 FROM factory_questions q WHERE q."taskId"=child.id AND q."userId"=child."userId"
+              AND q."candidateId" IS NOT DISTINCT FROM child."candidateId" AND ${sql.raw(activeFactoryQuestion)}))
+      ) AS question
+    FROM ${factoryTasks} t
+    JOIN ${factoryAttempts} intake ON intake.id=t."attemptId" AND intake."taskId"=t.id
+    JOIN ${threads} home ON home.id=t."threadId" AND home.kind='bot_home' AND home.owner_id=t."userId"
+      AND home.bot_id=t."botId" AND home.workspace_id=t."workspaceId" AND home.archived_at IS NULL
+    JOIN ${coordinatorEvents} e ON e.id=t."attemptId" AND e."userId"=t."userId" AND e."botId"=t."botId"
+      AND e.kind='user_message' AND e.payload->>'source'='person' AND e."deliveredAt" IS NOT NULL
+    WHERE t."attemptId"=${eventId}::uuid AND t."userId"=${scope.ownerId} AND t."botId"=${scope.botId}::uuid
+      ${scope.workspaceId ? sql`AND t."workspaceId"=${scope.workspaceId}::uuid` : sql``}
+      AND t.reason='foreman' AND t.status IN ('running','waiting') AND t.stage='clarify' AND t."issueId" IS NULL`)
   if (!source) return
   const response = options.response?.trim() || null
   // A committed child delegation survives turn interruption; an unfulfilled reservation or empty reply fails.
@@ -178,8 +189,8 @@ export async function settleHostedBotTurn(
         worker_run_id=${source.delegatedRunId ?? null},
         failure_code=${disposition === 'failed' ? options.failureCode ?? 'turn_failed' : null},
         finished_at=clock_timestamp()
-    WHERE attempt_id=${eventId}::uuid AND owner_id=${scope.ownerId} AND bot_id=${scope.botId}::uuid
-      AND thread_id=${source.threadId}::uuid AND outcome IS NULL`)
+    WHERE attempt_id=${eventId}::uuid AND owner_id=${scope.ownerId} AND workspace_id=${source.workspaceId}::uuid
+      AND bot_id=${scope.botId}::uuid AND thread_id=${source.threadId}::uuid AND outcome IS NULL`)
 }
 
 /** Bot and New Thread share admission. The Bot additionally owns its Home

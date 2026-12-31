@@ -51,9 +51,13 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   })
   await registerSession(scope, sessionId)
   const first = await admit()
-  assert.equal((await task('bot_home')).attemptId, first.eventId)
-  const admittedHomeTurn = (await pool.query('SELECT attempt_id,home_event_id,execution_device_id,message,outcome FROM factory_thread_turns WHERE attempt_id=$1', [first.eventId])).rows[0]
-  assert.deepEqual(admittedHomeTurn, { attempt_id: first.eventId, home_event_id: first.eventId, execution_device_id: null, message: prompt, outcome: null })
+  const openedHome = await task('bot_home')
+  assert.equal(openedHome.attemptId, first.eventId)
+  const admittedHomeTurn = (await pool.query('SELECT attempt_id,home_event_id,execution_device_id,message,outcome,stop_requested_at FROM factory_thread_turns WHERE attempt_id=$1', [first.eventId])).rows[0]
+  assert.deepEqual(admittedHomeTurn, { attempt_id: first.eventId, home_event_id: first.eventId, execution_device_id: null, message: prompt, outcome: null, stop_requested_at: null })
+  const { stopForemanTurn } = await import('../lib/threads/foreman-runtime')
+  await assert.rejects(stopForemanTurn(ownerId, workspaceId, openedHome.threadId, first.eventId), { code: 'runNotFound' })
+  assert.deepEqual((await pool.query('SELECT outcome,stop_requested_at FROM factory_thread_turns WHERE attempt_id=$1', [first.eventId])).rows[0], { outcome: null, stop_requested_at: null })
   assert.deepEqual(await homeFlow(), { stage: 'triage', stages: ['triage'], workStatus: 'working' })
   await waitForBotAnswer(scope, first.eventId)
   assert.equal((await homeFlow(first.eventId))?.needsYou?.kind, 'question')
@@ -576,7 +580,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     })
     assert.equal((await turn.receipt()).botDelegation.runId, runId)
     await t.test('an authorized GitHub trigger reaches the configured Worker as separate evidence', async () => {
-      const scheduled = await scheduledWorkerRequest(pool, scope, repo, deviceId)
+      const scheduled = await scheduledWorkerRequest(pool, scope, repo)
       const { firstWorkerAnchor } = await import('../lib/tenant-data/foreman-work')
       const { rows: [original] } = await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [runId])
       assert.equal(await firstWorkerAnchor(pool, ownerId, original.thread_id, scheduled.runId), undefined)

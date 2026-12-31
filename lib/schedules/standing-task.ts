@@ -33,6 +33,7 @@ export async function submitAutomation(
   input: DispatchInput,
   botId: string,
   factoryExecution?: FactoryExecutionEnvelope,
+  afterCommit?: (fn: () => Promise<void>) => void,
 ) {
   const { ownerId, workspaceId, scheduleId, occurrenceId, task, environmentId, event, source, codeReview, repositoryKey } = input
   // Keep the public occurrence out of the interactive request namespace.
@@ -65,7 +66,11 @@ export async function submitAutomation(
   }
   try {
     if (!threadId) {
-      const started = await startFactoryThread(owner, { ...request, botId, environmentId, message: task.prompt }, undefined, automation)
+      const started = await startFactoryThread(owner, { ...request, botId, environmentId, message: task.prompt }, undefined, automation, afterCommit)
+      if (afterCommit) {
+        afterCommit(async () => { await accepted(started.threadId) })
+        return { ...result, threadId: started.threadId, turnRequestId: requestId }
+      }
       return accepted(started.threadId)
     }
     const { rows: [target] } = await db.execute<{ issue_id:string|null; attempt_id:string|null; outcome:string|null; replay:boolean; acceptedRunId:string|null }>(sql`

@@ -5,6 +5,8 @@ import { FactoryError } from '../factory/contract'
 import { AgentProfileError } from '../factory/agent-profile-definition'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
+import { ScheduleError } from '../schedules/contract'
+import { WorkspaceError } from '../workspace-error'
 import { pool, withDatabaseClient } from '../db'
 import { afterDatabaseCommit } from '../db/commit-effects'
 import { notifyDeviceWork } from '../device-gateway-notify'
@@ -45,7 +47,7 @@ async function turn(client: Pick<PoolClient, 'query'>, input: ThreadForemanInput
       ft."attemptId"=a.id AND a."runId" IS NULL AND a.stage='clarify' AS active
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.owner_id=f.owner_id AND t.bot_id=f.bot_id
       AND t.workspace_id=f.workspace_id AND t.environment_id=f.environment_id AND t.archived_at IS NULL
-      AND ((t.kind='work' AND f.home_event_id IS NULL) OR (t.kind='bot_home' AND f.home_event_id=f.attempt_id))
+      AND ((t.kind='work' AND f.home_event_id IS NULL) OR (t.kind='bot_home' AND f.home_event_id=f.attempt_id AND f.runtime->>'harness'='ai_sdk'))
     JOIN bots b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
       AND b."environmentId"=t.environment_id AND b."archivedAt" IS NULL
     JOIN factory_attempts a ON a.id=f.attempt_id
@@ -208,6 +210,8 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
 
 function threadFailureCode(error: unknown) {
   if (error instanceof ActionFailureError) return error.code
+  if (error instanceof ScheduleError) return error.code
+  if (error instanceof WorkspaceError) return error.code === 'workspaceAccessDenied' ? error.code : 'threadCannotContinue'
   if (error instanceof FactoryError) return 'threadCannotContinue'
   if (error instanceof AgentProfileError) {
     if (error.code === 'agentHarnessMissing' || error.code === 'executionPlaceInvalid' ||

@@ -337,10 +337,10 @@ export async function deliverEveEvent(scope: EveScope, session: Session, eventId
             AND s.workspace_id=${scope.workspaceId}::uuid AND s.surface=${scope.surface}
             AND b."archivedAt" IS NULL FOR SHARE OF b SKIP LOCKED)` : sql``
     if (payload.eveSessionId && payload.eveSessionId !== session.id) {
-      const retired = (await tx.execute(sql`UPDATE coordinator_events
+      const retired = (await tx.execute<Parameters<typeof projectEventMessage>[2]>(sql`UPDATE coordinator_events
         SET "deliveredAt"=now(),"wakeLeaseUntil"=NULL,"wakeLastError"='threadReplaced'
         WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL ${available}
-        RETURNING id,kind,"runId","issueId",payload,tier,"createdAt"`)).rows[0] as any
+        RETURNING id,kind,"runId","issueId",payload,tier,"createdAt"`)).rows[0]
       if (!retired) return deferred
       await projectEventMessage(tx, scope, retired, false, 'threadReplaced')
       await notifyBotChatChanged(tx, scope)

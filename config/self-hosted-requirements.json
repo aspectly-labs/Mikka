@@ -1870,13 +1870,6 @@
     "behavior": "The Cloudflare sandbox adapter requires an injected workspace binding and a scoped grant. Ordinary Compose installations do not supply the private binding.",
     "test": "cloudflare/api/ingress/process-socket.test.mjs"
   },
-  "lib/eve/foreman.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Match each Bot turn to its owned Eve source and check dispatch receipts against the local execution ledger.",
-    "test": "tests/foreman.db.test.ts",
-    "suite": "test:coordinator-issue-create-db"
-  },
   "lib/eve/host-authorization.mjs": {
     "mode": "built-in",
     "environment": [],
@@ -2536,6 +2529,20 @@
     "behavior": "Select the Task run using the installation’s PostgreSQL relations, excluding group chat and late-bound Factory checker runs.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
     "suite": "test:coding-workspace-db"
+  },
+  "lib/threads/foreman-home.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Own Bot Home admission, lock serialization, question waiting, settlement, and transcript projection in PostgreSQL.",
+    "test": "tests/foreman.db.test.ts",
+    "suite": "test:coordinator-issue-create-db"
+  },
+  "lib/threads/foreman-input.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Validate Factory thread start, reply, and server-bound automation intake schemas with strict Zod contracts.",
+    "test": "lib/eve/foreman/foreman.test.ts",
+    "suite": "test:eve"
   },
   "lib/threads/invariants.ts": {
     "mode": "built-in",
