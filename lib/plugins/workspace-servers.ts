@@ -392,6 +392,27 @@ export class WorkspaceMcpServers {
     return { id: row.id, name: row.name, url: target.url, transport: target.transport, enabled: row.enabled, revision: row.revision,
       authKind: row.auth_kind, createdAt: row.created_at.toISOString(), headers: target.headers, disabledTools: disabled.map(tool => tool.name) }
   }
+
+  /** Fetch one SEP-1865 `ui://` resource from a Workspace MCP server for an active member. */
+  async readResource(userId: string, workspaceId: string, serverId: string, rawUri: string) {
+    const { parseUiResourceUri, unwrapMcpAppResource } = await import('./mcp-apps')
+    const resourceUri = parseUiResourceUri(rawUri)
+    await this.member(userId, workspaceId)
+    const row = await this.row(this.pool, workspaceId, serverId)
+    if (!row.enabled) throw new PluginError('mcpUnavailable', 403)
+    const result = await runMcpCommand(async () => {
+      const target = await this.target(row, this.principal(row, userId))
+      return { url: target.url, transport: target.transport, headers: target.headers, secrets: [...Object.values(target.headers), target.url] }
+    }, { resourceUri }, this.dependencies, {
+      ready: async () => {
+        await this.member(userId, workspaceId)
+        const current = await this.row(this.pool, workspaceId, serverId)
+        if (!current.enabled || current.revision !== row.revision) throw new PluginError('mcpConnectionChanged', 409)
+      },
+      code: error => error instanceof PluginError ? error.code : undefined,
+    })
+    return unwrapMcpAppResource(result as Parameters<typeof unwrapMcpAppResource>[0])
+  }
 }
 
 /**

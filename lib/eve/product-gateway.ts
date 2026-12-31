@@ -99,6 +99,7 @@ const defaultServices: EveProductGatewayServices = {
           return turn
         }
         if (action.kind === 'bind') await host.bindForemanSession(binding, action.sessionId)
+        else if (action.kind === 'stream') await host.recordForemanStream(binding, action.sessionId, action.chunks)
         else await host.finishForemanTurn(binding, action.sessionId, action.result)
         return { ok: true }
       }
