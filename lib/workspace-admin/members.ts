@@ -67,7 +67,8 @@ export async function transferBots(tx: MainTransaction, workspaceId: string, fro
   // A bot handed over runs on its new owner's resources, never on the previous owner's credentials.
   // A default chat route belongs to the old owner, not to the transferred Bot.
   await tx.execute(sql`update coordinator_bots set "botId"=null where "ownerId"=${fromUserId} and "workspaceId"=${workspaceId} and "botId" in ${ids}`)
-  await tx.update(bots).set({ ownerId: toUserId, archivedAt: null, updatedAt: new Date() }).where(and(inArray(bots.id, ids), eq(bots.workspaceId, workspaceId), ownedBy))
+  await tx.update(bots).set({ ownerId: toUserId, defaultProfileId: null, defaultPlannerId: null, archivedAt: null, updatedAt: new Date() })
+    .where(and(inArray(bots.id, ids), eq(bots.workspaceId, workspaceId), ownedBy))
   // The Bot's access policy follows its owner, so the new owner can manage and share it and the old one no longer can.
   await tx.execute(sql`select set_config('mikka.acl_actor',${toUserId},true),set_config('mikka.acl_source','bot_transfer',true)`)
   await tx.execute(sql`update resource_access_policies set "ownerId"=${toUserId} where kind='bot' and id in ${ids} and "ownerId" is distinct from ${toUserId}`)

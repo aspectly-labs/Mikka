@@ -9,6 +9,7 @@ import { readRunChain } from '../../threads/read'
 import { sendOwnedRunMessageInTransaction } from '../../run-control'
 import { notifyDeviceWork } from '../../device-gateway-notify'
 import { runChanged } from '../../live/panels'
+import { authorizeBlueprintWorker } from '../../factory/blueprint-authority'
 import { factoryEventId } from '../../factory/event-id'
 import { FactoryError } from '../../factory/contract'
 import { factoryRuntimeForBot } from '../../factory/runtime'
@@ -23,7 +24,7 @@ import type { DiffDependencies } from './service'
 import { diffDigest } from './patch'
 import { assertBatchMaskPolicy, assertBatchSafe, batchReceipt, freezeReviewComments, insertReviewBatch, lockReviewBoard,
   maskedReviewText, priorReviewBatch, readReviewBatch, requireLegacyReviewBatch, requireNativeReviewBatch, reviewMasks, settleReviewBatch, type ReviewBatchRow } from './batch-store'
-import { reviewFeedbackText } from './feedback'
+import { reviewDisplayText } from './feedback'
 import { assertFeedbackFactory, freezeReviewFactory, lockReviewFeedbackTarget } from './feedback-factory'
 import { nativeReviewSourceWitness, reviewSourceWitness } from './feedback-source'
 import { associatedGitHubPull } from './github'
@@ -72,11 +73,10 @@ export async function prepareAgentReviewInTransaction(tx: PoolClient, actor: Rev
     const factory = await freezeReviewFactory(tx, scope, snapshot, input.factory)
     const note = maskedReviewText(input.note ?? '', masks, 4000)
     const failedCheckRefs = [...new Set(input.failedCheckRefs.map(value => maskedReviewText(value, masks, 2000)))].sort()
-    const text = reviewFeedbackText(snapshot, comments, note, failedCheckRefs, failedChecks)
     const row = await insertReviewBatch(tx, actor, scope, snapshot, { id: input.batchId, requestId: input.requestId,
       requestDigest, expectedRevision: input.expectedRevision, destination: 'agent', frozen: {
         version: 1, runId, repoId, sourceVersion: snapshot.revision.version, commentIds: comments.map(comment => comment.id),
-        agent: { text, comments, note, failedCheckRefs, ...(failedChecks.length ? { failedChecks } : {}), ...(factory ? { factory } : {}) },
+        agent: { comments, note, failedCheckRefs, ...(failedChecks.length ? { failedChecks } : {}), ...(factory ? { factory } : {}) },
       } }, board.revision)
     await assertBatchMaskPolicy(actor, scope, masks)
     return row
@@ -182,6 +182,7 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
       if ('checkpointId' in witness && witness.checkpointId && !(await tx.query(`SELECT 1 FROM coding_workspace_checkpoint_reviews
         WHERE "runId"=$1 AND "repoId"=$2 AND "snapshotId"=$3 AND reason IS NULL FOR SHARE`, [runId, repoId, witness.checkpointId])).rowCount) throw outdated()
       const task = await assertFeedbackFactory(tx, fresh, agent.factory)
+      if (!task) throw new WorkspaceReviewError('workspace_review_unavailable')
       if (pull) {
         await tx.query(`SELECT "runId" FROM run_publications WHERE "runId"=ANY($1::uuid[]) AND "userId"=$2
           AND "issueId"=$3 AND "remoteKey"=$4 FOR SHARE`,
@@ -193,15 +194,15 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
       }
       let delivery: NonNullable<ReviewBatchReceipt['delivery']>
       const messageId = factoryEventId('workspace-review-message', current.id)
+      const text = reviewDisplayText(agent)
       if (live(fresh.status)) {
         if (fresh.stopped || (await readRunChain(tx, actor.userId, runId))?.latestRunId !== runId) throw outdated()
-        if (task && (task.stage !== 'execute' || task.status !== 'running'
-          || !(await tx.query('SELECT 1 FROM factory_attempts WHERE id=$1 AND "taskId"=$2 AND "runId"=$3 AND status=\'running\'',
-            [task.attemptId, task.id, runId])).rowCount)) throw outdated()
-        const deviceId = await sendOwnedRunMessageInTransaction(drizzle(tx), actor.userId, { runId, text: agent.text, messageId })
+        const grant = await authorizeBlueprintWorker(tx, { userId: actor.userId, workspaceId: actor.workspaceId, runId })
+        if (grant?.stage !== 'execute' || grant.taskId !== task.id || grant.attemptId !== task.attemptId) throw outdated()
+        const deviceId = await sendOwnedRunMessageInTransaction(drizzle(tx), actor.userId, { runId, text, messageId })
         wake = async () => { notifyDeviceWork(deviceId) }
         delivery = { kind: 'run_message', id: messageId, runId, ...(headSha ? { headSha } : {}) }
-      } else if (task) {
+      } else {
         const runtime = factoryRuntimeForBot(task.botId)
         let target = task
         if (target.stage === 'execute' && target.status === 'running') target = (await runtime.store.apply(actor.userId,
@@ -220,18 +221,13 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
         if (!queued || !wake) throw new WorkspaceReviewError('workspace_review_unavailable')
         delivery = { kind: 'factory_repair', id: repaired.task.attemptId, runId: queued.runId,
           ...(headSha ? { headSha } : {}) }
-      } else {
-        const result = await (await import('./feedback-continuation')).queueReviewContinuation(deps, tx, actor, fresh, current)
-        wake = result.wake
-        delivery = { kind: 'run_continuation', id: result.runId, runId: result.runId,
-          ...(headSha ? { headSha } : {}) }
       }
       if (delivery.kind !== 'run_message') {
-        // The complete request is already in the child's frozen prompt. This
+        // The complete request is already in the child's frozen input. This
         // existing thread row displays the owner's turn and is never sent to
         // the worker a second time. It commits with queue and batch receipt.
         await tx.query(`INSERT INTO run_messages (id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
-          VALUES ($1,$2,$3,$4,'owner',-1,clock_timestamp())`, [messageId, delivery.runId, actor.userId, agent.text])
+          VALUES ($1,$2,$3,$4,'owner',-1,clock_timestamp())`, [messageId, delivery.runId, actor.userId, text])
         await runChanged(tx, delivery.runId!)
       }
       delivery.messageId = messageId

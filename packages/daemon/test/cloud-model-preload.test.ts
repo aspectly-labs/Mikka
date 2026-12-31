@@ -204,7 +204,7 @@ it('does not reuse models after a binary changes or when a selected CLI is missi
   expect(reusableHostedModels(probe, probe.binaries)).toBeUndefined()
 })
 
-it('registers frozen reports before the first sync, exposes them in device status and refreshes six hours after handoff', async () => {
+it('registers an installed catalogue without launching a background refresh', async () => {
   vi.stubEnv('PATH', dirname(process.execPath))
   const root = tempDir(), claude = cli(root, 'claude_code')
   const probe = await probeHostedRuntimeModels({ claude_code: claude.binary })
@@ -229,11 +229,10 @@ it('registers frozen reports before the first sync, exposes them in device statu
   expect(claude.calls()).toBe(1)
   offset += 60_000
   await daemon.syncWithServer()
-  await waitFor(() => daemon.status().harnesses.some(info => info.models?.includes('refreshed-claude')))
-  expect(claude.calls()).toBe(2)
+  expect(claude.calls()).toBe(1)
 })
 
-it('keeps the normal real-probe path when a cloud worker has no preloaded result', async () => {
+it('does not probe an idle cloud worker without a preloaded result', async () => {
   vi.stubEnv('PATH', dirname(process.execPath))
   const root = tempDir(), claude = cli(root, 'claude_code')
   vi.spyOn(RpcServer.prototype, 'listen').mockResolvedValue()
@@ -242,7 +241,7 @@ it('keeps the normal real-probe path when a cloud worker has no preloaded result
     credential: 'fixture-credential', hostedSubscriptions: true, harnessBinaries: { claude_code: claude.binary }, modelProbe: true, quotaSource: null }).start()
   daemons.push(daemon)
   const models = () => daemon.status().harnesses.find(info => info.harness === 'claude_code')?.models
-  await waitFor(() => models()?.includes('fixture-claude'))
-  expect(models()).toEqual(['fixture-claude'])
-  expect(claude.calls()).toBe(1)
+  await daemon.syncWithServer()
+  expect(models()).toBeUndefined()
+  expect(claude.calls()).toBe(0)
 })

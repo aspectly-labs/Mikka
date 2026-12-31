@@ -1,7 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import { Sandbox } from 'e2b'
 import { z } from 'zod'
 import { wakeThreadDelivery } from '../run-completion-effects'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
@@ -9,9 +8,9 @@ import { isCloudEdition } from '@/lib/edition'
 import { e2bCreateAccount } from '@/lib/secrets/e2b-resource'
 import { agentRuns } from '../db/schema'
 import { connectForCommitEffects } from '../db/commit-effects'
-import { lockPendingTaskStartup, type PendingTaskStartup } from '../computer/queued-thread-placeholder'
+import type { PendingTaskStartup } from '../computer/queued-thread-placeholder'
 import { lockApprovedHandoff, type PausedPlanner } from '../factory/approved-spec-handoff'
-import { taskActivityChanged } from '../factory/activity-live'
+import { lockStartupAssignment } from './thread-machine-assignment'
 import { cloudStartupSpan, cloudStartupPhases, cloudStartupRunAttributes } from '@/lib/computer/startup-tracing'
 import { withRunSpan } from '@/lib/tracing/context'
 import { E2BKeyError } from '@/lib/secrets/flag'
@@ -22,8 +21,8 @@ import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { installComputerRuntime } from '@/lib/computer/e2b-provider'
 import { cloudTemplateOrigin, threadMachineTemplateKind } from '@/lib/cloud-template-models'
-import { computerTemplate, sizedTaskTemplate, withE2BErrors } from '@/lib/secrets/e2b-runtime'
-import { switchOfficialWorkerRelease, runtimeRequestOptions } from '@/lib/computer/official-runtime'
+import { computerTemplate, sizedTaskTemplate } from '@/lib/secrets/e2b-runtime'
+import { runtimeRequestOptions } from '@/lib/computer/official-runtime'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { logRuntimeRefreshFailure } from './thread-worker-logs'
 import { fencedPublication, threadWorkerPublication, REGISTRATION_WAITING } from '@/lib/computer/registration-command'
@@ -38,13 +37,12 @@ import {
   type ThreadMachineActionResult, type ThreadMachineRecord,
 } from './machine-types'
 import {
-  applyTxBudget, assertTaskMachineAvailable, budgetUntil, e2bSandboxOptions,
+  applyTxBudget, budgetUntil,
   isUnclaimedNeverStartedRun, isUnclaimedQueuedRun, lockPolicy, lockTaskMachine,
-  FactoryHandoffClosed, recordFailedThreadStart, RetainedTaskMachineUnavailable, sandboxGone,
+  FactoryHandoffClosed, recordFailedThreadStart, RetainedTaskMachineUnavailable,
   TaskComputeUnavailable, THREAD_MACHINE_SQL, threadDesktop, threadMachineProvider, threadMachineStartFailure,
 } from './thread-machines'
-import { replaceGoneSandbox } from './thread-machine-snapshots'
-import { adoptTaskMachine, adoptStandaloneMachine } from './thread-machine-handoff'
+import { retainedDesktopContinuation } from './thread-machine-handoff'
 import { type StandaloneStartMode, canAcknowledgeQueuedThreadStop, admitStandaloneStart, acknowledgeQueuedThreadStop } from './thread-machine-actions'
 import {
   releaseStoppedRegistration, abortStoppedQueuedRun, lockUnclaimedQuestionRuntimeRecovery,
@@ -52,65 +50,9 @@ import {
   type EnsureThreadMachineProvider, type ProvisionContext,
 } from './thread-machine-bootstrap'
 import { acquireAndRecordSandbox } from './thread-machine-sandbox'
-
-async function validateExactQuestionMachine(st: ProvisionContext, run: any, machine: ThreadMachineRecord | undefined): Promise<ThreadMachineActionResult | null> {
-  st.refreshPhase = st.timings.next('question_machine')
-  const continuation = run.questionContinuation
-  if (!continuation?.requireSessionResume || typeof continuation.requiredSandboxId !== 'string' ||
-    !machine?.sandboxId || machine.sandboxId !== continuation.requiredSandboxId ||
-    machine.ownerId !== st.actor.userId || machine.workspaceId !== st.actor.workspaceId ||
-    machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId || machine.issueId !== run.issueId ||
-    machine.botId !== run.runtimeBotId) throw new ComputerError(409, 'Original question machine unavailable')
-  if (st.refreshRuntime && (run.status !== 'failed' || (run.sessionId !== continuation.originSessionId &&
-    !(run.sessionId === null && st.unclaimedQuestionRecovery)))) throw new ComputerError(409, 'Original question machine unavailable')
-  st.refreshPhase = st.timings.next('question_source')
-  const source = await st.client.query(THREAD_MACHINE_SQL.questionSource, [
-    continuation.questionId, st.actor.userId, st.runId, continuation.originRunId, continuation.originSessionId,
-    run.agentId, run.deviceId, run.deviceRepoId, st.actor.workspaceId, run.runtimeBotId, run.issueId, machine.snapshotId, st.refreshRuntime,
-  ])
-  if (!source.rowCount) throw new ComputerError(409, 'Original question machine unavailable')
-  st.refreshPhase = st.timings.next('question_machine')
-  // A live worker may have claimed between answer commit and this wake.
-  // Its lease, credentials and native process must remain untouched.
-  if (['preparing', 'running', 'waiting_input'].includes(run.status) && isTimestampLive(run.leaseExpiresAt)) {
-    await st.client.query('COMMIT')
-    return { runId: st.runId, state: 'running' }
-  }
-  if (isTimestampLive(machine.workerLeaseUntil)) throw new ComputerError(409, 'Thread provisioning in progress')
-  return null
-}
-
-async function checkExistingRunningMachine(
-  st: ProvisionContext,
-  machine: ThreadMachineRecord,
-  freshTemplate: () => string,
-): Promise<{ early?: ThreadMachineActionResult; machine: ThreadMachineRecord }> {
-  st.refreshPhase = st.timings.next('provider_state')
-  const base = await e2bSandboxOptions(st.actor.userId, machine.sandboxId!)
-  const state = await withE2BErrors(st.actor.userId, false, () => Sandbox.getInfo(machine.sandboxId!, { ...base, ...runtimeRequestOptions(st.refreshBudget), ...(st.refreshBudget ? { retries: 0 } : {}) })).catch((error: unknown) => {
-    if (sandboxGone(error)) return null
-    throw error
-  })
-  st.refreshPhase = st.timings.next('admission')
-  if (!state) return { machine: await replaceGoneSandbox(st.client, st.runId, freshTemplate()) }
-  if (state.state !== 'paused' && !st.refreshRuntime) {
-    const current = await st.provider.connect(machine.sandboxId!, st.actor.workspaceId)
-    if ((await current.files.read('/opt/mikka/worker-source-sha', { user: 'root' })).trim() !== readEnv('MIKKA_CLOUD_WORKER_SHA'))
-      throw new ComputerError(409, 'Worker version mismatch; refresh the idle task runtime')
-    await switchOfficialWorkerRelease(current, { sourceCommit: readEnv('MIKKA_CLOUD_WORKER_SOURCE_COMMIT') ?? '', workerSha: readEnv('MIKKA_CLOUD_WORKER_SHA') ?? '', previousSha: readEnv('MIKKA_CLOUD_WORKER_SHA') ?? '' }, { deviceId: machine.deviceId ?? '', workspaceId: st.actor.workspaceId, operationId: st.leaseId }, 'verify')
-    await st.client.query('COMMIT')
-    return { early: { runId: st.runId, state: 'running' }, machine }
-  }
-  // The provider paused this sandbox on its own timeout. E2B stops billing
-  // at pause, so persist the end of the running interval before resuming.
-  await st.client.query(`UPDATE thread_machines SET "computeSeconds"="computeSeconds"+GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,"runningSince"=NULL,state='paused' WHERE "runId"=$1 AND "runningSince" IS NOT NULL`, [st.runId])
-  taskActivityChanged(st.client, st.runId)
-  machine.state = 'paused'
-  return { machine }
-}
+import { adoptOrAllocateThreadMachine, checkExistingRunningMachine, validateExactQuestionMachine } from './thread-machine-provision-checks'
 
 export type ThreadMachineStartMode = StandaloneStartMode | PausedPlanner | PendingTaskStartup
-const pendingTask = (mode?: ThreadMachineStartMode): mode is PendingTaskStartup => mode === 'factoryPending' || mode === 'quotaPending'
 
 async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?: ThreadMachineStartMode, deadline?: number) {
   const { client, actor, runId, leaseId } = st
@@ -125,11 +67,15 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   if (!compute || compute.provider !== 'e2b') throw new ComputerError(409, 'Task machine provider changed')
   const machineSize = compute.sku?.provider === 'e2b' ? compute.sku.size : run.agentDefinition?.projectExecution?.environment?.e2bMachineSize ?? undefined
   const requireVerifiedHardware = run.agentDefinition?.taskCompute?.requireVerifiedHardware === true
-  const checkPlacement = compute.sku && !st.exactQuestionMachine && !st.refreshRuntime && !run.retryOf && !run.questionContinuation && repositoryTask
+  const targetKind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
+  const checkPlacement = Boolean(compute.sku && !st.exactQuestionMachine && !st.refreshRuntime && !run.retryOf && !run.questionContinuation && repositoryTask)
   const priorSource = checkPlacement && run.issueId
     ? await previousTaskComputeSource(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, runId, repositoryKey: run.repoPath }) : null
+  const harnessChanged = Boolean(priorSource?.templateKind && targetKind && priorSource.templateKind !== targetKind)
+  const priorUnadoptable = Boolean(priorSource && ['ended', 'error'].includes(priorSource.state))
   const requiresPortableSource = Boolean(priorSource && (allocatedTaskProvider(priorSource) !== 'e2b' ||
-    (priorSource.size !== null && priorSource.size !== machineSize) || (requireVerifiedHardware && !priorSource.hardwareVerified)))
+    (priorSource.size !== null && priorSource.size !== machineSize) || (requireVerifiedHardware && !priorSource.hardwareVerified) ||
+    harnessChanged || priorUnadoptable))
   if (requiresPortableSource && (priorSource!.capture !== 'ready' || !portableTaskArchiveEnabled()))
     throw new TaskWorkspaceArchiveUnavailable()
   const freshTemplate = () => repositoryTask ? sizedTaskTemplate(run.runHarness, machineSize, runtimeEnv(), requireVerifiedHardware) : computerTemplate()
@@ -139,11 +85,11 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   let planner: PausedPlanner | undefined
   let reconnectAllocation = false
   if (typeof startMode === 'object' && !('epoch' in startMode)) planner = startMode
-  else if (startMode && !pendingTask(startMode)) reconnectAllocation = await admitStandaloneStart(client, actor, run, standalone, machine, startMode)
+  else if (startMode && startMode !== 'factoryPending') reconnectAllocation = await admitStandaloneStart(client, actor, run, standalone, machine, startMode)
   st.standalone = standalone
   st.reconnectAllocation = reconnectAllocation || Boolean(planner)
   if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
-    machine.botId !== run.runtimeBotId || machine.issueId !== null || run.botId !== null ||
+    machine.botId !== run.runtimeBotId || machine.issueId !== null || run.botId !== machine.botId ||
     (machine.deviceId && (machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId)) ||
     (!repositoryTask && run.repoPath !== `thread:${run.thread_id}`))) throw new ComputerError(409, 'Thread placement unavailable')
   if (machine?.snapshotId === hostedSnapshot || run.agentDefinition?.taskMachine) throw new ComputerError(409, 'Task machine provider changed')
@@ -152,6 +98,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
     if (!await canAcknowledgeQueuedThreadStop(client, actor, run, machine)) throw new ComputerError(409, 'Task runtime is busy')
     await abortStoppedQueuedRun(st, machine?.operationId)
   }
+  if (!st.refreshRuntime && !st.blueprint) throw new FactoryHandoffClosed()
   if (machine?.sandboxId && (machine.lifecycle?.requiresNativeExit === true || run.stopRequestedAt ||
     (run.stopReason === 'device_lost' && (run.startedAt != null || run.sessionId != null || run.deviceTokenId != null))) && run.report?.safePoint?.session !== 'exited')
     throw new ComputerError(409, 'Task runtime is busy')
@@ -175,37 +122,19 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   }
   if (machine?.state === 'ended') throw new ComputerError(409, 'Thread ended')
   if (!reconnectAllocation && !st.exactQuestionMachine && !st.retainedSandboxId && machine?.state === 'running' && machine.sandboxId) {
-    const checked = await checkExistingRunningMachine(st, machine, freshTemplate)
+    const checked = await checkExistingRunningMachine(st, run, machine, freshTemplate)
     if (checked.early) return { early: checked.early }
     machine = checked.machine
   }
   if (isTimestampLive(machine?.workerLeaseUntil) && machine?.state !== 'paused') throw new ComputerError(409, 'Thread provisioning in progress')
-  if ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
-    || await e2bCanReplaceOperation(client, actor.userId, machine.operationId)))) {
-    const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
-    const newThread = (run.threadRelation === 'fork' || run.threadRelation === 'side') && !run.retryOf && !run.continuesRunId
-    let adopted
-    if (standaloneSource) {
-      if (!kind || newThread) throw new RetainedTaskMachineUnavailable()
-      adopted = await adoptStandaloneMachine(client, actor, runId, run.runtimeBotId, standaloneSource)
-    } else if (!newThread && !requiresPortableSource && run.issueId && kind) {
-      adopted = await adoptTaskMachine(client, actor, runId, run, kind, checkPlacement && !run.continuesRunId ? machineSize : undefined)
-    }
-    if (adopted) { machine = adopted; st.retainedSandboxId = adopted.sandboxId }
-    else {
-      if (planner) throw new FactoryHandoffClosed()
-      if (run.issueId) await assertTaskMachineAvailable(client, actor, run.issueId, runId)
-      const template = freshTemplate()
-      st.selectEnvironmentSnapshot = repositoryTask
-      machine = (await client.query<ThreadMachineRecord>(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","snapshotId","operationId",state,"templateKind")
-        VALUES ($1,$2,$3,$4,$5,$6,$7,'starting',$8) ON CONFLICT ("runId") DO UPDATE SET
-        "snapshotId"=EXCLUDED."snapshotId","templateKind"=EXCLUDED."templateKind","issueId"=EXCLUDED."issueId",
-        "operationId"=EXCLUDED."operationId","environmentSnapshotId"=NULL RETURNING *`,
-      [runId, actor.workspaceId, actor.userId, run.runtimeBotId, run.issueId ?? null, template, randomUUID(), cloudTemplateOrigin(template)?.kind ?? null])).rows[0]
-    }
+  const lostRetainedMachine = Boolean(machine && !machine.sandboxId && (machine.issueId ?? null) === (run.issueId ?? null) &&
+    (machine.deviceId || machine.state === 'restore' || machine.snapshotState === 'unavailable'))
+  if (!lostRetainedMachine && ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
+    || await e2bCanReplaceOperation(client, actor.userId, machine.operationId))))) {
+    machine = await adoptOrAllocateThreadMachine(st, run, { targetKind, standaloneSource, requiresPortableSource, checkPlacement, machineSize, planner, repositoryTask, freshTemplate })
   }
-  // The normal adoption query picks the VM. Roll back a competing transfer atomically.
   if (planner && machine.sandboxId !== planner.sandboxId) throw new FactoryHandoffClosed()
+  if (retainedDesktopContinuation(run, machine)) st.reconnectAllocation = true
   if (st.retainedSandboxId && !st.refreshRuntime) {
     if (!isUnclaimedQueuedRun(run) || isTimestampLive(machine.workerLeaseUntil)) throw new ComputerError(409, 'Retained task runtime is busy')
     const idle = await client.query(THREAD_MACHINE_SQL.retainedIdleDevice, [machine.deviceId, actor.userId, runId])
@@ -241,7 +170,9 @@ async function deferFailedStart(st: ProvisionContext, failedSandboxId: string | 
       observedClosed = !issue || ['done', 'canceled', 'duplicate'].includes(issue.status) || Boolean(issue.content?.attrs?.mikka?.deletedAt)
     }
   } finally {
-    // Release this exact lease even if reading the task failed.
+    // Release this exact lease even if reading the task failed. Snapshot
+    // restore clears sandboxId before provider I/O, so match NULL sandboxId
+    // under the exact workerLeaseId fence as well.
     const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','startFailures')},0)+1,16)`
     const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
     await pool.query(`UPDATE thread_machines m SET state=CASE WHEN observer.status='queued'
@@ -251,7 +182,7 @@ async function deferFailedStart(st: ProvisionContext, failedSandboxId: string | 
         'observedStatus',observer.status,'observedStop',(observer."stopRequestedAt" IS NOT NULL),'observedClosed',(m."issueId" IS NOT NULL AND $6::boolean)),
       "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
       FROM agent_runs observer
-      WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
+      WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND (m."sandboxId" IS NOT DISTINCT FROM $4 OR m."sandboxId" IS NULL) AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
       [runId,actor.userId,actor.workspaceId,failedSandboxId,leaseId,observedClosed])
   }
 }
@@ -283,9 +214,12 @@ async function handleProvisionFailure(st: ProvisionContext, error: unknown, star
     : st.exactQuestionMachine
       ? pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "workerLeaseId"=$2', [runId, leaseId])
       : null
+  const lostRetainedFailure = st.reservedStartLease && Boolean(
+    st.machine && !st.machine.sandboxId && (st.machine.deviceId || st.machine.state === 'restore' || st.machine.snapshotState === 'unavailable'),
+  )
   if (leaseCleanup) {
     await leaseCleanup.catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
-  } else if (st.retainedSandboxId || (typeof startMode === 'object' && st.reservedStartLease)) {
+  } else if (st.retainedSandboxId || lostRetainedFailure || (typeof startMode === 'object' && st.reservedStartLease)) {
     const failedSandboxId = st.retainedSandboxId ?? (typeof startMode === 'object' ? startMode.sandboxId : null)
     await deferFailedStart(st, failedSandboxId).catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
     throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })
@@ -315,7 +249,7 @@ async function ensureThreadMachineInternal(
     await applyTxBudget(client, st.refreshBudget)
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
     if (initial.issueId) await lockTaskMachine(client, actor, initial.issueId)
-    if (pendingTask(startMode)) await lockPendingTaskStartup(client, actor, runId, startMode)
+    await lockStartupAssignment(st, startMode === 'factoryPending')
     const approval = initial.issueId && initial.kind === 'implement' && initial.status === 'queued'
       ? await lockApprovedHandoff(client, actor, runId) : undefined
     if (approval?.closed) throw new FactoryHandoffClosed()
@@ -398,7 +332,7 @@ export async function ensureThreadMachine(
 ): Promise<ThreadMachineActionResult> {
   z.uuid().parse(runId)
   const { rows: [run] } = await pool.query<typeof agentRuns.$inferSelect>(THREAD_MACHINE_SQL.ensureLookupRun, [runId, actor.userId, actor.workspaceId])
-  if (!run || run.deletedAt) throw new ComputerError(404, 'Thread unavailable')
+  if (!run || run.deletedAt || run.threadRelation === 'fork') throw new ComputerError(404, 'Thread unavailable')
   // Admission precedes even retained-machine connect/refresh. A refusal must
   // not acquire provisioning custody, rewrite its timer, or disturb an old VM.
   return withRunProjectResources(pool, run, async () => {
@@ -409,7 +343,7 @@ export async function ensureThreadMachine(
         if (!compute) throw new ComputerError(409, 'Task machine placement is unavailable')
         if (compute.provider === 'cloudflare') {
           if (refreshRuntime) throw new ComputerError(409, 'Cloudflare task images are release-bound')
-          return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId, pendingTask(startMode) ? startMode : undefined)
+          return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId, startMode === 'factoryPending' ? startMode : undefined)
         }
         const result = await ensureThreadMachineInternal(pool, actor, run, provider, desktop, refreshRuntime, startMode)
         // Do this after the bootstrap client is released. A queued reply may

@@ -7,7 +7,6 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, threads } from '@/lib/db/schema'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { taskActivityChanged } from '../factory/activity-live'
-import { ComputerError } from '@/lib/computer/store'
 import { cloudTemplateOrigin, threadMachineTemplateKind } from '@/lib/cloud-template-models'
 import { credentialScrubCommand } from '@mikka/protocol/credential-globs'
 import { e2bSnapshotFallbackSafe } from './e2b-compute-billing'
@@ -19,7 +18,6 @@ import {
   isUnclaimedQueuedRun,
   THREAD_MACHINE_SQL,
   threadMachineArchiveProvider,
-  type threadMachineProvider,
 } from './thread-machines'
 
 export type ThreadSnapshotRow = {
@@ -199,8 +197,9 @@ async function releaseUnusableSnapshot(pool: Pool, actor: Actor, runId: string, 
 
 /** One transition into `restore`: epoch + operation fence, the same task,
  * owner, workspace, repository and template kind, and a queued unstopped run.
- * Returns null when any guard no longer holds; the caller may then fall back
- * to the official template. A snapshot never crosses tasks. */
+ * Returns null when any guard no longer holds or when E2B rejects the snapshot
+ * as unusable (recording `unavailable` so callers fail closed without booting
+ * a blank template). A snapshot never crosses tasks. */
 export async function restoreThreadMachineFromSnapshot(
   pool: Pool,
   actor: Actor,
@@ -208,7 +207,6 @@ export async function restoreThreadMachineFromSnapshot(
   leaseId: string,
   expected: { sandboxId: string | null; kind?: string | null },
   template: string,
-  provider: Pick<typeof threadMachineProvider, 'create'>,
 ) {
   const transition = await writeTransaction(pool, async client => {
     const run = (await client.query(THREAD_MACHINE_SQL.restoreRun, [runId, actor.userId, actor.workspaceId])).rows[0]
@@ -243,11 +241,6 @@ export async function restoreThreadMachineFromSnapshot(
     if (!isE2bSnapshotUnusable(error)) throw error
     if (!await e2bSnapshotFallbackSafe(pool, actor.userId, transition.operationId)) throw error
     await releaseUnusableSnapshot(pool, actor, runId, transition.epoch, transition.operationId)
-    const replaced = await replaceGoneSandbox(pool, runId, template, leaseId)
-    // error-cause: the unusable snapshot is already recorded; this new error reports that the lease moved away
-    if (!replaced) throw new ComputerError(409, 'Thread provisioning cancelled')
-    const fallback = { application: 'mikka-thread', workspaceId: actor.workspaceId, runId, operationId: replaced.operationId }
-    const sandbox = await provider.create(replaced.snapshotId, replaced.operationId, fallback, actor.userId)
-    return { sandbox, machine: replaced }
+    return null
   }
 }

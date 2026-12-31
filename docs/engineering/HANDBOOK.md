@@ -104,6 +104,14 @@ Build inside Mikka's Pit-of-Success primitives so recurring security, SQL, proto
 | `aspectly-labs/Mikka-frontend` (public) | Shared Web and Electron UI, client, design and interaction tests | Paid UI source, copied assets, production credentials | `Mikka-frontend/scripts/policy.mjs`, `Mikka-frontend/scripts/budget.mjs` |
 | `aspectly-labs/mikka-cloud` (private) | Deployment policy, secret delivery (Infisical OIDC), staging/production promotion, rollback, runtime monitors, ops scheduler | Product application source | `scripts/ci/private-runner-placement.mjs` |
 
+### Sign-in before product use
+
+Every person must sign in before they can enter a workspace, configure a harness, choose a model, or start or operate a Factory turn. This applies equally to the web app, desktop, CLI and execution on a personal device. The service enforces identity and workspace permissions for each operation. Neither a loopback address nor an installed or paired device grants human access. Reuse only a validated session. Sign-out and session expiry close access until the person signs in again. Both Mikka Cloud and a user-operated Mikka server can authenticate the account. Scope settings, keys and connections to the selected server and account. Start with empty defaults on switch, then load that account's configuration. A self-hosted client must relay only through its own server, including when offline or retrying. Device execution runs on the paired computer. See the [sign-in decision](../design/decisions/2026-12-30-0158-sign-in-before-work.md).
+
+### Factory execution and account selection
+
+The [Blueprint and Worker decision](../design/decisions/2026-12-30-0524-blueprint-worker-authority.md) governs all dispatch. Both Bot and New chat enter the same Blueprint. Eve handles intake, including a direct answer through handoff and clarification while waiting for input. Only a current authorized stage may launch its worker. A worker may use its own configured route or inherit the task settings. Keep the exact credential through retries, follow-ups and placement changes. Require the owner's explicit choice to change billing source. Quota exhaustion pauses the run. A removed account stays unavailable even when another account offers the same model.
+
 ### Seven-layer backend and cross-repo primitive architecture
 
 Every recurring defect class maps to one executable primitive layer (full path map in [`docs/architecture/primitives.md`](../architecture/primitives.md)):
@@ -119,7 +127,7 @@ Every recurring defect class maps to one executable primitive layer (full path m
 ### Frontend one-version rule and zero patch-on-patch
 
 - **Shared patterns.** Reuse ApplicationShell, NavigationSidebar, WorkspaceTabBar, ContextPanel, ThreadScreen and Composer in `Mikka-frontend/packages/patterns`. Extend the shared variant or token instead of adding local overrides.
-- **One lifecycle per request.** Mikka owns orchestration in `lib/factory/contract.ts` and `lib/factory/public-flow.ts`. Mikka-frontend shows only visited stages, including for simple Q&A. Keep the work identity across attempts and reuse the idempotency key when retrying the same mutation. Follow the [Warp Factory and Stripe contracts](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/adr/0002-capy-figma-warp-factory-and-stripe-standards.md).
+- **One lifecycle per request.** Mikka evaluates `lib/factory/core-blueprint.json` in `lib/factory/blueprint-engine.ts` and checks the resulting grant in `lib/factory/blueprint-authority.ts`. Mikka-frontend shows only visited stages, including for simple Q&A. Keep the work identity across attempts and reuse the idempotency key when retrying the same mutation. Follow the [Warp Factory and Stripe contracts](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/adr/0002-capy-figma-warp-factory-and-stripe-standards.md).
 - **Decouple UI view models from dispatch projections:** Project full user-owned catalogues (models, credentials, tasks) directly rather than inferring UI rows or sort order from filtered backend scheduling candidates ([2026-11-22-2205](../design/decisions/2026-11-22-2205-headless-public-engine-and-ui-decoupling.md)).
 
 ### Breaking contracts and database migrations

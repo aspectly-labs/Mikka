@@ -28,8 +28,8 @@ test('update a bot', { skip: !dbUrl }, async t => {
   const me = { ownerId: owner, workspaceId: ws.id }
 
   await t.test('renames, trims, and changes shape and colour', async () => {
-    assert.deepEqual(await updateOwnedBot(me, { botId: bot, name: '  Release notes  ' }), { id: bot, name: 'Release notes', color: 'encre', shape: 'cercle',publicRole:'' })
-    assert.deepEqual(await updateOwnedBot(me, { botId: bot, color: 'vert', shape: 'hexagone' }), { id: bot, name: 'Release notes', color: 'vert', shape: 'hexagone',publicRole:'' })
+    assert.deepEqual(await updateOwnedBot(me, { botId: bot, name: '  Release notes  ' }), { id: bot, name: 'Release notes', factoryName: null, color: 'encre', shape: 'cercle', publicRole: '' })
+    assert.deepEqual(await updateOwnedBot(me, { botId: bot, color: 'vert', shape: 'hexagone' }), { id: bot, name: 'Release notes', factoryName: null, color: 'vert', shape: 'hexagone', publicRole: '' })
     assert.deepEqual(await nameOf(bot), { name: 'Release notes', color: 'vert', shape: 'hexagone' })
     // Its own name in another case is not a clash with itself.
     assert.equal((await updateOwnedBot(me, { botId: bot, name: 'RELEASE NOTES' })).name, 'RELEASE NOTES')

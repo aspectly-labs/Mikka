@@ -23,7 +23,7 @@ export async function automaticMergeReadiness(tx: PoolClient, input: AutoMergeIn
   if (!rows.length) return 'ready'
   if (rows.length !== 1) return 'ineligible'
   const task = rows[0]
-  if (['execute', 'review', 'verify'].includes(task.stage) && ['pending', 'running'].includes(task.status)) return 'waiting'
+  if (['execute', 'review'].includes(task.stage) && ['pending', 'running'].includes(task.status)) return 'waiting'
   if (task.stage !== 'approval' || !['pending', 'waiting'].includes(task.status) || task.sha !== input.commit || task.candidateRunId !== input.runId) return 'ineligible'
   // A prior review of a repaired candidate is useful history, not approval
   // of this HEAD for an unattended merge.

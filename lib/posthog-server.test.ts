@@ -138,8 +138,10 @@ test('task placement defaults preserve the legacy workspace and explicit Cloudfl
     assert.deepEqual(await selectTaskProvider(outside, false), { provider: 'e2b', source: 'default' })
     process.env.MIKKA_FLAG_OVERRIDES = '{"mikka-task-provider":"e2b"}'
     assert.deepEqual(await selectTaskProvider(listed, true), { provider: 'e2b', source: 'remote' })
+    assert.deepEqual(await selectTaskProvider(outside, false, 'cloudflare'), { provider: 'cloudflare', source: 'previous' })
     process.env.MIKKA_FLAG_OVERRIDES = '{"mikka-task-provider":"cloudflare"}'
     assert.deepEqual(await selectTaskProvider(outside, false), { provider: 'cloudflare', source: 'remote' })
+    assert.deepEqual(await selectTaskProvider(listed, true, 'e2b'), { provider: 'e2b', source: 'previous' })
     assert.deepEqual(taskComputeSku('e2b', { cloudflare: 'standard-3' }, false), { provider: 'e2b', size: 'medium' })
     assert.deepEqual(taskComputeSku('cloudflare', { e2b: 'large' }, false), { provider: 'cloudflare', size: 'standard-4' })
 

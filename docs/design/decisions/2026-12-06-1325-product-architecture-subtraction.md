@@ -1,6 +1,6 @@
 # Product architecture subtraction: Bot, Thread, Environment
 
-- **Status:** Accepted; the Coordinator exception is superseded by [One Bot model](2026-12-17-1800-one-bot-model.md)
+- **Status:** Superseded in part by [Unify Bot & Factory and flatten sidebar tree](2026-12-28-1417-unify-bot-factory-flatten-tree.md) (orphan `bot_id = null` standalone thread creation, unbounded `bot_home` mega-log pattern, and 2-level sidebar Bot-to-Thread tree retired; each Factory opens on a dedicated `Bot Chat` dispatcher home with a 5-item Factory / 2-item Home sidebar and unified `Threads` directory [`All | Pull requests` tab], while strictly preserving this record's ban on exposing `Run` to end users; Coordinator exception also superseded by [One Bot model](2026-12-17-1800-one-bot-model.md))
 
 2026-12-06. Explicit Tier-1 product architecture decision by Alex. Supersedes in part [2026-11-19-2100-environment-not-project.md](2026-11-19-2100-environment-not-project.md) (retires the remaining task-board Project concept completely) and [2026-11-10-2343-thread-attempt-is-a-run-in-a-chain.md](2026-11-10-2343-thread-attempt-is-a-run-in-a-chain.md) (elevates `Thread` from a runtime-inferred run chain to a first-class entity owning `Run`s).
 

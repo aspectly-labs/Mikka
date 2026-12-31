@@ -10,7 +10,7 @@ test('engineering sandbox fixed identity and deadline facts stay exact', () => {
   assert.equal(RECEIPT_MS, 604_800_000)
   assert.deepEqual(Object.keys(jobs), ['factory-handoff', 'startup-timing', 'postgres-policy'])
   assert.equal(jobs['postgres-policy'][0], 'drizzle/20261029011701_cli_run_policy.sql')
-  assert.equal(sourceSuites['factory-handoff'].includes('scripts/dev-local/factory-handoff-acceptance.mjs'), true)
+  assert.equal(sourceSuites['factory-handoff'][0], 'scripts/dev-local/factory-device-acceptance.test.mjs')
 })
 
 test('only the upstream main engineering workflow can use compute or read a receipt', () => {

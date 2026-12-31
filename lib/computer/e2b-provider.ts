@@ -8,7 +8,7 @@ import { e2bResourceAccount, e2bCreateAccount, bindE2BResource } from '@/lib/sec
 import { createHash, createHmac } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { ApiClient, ConnectionConfig, Sandbox, SandboxNotFoundError } from 'e2b'
+import { ApiClient, ConnectionConfig, GuestUnresponsiveError, Sandbox, SandboxNotFoundError, type SandboxConnectOpts } from 'e2b'
 import type { PoolClient } from 'pg'
 import { computerTemplate, sandboxKeyOwner, withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { E2BKeyError } from '@/lib/secrets/flag'
@@ -32,6 +32,22 @@ const ownerOf = async (workspaceId: string, id: string) => {
   return owner
 }
 
+/** Recover the original disk only when E2B explicitly refuses to restore
+ * its frozen guest. Both requests share one paid interval and sandbox ID. */
+async function connectSavedSandbox(id: string, opts: SandboxConnectOpts & { timeoutMs: number }) {
+  const start = performance.now()
+  try {
+    return await Sandbox.connect(id, opts)
+  } catch (error) {
+    if (!(error instanceof GuestUnresponsiveError)) throw error
+    const elapsed = performance.now() - start
+    const timeoutMs = Math.floor((opts.timeoutMs - elapsed) / 1000) * 1000
+    const requestTimeoutMs = Math.floor((opts.requestTimeoutMs ?? 30_000) - elapsed)
+    if (opts.signal?.aborted || timeoutMs < 1000 || requestTimeoutMs < 1) throw error
+    return Sandbox.connect(id, { ...opts, timeoutMs, requestTimeoutMs, onResume: 'reboot', retries: 0 })
+  }
+}
+
 export async function connectComputer(workspaceId: string, id: string, signal?: AbortSignal, budget?: RuntimeBudget, policyOnly = false) {
   const owner = await ownerOf(workspaceId, id)
   if (policyOnly) return connectRunningComputer(owner, id)
@@ -41,7 +57,7 @@ export async function connectComputer(workspaceId: string, id: string, signal?: 
   const boundedSignal = combineSignals(signal, request.signal)
   const inspect = () => withE2BErrors(owner, false, () => Sandbox.getInfo(id, { ...base, ...request, signal: boundedSignal }))
   return withE2BProviderTime(owner, id, base.timeoutMs, { providerScope: account.scope, inspect },
-    timeoutMs => withE2BErrors(owner, false, () => Sandbox.connect(id, { ...base, ...request, timeoutMs,
+    timeoutMs => withE2BErrors(owner, false, () => connectSavedSandbox(id, { ...base, ...request, timeoutMs,
       ...(isCloudEdition() ? {
         requestTimeoutMs: Math.min(E2B_TIMEOUT_REQUEST_BUDGET_MS, request.requestTimeoutMs ?? E2B_TIMEOUT_REQUEST_BUDGET_MS), retries: 0,
       } : {}),
@@ -154,7 +170,7 @@ export async function createComputer(workspaceId: string, operationId: string) {
     const sandboxId = recovered.sandboxId
     return withE2BProviderTime(owner, sandboxId, lifetime, { providerScope: account.scope,
       inspect: () => withE2BErrors(owner, false, () => Sandbox.getInfo(sandboxId, base)) },
-    timeoutMs => withE2BErrors(owner, false, () => Sandbox.connect(sandboxId, {
+    timeoutMs => withE2BErrors(owner, false, () => connectSavedSandbox(sandboxId, {
       ...base, timeoutMs, requestTimeoutMs: E2B_TIMEOUT_REQUEST_BUDGET_MS, retries: 0,
     })))
   }

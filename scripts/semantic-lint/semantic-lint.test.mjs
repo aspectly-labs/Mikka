@@ -407,7 +407,7 @@ test('no-direct-tenant-sql negative probes catch comment insertion, indirect nam
         assert.ok(report.totalFindings >= 1, `${file} must fail closed`)
         assert.equal(report.findings[0].rule, 'no-direct-tenant-sql')
       }
-      fs.writeFileSync(path.join(dir, 'lib/rpc-contract-probe.ts'), "import * as issues from '@/app/actions/issues'\nexport * as bots from '@/app/actions/bots'\nexport const schemas = { 'issues.getDispatchedTaskReceipt': true, 'artifacts.getArtifactText': true, 'bots.pollBots': true }\n")
+      fs.writeFileSync(path.join(dir, 'lib/rpc-contract-probe.ts'), "import * as issues from '@/app/actions/issues'\nexport * as bots from '@/app/actions/bots'\nexport const schemas = { 'issues.getIssue': true, 'artifacts.getArtifactText': true, 'bots.pollBots': true }\n")
       const contract = runSemanticLint({ root: path.join(dir, 'lib/rpc-contract-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
       assert.equal(contract.totalFindings, 0, 'module paths and RPC wire names cannot be SQL expressions')
 
@@ -460,6 +460,8 @@ test('per-rule allowlists, excluded directories, TSX files, and mixed unit/stub 
 
       // Excluded build/fixture directories must never be scanned
       'node_modules/pkg/index.js': 'export const TRIAL_DAYS = 14\n',
+      'packages/daemon/.retained-build-A3bX87/main.js': 'export const isHostedMode = true\n',
+      'packages/daemon/.retained-package-test-9n5abx/index.mjs': 'export const isCloudMode = true\n',
       'dist/bundle.js': 'export const isHostedMode = true\n',
       '.output/server.mjs': "export const x = (provider) => provider === 'openai'\n",
       'apps/api/generated/routes.ts': 'export const FREE_PLAN_LIMIT = 5\n',

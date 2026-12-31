@@ -10,12 +10,15 @@ type Queryable = {
   query<R>(text: string, values?: readonly unknown[]): Promise<{ rows: R[] }>
 }
 
+// Keep only the receipt namespace needed by classifyUsageReceipt when grouping by model.
+export const USAGE_BUCKET_ID_SQL = `CASE
+  WHEN id LIKE 'machine:e2b:%' THEN 'machine:e2b:'
+  WHEN id LIKE 'machine:%' THEN 'machine:'
+  ELSE ''
+END`
+
 const CATEGORY_BUCKETS_SELECT_SQL = `SELECT
-  CASE
-    WHEN id LIKE 'machine:e2b:%' THEN 'machine:e2b:'
-    WHEN id LIKE 'machine:%' THEN 'machine:'
-    ELSE ''
-  END AS id,
+  ${USAGE_BUCKET_ID_SQL} AS id,
   model,
   state,
   COALESCE("billingSource", 'credits') AS "billingSource",
@@ -52,12 +55,12 @@ FROM hosted_usage`
 
 const CATEGORY_BUCKETS_GROUP_BY_SQL = ' GROUP BY 1, 2, 3, 4'
 
+export const BILLING_MANAGEMENT_RECEIPTS_SQL = `"createdAt" >= $1 AND "createdAt" < $2 AND state <> 'failed'
+  AND COALESCE("billingSource", 'credits') = 'credits'
+  AND ($3::boolean AND "workspaceId" = $4::uuid OR NOT $3::boolean AND coalesce("usageWorkspaceId", "workspaceId") = any($5::uuid[]))`
+
 const BILLING_MANAGEMENT_CATEGORIES_SQL =
-  CATEGORY_BUCKETS_SELECT_SQL +
-  ' WHERE "createdAt" >= $1 AND "createdAt" < $2 AND state <> \'failed\'' +
-  ' AND COALESCE("billingSource", \'credits\') = \'credits\'' +
-  ' AND ($3::boolean AND "workspaceId" = $4::uuid OR NOT $3::boolean AND coalesce("usageWorkspaceId", "workspaceId") = any($5::uuid[]))' +
-  CATEGORY_BUCKETS_GROUP_BY_SQL
+  `${CATEGORY_BUCKETS_SELECT_SQL} WHERE ${BILLING_MANAGEMENT_RECEIPTS_SQL}${CATEGORY_BUCKETS_GROUP_BY_SQL}`
 
 const GOVERNANCE_USAGE_CATEGORIES_SQL =
   CATEGORY_BUCKETS_SELECT_SQL +

@@ -1,12 +1,16 @@
-import { mapColumnsInSQLToAlias, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { issues } from '@/lib/db/schema'
-import { FACTORY_STAGES, type FactoryStage } from '../factory/contract'
+import { agentRuns, issues } from '@/lib/db/schema'
+import { historyModelLabel } from '../history-model'
+import { observedRunModel } from '../issue-thread-list-projection'
+import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates'
+import { isFactoryStage, type FactoryStage } from '../factory/contract'
 import { publicThreadTurn, type ThreadFactoryFlow, type ThreadTurnEvidence } from '../factory/thread-turn'
-import { jsonbTextSql } from '../primitives/jsonb-predicates'
+import { directEvidenceSql } from '../factory/direct-turn-sql'
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
 import { readCompactRunFailure, runFailureBrief, type CompactRunFailure } from '../run-failure-projection'
+import { runDeviceOffline } from '../task-state-query'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { LIVE_ID } from '@mikka/protocol/live'
 import { runChainSql, selectedChainSql } from './history-sql'
@@ -49,6 +53,7 @@ interface RunAttempt {
   pauseReason?: import('../task-state').TaskStateRun['pauseReason']
   failureDetails?: RunFailure | CompactRunFailure | null
   runId: string
+  modelLabel?: string
   nativeGoal?: true
   /** 1-based, in chain order: the root is attempt 1. */
   attempt: number
@@ -72,13 +77,18 @@ export interface RunChain {
   attempts: RunAttempt[]
 }
 
+const DEVICE_OFFLINE = dialect.sqlToQuery(runDeviceOffline).sql
+
 // Chain lists must not transfer the private response text from any attempt.
-const COMPACT_FAILURE = dialect.sqlToQuery(mapColumnsInSQLToAlias(runFailureBrief, 'x')).sql
-const selectAttempts = (ownerDetail = false) => `a.root::text AS "rootRunId", x.id::text AS "runId", x.status, x.outcome, x."pauseReason",
-  a.thread_id AS "threadId", x."stopRequestedAt", x."createdAt", x."finishedAt", ${ownerDetail ? 'x."failureDetails"' : COMPACT_FAILURE} AS "failureDetails",
-  (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId" = x.id) AS "factoryStage"${ownerDetail ? `,
-  jsonb_build_object('harness', x."agentDefinition"->'harness', 'followUpControl', x."agentDefinition"->'followUpControl',
-    'codexGoal', x."agentDefinition"->>'codexGoal' IS NOT NULL) AS "goalDefinition"` : ''}`
+const selectAttempts = (ownerDetail = false) => dialect.sqlToQuery(sql`
+  a.root::text AS "rootRunId", ${agentRuns.id}::text AS "runId", ${agentRuns.status}, ${agentRuns.outcome}, ${agentRuns.pauseReason},
+  a.thread_id AS "threadId", ${agentRuns.stopRequestedAt}, ${agentRuns.createdAt}, ${agentRuns.finishedAt},
+  ${ownerDetail ? agentRuns.failureDetails : runFailureBrief} AS "failureDetails",
+  (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId"=${agentRuns.id}) AS "factoryStage"${ownerDetail ? sql`,
+  ${observedRunModel} AS "observedModel",
+  jsonb_build_object('harness', ${jsonbPath(agentRuns.agentDefinition, 'harness')},
+    'followUpControl', ${jsonbPath(agentRuns.agentDefinition, 'followUpControl')},
+    'codexGoal', ${jsonbText(agentRuns.agentDefinition, 'codexGoal')} IS NOT NULL) AS "goalDefinition"` : sql``}`).sql
 
 /**
  * The newest `limit` chains on an issue among `userIds`' runs. Runs are folded by root
@@ -86,7 +96,7 @@ const selectAttempts = (ownerDetail = false) => `a.root::text AS "rootRunId", x.
  */
 export async function listIssueRunChains(q: ThreadQueryable, issueId: string, userIds: readonly string[], limit: number): Promise<RunChain[]> {
   const scope = dialect.sqlToQuery(sql`r."issueId" = $1 AND r."userId" = ANY($2::text[])
-      AND r."threadRelation" IS DISTINCT FROM 'side'
+      AND r."threadRelation" IS DISTINCT FROM 'side' AND r."threadRelation" IS DISTINCT FROM 'fork'
       AND EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=r."issueId" AND i."ownershipState"='bound' AND i."workspaceId"=r."workspaceId")`).sql
   const { rows } = await q.query(`
     WITH RECURSIVE ${runChainSql(scope)},
@@ -95,8 +105,8 @@ export async function listIssueRunChains(q: ThreadQueryable, issueId: string, us
       ORDER BY n."createdAt" DESC, b.root DESC LIMIT $3
     )
     SELECT ${selectAttempts()}
-    FROM assigned a JOIN roots ON roots.root = a.root JOIN agent_runs x ON x.id = a.id
-    ORDER BY roots."createdAt" DESC,a.root DESC,(a.id=a.root) DESC,x."createdAt",x.id`, [issueId, [...userIds], limit])
+    FROM assigned a JOIN roots ON roots.root = a.root JOIN agent_runs ON agent_runs.id = a.id
+    ORDER BY roots."createdAt" DESC,a.root DESC,(a.id=a.root) DESC,agent_runs."createdAt",agent_runs.id`, [issueId, [...userIds], limit])
   return foldChains(rows)
 }
 
@@ -127,9 +137,16 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
     } else chain.latestRunId = runId
     const failureDetails = readRunFailure(row.failureDetails) ?? readCompactRunFailure(row.failureDetails)
     const pauseReason = row.pauseReason === 'human_control' || row.pauseReason === 'quota_exhausted' ? row.pauseReason : null
-    const stage = typeof row.factoryStage === 'string' && (FACTORY_STAGES as readonly string[]).includes(row.factoryStage) ? row.factoryStage as FactoryStage : null
+    const stage = isFactoryStage(row.factoryStage) ? row.factoryStage : null
     const nativeGoal = hasNativeThreadGoal(row.goalDefinition as ThreadGoalDefinition | undefined)
-    chain.attempts.push({ attempt: chain.attempts.length + 1, ...(nativeGoal ? { nativeGoal: true as const } : {}), ...(pauseReason ? { pauseReason } : {}), ...(failureDetails ? { failureDetails } : {}), ...(stage ? { stage } : {}), runId, status: String(row.status), outcome: (row.outcome as string | null) ?? null, stopRequestedAt: (row.stopRequestedAt as Date | null) ?? null, createdAt: row.createdAt as Date, finishedAt: (row.finishedAt as Date | null) ?? null })
+    const modelLabel = historyModelLabel(row.observedModel)
+    chain.attempts.push({
+      attempt: chain.attempts.length + 1, ...(modelLabel ? { modelLabel } : {}),
+      ...(nativeGoal ? { nativeGoal: true as const } : {}), ...(pauseReason ? { pauseReason } : {}),
+      ...(failureDetails ? { failureDetails } : {}), ...(stage ? { stage } : {}),
+      runId, status: String(row.status), outcome: (row.outcome as string | null) ?? null,
+      stopRequestedAt: (row.stopRequestedAt as Date | null) ?? null, createdAt: row.createdAt as Date, finishedAt: (row.finishedAt as Date | null) ?? null,
+    })
   }
   return chains
 }
@@ -140,16 +157,14 @@ export async function readRunChain(q: ThreadQueryable, userId: string, runId: st
   const { rows } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
     SELECT ${selectAttempts(true)}, root."codexPlanEnabled",
-      CASE WHEN x."issueId" IS NULL AND x."botId" IS NULL AND root."dispatchKey" LIKE 'standalone:%'
-        AND root."dispatchFingerprint" IS NOT NULL AND x."agentDefinition"#>>'{factoryExecution,entrypoint}'='thread'
-        THEN jsonb_build_object('outcome', ${jsonbTextSql('x.report', 'factoryOutcome')}, 'stopReason', x."stopReason",
-          'question', x.report ? 'question' OR x.report->'openQuestions' <> '[]'::jsonb) END AS "directTurn"
-    FROM assigned a JOIN agent_runs x ON x.id = a.id JOIN agent_runs root ON root.id = a.root
-    ORDER BY (a.id=a.root) DESC,x."createdAt",x.id`, [runId, userId])
+      ${directEvidenceSql()} AS "directTurn", (${DEVICE_OFFLINE}) AS "deviceOffline"
+    FROM assigned a JOIN agent_runs ON agent_runs.id = a.id JOIN agent_runs root ON root.id = a.root
+    ORDER BY (a.id=a.root) DESC,agent_runs."createdAt",agent_runs.id`, [runId, userId])
   const [chain] = foldChains(rows)
   if (!chain) return null
-  const turn = rows.at(-1)?.directTurn as ThreadTurnEvidence | null
-  if (turn) chain.factoryFlow = publicThreadTurn(chain.attempts.at(-1)!, turn)
+  const latest = rows.at(-1)
+  const turn = latest?.directTurn as ThreadTurnEvidence | null
+  if (turn) chain.factoryFlow = publicThreadTurn({ ...chain.attempts.at(-1)!, deviceOffline: latest?.deviceOffline === true }, turn)
   return rows[0]?.codexPlanEnabled === true ? { ...chain, codexPlanEnabled: true } : chain
 }
 

@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm'
 import type { JSONContent } from '@tiptap/core'
 import type { HarnessInfo } from '@mikka/protocol/harness'
 import type { RunFailure } from '@mikka/protocol/run-failure'
-import type { DaemonUpdateFailure, SetupRecipe } from '@mikka/protocol/device'
+import type { DaemonUpdateFailure, SetupRecipe, NativeQuestion, NativeAnswer, RunInputBlock } from '@mikka/protocol/device'
 import type { CaptureContentType, CaptureKind, CaptureSource } from '@mikka/protocol/capture'
 import type { ArtifactEngine, RichArtifactType } from '@mikka/protocol/open-artifact'
 import type { AttentionLevel } from '@/lib/attention/judgment'
@@ -193,6 +193,8 @@ export const bots = pgTable('bots', {
   ownerId: text('ownerId').references(() => users.id, { onDelete: 'set null' }),
   workspaceId: uuid('workspaceId').notNull(),
   name: text('name').notNull(),
+  /** Null inherits the workspace display name. Independent of the Bot's name and alias. */
+  factoryName: text('factoryName'),
   /** Public duties visible to group participants; never populated from private instructions. */
   publicRole: text('publicRole').notNull().default(''),
   /** Private standing instructions for this Bot (≤2000 chars); never exposed to group participants or mixed with agents.instructions. */
@@ -212,8 +214,9 @@ export const bots = pgTable('bots', {
   crewTarget: jsonb('crewTarget').$type<import('@/lib/task-destination').TaskDestination>(),
   /** The Agent those tasks run on unless the task names one. */
   defaultAgent: text('defaultAgent').$type<'claude_code' | 'codex'>(),
-  /** The owner's Agent profile (factory_agent_profiles) those tasks use unless the task names one. */
+  /** Distinct Worker IDs in factory_agent_profiles, scoped to this Bot's owner and workspace. */
   defaultProfileId: uuid('defaultProfileId'),
+  defaultPlannerId: uuid('defaultPlannerId'),
   /** Where the Bot itself runs (lib/bot-settings.ts botRunsOnSchema). */
   runsOn: jsonb('runsOn').$type<import('@/lib/bot-settings').BotRunsOn>(),
   /** Monthly credit cap for this bot; null uses workspace_settings.botMonthlyCreditLimit. */
@@ -222,7 +225,13 @@ export const bots = pgTable('bots', {
   archivedAt: timestamp('archivedAt', { withTimezone: true }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [unique('bots_id_workspace_owner_key').on(table.id, table.workspaceId, table.ownerId), index('bots_owner_workspace_idx').on(table.ownerId, table.workspaceId), uniqueIndex('bots_owner_workspace_name_key').on(table.ownerId, table.workspaceId, sql`lower(${table.name})`), uniqueIndex('bots_workspace_alias_key').on(table.workspaceId, table.alias).where(sql`${table.alias} IS NOT NULL`)])
+}, table => [
+  check('bots_distinct_workers', sql`${table.defaultPlannerId} <> ${table.defaultProfileId}`),
+  unique('bots_id_workspace_owner_key').on(table.id, table.workspaceId, table.ownerId),
+  index('bots_owner_workspace_idx').on(table.ownerId, table.workspaceId),
+  uniqueIndex('bots_owner_workspace_name_key').on(table.ownerId, table.workspaceId, sql`lower(${table.name})`),
+  uniqueIndex('bots_workspace_alias_key').on(table.workspaceId, table.alias).where(sql`${table.alias} IS NOT NULL`),
+])
 
 /** People following a Bot they do not own (drizzle/20261120044916). */
 export const botSubscribers = pgTable('bot_subscribers', {
@@ -510,6 +519,9 @@ export const threads = pgTable('threads', {
   /** Optional linked Task (Thread-first: null for task-free threads). */
   issueId: uuid('issue_id').references(() => issues.id, { onDelete: 'set null' }),
   title: text('title'),
+  pinnedAt: timestamp('pinned_at', { withTimezone: true }),
+  hiddenAt: timestamp('hidden_at', { withTimezone: true }),
+  restoredAt: timestamp('restored_at', { withTimezone: true }),
   archivedAt: timestamp('archived_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -529,6 +541,8 @@ export type RunOutcome = (typeof RUN_OUTCOMES)[number]
 export const agentRuns = pgTable('agent_runs', {
   /** Immutable execution provenance; old rows remain unrecorded. */
   agentDefinition: jsonb('agentDefinition').$type<WorkerDefinitionSnapshot | null>(),
+  // Live SDK requests on this run only. Dropped as their native callbacks settle.
+  inputRequests: jsonb('input_requests').$type<Record<string, { request: NativeQuestion; answer?: NativeAnswer }>>(),
   id: uuid('id').primaryKey(), userId: text('userId').notNull(),
   /** Immutable thread tenant, retained if a Bot/provenance link is removed. */
   workspaceId: uuid('workspaceId'),
@@ -581,7 +595,7 @@ export const agentRuns = pgTable('agent_runs', {
   origin: text('origin').$type<RunOrigin | null>(),
   /** Opaque entry identifiers for `origin`. Evidence-only (lib/captures/store.ts): never projected into lists, chat, events, logs or analytics. */
   originRef: jsonb('originRef').$type<RunOriginRef | null>(),
-  questionContinuation: jsonb('questionContinuation').$type<{questionId:string; originRunId:string; originSessionId:string; followUp:string; requireSessionResume:true; requiredSandboxId?:string} | null>(),
+  questionContinuation: jsonb('questionContinuation').$type<{questionId:string; originRunId:string; originSessionId:string; followUp:string; followUpContext:RunInputBlock[]; requireSessionResume:true; requiredSandboxId?:string} | null>(),
   leaseExpiresAt: timestamp('leaseExpiresAt', { withTimezone: true }),
   /** 1 for the first run; a retry after the device went offline counts up (lib/run-retry.ts). */
   attempt: integer('attempt').notNull().default(1),
@@ -718,6 +732,8 @@ export const runCheckpoints = pgTable('run_checkpoints', {
   runId: uuid('runId').primaryKey().references(() => agentRuns.id, { onDelete: 'cascade' }),
   userId: text('userId').notNull(), baseCommit: text('baseCommit').notNull(),
   patch: bytea('patch').notNull(), files: integer('files').notNull(),
+  turnPatch: bytea('turnPatch'),
+  turnSummary: jsonb('turnSummary').$type<import('../thread-turn-patch').TurnSummary>(),
   unavailableReason: text('unavailableReason').$type<'too_large' | null>(),
   takenAt: timestamp('takenAt', { withTimezone: true }).notNull(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
@@ -1111,14 +1127,12 @@ export const coordinatorMessages = pgTable('coordinator_messages', {
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [unique('coordinator_messages_position_key').on(table.userId, table.botId, table.position).nullsNotDistinct()])
 
-/**
- * A message a person sent a running agent, delivered on its next poll.
- * runId is null for personal mailbox messages, which address a mailbox
- * (20261101020100_personal_mailbox_schema.sql); those columns are not listed.
- */
+/** Live messages keep the visible text separate from selected source files.
+ * Personal mailbox deliveries have no runId. */
 export const runMessages = pgTable('run_messages', {
   id: uuid('id').primaryKey(), runId: uuid('runId').references(() => agentRuns.id, { onDelete: 'cascade' }),
   userId: text('userId').notNull(), text: text('text').notNull(),
+  fileContext: jsonb('fileContext').$type<RunInputBlock[]>(),
   origin: text('origin').notNull().default('owner'),
   mailboxWakeDepth: integer('mailboxWakeDepth').notNull().default(0),
   deliveredAt: timestamp('deliveredAt', { withTimezone: true }),
@@ -1452,16 +1466,22 @@ export const factoryTasks = pgTable('factory_tasks', {
   id: uuid('id').primaryKey(), userId: text('userId').notNull(),
   workspaceId: uuid('workspaceId'),
   botId: uuid('botId'),
-  issueId: uuid('issueId').notNull().references(() => issues.id, { onDelete: 'cascade' }),
+  issueId: uuid('issueId').references(() => issues.id, { onDelete: 'cascade' }),
+  threadId: uuid('threadId').references(() => threads.id, { onDelete: 'cascade' }),
   scopeVersion: integer('scopeVersion'),
-  sourceEventId: uuid('sourceEventId').notNull(),
+  sourceEventId: uuid('sourceEventId'),
   route: jsonb('route').$type<import('../factory/contract').FactoryRoute>().notNull(),
   stage: text('stage').$type<import('../factory/contract').FactoryStage>().notNull(),
   status: text('status').$type<import('../factory/contract').FactoryStatus>().notNull(),
   revision: integer('revision').notNull().default(1), attemptId: uuid('attemptId').notNull(), candidateId: uuid('candidateId'),
   reason: text('reason').notNull(), createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [unique('factory_tasks_source_key').on(table.userId, table.issueId, table.sourceEventId), index('factory_tasks_owner_issue_idx').on(table.userId, table.issueId, table.updatedAt)])
+}, table => [
+  unique('factory_tasks_source_key').on(table.userId, table.issueId, table.sourceEventId),
+  index('factory_tasks_owner_issue_idx').on(table.userId, table.issueId, table.updatedAt),
+  check('factory_tasks_subject_check', sql`(${table.issueId} IS NOT NULL) OR (${table.threadId} IS NOT NULL)`),
+  uniqueIndex('factory_tasks_thread_only_uidx').on(table.threadId).where(sql`(${table.threadId} IS NOT NULL) AND (${table.issueId} IS NULL)`),
+])
 
 export const factoryCandidates = pgTable('factory_candidates', {
   kind: text('kind').$type<'repository' | 'report' | 'deliverable'>().notNull().default('repository'),

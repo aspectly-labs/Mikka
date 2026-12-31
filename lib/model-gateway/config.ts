@@ -14,6 +14,7 @@ type Env = Readonly<Record<string, string | undefined>>
  * run-scoped Mikka gateway token. Missing configuration fails closed.
  */
 export function gatewayLiteLlm(env: Env = runtimeEnv()): { url: string; masterKey: string } | null {
+  if (env.MIKKA_DEVICE_FOREMAN === '1') return null
   const raw = env.MIKKA_LITELLM_URL?.trim(), masterKey = env.MIKKA_LITELLM_MASTER_KEY?.trim()
   if (!raw || !masterKey) return null
   const url = URL.parse(raw)

@@ -4,8 +4,8 @@ import { readFile, readdir } from 'node:fs/promises'
 import test, { mock } from 'node:test'
 import { Pool } from 'pg'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import type { FactoryTask } from '../lib/factory/store'
-import type { FactoryBinding } from '../lib/factory/contract'
+import { factoryBinding } from '../lib/factory/contract'
+import { factoryEventId } from '../lib/factory/event-id'
 import { enterprisePrincipal } from '../lib/enterprise/principal'
 import { tokenWorkspace } from '../lib/tokens/principal'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
@@ -96,8 +96,9 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
   const { withProjectResourceLease, requireProjectResourceLease } = await import('../lib/project-resources/store')
   const { acquireProfileMembership } = await import('../lib/factory/agent-profile-store')
   const { pool, withDatabaseClient } = await import('../lib/db')
-  const { factoryHumanStore } = await import('../lib/factory/server')
-  const intake = await import('../app/api/factory/tasks/route/route')
+  const { factoryForBot, factoryHumanStore } = await import('../lib/factory/server')
+  const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+  const { seedBoundBot } = await import('./support/workspace-admin-db')
   const tasks = await import('../app/api/factory/tasks/route')
   const detail = await import('../app/api/factory/tasks/[taskId]/route')
   const flow = await import('../app/api/factory/tasks/[taskId]/flow/route')
@@ -106,6 +107,7 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
   const questions = await import('../app/api/factory/questions/route')
   const question = await import('../app/api/factory/questions/[questionId]/route')
   const workspaceSettings = await import('../app/api/workspace/route')
+  const workers = await import('../app/api/factory/workers/route')
   const profiles = await import('../app/api/factory/agent-profiles/route')
   const profileDetail = await import('../app/api/factory/agent-profiles/[profileId]/route')
   type Handler = (request: Request) => Promise<Response>
@@ -132,7 +134,7 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     (SELECT count(*)::int FROM agent_runs WHERE "userId"=$1) AS runs,
     (SELECT count(*)::int FROM issue_versions WHERE "userId"=$1) AS history,
     (SELECT coalesce(jsonb_agg(jsonb_build_array(id,revision,status,"continuationRunId","answerId") ORDER BY id),'[]') FROM factory_questions WHERE "userId"=$1) AS questions`, [owner])).rows[0]
-  await t.test('a session without a Workspace selector uses Personal for settings, Profile catalog and creation even when Teams are older', async t => {
+  await t.test('a session without a Workspace selector uses Personal for settings, Profile catalog and Worker creation even when Teams are older', async t => {
     const unselected = (path: string, handler: Handler, body?: unknown) => {
       const req = new Request(origin + '/mikka' + path, {
         method: body === undefined ? 'GET' : 'POST',
@@ -161,17 +163,18 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     assert.ok(Array.isArray(initial.catalog.models))
     assert.ok(Array.isArray(initial.catalog.skills))
 
-    const profileId = randomUUID()
-    const created = await unselected(path, profiles.POST, {
-      workspaceId: settings.workspace.id, requestId: profileId,
-      profile: { name: 'Personal default profile', harness: 'auto', model: { mode: 'inherit' }, roles: [], skills: [],
-        instructions: 'A management fixture only; do not dispatch a model or task.' },
+    const requestId = randomUUID()
+    const created = await unselected('/api/factory/workers?workspaceId=' + settings.workspace.id, workers.POST, {
+      name: 'Personal unconfigured Worker', requestId, enabled: false,
+      instructions: 'A management fixture only. Do not dispatch a model or task.',
     })
     assert.equal(created.status, 201)
-    const body = await created.json() as { profile: Profile }
-    assert.equal(body.profile.id, profileId)
-    assert.equal(body.profile.version, 1)
-    assert.deepEqual(body.profile.model, { mode: 'inherit' })
+    const { worker } = await created.json()
+    const profileId = worker.id
+    assert.notEqual(profileId, requestId)
+    assert.equal(worker.version, 1)
+    assert.equal(worker.enabled, false)
+    assert.equal(worker.routing.place, 'inherit')
     assert.deepEqual((await controls.query('SELECT id,"ownerId","workspaceId",version FROM factory_agent_profiles WHERE id=$1', [profileId])).rows,
       [{ id: profileId, ownerId: owner, workspaceId: personal, version: 1 }])
     const readback = await unselected(path, profiles.GET)
@@ -188,12 +191,14 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     const issueId = randomUUID(), sourceEventId = randomUUID()
     const content = { type: 'doc', attrs: { mikka: { number: ++taskNumber } }, content: [] }
     await controls.query('INSERT INTO issues(id,"userId","workspaceId","ownershipState",scope,title,content,status,priority) VALUES($1,$2,$3,\'bound\',\'workspace\',\'Factory lease fixture\',$4,\'todo\',\'normal\')', [issueId, owner, workspaceId, JSON.stringify(content)])
-    await controls.query('INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload) VALUES($1::uuid,$2,$3,\'user_message\',$1::text,\'{"text":"Prepare a bounded fixture change"}\')', [sourceEventId, owner, issueId])
-    const response = await call('/api/factory/tasks/route', workspaceId, intake.POST, { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Verify real admission', needsSpec: false })
-    const body = await response.json() as { task: FactoryTask; binding: FactoryBinding; error?: string }
-    assert.equal(response.status, 200, JSON.stringify(body))
-    assert.equal(body.task.workspaceId, workspaceId)
-    return { issueId, sourceEventId, task: body.task, binding: body.binding }
+    const botId = await seedBoundBot(controls, workspaceId, owner)
+    await controls.query(`INSERT INTO coordinator_events(id,"userId","issueId","botId",kind,"dedupeKey",payload)
+      VALUES($1::uuid,$2,$3,$4,'user_message',$1::text,'{"text":"Prepare a bounded fixture change"}')`, [sourceEventId, owner, issueId, botId])
+    const { task } = await factoryForBot(botId).route(owner,
+      { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Verify real admission', needsSpec: false })
+    assert.equal(task.workspaceId, workspaceId)
+    assert.equal(task.botId, botId)
+    return { issueId, sourceEventId, botId, task, binding: factoryBinding(task) }
   }
   const a = await createTask(alpha), b = await createTask(beta)
 
@@ -208,8 +213,8 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     assert.equal(listed.status, 404)
     const questionList = await call('/api/factory/questions?taskId=' + b.task.id, alpha, questions.GET)
     assert.equal(questionList.status, 404)
-    const dispatched = await call('/api/factory/tasks', alpha, tasks.POST, { binding: b.binding, agentId: randomUUID(), deviceRepoId: randomUUID() })
-    assert.equal(dispatched.status, 404)
+    await assert.rejects(factoryRuntimeForBot(a.botId).dispatch(owner,
+      { binding: b.binding, agentId: randomUUID(), deviceRepoId: randomUUID() }), { code: 'factoryNotFound' })
     assert.deepEqual(await state(), before)
     for (const [suffix, handler] of [['', detail.GET], ['/flow', flow.GET], ['/activity', activity.GET]] as const) {
       assert.equal((await call('/api/factory/tasks/' + a.task.id + suffix, alpha, req => handler(req, params(a.task.id)))).status, 200)
@@ -475,7 +480,7 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
 
   // A waiting request starts outside the writer's ALS. Observe only the real
   // pool checkout attempt; neither authorization nor any SQL result is faked.
-  async function behindWorkspaceWriter(req: Request, handler: Handler) {
+  async function behindWorkspaceWriter<T>(req: Request, handler: (request: Request) => Promise<T>) {
     const acquired = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>(), queued = Promise.withResolvers<void>()
     const connect = workspace.connect.bind(workspace) as (...args: unknown[]) => unknown
     const observe = mock.method(workspace, 'connect', ((...args: unknown[]) => {
@@ -524,17 +529,19 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
   ])
   await controls.query('INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES($1,$2,$3,\'catalogue\',$4,1,\'codex_cpa\',$5)', [randomUUID(), owner, alpha, connectionId, model])
   await controls.query('INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES($1,$2,$3,$4,$5,1,\'codex_cli\',$6)', [randomUUID(), owner, alpha, agentId, connectionId, model])
-  const definition = { name: 'Bounded implementer', description: 'Only a queue fixture; no model or CLI is started.', roles: ['execute'], harness: 'codex',
-    model: { mode: 'fixed', harness: 'codex', model, source: { kind: 'subscription', connectionId } }, instructions: 'Retain the explicit tenant.', skills: [] }
-  const profileResponse = await call('/api/factory/agent-profiles?workspaceId=' + alpha, alpha, profiles.POST, { workspaceId: alpha, profile: definition })
-  const profileBody = await profileResponse.json() as { profile: { id: string; version: number; digest: string }; error?: string }
-  assert.equal(profileResponse.status, 201, JSON.stringify(profileBody))
-  const profile = profileBody.profile
+  const definition = { name: 'Bounded implementer', description: 'Only a queue fixture. No model or CLI is started.',
+    routing: { place: 'device', deviceId, agentId, harness: 'codex', model, source: { kind: 'subscription', connectionId } },
+    instructions: 'Retain the explicit tenant.', skills: [] }
+  const workerResponse = await call('/api/factory/workers?workspaceId=' + alpha, alpha, workers.POST, definition)
+  const workerBody = await workerResponse.json()
+  assert.equal(workerResponse.status, 201, JSON.stringify(workerBody))
+  const profile = workerBody.worker
+  assert.deepEqual(profile.routing, { ...definition.routing, provider: null, effort: null })
 
-  await t.test('Profile body and query cannot select another owned Workspace', async () => {
+  await t.test('Worker writes and Profile reads cannot select another owned Workspace', async () => {
     const before = (await controls.query('SELECT id,version,digest FROM factory_agent_profiles WHERE "ownerId"=$1 ORDER BY id', [owner])).rows
-    const changed = await call('/api/factory/agent-profiles?workspaceId=' + beta, alpha, profiles.POST, { workspaceId: beta, profile: { ...definition, name: 'Must not exist' } })
-    assert.equal(changed.status, 404)
+    const changed = await call('/api/factory/workers?workspaceId=' + beta, alpha, workers.POST, { ...definition, name: 'Must not exist' })
+    assert.equal(changed.status, 403)
     const listed = await call('/api/factory/agent-profiles?workspaceId=' + beta, alpha, profiles.GET)
     assert.equal(listed.status, 404)
     const read = await call('/api/factory/agent-profiles/' + profile.id + '?workspaceId=' + beta, alpha, req => profileDetail.GET(req, { params: Promise.resolve({ profileId: profile.id }) }))
@@ -545,25 +552,63 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     assert.equal((await same.json()).profile.id, profile.id)
   })
 
-  let dispatchedRun: string
-  await t.test('real dispatch, frozen Profile and idempotent COMMIT share both one-connection pools', async () => {
-    const input = { binding: a.binding, agentId, deviceRepoId: repoId, profileId: profile.id }
-    const response = await behindWorkspaceWriter(request('/api/factory/tasks', alpha, input), tasks.POST)
-    const result = await response.json() as { runId: string; replayed: boolean; error?: string }
-    assert.equal(response.status, 201, JSON.stringify(result))
-    assert.equal(result.replayed, false); dispatchedRun = result.runId
-    const saved = (await controls.query('SELECT "workspaceId","agentDefinition",status FROM agent_runs WHERE id=$1', [dispatchedRun])).rows[0]
-    assert.equal(saved.workspaceId, alpha); assert.equal(saved.status, 'queued')
-    assert.equal(saved.agentDefinition.agentProfile.profileId, profile.id)
-    assert.equal(saved.agentDefinition.agentProfile.digest, profile.digest)
-    assert.equal(saved.agentDefinition.executionIdentity.workspaceId, alpha)
-    const replay = await call('/api/factory/tasks', alpha, tasks.POST, input)
-    assert.equal(replay.status, 200)
-    const repeated = await replay.json()
-    assert.equal(repeated.runId, dispatchedRun); assert.equal(repeated.replayed, true)
-    assert.equal((await controls.query('SELECT count(*)::int AS count FROM agent_runs WHERE "issueId"=$1', [a.issueId])).rows[0].count, 1)
-    assert.equal(app.totalCount, 1); assert.equal(workspace.totalCount, 1)
-    assert.equal(unexpectedNetwork, 0)
+  await controls.query(`UPDATE coordinator_events SET payload=payload || jsonb_build_object('profileId',$2::text) WHERE id=$1`, [a.sourceEventId, profile.id])
+  const dispatch = factoryRuntimeForBot(a.botId).dispatch
+  const input = { binding: a.binding, agentId, deviceRepoId: repoId }
+
+  await t.test('the HTTP task collection cannot route a source or dispatch a pending attempt', async () => {
+    const { createApiHandler } = await import('../apps/api/src/application')
+    const { routes } = await import('../apps/api/generated/routes')
+    const api = createApiHandler(routes)
+    const sourceEventId = randomUUID()
+    await controls.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload,"deliveredAt")
+      VALUES($1::uuid,$2,$3,'user_message',$1::text,'{"text":"Legacy unassigned request"}',now())`, [sourceEventId, owner, a.issueId])
+    const before = await state()
+    const route = await api.fetch(request('/api/factory/tasks/route', alpha,
+      { issueId: a.issueId, sourceEventId, eventId: randomUUID(), rationale: 'Request a new task' }))
+    const manual = await api.fetch(request('/api/factory/tasks', alpha, input))
+    assert.deepEqual([route.status, manual.status], [404, 405])
+    assert.deepEqual(await state(), before)
+  })
+
+  await t.test('real Bot dispatch, frozen Profile and idempotent COMMIT share both one-connection pools', async () => {
+    const secret = 'e2b_fixture_0123456789abcdef'
+    const priorKey = process.env.E2B_API_KEY
+    process.env.E2B_API_KEY = secret
+    try {
+      const encoded = Buffer.from(secret).toString('base64')
+      const body = { ...input, note: `use ${secret} and token=ghp_fixtureFixture1234 (b64 ${encoded})` }
+      const invalid = { ...body, extra: true }
+      await assert.rejects(dispatch(owner, invalid), { code: 'factoryInvalid' })
+      const submit = () => actAs(session.user, () => withFactoryWorkspace(owner, () => dispatch(owner, body)))
+      const req = request('/api/factory/tasks/' + a.task.id, alpha)
+      const result = await behindWorkspaceWriter(req, submit)
+      assert.equal(result.replayed, false)
+      assert.equal(result.task.id, a.task.id)
+      const saved = (await controls.query('SELECT "workspaceId","botId","agentDefinition",status,prompt FROM agent_runs WHERE id=$1', [result.runId])).rows[0]
+      assert.equal(saved.workspaceId, alpha); assert.equal(saved.status, 'queued')
+      assert.equal(saved.botId, a.botId)
+      assert.equal(saved.agentDefinition.agentProfile.profileId, profile.id)
+      assert.equal(saved.agentDefinition.agentProfile.digest, profile.digest)
+      assert.equal(saved.agentDefinition.executionIdentity.workspaceId, alpha)
+      const receipt = (await controls.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',
+        [a.task.id, factoryEventId('dispatch-v2', a.task.attemptId)])).rows[0]
+      assert.match(receipt.request.note, /\[secret\]/)
+      assert.match(saved.prompt, /\[secret\]/)
+      for (const value of [secret, encoded, 'ghp_fixtureFixture1234']) {
+        assert.ok(!JSON.stringify(receipt).includes(value))
+        assert.ok(!saved.prompt.includes(value))
+      }
+      const repeated = await run(req, submit)
+      assert.equal(repeated.runId, result.runId); assert.equal(repeated.replayed, true)
+      await assert.rejects(dispatch(owner, { ...body, note: 'different' }), { code: 'factoryReplayMismatch' })
+      assert.equal((await controls.query('SELECT count(*)::int AS count FROM agent_runs WHERE "issueId"=$1', [a.issueId])).rows[0].count, 1)
+      assert.equal(app.totalCount, 1); assert.equal(workspace.totalCount, 1)
+      assert.equal(unexpectedNetwork, 0)
+    } finally {
+      if (priorKey === undefined) delete process.env.E2B_API_KEY
+      else process.env.E2B_API_KEY = priorKey
+    }
   })
 
   await t.test('a committed revocation rejects reads and dispatch with no task, run or history side effects', async () => {
@@ -573,10 +618,10 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     try {
       assert.equal((await call('/api/factory/tasks/' + a.task.id, alpha, req => detail.GET(req, params(a.task.id)))).status, 404)
       assert.equal((await call('/api/factory/tasks?issueId=' + a.issueId, alpha, tasks.GET)).status, 404)
-      assert.equal((await call('/api/factory/tasks', alpha, tasks.POST, { binding: a.binding, agentId, deviceRepoId: repoId, profileId: profile.id })).status, 404)
+      await assert.rejects(dispatch(owner, input), { code: 'factoryNotFound' })
       assert.equal((await call('/api/factory/agent-profiles?workspaceId=' + alpha, alpha, profiles.GET)).status, 404)
-      assert.equal((await call('/api/factory/agent-profiles?workspaceId=' + alpha, alpha, profiles.POST,
-        { workspaceId: alpha, profile: { ...definition, name: 'Revoked member must not create' } })).status, 404)
+      assert.equal((await call('/api/factory/workers?workspaceId=' + alpha, alpha, workers.POST,
+        { ...definition, name: 'Revoked member must not create' })).status, 403)
       assert.deepEqual(await state(), before)
       assert.deepEqual((await controls.query('SELECT id,version,digest FROM factory_agent_profiles WHERE "ownerId"=$1 ORDER BY id', [owner])).rows, profilesBefore)
     } finally { await controls.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [alpha, owner]) }
@@ -594,8 +639,8 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     assert.equal(pinnedList.status, 200)
     assert.equal((await pinnedList.json()).tasks[0].id, a.task.id)
     assert.equal((await call('/api/factory/agent-profiles?workspaceId=' + beta, beta, profiles.GET, undefined, pat.token)).status, 404)
-    assert.equal((await call('/api/factory/agent-profiles?workspaceId=' + beta, beta, profiles.POST,
-      { workspaceId: beta, profile: { ...definition, name: 'Pinned PAT must not create' } }, pat.token)).status, 404)
+    assert.equal((await call('/api/factory/workers?workspaceId=' + beta, beta, workers.POST,
+      { ...definition, name: 'Pinned PAT must not create' }, pat.token)).status, 403)
     assert.equal((await call('/api/factory/agent-profiles?workspaceId=' + alpha, alpha, profiles.GET, undefined, pat.token)).status, 200)
     const [own, other] = await Promise.all([
       call('/api/factory/tasks?issueId=' + a.issueId, alpha, tasks.GET),

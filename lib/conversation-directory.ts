@@ -5,29 +5,90 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { linkedTasksForChats } from './group-task-links'
 import { directoryInput, type DirectoryInput, type DirectoryState, type DirectoryTaskLink, type ConversationDirectoryPage } from './conversation-directory-input'
+import { agentRuns } from './db/schema'
+import { correlatedColumn } from './db/correlated-column'
+import { runFailureBrief } from './run-failure-projection'
 import { runAwaitingApproval, runDeviceOffline } from './task-state-query'
 import { threadUnread } from './thread-read-query'
 import { latestThreadRunsSql } from './threads/history-sql'
+import { foremanDirectorySql, unassignedForemanRoots } from './threads/foreman-directory'
 import type { ThreadQueryable } from './threads/read'
 import { threadName } from './issue-threads'
 import { directoryPullSchema, type DirectoryPull } from './conversation-directory-input'
+import { activeFactoryQuestion, factoryCandidateEvidence, factoryCompletionFacts, factorySourceAllowed } from './factory/public-flow'
+import { directEvidenceSql } from './factory/direct-turn-sql'
+import { answeredFactoryQuestion, issueFactorySubject } from './factory/issue-subject-sql'
 import { threadTitle } from './short-title'
+import { workThreadTitle } from './tenant-data/work-thread-state'
 import { resolvedSettingSql } from './settings/registry'
+import { needsYouKindOf, projectDirectoryWorkStatus, type DirectoryWorkStatusMeta } from './work-attention'
 
 type Row = {
   kind: 'run' | 'chat'; pulls: unknown[]
   threadId: string | null
   id: string; issueId: string | null; identifier: string | null; title: string | null; asked: string
   taskTitle: string | null; agentName: string; pinned: boolean; at: string; state: DirectoryState
-  botId: string | null; unread: boolean
+  archived: boolean; botId: string | null; unread: boolean; workMeta: DirectoryWorkStatusMeta | null
   folder?: string | null; tags?: string[] | null
 }
 
 // Resolve exactly one authorized conversation per root. A pin or
 // live question survives the idle threshold. A manual restore restarts its clock.
 const dialect = new PgDialect()
-const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline`)
+const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline, (${runFailureBrief}) AS failure, ${correlatedColumn(agentRuns.status)} AS "runStatus", ${correlatedColumn(agentRuns.outcome)} AS "runOutcome", ${correlatedColumn(agentRuns.pauseReason)} AS "pauseReason", ${correlatedColumn(agentRuns.stopReason)} AS "stopReason", ${correlatedColumn(agentRuns.threadReplacedBy)} IS NOT NULL AS "runReplaced", COALESCE(${correlatedColumn(agentRuns.threadRelation)}, '')='fork' AS "runFork"`)
 const unread = dialect.sqlToQuery(threadUnread)
+const storedTitle = dialect.sqlToQuery(workThreadTitle).sql
+
+function directoryFactoryLateralSql(owner: string, workspace: string) {
+  return `LEFT JOIN LATERAL (
+      SELECT t.stage,t.status,t.route,
+        (${factorySourceAllowed}) AS allowed,
+        (t."botId" IS NOT DISTINCT FROM root."botId" AND subject.thread_id=root.thread_id) AS matches,
+        ${factoryCompletionFacts},
+        fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt",fq."updatedAt" AS "questionSince",
+        EXISTS (SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId" AND q."issueId"=t."issueId"
+          AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${answeredFactoryQuestion}
+          AND (q."originRunId"=agent_runs.id OR (q."continuationRunId"=agent_runs.id
+            AND agent_runs.status<>'waiting_input' AND agent_runs.outcome IS DISTINCT FROM 'needs_input'))) AS "hasAnsweredQuestion"
+      FROM factory_tasks t
+      LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
+      ${factoryCandidateEvidence}
+      ${issueFactorySubject}
+      LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId" AND q."issueId"=t."issueId"
+        AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND ${activeFactoryQuestion} ORDER BY q."updatedAt",q.id LIMIT 1) fq ON true
+      WHERE i.id IS NOT NULL
+        AND root."threadReplacedBy" IS NULL AND NOT f."runReplaced"
+        AND COALESCE(root."threadRelation", '') <> 'fork' AND NOT f."runFork"
+        AND t."issueId"=i.id AND t."userId"=${owner} AND t."workspaceId"=${workspace}
+      ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 1
+    ) factory ON true`
+}
+
+// Apply the same live gates as publicFactoryState before idle expiry and
+// pagination. A task decision can arrive long after its last Run finished.
+const pendingFactoryAttention = `factory.allowed AND factory.matches
+  AND i.status NOT IN ('done','canceled','cancelled','duplicate')
+  AND factory.status NOT IN ('cancelled','revoked') AND NOT factory.merged AND NOT factory.accepted
+  AND NOT (factory.stage='execute' AND factory.status='passed' AND factory.route @> '{"outcome":"answer"}')
+  AND (factory."mergeIssue" IS NOT NULL OR factory."questionSince" IS NOT NULL OR factory.status IN ('blocked','failed')
+    OR (factory.stage='clarify' AND factory.status='waiting')
+    OR (factory.stage='spec' AND factory.status='passed')
+    OR (factory.stage='approval' AND factory.status IN ('pending','waiting')))`
+
+const directoryWorkMetaSql = `jsonb_build_object(
+        'issueStatus',CASE WHEN factory.allowed AND factory.matches IS NOT TRUE THEN nullif(i.status,'review') ELSE i.status END,
+        'runStatus',f."runStatus",'runOutcome',f."runOutcome",
+        'pauseReason',f."pauseReason",'stopReason',f."stopReason",
+        'replaced',(root."threadReplacedBy" IS NOT NULL OR f."runReplaced"),
+        'fork',(COALESCE(root."threadRelation", '')='fork' OR f."runFork"),
+        'approval',f.approval,'offline',f.offline,'failureDetails',f.failure,'directTurn',${directEvidenceSql()},
+        'factory',CASE WHEN factory.allowed AND factory.matches THEN jsonb_build_object(
+          'stage',factory.stage,'status',factory.status,'route',factory.route,
+          'merged',factory.merged,'mergeIssue',factory."mergeIssue",'accepted',factory.accepted,'questionSince',factory."questionSince",
+          'hasAnsweredQuestion',factory."hasAnsweredQuestion",
+          'createdAt',factory."attemptCreatedAt",'finishedAt',factory."attemptFinishedAt"
+        ) ELSE NULL END
+      )`
 
 /** `groups`: the thread directory also lists the group chats the person is a member of (owner 2026-11-25: group chats
  * are threads with more members, resolved-pages.md); organization reads keep named chats only. */
@@ -43,38 +104,44 @@ function conversationQuery(groups = false, references?: string) {
   return `WITH RECURSIVE thread_settings AS (
     SELECT ${resolvedSettingSql('archiveIdleAfterDays', owner, workspace)} AS days,
       ${resolvedSettingSql('keepPinnedThreadsActive', owner, workspace)} AS "keepPins"
-  ), ${latestThreadRunsSql(scope)}, ambiguous_links AS (
+  ), ${latestThreadRunsSql(scope)}, ambiguous_links AS MATERIALIZED (
     SELECT link.id FROM assigned a
     CROSS JOIN LATERAL (VALUES (a.id),(a.thread_id)) link(id)
     WHERE link.id IS NOT NULL GROUP BY link.id HAVING count(DISTINCT a.root)>1
+  ), foreman AS (
+    ${foremanDirectorySql(owner, workspace)}
   ), roots AS (
     SELECT 'run'::text AS kind,delivered.pulls,root.id,EXISTS (SELECT 1 FROM assigned receipt JOIN agent_runs ON agent_runs.id=receipt.id
       LEFT JOIN conversation_reads ON conversation_reads."userId"=${owner} AND conversation_reads."conversationId"='run:' || agent_runs.id::text
-      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, coalesce(agent_runs.title,root.title) AS title, agents.name AS "agentName",
+      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, ${storedTitle} AS title, agents.name AS "agentName",
       root."issueId",i."issuedIdentifier" AS identifier,i.title AS "taskTitle",agent_runs.status AS "runStatus",
       agent_runs."deviceId" AS "currentDeviceId", root."threadReplacedBy" IS NOT NULL AS replaced,
       root."conversationPinnedAt" IS NOT NULL AS pinned,root."conversationArchivedAt" AS manual,
-      root."conversationRestoredAt" AS restored,latest.touched,root.folder,root.tags,
+      root."conversationRestoredAt" AS restored,greatest(latest.touched,fm.touched) AS touched,root.folder,root.tags,
       CASE WHEN root."promptTaskStart">=0 AND root."promptTaskLength" BETWEEN 0 AND length(root.prompt)-root."promptTaskStart"::bigint
         THEN left(substr(root.prompt,root."promptTaskStart"+1,root."promptTaskLength"),400) ELSE '' END AS asked,
       t.id AS "threadId", attached.id AS "botId", settings.days,settings."keepPins",
-      CASE WHEN agent_runs."threadReplacedBy" IS NOT NULL THEN 'idle'
+      CASE WHEN fm.owns_status THEN fm.meta ELSE ${directoryWorkMetaSql} END AS "workMeta",
+      CASE WHEN fm.owns_status THEN fm.state WHEN agent_runs."threadReplacedBy" IS NOT NULL THEN 'idle'
         WHEN f.offline OR agent_runs."stopReason" IN ('device_lost','quota_exhausted') OR agent_runs.status IN ('waiting_input','paused')
           OR agent_runs."failureDetails"->>'category' IN ('quota','subscription','api_key','access_denied')
           OR agent_runs."failureDetails"->>'code'='run_quota_exceeded' OR agent_runs.outcome='blocked' OR f.approval THEN 'waiting'
         WHEN agent_runs.status IN ('queued','preparing','running','finishing') THEN 'working'
         WHEN agent_runs.outcome='needs_input' THEN 'waiting'
         WHEN agent_runs.status='failed' OR agent_runs.outcome='failed' THEN 'failed'
+        WHEN ${pendingFactoryAttention} THEN 'waiting'
         ELSE 'idle' END AS state
     FROM latest JOIN agent_runs root ON root.id=latest.root JOIN agent_runs ON agent_runs.id=latest.id
     JOIN threads t ON t.id=latest.thread_id AND t.workspace_id=${workspace} AND t.owner_id=${owner}
+    LEFT JOIN foreman fm ON fm.id=t.id
     LEFT JOIN bots attached ON attached.id=t.bot_id AND attached."workspaceId"=${workspace} AND attached."ownerId"=${owner}
     JOIN agents ON agents.id=root."agentId"
-    LEFT JOIN issues i ON i.id=root."issueId" AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound'
-      AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
-      AND mikka_resource_acl_allowed('account',${owner},i."workspaceId",'task',i.id,'canReadContent')
+    LEFT JOIN LATERAL (SELECT i.id,i."issuedIdentifier",i.title,i.status FROM issues i WHERE root."issueId" IS NOT NULL AND i.id=root."issueId"
+      AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound' AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
+      AND mikka_resource_acl_allowed('account',${owner},i."workspaceId",'task',i.id,'canReadContent') LIMIT 1) i ON true
     CROSS JOIN thread_settings settings
     CROSS JOIN LATERAL (${facts.sql}) f
+    ${directoryFactoryLateralSql(owner, workspace)}
       CROSS JOIN LATERAL (
         SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
           'url',pr->'url','title',pr->'title','state',pr->'state','additions',pr->'additions','deletions',pr->'deletions',
@@ -92,6 +159,7 @@ function conversationQuery(groups = false, references?: string) {
       ) delivered
     WHERE root."deletedAt" IS NULL AND COALESCE(root."threadRelation", '') NOT IN ('side', 'subagent') AND (root."issueId" IS NULL OR i.id IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM ambiguous_links WHERE id=t.id)
+    UNION ALL ${unassignedForemanRoots}
   ), visible AS (
     SELECT *,to_char(touched AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,
       (manual IS NOT NULL OR (days>0 AND NOT (pinned AND "keepPins") AND state='idle'
@@ -105,6 +173,7 @@ function conversationQuery(groups = false, references?: string) {
           AND NOT (unread."authorType"='user' AND unread."authorId"=${owner}))) AS unread,c.id,c.title,NULL::text AS "agentName",
       NULL::uuid AS "issueId",NULL::text AS identifier,NULL::text AS "taskTitle",
       (c."conversationPinnedAt" IS NOT NULL) AS pinned,activity.touched,NULL::text AS folder,NULL::jsonb AS tags,c.title AS asked,
+      jsonb_build_object('turnStatus',turn.status) AS "workMeta",
       CASE WHEN turn.status IN ('running','queued') THEN 'working' WHEN turn.status='failed' THEN 'failed' ELSE 'idle' END AS state,
       to_char(activity.touched AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,
       (c."conversationArchivedAt" IS NOT NULL OR ((c."conversationPinnedAt" IS NULL OR NOT settings."keepPins") AND settings.days>0
@@ -180,18 +249,30 @@ function directoryTitle(row: ThreadTitleRow) {
 function item(row: Row, linkedTasks?: DirectoryTaskLink[]) {
   const first = linkedTasks?.[0]
   const tags = Array.isArray(row.tags) ? row.tags.filter((t): t is string => typeof t === 'string' && t.length > 0) : []
+  const pulls = row.pulls.flatMap((raw): DirectoryPull[] => {
+    const parsed = directoryPullSchema.safeParse(raw)
+    return parsed.success ? [parsed.data] : []
+  })
+  const projected = projectDirectoryWorkStatus({
+    kind: row.kind,
+    archived: Boolean(row.archived),
+    state: row.state,
+    hasOpenPull: pulls.some(pull => pull.state === 'open' || pull.state === 'draft'),
+    ...row.workMeta,
+  })
+  const needsYouKind = needsYouKindOf(projected.attentionKind)
   return {
     ...(linkedTasks?.length ? { linkedTasks } : {}),
-    pulls: row.pulls.flatMap((raw): DirectoryPull[] => {
-      const parsed = directoryPullSchema.safeParse(raw)
-      return parsed.success ? [parsed.data] : []
-    }),
+    pulls,
     kind: row.kind, id: row.id, issueId: first?.id ?? row.issueId,
     ...(row.kind === 'run' ? { botId: row.botId } : {}),
     ...(row.threadId ? { threadId: row.threadId } : {}),
     identifier: first?.identifier ?? row.identifier, taskTitle: first?.title ?? row.taskTitle,
     title: row.kind === 'chat' ? row.title ?? '' : directoryTitle(row),
-    state: row.state, unread: row.unread, at: row.at, pinned: row.pinned,
+    state: row.state, workStatus: projected.workStatus, attentionKind: projected.attentionKind,
+    ...(needsYouKind ? { needsYouKind } : {}),
+    ...(projected.factoryStage ? { factoryStage: projected.factoryStage } : {}),
+    unread: row.unread, at: row.at, pinned: row.pinned,
     ...(row.folder ? { folder: row.folder } : {}),
     ...(tags.length ? { tags } : {}),
   }
@@ -205,18 +286,27 @@ export async function conversationDirectory(database: ThreadQueryable, reader: C
   return await withConversationWorkspace(reader, workspaceId, () => directoryPage(database, userId, workspaceId, raw, scope)) ?? { items: [], cursor: null }
 }
 
+// Skip settled conversations before pagination. Keep all rows with evidence
+// that can affect attention, including idle runs waiting for a Factory gate.
+// Only the ordinary directory projection decides what is actually active.
+const activityCandidates = `AND kind='run' AND (state<>'idle' OR "workMeta"->>'issueStatus'='review'
+  OR "workMeta"#>>'{factory,status}' IS NOT NULL OR "workMeta"#>>'{directTurn,stopReason}'='asked_human'
+  OR "workMeta" @> '{"directTurn":{"question":true}}'
+  OR EXISTS (SELECT 1 FROM jsonb_array_elements(pulls) p WHERE p->>'state' IN ('draft','open')))`
+
 async function directoryPage(database: ThreadQueryable, userId: string, workspaceId: string, raw: DirectoryInput, scope?: DirectoryScope): Promise<ConversationDirectoryPage> {
   const input = directoryInput.parse(raw)
   if (input.projectId && !scope?.projectIssueIds) throw new Error('conversationDirectoryProjectUnresolved')
   const param = (i: number) => '$' + (facts.params.length + i)
   const [archived,bot,search,state,id,pinned,at,pullState,kind,project,since,automation] = Array.from({length:12}, (_,i) => param(3+i))
   const statement = conversationQuery(true) + `, candidates AS (
-    SELECT kind,pulls,unread,id,title,"agentName","issueId",identifier,"taskTitle",pinned,touched,folder,tags,asked,state,at,archived,"botId","threadId" FROM visible
+    SELECT kind,pulls,unread,id,title,"agentName","issueId",identifier,"taskTitle",pinned,touched,folder,tags,asked,state,at,archived,"botId","threadId","workMeta" FROM visible
     UNION ALL
-    SELECT n.kind,n.pulls,n.unread,n.id,n.title,n."agentName",n."issueId",n.identifier,n."taskTitle",n.pinned,n.touched,n.folder,n.tags,n.asked,n.state,n.at,n.archived,${bot}::uuid,NULL::uuid FROM named_chats n
+    SELECT n.kind,n.pulls,n.unread,n.id,n.title,n."agentName",n."issueId",n.identifier,n."taskTitle",n.pinned,n.touched,n.folder,n.tags,n.asked,n.state,n.at,n.archived,${bot}::uuid,NULL::uuid,n."workMeta" FROM named_chats n
       WHERE ${bot}::uuid IS NULL OR EXISTS (SELECT 1 FROM conversation_members cm JOIN bots b ON b.id=${bot} AND b."ownerId"=${param(1)} AND b."workspaceId"=${param(2)}
         WHERE cm."conversationId"=n.id AND cm."memberType"='bot' AND cm."memberId"=b.id::text AND cm."leftAt" IS NULL)
   ) SELECT * FROM candidates WHERE (${archived}::boolean IS NULL OR archived=${archived})
+    ${input.activity ? activityCandidates : ''}
     AND (${pullState}='all' OR (${pullState}='linked' AND jsonb_array_length(pulls)>0) OR pulls @> jsonb_build_array(jsonb_build_object('state',${pullState}::text)))
     AND (${bot}::uuid IS NULL OR "botId"=${bot}) AND (${state}='all' OR state=${state})
     AND (${project}::uuid[] IS NULL OR "issueId"=ANY(${project}::uuid[]))
@@ -231,6 +321,8 @@ async function directoryPage(database: ThreadQueryable, userId: string, workspac
   const page = rows.slice(0,100), last = page.at(-1)
   const linked = await linkedTasksForChats(database, userId, workspaceId, page.filter(row => row.kind === 'chat').map(row => row.id))
   const needle = input.search.toLowerCase()
-  return { items: page.map(row => item(row, row.kind === 'chat' ? linked.get(row.id) : undefined)).filter(row => !needle || row.title.toLowerCase().includes(needle) || (row.identifier ?? '').toLowerCase().includes(needle)),
+  const items = page.map(row => item(row, row.kind === 'chat' ? linked.get(row.id) : undefined))
+    .filter(row => !needle || row.title.toLowerCase().includes(needle) || (row.identifier ?? '').toLowerCase().includes(needle))
+  return { items: input.activity ? items.filter(row => row.workStatus === 'working' || row.workStatus === 'needs_you') : items,
     cursor: rows.length>page.length && last ? {id:last.id,at:last.at,pinned:last.pinned,kind:last.kind} : null }
 }

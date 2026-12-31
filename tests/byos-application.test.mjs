@@ -16,6 +16,7 @@ import { streamText, isStepCount, tool, toUIMessageStream } from 'ai'
 import { z } from 'zod'
 import { SubscriptionRepository } from '../lib/subscription-repository.ts'
 import { SubscriptionService } from '../lib/subscription-service.ts'
+import { freezeWorkerDefinition } from '../lib/agent-kit/worker.ts'
 import { subscriptionHTTP, subscriptionCallback, subscriptionList, subscriptionUsage } from '../lib/subscription-http.ts'
 import { subscriptionNativeHTTP } from '../lib/subscription-native-http.ts'
 import { SubscriptionWorkerClient } from '../lib/subscription-worker-client'
@@ -45,6 +46,7 @@ test(scenario, { timeout: 90_000 }, async t => {
   const secretMethods = []
   const blockedDeletes = new Set()
   let providerCalls = 0
+  let fixtureAccount = 'fixture-account'
   let officialNativeCli = false
   let unexpectedExternalRequests = 0
   const devices = new Map()
@@ -72,8 +74,8 @@ test(scenario, { timeout: 90_000 }, async t => {
     assert.ok(validRedirect.includes(body.redirect_uri))
     assert.equal(body.code_verifier.length, 43)
     if (!codex) assert.equal(body.state.length, 43)
-    const claims = Buffer.from(JSON.stringify({ email: 'fixture@example.invalid', 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account', chatgpt_plan_type: 'plus' } })).toString('base64url')
-    response.end(JSON.stringify({ access_token: 'fixture-access', refresh_token: 'fixture-refresh', id_token: `e30.${claims}.fixture`, expires_in: 7200, account: { uuid: 'fixture-account', email_address: 'fixture@example.invalid' }, organization: { uuid: 'fixture-org', name: 'Fixture' } }))
+    const claims = Buffer.from(JSON.stringify({ email: 'fixture@example.invalid', 'https://api.openai.com/auth': { chatgpt_account_id: fixtureAccount, chatgpt_plan_type: 'plus' } })).toString('base64url')
+    response.end(JSON.stringify({ access_token: 'fixture-access', refresh_token: 'fixture-refresh', id_token: `e30.${claims}.fixture`, expires_in: 7200, account: { uuid: fixtureAccount, email_address: 'fixture@example.invalid' }, organization: { uuid: 'fixture-org', name: 'Fixture' } }))
   }
   async function nativeProvider(request, response) {
     providerCalls++
@@ -89,7 +91,7 @@ test(scenario, { timeout: 90_000 }, async t => {
     assert.equal(body.stream, true)
     if (!officialNativeCli) assert.ok(!Object.hasOwn(body, 'metadata'), 'no synthetic native identity metadata')
     const provider = request.url.endsWith('/codex') ? 'codex' : 'claude'
-    if (provider === 'codex') { assert.equal(body.store, false); assert.equal(request.headers.originator, 'Mikka'); assert.equal(request.headers['chatgpt-account-id'], 'fixture-account') }
+    if (provider === 'codex') { assert.equal(body.store, false); assert.equal(request.headers.originator, 'Mikka'); assert.equal(request.headers['chatgpt-account-id'], fixtureAccount) }
     const raw = JSON.stringify(body)
     const toolResult = provider === 'codex' ? body.input.some(item => item.type === 'function_call_output') : body.messages.some(message => Array.isArray(message.content) && message.content.some(item => item.type === 'tool_result'))
     response.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -292,6 +294,7 @@ test(scenario, { timeout: 90_000 }, async t => {
     assert.equal((await http(new Request('http://localhost/api/subscriptions', { method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } }))).status, 403)
     assert.equal((await post({ action: 'connect', workspaceId, provider: 'codex', accessToken: 'never-import' })).status, 409)
     for (const provider of ['codex', 'claude']) {
+      fixtureAccount = 'fixture-account'
       const connected = await post({ action: 'connect', workspaceId, provider })
       assert.equal(connected.status, 200)
       const { connectionId, revision, authorizationUrl } = connected.body
@@ -386,13 +389,19 @@ test(scenario, { timeout: 90_000 }, async t => {
       const nativeHTTP=subscriptionNativeHTTP({authorize:async request=>request.headers.get('authorization')==='Bearer fixture-device'?'alice':request.headers.get('authorization')==='Bearer fixture-other'?'bob':null,service:()=>service})
       const nativePost=(runId,body,token='fixture-device',targetDevice=deviceId)=>nativeHTTP(new Request('http://localhost/v1/native',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(body)}),{params:Promise.resolve({deviceId:targetDevice,runId})})
       const noLoginCreates=secretMethods.filter(method=>method==='POST').length
-      for(let task=0;task<2;task++){
+      const nativeTask = async bindingId => {
         const threadId = await admitWorkThread(drizzle(pool), {
           ownerId: 'alice', workspaceId, issueId: null, botId: null, environmentId: null,
         })
         const runId=randomUUID()
-        await pool.query('insert into agent_runs(id,"userId","agentId","deviceId","workspaceId",thread_id,status,"leaseExpiresAt") values($1,\'alice\',$2,$3,$4,$5,\'running\',now()+interval \'1 minute\')',[runId,agentId,deviceId,workspaceId,threadId])
-        await pool.query('insert into byos_native_runs("runId","bindingId") values($1,$2)',[runId,agentBinding.body.bindingId])
+        const definition=freezeWorkerDefinition({harness:provider==='codex'?'codex':'claude_code',instructions:'',prompt:'task',parent:null,executionId:null,
+          model:'fixture-model',subscription:{id:bindingId,route:nativeRoute,modelId:'fixture-model'}})
+        await pool.query('insert into agent_runs(id,"userId","agentId","deviceId","workspaceId",thread_id,status,"leaseExpiresAt","agentDefinition") values($1,\'alice\',$2,$3,$4,$5,\'running\',now()+interval \'1 minute\',$6)',[runId,agentId,deviceId,workspaceId,threadId,definition])
+        await pool.query('insert into byos_native_runs("runId","bindingId") values($1,$2)',[runId,bindingId])
+        return { runId, threadId }
+      }
+      for(let task=0;task<2;task++){
+        const { runId, threadId } = await nativeTask(agentBinding.body.bindingId)
         const contextResponse=await nativePost(runId,{action:'context'})
         assert.equal(contextResponse.status,200)
         const metadata=await contextResponse.json();assert.equal(metadata.route,nativeRoute);assert.equal(metadata.revision,revision);assert.ok(!JSON.stringify(metadata).includes('accessToken'));assert.ok(!JSON.stringify(metadata).includes('fixture-access'))
@@ -440,19 +449,49 @@ test(scenario, { timeout: 90_000 }, async t => {
         await pool.query('delete from threads where id=$1', [threadId])
       }
       assert.equal(secretMethods.filter(method=>method==='POST').length,noLoginCreates,'hosted tasks must reuse the original OAuth connection')
-      await pool.query('delete from agents where id=$1',[agentId]);await pool.query('delete from devices where id=$1',[deviceId])
-      assert.equal((await post({ action: 'disconnect', connectionId, revision })).status, 200)
-      await assert.rejects(service.model(use), { code: 'disconnected' })
+      const previous = await nativeTask(agentBinding.body.bindingId)
+      assert.equal((await nativePost(previous.runId, { action: 'context' })).status, 200)
+      if (provider === 'codex') {
+        assert.equal((await post({ action: 'disconnect', connectionId, revision })).status, 200)
+        await assert.rejects(service.model(use), { code: 'disconnected' })
+      }
       const stateAfter = await repository.connection('alice', connectionId)
-      assert.equal(stateAfter.accountLabel, 'fixture@example.invalid', 'a disconnected row keeps its email')
+      assert.equal(stateAfter.accountLabel, 'fixture@example.invalid')
+      fixtureAccount = 'replacement-account'
       const reconnect = await post({ action: 'reconnect', connectionId, revision: Number(stateAfter.epoch) })
       assert.equal(reconnect.status, 200)
-      assert.equal((await repository.connection('alice', connectionId)).accountLabel, null, 'a new sign-in must not show the old email')
-      assert.equal((await finishAttempt(connectionId, reconnect.body)).status, 200)
-      await assert.rejects(service.model(use), { code: 'stale_binding' })
-      assert.ok(!(await repository.connection('alice', connectionId)).quota, 'reconnect must clear old account quota')
+      const stopped = await pool.query('SELECT "stopRequestedAt" IS NOT NULL AND "leaseExpiresAt"<=now() AS stopped FROM agent_runs WHERE id=$1', [previous.runId])
+      assert.equal(stopped.rows[0].stopped, true)
+      assert.equal((await nativePost(previous.runId, { action: 'context' })).status, 409)
+      const replacement = reconnect.body.connectionId
+      assert.notEqual(replacement, connectionId)
+      const prior = await repository.connection('alice', connectionId)
+      assert.equal(prior.state, 'disconnected')
+      assert.ok(prior.removedAt)
+      assert.equal(prior.accountLabel, stateAfter.accountLabel)
+      assert.equal((await repository.connection('alice', replacement)).accountLabel, null, 'a new sign-in must not show the old email')
+      const replay = await post({ action: 'reconnect', connectionId, revision: Number(stateAfter.epoch) })
+      assert.equal(replay.status, 200)
+      assert.deepEqual(replay.body, reconnect.body)
+      assert.equal((await post({ action: 'reconnect', connectionId, revision: Number(stateAfter.epoch) }, 'alice-new-session')).status, 409)
+      assert.equal((await finishAttempt(replacement, reconnect.body)).status, 200)
+      await assert.rejects(service.model(use), { code: 'disconnected' })
+      assert.equal((await post({ action: 'reconnect', connectionId, revision: Number(stateAfter.epoch) })).status, 409)
+      assert.ok(!(await repository.connection('alice', replacement)).quota, 'reconnect must clear old account quota')
+      const newNative = await post({ action: 'bind', connectionId: replacement, revision: reconnect.body.revision, consumerId: agentId, route: nativeRoute, modelId: 'fixture-model' })
+      assert.equal(newNative.status, 200)
+      const current = await nativeTask(newNative.body.bindingId)
+      const newContext = await nativePost(current.runId, { action: 'context' })
+      assert.equal(newContext.status, 200)
+      assert.equal((await newContext.json()).accountId, provider === 'codex' ? fixtureAccount : JSON.stringify([fixtureAccount, 'fixture-org']))
+      assert.equal((await nativePost(previous.runId, { action: 'context' })).status, 409)
+      for (const task of [previous, current]) {
+        await pool.query('delete from agent_runs where id=$1', [task.runId])
+        await pool.query('delete from threads where id=$1', [task.threadId])
+      }
+      await pool.query('delete from agents where id=$1',[agentId]);await pool.query('delete from devices where id=$1',[deviceId])
       if (provider === 'codex') {
-        const rebound = await post({ action: 'bind', connectionId, revision: reconnect.body.revision, consumerId, route, modelId: 'fixture-model' })
+        const rebound = await post({ action: 'bind', connectionId: replacement, revision: reconnect.body.revision, consumerId, route, modelId: 'fixture-model' })
         const live = streamText({ model: await service.model({ ...use, bindingId: rebound.body.bindingId }), prompt: 'HANG', maxRetries: 0, onError: () => {} })
         const uiStream = toUIMessageStream({ stream: live.stream, onError: () => 'subscription_generation_failed' })
         let revoked = false; let captured = ''
@@ -460,7 +499,7 @@ test(scenario, { timeout: 90_000 }, async t => {
           captured += JSON.stringify(part)
           if (!revoked && part.type === 'text-delta') {
             revoked = true
-            assert.equal((await post({ action: 'disconnect', connectionId, revision: reconnect.body.revision })).status, 200)
+            assert.equal((await post({ action: 'disconnect', connectionId: replacement, revision: reconnect.body.revision })).status, 200)
           }
         }
         assert.ok(revoked); assert.ok(captured.includes('subscription_generation_failed'))

@@ -11,6 +11,11 @@ const workspaceKeyId = '10000000-0000-4000-8000-000000000003', ownKeyId = '10000
 let context = { workspace: team as { id: string; name: string; kind: 'team' | 'personal' }, role: 'admin' }
 const calls: { name: string; owner: unknown; options?: unknown }[] = []
 
+const changes: string[] = []
+mock.module('@/lib/live/lists', { namedExports: {
+  ownerSettingsChanged: async (_pool: unknown, id: string) => changes.push('owner:' + id),
+  workspaceListChanged: async (_pool: unknown, id: string, kinds: string[]) => changes.push(kinds.join(',') + ':' + id),
+} })
 mock.module('@/lib/issue-access', { namedExports: { requireUser: async () => ({ id: 'alice' }) } })
 mock.module('@/lib/workspace-access', { namedExports: { loadWorkspaceContext: async () => context, WorkspaceError } })
 mock.module('@/lib/fresh-session', { namedExports: { withFreshSession: (fn: () => unknown) => fn() } })
@@ -22,12 +27,11 @@ mock.module('@/lib/model-api-keys', { namedExports: {
   refreshApiKeyModels: async (_pool: unknown, owner: unknown) => { calls.push({ name: 'refresh', owner }) },
   refreshApiKeyDaybreak: async (_pool: unknown, owner: unknown) => { calls.push({ name: 'daybreak', owner }); return { access: { granted: [] }, key: {} } },
   setApiKeyFeatures: async (_pool: unknown, owner: unknown) => { calls.push({ name: 'features', owner }) },
-  setApiKeyAfterQuota: async () => {},
   setApiKeyWebSearch: async (_pool: unknown, owner: string, on: boolean) => { calls.push({ name: 'webSearch', owner, options: on }) },
   apiKeyOwnerOf: async (_pool: unknown, id: string) => id === workspaceKeyId ? { ownerId: null, workspaceId: team.id } : id === ownKeyId ? { ownerId: 'alice', workspaceId: null } : null,
   listApiKeys: async (_pool: unknown, _owner: string, workspace: unknown, admin: boolean) => {
     calls.push({ name: 'list', owner: workspace, options: admin })
-    return { keys: [], sharedKeys: [], canShare: admin, apiKeyAfterQuota: true }
+    return { keys: [], sharedKeys: [], canShare: admin }
   },
 } })
 const actions = await import('../app/actions/model-api-keys')
@@ -66,6 +70,17 @@ test('the workspace key is managed by its admins; a member is refused and own ke
   assert.deepEqual(await actions.updateApiKey(workspaceKeyId, { name: 'Mine' }, team.id), { error: 'workspaceAccessDenied' })
   await actions.deleteApiKey(ownKeyId, team.id)
   assert.deepEqual(calls, [{ name: 'remove', owner: 'alice' }])
+})
+
+test('credential changes invalidate only the person or workspace that owns the key', async () => {
+  as(team, 'admin')
+  changes.length = 0
+  await actions.updateApiKey(ownKeyId, { apiKey: 'fixture-replacement' }, team.id)
+  await actions.createApiKey({ provider: 'custom', replaceId: workspaceKeyId }, team.id, { share: true })
+  await actions.deleteApiKey(workspaceKeyId, team.id)
+  as(team, 'member')
+  await actions.updateApiKey(workspaceKeyId, { name: 'Denied' }, team.id)
+  assert.deepEqual(changes, ['owner:alice', 'workspace_settings:' + team.id, 'workspace_settings:' + team.id])
 })
 
 test('only team admins can manage workspace connections from the settings page', async () => {

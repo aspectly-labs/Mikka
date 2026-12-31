@@ -63,7 +63,7 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
       await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","workspaceId",thread_id,status,prompt)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued','Fixture')`, [runId, userId, input.issueId, input.agentId, deviceId, input.deviceRepoId, botId, workspaceId, threadId]);
       return { runId };
-    }, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: "fixture", harness: "codex" })]); } });
+    }, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: "fixture", harness: "codex", modelSource: "native-default" })]); } });
     const runningTask = async () => {
       const issueId = randomUUID(), src = randomUUID();
       await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope) VALUES ($1,'owner','Fixture','{"type":"doc","content":[]}','todo','normal',$2,'bound','workspace')`, [issueId, workspaceId]);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentsByOffer, defaultOrderByAgent, deviceModel, displayModelOrder, effectiveAgentHarness, entriesForAgent, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
+import { agentsByOffer, offerKey, entryKey, sameModelSource, defaultOrderByAgent, deviceModel, displayModelOrder, effectiveAgentHarness, entriesForAgent, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
 
 // Model names here are fixtures standing for what a CLI or provider reported.
 const sub = (id: string, harness: OrderEntry['harness'], model: string, connectionId = `conn-${harness}`): StoredEntry => ({ id, harness, model, source: { kind: 'subscription', connectionId } })
@@ -15,7 +15,15 @@ test('device readiness is independent of the credential model catalogue and CLI 
   assert.equal(deviceModel({ ...local, online: false }, entry), null)
 })
 
-const key = (id: string, harness: OrderEntry['harness'], model: string): OrderEntry => ({ id, harness, model, source: { kind: 'api_key', keyId: 'key-1' } })
+const key = (id: string, harness: OrderEntry['harness'], model: string): StoredEntry => ({ id, harness, model, source: { kind: 'api_key', keyId: 'key-1' } })
+test('a subscription and a key with the same record id remain distinct offers', () => {
+  const a = sub('first', 'codex', 'shared-name', 'key-1')
+  const b = key('second', 'codex', 'shared-name')
+  assert.equal(sameModelSource(a.source, b.source), false)
+  assert.notEqual(entryKey(a), entryKey(b))
+  assert.equal(agentsByOffer([a, b]).size, 2)
+})
+
 const device = (id: string, over: Partial<PoolDevice> = {}): PoolDevice => ({
   id, name: id, online: true, enabled: true, server: false, activeRuns: 0, joinedAt: 0,
   harnesses: [
@@ -227,7 +235,7 @@ test('an untouched list follows reported order for each Agent and prefers subscr
   assert.deepEqual(defaultOrderByAgent(both, 'codex').map(item => [item.model, item.harness]), [['reported-deepseek-chat', 'codex']])
   assert.deepEqual(defaultOrderByAgent([...claude, ...both], 'codex').map(item => [item.model, item.harness]), [['reported-sonnet-x', 'claude_code'], ['reported-deepseek-chat', 'codex']])
   // Which Agents run each model and credential; one-Agent credentials are untouched by the preference.
-  assert.deepEqual(agentsByOffer(both).get(`reported-deepseek-chat\u0000d`), ['claude_code', 'codex'])
+  assert.deepEqual(agentsByOffer(both).get(offerKey(deepseek[0])), ['claude_code', 'codex'])
   assert.deepEqual(onPreferredAgent([...claude, ...both], 'codex').map(item => item.harness), ['claude_code', 'claude_code', 'codex', 'codex'])
 })
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { WORKFLOW_SERIALIZE, WORKFLOW_DESERIALIZE } from '@workflow/serde'
 import { SubscriptionService } from './subscription-service'
+import { freezeWorkerDefinition } from './agent-kit/worker'
 import { SubscriptionWorkflowModel } from './subscription-workflow-model'
 import { fixtureSubscriptionAccount, fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
@@ -160,9 +161,11 @@ test('codex Daybreak forwards access_programs.cyber only when current-epoch cata
   // nativeRequest re-checks current-epoch daybreakSupport on codex_cli and strips unapproved access_programs.
   const forwarded: Record<string, unknown>[] = []
   const nativeFixture = (catalog: unknown, route: 'codex_cli' | 'claude_code_cli' = 'codex_cli') => {
-    const { use, row, repository } = fixtureSubscriptionAccount(route)
+    const { use, row, binding, repository } = fixtureSubscriptionAccount(route)
     Object.assign(row, { modelCatalog: catalog })
-    repository.pool.query = (async () => ({ rows: [{ userId: use.ownerId, agentDefinition: { cliModelSelection: 'explicit', model: 'fixture-model' } }] })) as never
+    const definition = freezeWorkerDefinition({ harness: route === 'codex_cli' ? 'codex' : 'claude_code',
+      instructions: '', prompt: 'task', parent: null, executionId: null, model: binding.modelId, subscription: binding })
+    repository.pool.query = (async () => ({ rows: [{ userId: use.ownerId, agentDefinition: definition }] })) as never
     const service = new SubscriptionService(repository, () => ({
       forUse() { return this },
       nativeRequest: async (_rev: number, req: { body: Record<string, unknown> }) => {

@@ -31,7 +31,7 @@ export async function probeWebServer(input: unknown, options: { fetch: WebFetch;
   const address = new URL(base)
   const paths = address.pathname === '/' ? ['', '/mikka'] : [address.pathname]
   let reachable = false, older = false
-  const get = (url: string) => options.fetch(url, { credentials: 'omit', redirect: 'error', cache: 'no-store',
+  const get = (url: string) => options.fetch(url, { credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
     headers: { accept: 'application/json' }, signal: AbortSignal.timeout(options.timeoutMs ?? 10_000) })
   for (const path of paths) {
     const candidate = `${address.origin}${path}`

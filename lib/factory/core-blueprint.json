@@ -1,0 +1,234 @@
+{
+  "specVersion": "0.2.0",
+  "id": "core",
+  "name": "Core Factory",
+  "description": "Answer questions, deliver files, or prepare a reviewed change for approval.",
+  "entry": "work",
+  "stages": [
+    {
+      "id": "triage",
+      "name": "Triage",
+      "description": "Clarify missing information or permissions, or answer straightforward questions directly.",
+      "internalStage": "clarify",
+      "workerId": "triager",
+      "scopeId": "work",
+      "intake": {
+        "harness": "eve",
+        "onMissingInput": "wait",
+        "answer": "Answer directly when the person asks for an explanation, advice or a result you can provide from this conversation.",
+        "question": "Ask one useful question when you lack a necessary decision, detail or permission.",
+        "research": "Use read-only research when the user asks you to investigate, look up, verify or explain something that requires inspecting files, live data or tools. Return findings and sources without changing anything. Research alone never authorizes an edit.",
+        "execution": "Request implementation only when the person actually wants a change or a new artifact. Describe the requested work faithfully."
+      },
+      "to": [
+        {
+          "to": "handoff",
+          "when": "If the reply is ready to deliver",
+          "rule": {
+            "outcomeIn": [
+              "answer"
+            ],
+            "directAnswer": true
+          }
+        },
+        {
+          "to": "implement",
+          "when": "If the answer needs a read-only investigation",
+          "rule": {
+            "outcomeIn": [
+              "answer"
+            ]
+          }
+        },
+        {
+          "to": "implement",
+          "when": "If the work can start without a plan",
+          "rule": {
+            "outcomeNotIn": [
+              "answer"
+            ],
+            "needsSpec": false
+          }
+        },
+        {
+          "to": "spec",
+          "when": "If the work requires a plan"
+        }
+      ]
+    },
+    {
+      "id": "spec",
+      "name": "Plan",
+      "description": "Author a concrete plan and acceptance criteria.",
+      "internalStage": "spec",
+      "workerId": "planner",
+      "gate": "spec_approval",
+      "scopeId": "work",
+      "skippable": true,
+      "to": [
+        {
+          "to": "implement",
+          "when": "Once the owner approves the plan",
+          "rule": { "repair": false }
+        },
+        {
+          "to": "spec",
+          "when": "If the owner requests changes to the plan",
+          "rule": { "repair": true }
+        }
+      ]
+    },
+    {
+      "id": "implement",
+      "name": "Implement",
+      "description": "Execute the requested change or produce the answer.",
+      "internalStage": "execute",
+      "workerId": "implementer",
+      "scopeId": "work",
+      "to": [
+        {
+          "to": "completed",
+          "when": "When the answer is ready to send",
+          "rule": {
+            "outcomeIn": [
+              "answer"
+            ]
+          }
+        },
+        {
+          "to": "completed",
+          "when": "If the files can be delivered directly in the thread",
+          "rule": {
+            "outcomeIn": [
+              "deliverable"
+            ],
+            "directDelivery": true
+          }
+        },
+        {
+          "to": "handoff",
+          "when": "If this request has already had its independent review",
+          "rule": {
+            "outcomeNotIn": [
+              "answer"
+            ],
+            "reviewed": true
+          }
+        },
+        {
+          "to": "review",
+          "when": "If the candidate needs its first independent review",
+          "rule": {
+            "outcomeNotIn": [
+              "answer"
+            ],
+            "reviewed": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "name": "Review",
+      "description": "Independently verify acceptance criteria on the immutable candidate.",
+      "internalStage": "review",
+      "workerId": "reviewer",
+      "scopeId": "work",
+      "skippable": true,
+      "to": [
+        {
+          "to": "implement",
+          "when": "If the reviewer requests changes",
+          "rule": {
+            "repair": true
+          }
+        },
+        {
+          "to": "handoff",
+          "when": "When the review is ready for the owner"
+        }
+      ]
+    },
+    {
+      "id": "handoff",
+      "name": "Handoff",
+      "description": "Deliver an answer immediately or collect a decision on a candidate.",
+      "internalStage": "approval",
+      "internalStages": [
+        "approval",
+        "publish"
+      ],
+      "gate": "human_review",
+      "skippable": true,
+      "to": [
+        {
+          "to": "implement",
+          "when": "If the owner requests changes",
+          "rule": {
+            "repair": true
+          }
+        },
+        {
+          "to": "completed",
+          "when": "When the answer is delivered, the owner accepts the delivery, or the changes merge"
+        }
+      ]
+    }
+  ],
+  "scopes": [
+    {
+      "id": "work",
+      "name": "Work",
+      "description": "Iterative triage, planning, implementation, and independent review loop.",
+      "entry": "triage",
+      "stageIds": [
+        "triage",
+        "spec",
+        "implement",
+        "review"
+      ],
+      "to": [
+        {
+          "to": "completed",
+          "when": "If a worker has returned a researched answer",
+          "rule": {
+            "outcomeIn": [
+              "answer"
+            ],
+            "directAnswer": false
+          }
+        },
+        {
+          "to": "completed",
+          "when": "If the files can be delivered directly in the thread",
+          "rule": {
+            "outcomeIn": [
+              "deliverable"
+            ],
+            "directDelivery": true
+          }
+        },
+        {
+          "to": "handoff",
+          "when": "If the reply or candidate is ready for handoff"
+        }
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "id": "spec_approval",
+      "kind": "spec_approval",
+      "name": "Spec approval",
+      "description": "Human approval required before implementation starts.",
+      "stageId": "spec"
+    },
+    {
+      "id": "human_review",
+      "kind": "human_review",
+      "name": "Human review",
+      "description": "Human review and approval required before publication or merge.",
+      "stageId": "handoff"
+    }
+  ]
+}

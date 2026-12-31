@@ -6,25 +6,19 @@ export function validTaskRange(prompt: string, start: number | null | undefined,
   return Number.isInteger(start) && Number.isInteger(length) && start! >= 0 && length! >= 0 && start! + length! <= Array.from(prompt).length
 }
 
-/** Copy the prompt and range as one value. A transformation may retain a prefix
- * of the original prompt, then append host guidance. Any host prefix must be
- * supplied explicitly; content is never searched for a task or instruction heading.
- * Only unchanged source code points can remain in the visible range. */
-export function copyRunPrompt(source: RunPromptSource, prompt = source.prompt, prepended = ''): CopiedRunPrompt {
-  const unknown = { prompt, promptTaskStart: null, promptTaskLength: null }
-  if (!validTaskRange(source.prompt, source.promptTaskStart, source.promptTaskLength) || !prompt.startsWith(prepended)) return unknown
-  const before = Array.from(source.prompt), after = Array.from(prompt.slice(prepended.length))
-  let kept = 0
-  while (kept < before.length && kept < after.length && before[kept] === after[kept]) kept++
-  const start = Math.min(source.promptTaskStart!, kept)
-  return { prompt, promptTaskStart: Array.from(prepended).length + start,
-    promptTaskLength: Math.max(0, Math.min(source.promptTaskStart! + source.promptTaskLength!, kept) - start) }
+/** Recovery guidance travels separately. Keep the exact prompt and Unicode
+ * task range together, even when a user writes text resembling a host note. */
+export function copyRunPrompt({ prompt, promptTaskStart, promptTaskLength }: RunPromptSource): CopiedRunPrompt {
+  return validTaskRange(prompt, promptTaskStart, promptTaskLength)
+    ? { prompt, promptTaskStart: promptTaskStart!, promptTaskLength: promptTaskLength! }
+    : { prompt, promptTaskStart: null, promptTaskLength: null }
 }
 
-/** UTF-16 position after the task, for string transforms. Unknown prompts are
- * entirely protected: their words must not be deleted by matching host headings. */
-export function protectedTaskEnd(source: RunPromptSource): number {
-  return validTaskRange(source.prompt, source.promptTaskStart, source.promptTaskLength)
-    ? Array.from(source.prompt).slice(0, source.promptTaskStart! + source.promptTaskLength!).join('').length
-    : source.prompt.length
+type FrozenRun = RunPromptSource & { agentDefinition?: { inputDigest?: string; promptDigest?: string } | null }
+
+/** A change of placement or model cannot substitute another task's input. */
+export function sameRunInput(source: FrozenRun, retry: FrozenRun) {
+  return source.prompt === retry.prompt && source.promptTaskStart === retry.promptTaskStart &&
+    source.promptTaskLength === retry.promptTaskLength && source.agentDefinition?.inputDigest === retry.agentDefinition?.inputDigest &&
+    source.agentDefinition?.promptDigest === retry.agentDefinition?.promptDigest
 }

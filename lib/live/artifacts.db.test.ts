@@ -30,6 +30,7 @@ test('an artifact key reaches only its owner home, after the real artifact write
   mock.module('@/lib/server-runtime/server', { namedExports: { ...next, after: (work: () => Promise<void>) => { pending.push(work) } } })
   const channelScopes = new Map<string, LiveScope>(), unexpected: string[] = []
   const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid'
   process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-artifact-secret'
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, options?: RequestInit) => {

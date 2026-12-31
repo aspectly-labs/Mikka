@@ -9,10 +9,11 @@
  * Optional: MIKKA_OBSERVABILITY_MODEL_CASE=all|claude|codex; timeout per model
  * MIKKA_OBSERVABILITY_TIMEOUT_MS (60_000..600_000, default 480_000).
  * Infisical credentials stay in the runner. Never enable fetch/HTTP debug output.
- * One execute/review (plus legacy verify) is allowed; observed excess stops.
+ * Allow one implementation and one independent review. Stop on excess attempts.
  * No endpoint provides a hard dollar cap or synchronous native-attempt fence.
  * PostHog/APM ingestion and real browser replay require independent verification.
  */
+import { cloudReviewer, matchesRunProfile, matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { AcceptanceError as EvidenceError, SUBSCRIPTION_CASES as CASES, WORKSPACE_READS, assertRunEvidence, assertWorkspaceBotsIdle, entryKey, modelId, ownedSource, ownRunIdentity, runStatuses, subscriptionOptions } from './model-order-cases.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, open, rename, unlink, writeFile } from 'node:fs/promises'
@@ -32,20 +33,20 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA = /^[0-9a-f]{40}$/
 const WORKFLOW = /^wrun_[A-Za-z0-9_-]{10,160}$/
 const nativeTerminal = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
-const taskStages = new Set(['clarify', 'spec', 'execute', 'review', 'verify', 'approval', 'publish', 'monitor'])
+const taskStages = new Set(['clarify', 'spec', 'execute', 'review', 'approval', 'publish'])
 const taskStatuses = new Set(['pending', 'running', 'waiting', 'passed', 'failed', 'blocked', 'cancelled', 'revoked', 'completed', 'succeeded'])
 const errorCodes = new Set([
   'configuration_required', 'origin_rejected', 'build_mismatch', 'account_required', 'sign_in_failed', 'session_identity',
   'http_refused', 'request_failed', 'response_invalid', 'workspace_missing', 'workspace_busy', 'task_inventory_truncated',
   'coordinator_disabled', 'coordinator_busy', 'bot_configuration', 'model_changed', 'model_selection',
-  'paid_fallback_enabled', 'profiles_active', 'profile_changed', 'profile_scope', 'previous_fixture',
+  'quota_recovery_unverified', 'reviewer_unavailable', 'profile_changed', 'profile_scope', 'previous_fixture',
   'source_missing', 'source_ambiguous', 'source_blocked', 'cloud_unavailable', 'live_unavailable', 'live_disconnected',
   'task_timeout', 'interrupted', 'submission_refused', 'foreign_activity', 'task_scope', 'fixture_ambiguous',
-  'run_scope', 'run_model', 'run_identity', 'run_profile', 'run_failed', 'budget_exceeded', 'task_blocked',
+  'run_scope', 'run_model', 'run_identity', 'run_failed', 'budget_exceeded', 'task_blocked',
   'artifact_missing', 'artifact_content', 'cleanup_incomplete', 'acceptance_failed',
   'owner_busy', 'owner_inventory_incomplete', 'owner_inventory_changed', 'owner_inventory_timeout',
-  'preparation_conflict', 'preparation_restore_failed', 'task_inventory_changed',
-  'task_checks_missing', 'task_acceptance', 'recovery_metadata_invalid', 'recovery_checkpoint_failed',
+  'task_inventory_changed',
+  'task_checks_missing', 'task_acceptance', 'recovery_checkpoint_failed',
 ])
 const serverCodes = new Set(['authRequired', 'modelUnavailable', 'modelChanged', 'factoryStale', 'factoryStopped', 'runChainEnded',
   'agentProfileNotFound', 'agentProfileRequestConflict', 'agentProfileVersionConflict', 'subscriptionConflict',
@@ -57,13 +58,10 @@ const check = (condition, code) => { if (!condition) throw new AcceptanceError(c
 const hash = value => createHash('sha256').update(value).digest('hex')
 const uuid = value => typeof value === 'string' && UUID.test(value)
 const settledTask = (task, candidates = []) => ['cancelled', 'revoked', 'completed', 'succeeded'].includes(task.status)
-  || task.status === 'passed' && (task.stage === 'monitor'
-    || task.stage === 'approval' && (Object.hasOwn(task, 'candidateSha') ? task.candidateSha : candidates.find(value => value.id === task.candidateId)?.sha) === null)
+  || task.status === 'passed' && task.stage === 'approval'
+    && (Object.hasOwn(task, 'candidateSha') ? task.candidateSha : candidates.find(value => value.id === task.candidateId)?.sha) === null
 const sameModel = (a, b) => a?.id === b?.id && a?.kind === b?.kind && a?.modelId === b?.modelId && a?.provider === b?.provider
   && a?.chosen === true && a.available === true && !a.fallback && a.route?.connectionId === b?.route?.connectionId
-const profilePath = (workspaceId, id = '') => '/api/factory/agent-profiles' + (id ? '/' + id : '') + '?workspaceId=' + workspaceId
-const profileDefinition = value => Object.fromEntries(['name', 'description', 'roles', 'enabled', 'harness', 'model', 'effort', 'instructions', 'skills']
-  .filter(key => value[key] !== undefined).map(key => [key, structuredClone(value[key])]))
 
 
 /** Fixed runner-local file; replace the complete 0600 snapshot, never append private state. */
@@ -147,7 +145,7 @@ export const observabilityBotName = item => 'Mikka observability ' + item.id
 export function fixtureIdentity(revision, item) {
   check(SHA.test(revision) && CASES.includes(item), 'configuration_required')
   const value = hash('mikka-observability:1512:' + revision + ':' + item.id)
-  return { marker: 'm1512-' + value.slice(0, 16), profileId: value.slice(0, 8) + '-' + value.slice(8, 12) + '-4' + value.slice(13, 16) + '-8' + value.slice(17, 20) + '-' + value.slice(20, 32) }
+  return { marker: 'm1512-' + value.slice(0, 16), requestId: value.slice(0, 8) + '-' + value.slice(8, 12) + '-4' + value.slice(13, 16) + '-8' + value.slice(17, 20) + '-' + value.slice(20, 32) }
 }
 /** Code-generated, non-private acceptance input; never reused for user content. */
 export function fixtureTask(revision, item) {
@@ -155,7 +153,7 @@ export function fixtureTask(revision, item) {
   const content = 'mikka-observability:' + fixture.marker + '\nstatus=ready\n'
   const input = '请创建且只创建一个 Factory 任务，标题必须为 ' + fixture.marker + '。在所选云端和固定 Agent Profile 上完成一次很小的真实交付：创建名称为 ' + title
     + ' 的纯文本 Artifact，UTF-8 内容必须精确等于这个 JSON 字符串解码后的字节（包括末尾换行）：' + JSON.stringify(content)
-    + '。实际读取文件验证后，作为无仓库 deliverable 候选通过正常 Artifact 工具提交，交给当前 Factory 流程的独立 review；只有旧版流程需要独立 verify。等待正常交付验收，不合并或发布仓库。使用选中的 Profile，所有阶段只允许我当前选中的官方订阅'
+    + '。实际读取文件验证后，作为无仓库 deliverable 候选通过正常 Artifact 工具提交，交给独立审阅。等待正常交付验收，不合并或发布仓库。使用选中的 Profile，所有阶段只允许我当前选中的官方订阅'
     + '，失败就停止；不要切换账号、API Key、模型，或重试/修复/创建第二个任务。不要外部发消息、推送代码或改别的资源。完成后只回复此任务、线程和 Artifact 链接。'
   return { ...fixture, title, content, input }
 }
@@ -170,37 +168,41 @@ export function browserSubmissionText(input, locale) {
 const emitBrowserReady = value => new Promise((resolve, reject) => {
   process.stdout.write(JSON.stringify(value) + '\n', error => error ? reject(error) : resolve())
 })
-/** A sole fixed Profile pins Factory's independent checks; its native receipt
- * proves that selection. Optional preparation happens outside this gate. */
-export function preflightCase(item, { ownerId, menu, order, connections, keys, profiles }) {
+/** Bound both the temporary implementer and the independently configured
+ * reviewer to the owner's approved cloud subscriptions before submitting. */
+export function preflightCase(item, { ownerId, menu, order, connections, keys, workers, catalog }, cases = [item]) {
   check(Array.isArray(menu?.groups) && Array.isArray(order?.candidates) && Array.isArray(order?.entries)
-    && Array.isArray(connections?.connections) && Array.isArray(profiles?.profiles), 'response_invalid')
-  check(keys?.apiKeyAfterQuota === false, 'paid_fallback_enabled')
-  check(profiles.profiles.every(profile => profile.enabled === false || profile.archivedAt), 'profiles_active')
+    && Array.isArray(connections?.connections) && Array.isArray(workers), 'response_invalid')
+  check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
   const current = menu.current
   check(current?.chosen === true && current.available === true && !current.fallback
     && current.kind === 'subscription' && current.provider === item.provider && modelId(current.modelId), 'model_selection')
   const options = subscriptionOptions(menu, item.provider, { model: current.modelId, source: current.route })
   check(options.length === 1, options.length ? 'source_ambiguous' : 'model_selection')
   const source = ownedSource({ ...item, kind: 'subscription', model: current.modelId }, { order, connections, ownerId })
-  const offered = profiles.catalog?.models?.find(value => entryKey(value) === entryKey(source))
+  const offered = catalog?.models?.find(value => entryKey(value) === entryKey(source))
   check(offered?.available === true, 'source_blocked')
   check(current.id === options[0].id && current.route?.connectionId === source.source.connectionId, 'model_selection')
-  return { source }
+  const reviewer = cloudReviewer(workers)
+  const allowed = cases.find(value => value.harness === reviewer?.routing.harness)
+  check(allowed && modelId(reviewer.routing.model), 'reviewer_unavailable')
+  const approved = ownedSource({ ...allowed, kind: 'subscription', model: reviewer.routing.model }, { order, connections, ownerId })
+  check(entryKey(approved) === entryKey(reviewer.routing) && catalog.models.some(row =>
+    entryKey(row) === entryKey(approved) && row.available === true), 'reviewer_unavailable')
+  return { source, reviewer }
 }
-export function assertAttemptBudget(attempts, flowVersion = 1) {
+export function assertAttemptBudget(attempts) {
   const runs = attempts.filter(attempt => uuid(attempt.runId))
-  const stages = flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
+  const stages = ['execute', 'review']
   check(runs.length <= stages.length && new Set(runs.map(attempt => attempt.runId)).size === runs.length
     && runs.every(attempt => stages.includes(attempt.stage))
     && new Set(runs.map(attempt => attempt.stage)).size === runs.length, 'budget_exceeded')
 }
-/** The host freezes flowVersion. v2 has one independent review; historical
- * tasks retain review + verify. Approval never substitutes for either check. */
+/** A handoff requires the producer and an independent review of the same candidate. */
 export function factoryReviewProof(state, proofs) {
-  const task = state.task, flowVersion = task.route?.flowVersion === 2 ? 2 : 1
-  const stages = flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
-  assertAttemptBudget(state.attempts ?? [], flowVersion)
+  const task = state.task
+  const stages = ['execute', 'review']
+  assertAttemptBudget(state.attempts ?? [])
   check(!['failed', 'blocked', 'cancelled', 'revoked'].includes(task.status), 'task_blocked')
   if (task.stage !== 'approval') return null
   const candidate = state.candidates?.find(value => value.id === task.candidateId)
@@ -210,7 +212,7 @@ export function factoryReviewProof(state, proofs) {
     && proofs.get(value.runId)?.status === 'succeeded') && attempts[0].runId === candidate.runId, 'task_checks_missing')
   // This acceptance is only for its tiny file, never a repository publication.
   check(candidate.kind === 'deliverable' && candidate.sha === null && candidate.repository === 'none', 'task_scope')
-  return { flowVersion, candidate, checks: attempts.slice(1) }
+  return { candidate, checks: attempts.slice(1) }
 }
 
 /** No business polling. One authenticated push socket; only post-commit keys
@@ -296,13 +298,11 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     startedAt: new Date(now()).toISOString(), browserReplayVerified: false, posthogIngestionVerified: false,
     budget: { submissionsPerModel: 1, nativeRunsByFlowVersion: { 1: 3, 2: 2 }, enforcement: 'stop_on_first_observed_excess', timeoutMs, paidResubmissions: 0, hardDollarCap: false },
     modelCase, submissionSource: browserSubmit ? 'browser' : 'api', cases: [], sessionClosed: false,
-    preparation: { requested: prepare, profilesDisabled: 0, profilesRestored: 0, fallbackChanged: false, restoration: 'not_needed' } }
+    preparation: { requested: prepare } }
   const cookies = responseCookieJar(now)
   let ownerId, workspaceId, closeSession = false
-  // Full definitions never leave this closure or appear in the public report.
-  const preparation = { profiles: [], fallback: null }
   const recovery = report.recovery = { version: 1, revision, scope: null, sequence: 0, checkpointFailures: 0,
-    preparation: { profiles: [], fallback: null }, cases: [] }
+    cases: [] }
   async function checkpoint(cleanup = false) {
     // A failed journal blocks new work, but cannot prevent already-required recovery.
     if (!cleanup && recovery.checkpointFailures) throw new AcceptanceError('recovery_checkpoint_failed')
@@ -343,7 +343,6 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
   async function read(path, options = {}) {
     const response = await request(path, options)
     const value = await response.json().catch(() => null)
-    if (options.missing && response.status === 404 && value?.error === 'agentProfileNotFound') return null
     if (!response.ok || value?.error) {
       const error = new AcceptanceError('http_refused')
       error.httpStatus = response.status; error.serverCode = typeof value?.error === 'string' ? value.error : value?.error?.code
@@ -355,7 +354,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
   async function rpc(action, args, options = {}) {
     check([...Object.values(WORKSPACE_READS), 'issues.getIssue', 'agents.getIssueThread', 'task-runs.pollThreads',
       'task-runs.pollTaskRuns', 'execution-settings.getBotModelMenu', 'agents.stopThread', 'agents.getThreadMachine',
-      'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn', 'model-api-keys.updateApiKeyAfterQuota', 'workspace.switchWorkspace'].includes(action), 'configuration_required')
+      'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn', 'workspace.switchWorkspace'].includes(action), 'configuration_required')
     const value = await read('/api/rpc', { ...options, body: { version: DESKTOP_RPC_VERSION, action, args: encode(args) },
       headers: { 'x-mikka-rpc': '1', ...options.headers } })
     check(value.ok === true, 'response_invalid')
@@ -366,7 +365,6 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     return result
   }
   const pin = async () => check((await read('/api/version')).build === revision, 'build_mismatch')
-  const profileRead = (id = '', options = {}) => read(profilePath(workspaceId, id), options)
   // Smoke Bots are configured outside the runner. Never switch the owner's chat model for a test.
   async function caseBot(item) {
     const bots = await read('/api/bots')
@@ -380,7 +378,16 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       && matches[0].workspaceId === workspaceId, 'bot_configuration')
     return matches[0].id
   }
-  const readKeys = options => rpc(WORKSPACE_READS.getApiKeys, [workspaceId], options)
+  async function readKeys() {
+    let keys
+    try { keys = await rpc(WORKSPACE_READS.getApiKeys, [workspaceId]) }
+    catch (cause) {
+      if (cause.code === 'interrupted') throw cause
+      throw new AcceptanceError('quota_recovery_unverified', { cause })
+    }
+    check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
+    return keys
+  }
   const menuRead = (id, options) => rpc('execution-settings.getBotModelMenu', [id, workspaceId], options)
   async function readBot(id, options) {
     const [{ chat }, page] = await Promise.all([
@@ -423,13 +430,13 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     return { chat, threads: new Set(threads.map(thread => thread.id)), issues: new Set(tasks.map(task => task.id)) }
   }
   async function inventory() {
-    const [order, connections, keys, profiles] = await Promise.all([
+    const [order, connections, keys, { workers }, { catalog }] = await Promise.all([
       rpc(WORKSPACE_READS.getModelOrder, [workspaceId]), read('/api/subscriptions?workspace=' + workspaceId),
-      readKeys(), profileRead(),
+      readKeys(), read(workerPath(workspaceId)), read('/api/factory/agent-profiles?workspaceId=' + workspaceId),
     ])
-    return { ownerId, order, connections, keys, profiles }
+    return { ownerId, order, connections, keys, workers, catalog }
   }
-  async function ownerIdle(cleanup = false) {
+  async function ownerIdle() {
     // P0 makes both readers workspace-scoped. Inventory is the ordinary,
     // unpaginated active-membership endpoint; never infer owner-wide idle from
     // the selected workspace alone. This finite scan is not an atomic fence.
@@ -441,7 +448,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       && (value.hasMore === undefined || value.hasMore === false)
     const inventory = async () => {
       withinTime()
-      const value = await read('/api/workspace', { cleanup, deadline, headers: { 'x-mikka-workspace-id': workspaceId } })
+      const value = await read('/api/workspace', { deadline, headers: { 'x-mikka-workspace-id': workspaceId } })
       withinTime()
       check(complete(value) && value.currentUserId === ownerId && value.workspace?.id === workspaceId
         && value.workspace.kind === 'personal' && Array.isArray(value.choices) && value.choices.length > 0
@@ -458,7 +465,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     const expiries = []
     for (const workspace of before) {
       withinTime()
-      const options = { cleanup, deadline, headers: { 'x-mikka-workspace-id': workspace.id } }
+      const options = { deadline, headers: { 'x-mikka-workspace-id': workspace.id } }
       const [threads, tasks] = await Promise.all([
         rpc('task-runs.pollThreads', [], options), rpc('task-runs.pollTaskRuns', [], options),
       ])
@@ -497,125 +504,25 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     report.preparation.visibleRunWindowDays = 30
     report.preparation.workspaceScanAtomic = false
   }
-  async function prepareSettings() {
-    await ownerIdle()
-    const state = await inventory()
-    check(typeof state.keys.apiKeyAfterQuota === 'boolean', 'response_invalid')
-    // Validate every other gate before changing settings. Actual case preflight
-    // still reads the resulting server state with no exemptions.
-    const gates = []
-    for (const item of cases) {
-      try {
-        const id = await caseBot(item)
-        await quiet(id)
-        preflightCase(item, { ...state, menu: await menuRead(id), keys: { ...state.keys, apiKeyAfterQuota: false },
-          profiles: { ...state.profiles, profiles: state.profiles.profiles.map(value => ({ ...value, enabled: false })) } })
-        gates.push(null)
-      } catch (error) { gates.push(error) }
-    }
-    // One unavailable subscription does not prevent the other selected case.
-    // Each case still validates its own real state before making a model call.
-    if (gates.every(Boolean)) throw gates[0]
-    if (state.keys.apiKeyAfterQuota) {
-      await ownerIdle()
-      check((await readKeys()).apiKeyAfterQuota === true, 'preparation_conflict')
-      const journal = recovery.preparation.fallback = { before: true, intended: false, write: 'intent', restored: false }
-      await checkpoint()
-      preparation.fallback = { before: true, acknowledged: false, journal }
-      const changed = await rpc('model-api-keys.updateApiKeyAfterQuota', [false, workspaceId])
-      check(changed.apiKeyAfterQuota === false, 'preparation_conflict')
-      preparation.fallback.acknowledged = true; report.preparation.fallbackChanged = true
-      journal.write = 'acknowledged'; await checkpoint()
-    }
-    for (const profile of state.profiles.profiles.filter(value => value.enabled && !value.archivedAt)) {
-      check(uuid(profile.id) && Number.isSafeInteger(profile.version) && profile.version > 0, 'profile_scope')
-      await ownerIdle()
-      const current = (await profileRead(profile.id)).profile
-      check(current?.version === profile.version && typeof profile.digest === 'string' && /^[0-9a-f]{64}$/.test(profile.digest)
-        && current.digest === profile.digest && !current.archivedAt
-        && isDeepStrictEqual(profileDefinition(current), profileDefinition(profile)), 'preparation_conflict')
-      const journal = { id: profile.id, before: { version: profile.version, digest: profile.digest, enabled: profile.enabled },
-        intendedEnabled: false, write: 'intent', written: null, restored: false }
-      check(typeof journal.before.enabled === 'boolean', 'recovery_metadata_invalid')
-      recovery.preparation.profiles.push(journal)
-      await checkpoint()
-      const entry = { id: profile.id, before: profileDefinition(profile), version: profile.version, written: null, rejected: false, journal }
-      preparation.profiles.push(entry)
-      let changed
-      try { changed = (await read(profilePath(workspaceId, entry.id), { method: 'PATCH',
-        body: { workspaceId, version: entry.version, profile: { ...entry.before, enabled: false } } })).profile }
-      catch (error) {
-        entry.rejected = [400, 401, 403, 404, 409, 422].includes(error.httpStatus)
-        if (entry.rejected) journal.write = 'rejected'
-        await checkpoint(true); throw error
-      }
-      check(changed?.id === entry.id && changed.version === entry.version + 1 && !changed.archivedAt && /^[0-9a-f]{64}$/.test(changed.digest)
-        && isDeepStrictEqual(profileDefinition(changed), { ...entry.before, enabled: false }), 'preparation_conflict')
-      entry.written = { version: changed.version, digest: changed.digest }
-      report.preparation.profilesDisabled++
-      journal.written = { ...entry.written }; journal.write = 'acknowledged'; await checkpoint()
-    }
-  }
-  async function restoreSettings() {
-    if (!preparation.fallback && !preparation.profiles.length) return
-    const summary = report.preparation
-    summary.restoration = 'complete'; summary.restoreFailures = 0
-    const failed = error => { summary.restoration = 'incomplete'; summary.restoreFailures++; summary.restoreError = publicFailure(error) }
-    try {
-      check(report.cases.every(value => value.cleanup?.state === 'complete'), 'cleanup_incomplete')
-      await ownerIdle(true)
-    } catch (error) { failed(error); return }
-    for (const entry of preparation.profiles.toReversed()) {
-      if (entry.rejected) continue
-      try {
-        await ownerIdle(true)
-        const current = (await profileRead(entry.id, { cleanup: true })).profile
-        check(current && !current.archivedAt, 'preparation_conflict')
-        if (!isDeepStrictEqual(profileDefinition(current), entry.before)) {
-          // A lost PATCH response cannot prove which writer advanced this
-          // profile. Preserve an unacknowledged/concurrent edit for review.
-          check(entry.written && current.version === entry.written.version && current.digest === entry.written.digest
-            && isDeepStrictEqual(profileDefinition(current), { ...entry.before, enabled: false }), 'preparation_conflict')
-          await checkpoint(true)
-          const restored = (await read(profilePath(workspaceId, entry.id), { method: 'PATCH', cleanup: true,
-            body: { workspaceId, version: current.version, profile: entry.before } })).profile
-          check(restored?.version === current.version + 1 && isDeepStrictEqual(profileDefinition(restored), entry.before), 'preparation_conflict')
-        }
-        summary.profilesRestored++
-        entry.journal.restored = true
-      } catch (error) { failed(error) }
-      await checkpoint(true)
-    }
-    if (preparation.fallback) {
-      try {
-        await ownerIdle(true)
-        const current = (await readKeys({ cleanup: true })).apiKeyAfterQuota
-        if (current !== preparation.fallback.before) {
-          // This existing boolean setting has no version/CAS API. Compare its
-          // last acknowledged value immediately before restoring, never guess.
-          check(preparation.fallback.acknowledged && current === false, 'preparation_conflict')
-          await checkpoint(true)
-          const restored = await rpc('model-api-keys.updateApiKeyAfterQuota', [preparation.fallback.before, workspaceId], { cleanup: true })
-          check(restored.apiKeyAfterQuota === preparation.fallback.before, 'preparation_conflict')
-        }
-        summary.fallbackRestored = true
-        preparation.fallback.journal.restored = true
-      } catch (error) { failed(error) }
-      await checkpoint(true)
-    }
-  }
   async function runCase(item) {
     const result = { case: item.id, harness: item.harness, status: 'running', cleanup: { state: 'not_created' } }
     const fixture = fixtureTask(revision, item)
     const started = now()
-    let botId, baseline, selectedModel, journal, profileCreated = false, submitted = false, browserWaiting = false, live, task, foreignActivity = false
+    let botId, baseline, selectedModel, worker, reviewer, journal, profileCreated = false, submitted = false, browserWaiting = false, live, task, foreignActivity = false
     const issueIds = new Set(), runIds = new Set(), proofs = new Map(), workflowIds = new Set()
     const { title, content, input } = fixture
     const expectedMessages = new Map(browserSubmit ? ['en', 'zh-CN'].map(locale => [browserSubmissionText(input, locale), locale]) : [[input, 'api']])
+    async function checkWorkers() {
+      const { workers } = await read(workerPath(workspaceId))
+      const current = workers.find(row => row.id === worker.id)
+      check(matchesWorker(current, worker.routing) && current.version === worker.version && current.digest === worker.digest
+        && isDeepStrictEqual(cloudReviewer(workers), reviewer), 'profile_changed')
+    }
     function ownRun(found, runId) {
       const run = found?.run, identity = run?.executionIdentity
+      const stage = task?.attempts?.find(attempt => attempt.runId === runId)?.stage ?? 'execute'
       check(run?.id === runId && !baseline.threads.has(runId) && run.botId === botId && issueIds.has(run.issueId)
-        && run.agentProfile?.profileId === fixture.profileId && ownRunIdentity(identity, { ownerId, botId, workspaceId })
+        && matchesRunProfile(run.agentProfile, worker, stage) && ownRunIdentity(identity, { ownerId, botId, workspaceId })
         && runStatuses.has(run.status), 'run_scope')
       return run
     }
@@ -639,10 +546,16 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         const id = typeof value.streamId === 'string' ? value.streamId.replace(/:\d+$/, '') : null
         if (WORKFLOW.test(id ?? '')) workflowIds.add(id)
       }
+      const reviewRuns = []
       for (const row of threads.filter(value => value.botId === botId && !baseline.threads.has(value.id))) {
         check(uuid(row.id), 'run_scope')
         const found = await read('/api/runs/' + row.id + '/evidence', { cleanup: true })
-        if (found.run?.agentProfile?.profileId !== fixture.profileId) {
+        if (matchesRunProfile(found.run?.agentProfile, null, 'review')) {
+          // A built-in receipt alone does not establish ownership.
+          reviewRuns.push(row.id)
+          continue
+        }
+        if (!matchesRunProfile(found.run?.agentProfile, worker, 'execute')) {
           foreignActivity = true
           if (!cleanup) throw new AcceptanceError('foreign_activity')
           continue
@@ -671,15 +584,18 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
           for (const attempt of state.attempts ?? []) if (uuid(attempt.runId)) runIds.add(attempt.runId)
         }
       }
+      if (reviewRuns.some(id => !task?.attempts?.some(row => row.stage === 'review' && row.runId === id))) {
+        foreignActivity = true
+        if (!cleanup) throw new AcceptanceError('foreign_activity')
+      }
       for (const runId of runIds) {
         const found = await read('/api/runs/' + runId + '/evidence', { cleanup: true })
         const run = ownRun(found, runId)
         if (cleanup) proofs.set(runId, { ...(proofs.get(runId) ?? { runId }), status: run.status, issueId: run.issueId })
         else {
-          check(run.agentProfile.version === 1, 'run_profile')
-          const proof = assertRunEvidence(found, { ownerId, workspaceId, botId, issueId: [...issueIds][0],
-            harness: item.harness, model: result.model })
-          proofs.set(runId, { ...proof, profileId: fixture.profileId })
+          const { harness, model } = run.agentProfile.source === 'default' ? reviewer.routing : worker.routing
+          const proof = assertRunEvidence(found, { ownerId, workspaceId, botId, issueId: [...issueIds][0], harness, model })
+          proofs.set(runId, { ...proof, profileId: run.agentProfile.profileId })
         }
       }
       result.workflowRunIds = [...workflowIds]
@@ -710,7 +626,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
           if (!foreignActivity && (latest.chat.working || latest.chat.streamRunId)) await rpc('coordinator.stopCoordinatorTurn', [botId], { cleanup: true })
           if (task && !settledTask(task.task, task.candidates)) {
             await read('/api/factory/tasks/' + task.task.id, { body: { binding: { taskId: task.task.id, revision: task.task.revision },
-              eventId: fixture.profileId, action: 'cancel', reason: 'Issue #1512 bounded acceptance completed; retain evidence.' }, cleanup: true })
+              eventId: fixture.requestId, action: 'cancel', reason: 'Issue #1512 bounded acceptance completed; retain evidence.' }, cleanup: true })
           }
           for (const proof of proofs.values()) if (!nativeTerminal.has(proof.status)) {
             const detail = await rpc('agents.getIssueThread', [proof.issueId, proof.runId], { cleanup: true })
@@ -752,18 +668,17 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         }
         cleanup.ownMachinesEnded = cleanup.machines.every(value => value.status !== 'failed')
       }
-      // Never invalidate a running check by archiving its profile, or replace
-      // a concurrent user's model setting. A failed cleanup remains visible.
+      // Archive only our confirmed Worker once every owned run has stopped.
       if (cleanup.ownRunsStopped && profileCreated) {
         try {
-          const current = (await profileRead(fixture.profileId, { cleanup: true, missing: true }))?.profile
-          if (current) {
-            check(current.id === fixture.profileId && current.version === 1 && current.name === fixture.marker, 'profile_changed')
-            await checkpoint(true)
-            const archived = await read(profilePath(workspaceId, fixture.profileId), { method: 'DELETE',
-              body: { workspaceId, version: current.version }, cleanup: true })
-            check(Boolean(archived.profile?.archivedAt), 'cleanup_incomplete')
-          }
+          check(worker, 'profile_scope')
+          const path = workerPath(workspaceId, worker.id)
+          const { worker: current } = await read(path, { cleanup: true })
+          check(current?.id === worker.id && current.version === worker.version && current.name === fixture.marker
+            && current.digest === worker.digest && matchesWorker(current, worker.routing), 'profile_changed')
+          await checkpoint(true)
+          const archived = await read(path, { method: 'DELETE', body: { version: worker.version }, cleanup: true })
+          check(archived.worker?.id === worker.id && archived.worker.archivedAt, 'cleanup_incomplete')
           cleanup.profileArchived = true
           journal.profile.archived = true
         } catch (error) { cleanup.state = 'incomplete'; cleanup.profileError = publicFailure(error) }
@@ -786,30 +701,41 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       baseline = await quiet(botId)
       check(Number.isSafeInteger(baseline.chat.cursor), 'response_invalid')
       const menu = await menuRead(botId)
-      const planned = preflightCase(item, { ...await inventory(), menu })
+      const state = await inventory()
+      const planned = preflightCase(item, { ...state, menu }, cases)
+      reviewer = planned.reviewer
       selectedModel = menu.current
       result.model = selectedModel.modelId
-      check(!await profileRead(fixture.profileId, { missing: true }), 'previous_fixture')
+      check(!state.workers.some(row => row.name === fixture.marker), 'previous_fixture')
       live = await openLiveImpl(read, workspaceId, { now })
-      result.preflight = { ownSubscription: true, cloudReady: true, workspaceIdle: true, modelPreconfigured: true, paidFallbackOff: true, soleFixedProfileAvailable: true, liveReady: true }
+      result.preflight = { ownSubscription: true, cloudReady: true, workspaceIdle: true, modelPreconfigured: true, quotaRecovery: 'owner_choice', reviewerConfigured: true, liveReady: true }
       if (!execute) { result.status = 'ready'; return result }
-      journal = { case: item.id, botId, profileId: fixture.profileId, profile: { write: 'intent', archived: false } }
+      journal = { case: item.id, botId, requestId: fixture.requestId, profile: { write: 'intent', archived: false } }
       recovery.cases.push(journal)
       await quiet(botId)
       await checkpoint()
-      const profile = { name: fixture.marker, description: 'Issue #1512 bounded acceptance', enabled: true, harness: item.harness,
-        model: { mode: 'fixed', harness: item.harness, model: result.model, source: planned.source.source }, effort: 'low', roles: [], skills: [], instructions: '' }
-      // Deterministic request ID prevents a runner retry from spending again.
+      const routing = subscriptionRouting(planned.source)
+      const body = { requestId: fixture.requestId, name: fixture.marker, description: 'Issue #1512 bounded acceptance', enabled: true, routing }
+      const create = () => read(workerPath(workspaceId), { body })
+      let created, lost
+      try { created = await create() }
+      catch (error) {
+        if (error?.code !== 'request_failed') throw error
+        profileCreated = true
+        lost = error
+        created = await create()
+      }
       profileCreated = true
-      const created = await read(profilePath(workspaceId), { body: { workspaceId, requestId: fixture.profileId, profile } })
-      check(created.profile?.id === fixture.profileId && created.profile.version === 1 && created.profile.name === fixture.marker, 'profile_scope')
-      result.profileId = fixture.profileId
+      check(uuid(created.worker?.id) && created.worker.version === 1 && created.worker.name === fixture.marker
+        && /^[a-f0-9]{64}$/.test(created.worker.digest ?? '') && matchesWorker(created.worker, routing), 'profile_scope')
+      worker = created.worker
+      result.profileId = worker.id
+      journal.profileId = worker.id
       journal.profile.write = 'acknowledged'; await checkpoint()
+      if (lost) throw lost
       await pin()
-      const available = await profileRead()
-      check(available.profiles.filter(value => value.enabled && !value.archivedAt).every(value => value.id === fixture.profileId)
-        && available.availability?.[fixture.profileId]?.available === true, 'profile_changed')
-      check((await readKeys()).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+      await checkWorkers()
+      await readKeys()
       check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
       const deadline = now() + timeoutMs
       if (browserSubmit) {
@@ -818,7 +744,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         // submission/trace/replay IDs; the driver neither obtains nor injects them.
         browserWaiting = true; result.submission = { source: 'browser', observed: false }
         await onBrowserReady({ type: 'mikka_observability_browser_ready', version: 1, revision, case: item.id,
-          workspaceId, botId, profileId: fixture.profileId, marker: fixture.marker, harness: item.harness,
+          workspaceId, botId, profileId: worker.id, marker: fixture.marker, harness: item.harness,
           destination: 'cloud', input, artifact: { title, content }, expiresAt: new Date(deadline).toISOString() })
       } else {
         const traceId = randomBytes(16).toString('hex'), parentSpanId = randomBytes(8).toString('hex')
@@ -826,7 +752,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         submitted = true
         try {
           await submitEveMessage({ request: (path, options) => request(path, { ...options, body: JSON.parse(options.body) }) },
-            botId, input, fixture.profileId, { botId, profileId: fixture.profileId, taskDestination: { kind: 'cloud' },
+            botId, input, fixture.requestId, { botId, profileId: worker.id, taskDestination: { kind: 'cloud' },
               expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId }, { traceparent: '00-' + traceId + '-' + parentSpanId + '-01' })
         } catch (cause) {
           if (cause instanceof AcceptanceError) throw cause
@@ -839,17 +765,15 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         const before = live.revision
         await pin()
         const latest = await inspect()
-        const profiles = await profileRead()
-        check(profiles.profiles.filter(value => value.enabled && !value.archivedAt).length === 1
-          && profiles.profiles.some(value => value.id === fixture.profileId && value.version === 1 && value.enabled), 'profile_changed')
+        await checkWorkers()
         check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
-        check((await readKeys()).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+        await readKeys()
         if (task) {
           check([...proofs.values()].every(proof => !['failed', 'stopped', 'cancelled', 'paused', 'waiting_input'].includes(proof.status)), 'run_failed')
           const reviewed = factoryReviewProof(task, proofs)
           if (reviewed && latest.chat.working === false && !latest.chat.streamRunId && workflowIds.size > 0
             && (!browserSubmit || result.submission?.observed === true)) {
-            const { candidate, checks, flowVersion } = reviewed
+            const { candidate, checks } = reviewed
             const produced = await read('/api/runs/' + candidate.runId + '/evidence')
             const files = (produced.artifacts ?? []).filter(value => value.title === title && uuid(value.id))
             check(files.length === 1, 'artifact_missing')
@@ -868,7 +792,6 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
             check(bytes.equals(Buffer.from(content, 'utf8')), 'artifact_content')
             result.artifact = { id: file.id, version: file.latestVersion, bytes: bytes.length, sha256: hash(bytes) }
             result.checks = checks.map(value => ({ stage: value.stage, runId: value.runId, status: 'passed' }))
-            result.flowVersion = flowVersion
             const current = task.task
             check(['pending', 'waiting'].includes(current.status) && uuid(current.attemptId)
               && Number.isSafeInteger(current.revision) && current.revision > 0, 'task_acceptance')
@@ -877,7 +800,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
             // One ordinary Owner acceptance after verifying exact file bytes.
             // Never retry this POST, even if its response is lost.
             const accepted = await read('/api/factory/tasks/' + current.id + '/approval', { body: {
-              operation: 'accept', input: { binding, eventId: fixture.profileId },
+              operation: 'accept', input: { binding, eventId: fixture.requestId },
             } })
             check(accepted.status === 'accepted' && uuid(accepted.acceptanceId)
               && isDeepStrictEqual(accepted.binding, { ...binding, revision: binding.revision + 1 }), 'task_acceptance')
@@ -911,18 +834,16 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     workspaceId = report.workspaceId
     check(typeof ownerId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(ownerId), 'recovery_metadata_invalid')
     recovery.scope = { ownerId, workspaceId }; await checkpoint()
-    if (prepare) await prepareSettings()
+    if (prepare) await ownerIdle()
     for (const item of cases) {
       const result = await runCase(item); report.cases.push(result)
-      if (result.cleanup?.state === 'incomplete' || recovery.checkpointFailures || signal?.aborted) break
+      if (result.code === 'quota_recovery_unverified' || result.cleanup?.state === 'incomplete' || recovery.checkpointFailures || signal?.aborted) break
     }
     await pin()
     report.status = report.cases.length === cases.length && report.cases.every(value => value.status === (execute ? 'runtime_verified' : 'ready'))
       ? execute ? 'runtime_verified' : 'ready' : 'blocked'
   } catch (error) { Object.assign(report, publicFailure(error)) }
   finally {
-    await restoreSettings()
-    if (report.preparation.restoration === 'incomplete') { report.status = 'blocked'; report.code = 'preparation_restore_failed' }
     if (closeSession) report.sessionClosed = await request('/api/auth/sign-out', { body: {}, cleanup: true }).then(response => response.ok).catch(() => false)
     cookies.clear()
     if (closeSession && !report.sessionClosed) { report.status = 'blocked'; report.code = 'cleanup_incomplete' }

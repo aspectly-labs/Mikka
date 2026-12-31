@@ -71,10 +71,12 @@ it('prepares the real SDK before clone, registers the entire mailbox once, then 
   expect(await f.wait(event => event.event === 'spawn')).toMatchObject({ awaitingClaim: true, home: f.options.env.HOME, model: f.options.model })
   expect(f.events.some(event => event.event === 'user' || event.type === 'claim_session')).toBe(false)
   f.checkout()
-  const session = await f.handle.start({ ...f.options, prompt: 'Final task plus fully materialized attachments' })
+  const session = await f.handle.start({ ...f.options, inputContext: [{ kind: 'plan', text: 'Approved plan' }],
+    prompt: 'Final task plus fully materialized attachments' })
   expect(readFileSync(join(f.options.cwd, 'setup-finished'), 'utf8')).toBe('ready')
   expect(await f.wait(event => event.event === 'catalogue')).toMatchObject({ names: ['mailbox_inbox', 'mailbox_ack'] })
-  expect(await f.wait(event => event.event === 'user')).toMatchObject({ sessionId: f.binding.sessionId, text: 'Final task plus fully materialized attachments' })
+  expect(await f.wait(event => event.event === 'user')).toMatchObject({ sessionId: f.binding.sessionId,
+    content: [{ type: 'text', text: 'Approved plan' }, { type: 'text', text: 'Final task plus fully materialized attachments' }] })
   expect(f.children).toHaveLength(1); expect(f.transport).not.toHaveBeenCalled()
   expect(f.handle.preparationTiming).toMatchObject({ source: 'prepared_agent_start', runIdHash: runIdHash(f.options.runId), outcome: 'ok', truncated: false })
   expect(f.handle.preparationTiming?.phases).toEqual(expect.arrayContaining([

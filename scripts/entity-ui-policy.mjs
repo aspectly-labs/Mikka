@@ -3,7 +3,7 @@ import ts from 'typescript'
 // The backend owns these operations. The shared application owns their presentation.
 export const entityContracts = [
   { entity: 'Task', sources: [['app/actions/issues.ts', 'pollIssue', 'saveIssue'], ['lib/task-presentation-read.ts', 'readTaskPresentations']] },
-  { entity: 'Thread', sources: [['app/actions/agents.ts', 'getIssueThread', 'sendIssueThreadReply', 'stopRun']] },
+  { entity: 'Thread', sources: [['app/actions/agents.ts', 'getIssueThread', 'replyToThread', 'stopRun']] },
   { entity: 'Review diff', sources: [['app/actions/agents.ts', 'getThreadChanges'], ['lib/thread-changes.ts', 'parseUnifiedDiff']] },
   { entity: 'Search', sources: [['app/api/search/route.ts', 'GET'], ['lib/federated-search/input.ts', 'parseInput'], ['lib/federated-search/store.ts', 'readSearchPage']] },
   { entity: 'Project', sources: [['app/actions/projects.ts', 'listProjectEvents', 'updateProjectProperties']] },

@@ -342,7 +342,7 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     await pool.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",scope,title,content,status,priority)
       VALUES($1,$2,$3,'bound','workspace','Other tenant task','{"type":"doc"}','todo','normal')`,[outsideIssue,owner,outsideWorkspace.id])
     const mixedRuns:string[]=[],mixedCaptures:string[]=[],mixedAttempts:string[]=[]
-    const frozenRoute={version:1,routeId:'device.codex',place:'device',executor:'local_daemon',harness:'codex',provider:null,declared:true}
+    const frozenRoute={version:1,routeId:'device.codex',place:'device',executor:'local_daemon',harness:'codex',provider:null}
     const frozenArtifact=randomUUID()
     // Historical receipts can name a run outside the task. The run itself has
     // a valid immutable tenant; never disable the new tenant integrity guards.
@@ -440,10 +440,10 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
           const row=envelope.executions.find(execution=>execution.attemptId===attemptId)
           assert.ok(row)
           assert.equal(row.runUnavailable,true)
-          assert.deepEqual([row.runId,row.threadId,row.persistentThreadId,row.model,row.agent,row.device],Array(6).fill(null))
+          assert.deepEqual([row.runId,row.threadId,row.model,row.agent,row.device],Array(5).fill(null))
           assert.deepEqual([row.timers.runQueuedAt,row.timers.runStartedAt,row.timers.runFinishedAt],[null,null,null])
           assert.deepEqual(row.cost,{source:'unavailable',computeSeconds:null})
-          assert.equal(row.routeSource,'recorded');assert.deepEqual(row.route,frozenRoute)
+          assert.deepEqual(row.route,frozenRoute)
           assert.deepEqual(row.artifacts,[{ref:frozenArtifact,kind:'report'}])
         }
         for(const privateValue of [hiddenProducer,hiddenReviewer,hiddenPr])assert.ok(!JSON.stringify(envelope).includes(privateValue))

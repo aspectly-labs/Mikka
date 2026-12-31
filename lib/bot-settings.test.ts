@@ -1,28 +1,8 @@
-// Bot settings aligned with Capy's Captain (decision 2026-11-19-2105): precedence, alias and legacy repository keys.
+// Bot settings aligned with Capy's Captain (decision 2026-11-19-2105): alias and legacy repository keys.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { botAliasSchema, botSettingsSchema, legacyRepositoryKey, slackBotAlias, withBotDispatchDefaults } from './bot-settings'
+import { botAliasSchema, botSettingsSchema, legacyRepositoryKey, slackBotAlias } from './bot-settings'
 import { legacyRepositoryKey as scriptKey } from '../scripts/bot-environment-backfill.mjs'
-
-const device = '6f1d1e7a-1111-4a6b-9c2d-000000000001'
-const agent = '6f1d1e7a-1111-4a6b-9c2d-000000000002'
-const profile = '6f1d1e7a-1111-4a6b-9c2d-000000000003'
-
-test('a new thread takes the task first, then the Bot, field by field', () => {
-  const bot = { crewTarget: { kind: 'device' as const, deviceId: device, agentId: agent }, defaultAgent: 'codex' as const, defaultProfileId: profile }
-  assert.deepEqual(withBotDispatchDefaults({}, null), {}, 'no Bot defaults leaves the person\'s own')
-  assert.deepEqual(withBotDispatchDefaults({}, { crewTarget: null, defaultAgent: null, defaultProfileId: null }), {})
-  // The Bot's device names its Agent, which fixes the harness: the default Agent does not add a second one.
-  assert.deepEqual(withBotDispatchDefaults({}, bot), { place: { deviceId: device }, profileId: profile, agentId: agent })
-  // A task that names the place keeps it and the Bot's device Agent does not follow.
-  assert.deepEqual(withBotDispatchDefaults({ place: 'cloud' }, bot), { place: 'cloud', model: { harness: 'codex' }, profileId: profile })
-  assert.deepEqual(withBotDispatchDefaults({ place: 'cloud', model: { harness: 'claude_code' }, profileId: 'mine' }, bot),
-    { place: 'cloud', model: { harness: 'claude_code' }, profileId: 'mine' })
-  assert.deepEqual(withBotDispatchDefaults({}, { ...bot, crewTarget: { kind: 'cloud', provider: 'cloudflare' } }),
-    { place: 'cloud', model: { harness: 'codex' }, profileId: profile, sponsored: true }, 'the Cloudflare coding machine is sponsored')
-  assert.deepEqual(withBotDispatchDefaults({ place: 'cloud' }, { ...bot, crewTarget: { kind: 'cloud', provider: 'cloudflare' } }),
-    { place: 'cloud', model: { harness: 'codex' }, profileId: profile }, 'a place the task named is never sponsored by the Bot\'s default')
-})
 
 test('an alias is 1–32 lowercase characters and Slack finds it as bot=<alias>', () => {
   assert.equal(botAliasSchema.parse('  Release-Bot '), 'release-bot')

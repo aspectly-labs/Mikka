@@ -51,7 +51,13 @@ describe("daemon crash and resume", () => {
       cleanupTempDirs()
     })
     let client = await connect(dataDir)
-    await client.request("device.setCredential", { credential: "sandbox-credential" })
+    // Use the same issuer check as the installed CLI before the first claim.
+    await execa(process.execPath, [
+      "--import", "tsx", BIN, "daemon", "login", "--dev", "--server", api.origin, "--data-dir", dataDir,
+      "--token", "sandbox-credential",
+    ], { cwd: resolve(import.meta.dirname, "..") })
+    const account = await waitFor(async () => (await client.request("daemon.status")).ownerId)
+    expect(account).toBeTruthy()
     await waitFor(async () => {
       const runs = await client.request("runs.list")
       const run = runs.find(r => r.runId === runId)
@@ -63,6 +69,7 @@ describe("daemon crash and resume", () => {
 
     child = spawnDaemon(dataDir, api.origin)
     client = await connect(dataDir)
+    await waitFor(async () => (await client.request("daemon.status")).ownerId === account)
     const done = await waitFor(
       async () => {
         const runs = await client.request("runs.list")

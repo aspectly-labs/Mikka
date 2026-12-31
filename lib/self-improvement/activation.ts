@@ -7,7 +7,7 @@ import {
   publicationBindingHash,
   type PublicationInput,
 } from "../factory/publication-operation";
-import type { SkillReceipt } from "../factory/publication-receipt";
+import { skillActivationReference, type SkillReceipt } from "../factory/publication-receipt";
 import { digest } from "./contract";
 import type { createSkillEvaluations } from "./evaluations";
 import { type createSkillRegistry, resolveSkillVersion } from "./registry";
@@ -21,16 +21,13 @@ function fail(): never {
   throw new FactoryError("factorySkillActivationEvidenceRequired");
 }
 
-type ActivationAuth = PublicationInput["authorization"];
-type ActivationMode = "inspect" | (() => Promise<void>);
-
 async function verifyActivationEvidence(
   tx: PoolClient,
   dependencies: SkillActivationDependencies,
   input: PublicationInput,
-  auth: ActivationAuth,
   task: FactoryTask,
 ) {
+  const auth = input.authorization;
   const registered = await dependencies.readRegisteredCandidate(tx, auth.ownerId, task.id, task.candidateId!);
   const { metadata, artifact } = registered;
   if (metadata.commitSha !== input.candidate.sha || metadata.repository !== input.candidate.repository ||
@@ -55,19 +52,17 @@ async function verifyActivationEvidence(
 async function recordAndVerifyActivation(
   tx: PoolClient,
   input: PublicationInput,
-  auth: ActivationAuth,
   registered: Registered,
-  metadata: Registered["metadata"],
-  mode: ActivationMode,
+  beforeWrite: () => Promise<void>,
 ) {
-  if (mode !== "inspect") {
-    await mode();
-    await tx.query(
-      `INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
-      VALUES($1,$2,$3,$4,$5,'activate',$6,$7) ON CONFLICT ("publicationId",operation) DO NOTHING`,
-      [randomUUID(), auth.ownerId, metadata.issueId, metadata.repoId, metadata.versionId, input.idempotencyKey, auth.approvalId],
-    );
-  }
+  const auth = input.authorization;
+  const { metadata } = registered;
+  await beforeWrite();
+  await tx.query(
+    `INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
+    VALUES($1,$2,$3,$4,$5,'activate',$6,$7) ON CONFLICT ("publicationId",operation) DO NOTHING`,
+    [randomUUID(), auth.ownerId, metadata.issueId, metadata.repoId, metadata.versionId, input.idempotencyKey, auth.approvalId],
+  );
   const { rows: [activation] } = await tx.query(
     `SELECT * FROM improvement_skill_lifecycle WHERE "publicationId"=$1 AND operation='activate'`,
     [input.idempotencyKey],
@@ -89,14 +84,13 @@ async function recordAndVerifyActivation(
   return observed;
 }
 
-/** The approval owner holds this task lock until the receipt and result commit.
- * Inspection of a pre-cutover publication may only observe an existing activation. */
+/** The approval owner holds this task lock until the receipt and result commit. */
 export async function activateSkill(
   tx: PoolClient,
   dependencies: SkillActivationDependencies,
   task: FactoryTask,
   input: PublicationInput,
-  mode: ActivationMode,
+  beforeWrite: () => Promise<void>,
 ): Promise<SkillReceipt> {
   const auth = input.authorization;
   const target = skillTarget.safeParse(auth);
@@ -104,9 +98,9 @@ export async function activateSkill(
     task.userId !== auth.ownerId || task.issueId !== auth.binding.issueId || task.candidateId !== auth.binding.candidateId ||
     task.attemptId !== auth.binding.attemptId || task.revision !== auth.binding.revision ||
     task.stage !== "publish" || task.status !== "pending") fail();
-  const { registered, metadata, evaluation } = await verifyActivationEvidence(tx, dependencies, input, auth, task);
-  const observed = await recordAndVerifyActivation(tx, input, auth, registered, metadata, mode);
-  const reference = `skill-activation:${input.idempotencyKey}:${metadata.versionId}:sha256:${observed.artifact.sha256}`;
+  const { registered, metadata, evaluation } = await verifyActivationEvidence(tx, dependencies, input, task);
+  const observed = await recordAndVerifyActivation(tx, input, registered, beforeWrite);
+  const reference = skillActivationReference(input.idempotencyKey, metadata.versionId, observed.artifact.sha256);
   return {
     reference,
     verifiedTarget: {

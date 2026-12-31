@@ -7,14 +7,14 @@ import { readEnv } from '@/lib/env/server'
  * the type's natural key — task: issue uuid, pr: the pull url, thread: thread
  * or legacy run uuid, bot: bot uuid, file: coding_workspace_mentions id — and `offset` is
  * the composer's caret anchor for UI round-trips only. */
-export const threadReference = z.object({
+const threadReference = z.object({
   type: z.enum(['file', 'task', 'pr', 'thread', 'bot']),
   id: z.string().min(1).max(2048),
   offset: z.number().int().min(0).optional(),
 }).strict()
-export type ThreadReference = z.infer<typeof threadReference>
+type ThreadReference = z.infer<typeof threadReference>
 
-export type ResolvedReference = ThreadReference & {
+type ResolvedReference = ThreadReference & {
   state: 'ok' | 'broken'
   title: string | null
   detail: string | null
@@ -24,7 +24,8 @@ const broken = (ref: ThreadReference): ResolvedReference => ({ ...ref, state: 'b
 
 /** Resolve each reference against the person's own workspace data. Anything
  * deleted, out of scope or unreachable is 'broken' — never throws, so the
- * composer can show the marker and the send still decides what to do. */
+ * composer can show the marker and the send still decides what to do.
+ * @internal */
 export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
   ownerId: string, workspaceId: string | null, refs: readonly ThreadReference[]): Promise<ResolvedReference[]> {
   const ids = refs.flatMap(ref => ref.type === 'thread' && z.guid().safeParse(ref.id).success ? [ref.id] : [])
@@ -222,15 +223,4 @@ export function expandStructuredMentions(resolved: readonly ResolvedStructuredMe
     ? `- [${r.kind}] ${r.title ?? r.id}${r.detail ? ` (${r.detail})` : ''}`
     : `- [${r.kind}] <unavailable>`)
   return `<mentions>\n${lines.join('\n')}\n</mentions>\n\n`
-}
-
-/** The context block the expanded references add in front of the message the
- * machine sees: one line per reference, broken ones marked so the agent does
- * not guess at a dead link. */
-export function expandReferences(resolved: readonly ResolvedReference[]): string {
-  if (!resolved.length) return ''
-  const lines = resolved.map(r => r.state === 'ok'
-    ? `- [${r.type}] ${r.title ?? r.id}${r.detail ? ` (${r.detail})` : ''}`
-    : `- [${r.type}] <unavailable>`)
-  return `<references>\n${lines.join('\n')}\n</references>\n\n`
 }

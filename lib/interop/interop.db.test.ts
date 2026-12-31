@@ -665,5 +665,9 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       JOIN threads t ON t.bot_id=e."botId" AND t.kind='bot_home'
       WHERE e."userId"=$1 AND e.payload->>'submissionId'=$2`, [teammate, requestId])
     assert.deepEqual(rows, [{ id: accepted.eventId, bot_id: accepted.botId }])
+    assert.deepEqual((await pool.query(`SELECT f."workspaceId",f."botId",a.id,a."runId" FROM factory_tasks f
+      JOIN threads t ON t.id=f."threadId" AND t.kind='bot_home' JOIN factory_attempts a ON a."taskId"=f.id
+      WHERE f."userId"=$1 AND f."botId"=$2 AND f.reason='foreman'`, [teammate, accepted.botId])).rows,
+      [{ workspaceId: team.id, botId: accepted.botId, id: accepted.eventId, runId: null }])
   })
 })

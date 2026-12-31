@@ -35,6 +35,7 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     await db.delete(schema.userFactUndo).where(inArray(schema.userFactUndo.userId, users))
     await db.delete(schema.userFacts).where(inArray(schema.userFacts.userId, users))
     await db.delete(schema.coordinatorSessions).where(eq(schema.coordinatorSessions.userId, owner))
+    await db.delete(schema.workspaceCreditGrants).where(eq(schema.workspaceCreditGrants.workspaceId, wsA))
     await db.delete(schema.bots).where(eq(schema.bots.ownerId, owner))
     await db.delete(projects).where(eq(projects.id, projectId))
     await db.delete(workspaceMembers).where(inArray(workspaceMembers.workspaceId, [wsA, wsB, wsForeign, personal]))
@@ -73,6 +74,9 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: wsA, name: 'Memory consumer' })
     const creditsModel = 'fixture/credits'
     gatewayCatalog(t, [creditsModel])
+    await db.insert(schema.workspaceCreditGrants).values({
+      id: randomUUID(), workspaceId: wsA, bucket: 'purchased', points: 100, reason: 'test', externalId: `memory-test-${randomUUID()}`,
+    })
     await db.insert(schema.botModelChoices).values({ ownerId: owner, workspaceId: wsA, botKey: botId, creditsModel })
     await db.insert(schema.coordinatorSessions).values({ userId: owner, botId })
 

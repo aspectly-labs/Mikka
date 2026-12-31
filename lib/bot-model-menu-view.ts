@@ -4,6 +4,7 @@
  * and tests can read it.
  */
 
+import type { HostedRefusal } from './billing/hosted-usage'
 import type { ModelModes } from './model-capabilities'
 import type { ModelRouteHealth } from './model-route-rejection'
 
@@ -22,7 +23,7 @@ export function parseApiKeyOption(id: string): { keyId: string; model: string } 
 }
 
 /** The menu's groups, in the order they appear. `hosted` is Mikka 额度: the catalogue's models. */
-type BotModelGroupKind = 'hosted' | 'subscription' | 'apiKey' | 'shared'
+type BotModelGroupKind = 'device' | 'hosted' | 'subscription' | 'apiKey' | 'shared'
 
 export interface BotModelMenuOption {
   modelKey?: string
@@ -56,15 +57,15 @@ export interface BotModelMenuOption {
  */
 interface BotModelRoute {
   kind?: 'credits' | 'plan' | 'key'
-  source: 'credits' | 'subscription' | 'byok'
+  source: 'device' | 'credits' | 'subscription' | 'byok'
   connectionId: string | null
   label: string
   /** The subscription's service (`claude` | `codex`), whose own mark stands for the route. */
   service?: string
 }
 
-/** Why an option cannot run now: its subscription's usage limit (until `resetsAt`, when known) or no Mikka 额度 left. */
-type BotModelUnavailable = { reason: 'quota'; resetsAt: string | null } | { reason: 'points' }
+/** Keep a spending restriction distinct from an empty balance or subscription quota. */
+type BotModelUnavailable = { reason: 'quota'; resetsAt: string | null } | { reason: 'points' | HostedRefusal }
 
 export interface BotModelMenuGroup {
   kind: BotModelGroupKind
@@ -83,21 +84,18 @@ export interface BotModelMenuGroup {
 }
 
 export interface BotModelCurrent extends BotModelMenuOption {
-  /** `none`: nothing is chosen and no subscription or key fills in; the chip asks the person to choose (decision 2026-11-15-1900). */
+  /** `none` asks for a choice. `chosen` distinguishes a lost credential from a fresh Bot. */
   kind: BotModelGroupKind | 'none'
-  /** The person picked it. False: it is what the resolution order gives today. */
+  /** A new thread can explicitly replace this unavailable device without changing the Bot. */
+  unavailableDeviceId?: string
+  /** True for a saved account, including the first admitted default. */
   chosen: boolean
   /** True only when this credential is confirmed usable. */
   available: boolean
   /** Unknown or stale subscription quota remains selectable for a new check. */
   availability?: 'available' | 'checking' | 'exhausted'
   credentialLabel?: string
-  /** The effective next choice differs from the stored preference. */
-  fallback?: 'preference' | 'points' | 'quota'
-  /**
-   * Set when the subscription ran out of quota. With a fallback key, the rest
-   * of `current` is that key's model, which the next turn uses.
-   */
+  /** The selected subscription is exhausted. Only an explicit pick changes the source. */
   quota?: BotModelQuota
 }
 
@@ -109,8 +107,6 @@ export interface BotModelQuota {
   plan: string | null
   /** When the used-up window resets; null when the provider did not say. */
   resetsAt: string | null
-  /** 订阅额度用完后，自动改用 API Key is on and the person has a key: the next turn runs on it. */
-  fallback: { keyProvider: string; keyName: string | null; model: string } | null
 }
 
 /** A subscription's menu binding can rotate when the same account and model bind to another bot. */

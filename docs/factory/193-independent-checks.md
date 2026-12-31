@@ -1,7 +1,7 @@
 # Factory independent checks (#193)
 
 > Historical implementation and verification record for the increments below.
-> [Flow v2](1276-flow-v2.md#observations-and-the-single-review) defines the
+> [Factory flow](flow.md#observations-and-the-single-review) defines the
 > public single-review and handoff behavior. Current test environments and
 > release evidence follow [the acceptance guide](../acceptance.md).
 

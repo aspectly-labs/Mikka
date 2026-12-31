@@ -21,14 +21,14 @@
 | `version` | 右栏接口版本，固定为 `1`。 |
 | `observedAt` | 本次快照的服务器时间。 |
 | `liveWorkspaceId` | live 订阅工作区 ID，或 `null`。 |
-| `task` | 原有 flow v2 投影，加任务状态及时间字段。其 `version` 仍为 `2`。 |
+| `task` | [任务流程](flow.md)与任务状态和时间字段。`version: 2` 标识响应结构。 |
 | `timeline.attempts` | 全部 attempts，按 `position`、`id` 排序，包含没有绑定 run 的控制阶段。没有最近 20 条截断或分页。 |
 | `timeline.computers` | 该任务所有运行的已记录 VM 租用区间，按开始时间排序。 |
 | `timeline.waits` | 已记录的等待区间，按开始时间排序。 |
 | `agents` | 每个绑定有效 run 的 attempt 一条，按 attempt 顺序排列；同一 Agent 可以出现多次。 |
 | `artifacts` | 文档提交版本、全部 ready 截图/录屏及 PR，按创建时间、稳定 `id` 排序。 |
 
-`task` 保留 flow 的 `id`、`issueId`、`botId`、`revision`、`stage`、`stages`、可选 `needsYou` / `completion`，以及 `review`、`acceptance`、`pullRequest`。具体含义见 [flow v2 合同](1276-flow-v2.md)。`needsYou` 直接沿用 flow；不要从 attempt 的 `status` 重新猜任务是否需要人处理。
+`task` 保留 flow 的 `id`、`issueId`、`botId`、`revision`、`stage`、`stages`、可选 `needsYou` / `completion`，以及 `review`、`acceptance`、`pullRequest`。具体含义见 [flow v2 合同](flow.md)。`needsYou` 直接沿用 flow；不要从 attempt 的 `status` 重新猜任务是否需要人处理。
 
 额外任务字段如下：
 
@@ -50,7 +50,7 @@ attempt 和 Agent 共用以下展示字段：
 | --- | --- |
 | `stage` | 公开阶段：`triage`、`spec`、`implement`、`review`、`handoff`。 |
 | `role` | `plan`、`implement`、`review`、`fix`，或控制阶段的 `null`。 |
-| `title` | 已脱敏的一句话标题，最多 200 个字符；来自完成摘要、完成投影摘要或原因，缺失为 `null`。 |
+| `title` | 来自执行报告或完成记录的首行摘要，已脱敏，最多 200 个字符。没有摘要时返回 `null`，由客户端显示本地化的角色和状态。调度原因仅供运行记录使用。 |
 | `revisionOf` | 本次修复针对的先前 implementation attempt ID，或 `null`。 |
 | `candidateId` | 候选 ID，或 `null`。 |
 | `artifactIds` | 指向本响应 `artifacts[].id` 的关联数组。 |
@@ -69,9 +69,7 @@ attempt 和 Agent 共用以下展示字段：
 | `spec` | `spec` | `plan` |
 | `execute` | `implement` | `implement` 或收据证明的 `fix` |
 | `review` | `review` | `review` |
-| `verify` | `implement` | `review` |
 | `approval` / `publish` | `handoff` | `null` |
-| `monitor` | `handoff` | `review` |
 
 role 来自阶段和创建 attempt 的宿主收据。基础设施重试继承原角色，新 owner request epoch 重新开始 implementation；ordinal 大于 1 不代表修复。缺失历史不会生成虚构的 `revisionOf`。
 

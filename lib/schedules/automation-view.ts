@@ -12,6 +12,7 @@ export type AutomationView = {
   deleted?: boolean
   version: number
   next_at: string | Date | null
+  last_run_at?: string | Date | null
   created_at?: string | Date
   updated_at?: string | Date
   /** The creator's name in this workspace (null when they left it). */
@@ -49,7 +50,7 @@ export type CancelledAutomationRun = {
   createdAt: string | Date
 }
 
-/** One run. `result` and `error` are blank for a member who is neither its creator nor an owner or admin. */
+/** The runner sees their private thread. Other members see status and timing only. */
 type AutomationRun = {
   id: string
   due_at: string | Date

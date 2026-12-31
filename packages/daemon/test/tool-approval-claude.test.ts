@@ -7,15 +7,27 @@ import { createLogger } from '../src/log'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
 
 afterEach(cleanupTempDirs)
-it('starts Claude Code in bypassPermissions with its own sandbox off and no permission prompt tool', async () => {
+it.each([false, true])('keeps Claude Code in bypassPermissions with its own sandbox off (native input %s)', async nativeInput => {
   const cwd = await makeRepo()
   const gate = new ToolApprovalGate('run-1', { isLive: () => true })
   const adapter = new ClaudeAdapter({ stateDir: tempDir(), binary: resolve(import.meta.dirname, 'fakes/fake-claude.mjs') })
-  const session = await adapter.start({ runId: 'run-1', cwd, prompt: 'PERMISSION_MODE_TEST', policy: defaultRunPolicy(), env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: gate })
+  const session = await adapter.start({ runId: 'run-1', cwd, prompt: 'PERMISSION_MODE_TEST', nativeInput, policy: defaultRunPolicy(), env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: gate })
   let output = ''
   for await (const event of session.events()) if (event.type === 'chunk' && event.chunk.type === 'text-delta') output += event.chunk.delta
   // Decision 2026-11-01-2335: nothing is asked per tool, local and E2B alike.
-  expect(JSON.parse(output)).toEqual({ permissionMode: 'bypassPermissions', skipPermissions: true, sandbox: { enabled: false }, permissionPromptTool: null })
+  expect(JSON.parse(output)).toEqual({ permissionMode: 'bypassPermissions', skipPermissions: true, sandbox: { enabled: false }, permissionPromptTool: nativeInput ? 'stdio' : null })
+})
+
+it('never treats a non-question tool permission request as user input', async () => {
+  const adapter = new ClaudeAdapter({ stateDir: tempDir(), binary: resolve(import.meta.dirname, 'fakes/fake-claude.mjs') })
+  const session = await adapter.start({ runId: 'run-1', cwd: await makeRepo(), prompt: 'APPROVAL_TEST', nativeInput: true,
+    env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: new ToolApprovalGate('run-1', { isLive: () => true }) })
+  let output = ''
+  for await (const event of session.events()) {
+    expect(event.type).not.toBe('input')
+    if (event.type === 'chunk' && event.chunk.type === 'text-delta') output += event.chunk.delta
+  }
+  expect(JSON.parse(output)).toMatchObject({ first: { behavior: 'deny' }, replay: { behavior: 'deny' } })
 })
 
 it('stops the CLI when the run gate is revoked', async () => {

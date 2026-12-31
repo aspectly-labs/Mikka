@@ -33,8 +33,8 @@ export async function closeWebhookBatch(
     if (!open.rowCount) throw new ScheduleError('scheduleBatchClosed')
     if (action === 'flush_batch') {
       await host.permission(tx, await host.runner(access, row, row.definition), row.bot_id, row.workspace_id, row.definition)
-      await tx.query(`UPDATE schedule_occurrences SET next_retry_at=statement_timestamp(),
-        trigger=jsonb_set(trigger,'{webhook}',(trigger->'webhook') || jsonb_build_object('closedBy','flush_batch','closedAt',statement_timestamp())) WHERE id=$1`, [batchId])
+      await tx.query(`UPDATE schedule_occurrences SET next_retry_at=LEAST(statement_timestamp(),$2::timestamptz),
+        trigger=jsonb_set(trigger,'{webhook}',(trigger->'webhook') || jsonb_build_object('closedBy','flush_batch','closedAt',statement_timestamp())) WHERE id=$1`, [batchId, host.clock()])
     } else {
       // Retain the aggregate payload size, timestamps and deduplication hashes while erasing every body.
       await tx.query(`UPDATE schedule_occurrences SET status='cancelled',finished_at=statement_timestamp(),reported_at=statement_timestamp(),
@@ -62,8 +62,8 @@ async function queueEvent(host: StoreHost, candidate: Schedule, deliveryKey: str
     const reason = busy.n >= (row.definition.maxConcurrent ?? 1) ? 'concurrencyLimit' : await host.dailyFull(tx, row) ? 'dailyRunLimit' : null
     const limited = reason !== null
     const inserted = await tx.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,operation_id,next_retry_at,execution_decision,trigger,error,finished_at,reported_at)
-      VALUES($1,$2,$3,clock_timestamp(),$4,$5,$6,clock_timestamp(),'execute',$7,$8,CASE WHEN $5='skipped' THEN clock_timestamp() END,CASE WHEN $5='skipped' THEN clock_timestamp() END) ON CONFLICT DO NOTHING`,
-      [randomUUID(), row.id, row.version, row.definition, limited ? 'skipped' : 'pending', operation, trigger, reason])
+      VALUES($1,$2,$3,clock_timestamp(),$4,$5,$6,$9::timestamptz,'execute',$7,$8,CASE WHEN $5='skipped' THEN $9::timestamptz END,CASE WHEN $5='skipped' THEN $9::timestamptz END) ON CONFLICT DO NOTHING`,
+      [randomUUID(), row.id, row.version, row.definition, limited ? 'skipped' : 'pending', operation, trigger, reason, host.clock()])
     if (inserted.rowCount) await host.listChanged(tx, row.workspace_id)
     return inserted.rowCount && !limited ? 1 : 0
   })

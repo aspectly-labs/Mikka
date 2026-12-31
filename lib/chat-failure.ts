@@ -1,5 +1,5 @@
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
-import { hostedRefusal } from '@/lib/billing/hosted-usage'
+import { hostedRefusal, type HostedRefusal } from '@/lib/billing/hosted-usage'
 import { chatBalanceRefusal, CLOUD_STREAM_STEP, subscriptionRefusal, type SubscriptionRefusalNotice } from './primitives/error-input'
 import { cloudErrorCode, type CloudErrorCode } from '@/lib/cloud-services/errors'
 import { parseCodedErrorText } from '@mikka/protocol/coded-error'
@@ -69,18 +69,22 @@ function failureOf(chat: { working: boolean; error: string | null; items?: reado
   return { kind: 'failed' }
 }
 
-const TRANSIENT_HOSTED = new Set(['usage_in_progress', 'usage_concurrency_limit', 'usage_cost_unavailable'])
+type HostedMessageKey = Exclude<HostedRefusal, 'usage_in_progress' | 'usage_concurrency_limit' | 'verification_required'>
 
 /** Where a failure's words live in messages/*.json: the web line, Telegram and the phone all read this one key. */
 export type FailureMessageKey =
-  | { namespace: 'Billing.refusal'; key: 'unavailable' | 'verificationRequiredPlain' | 'free_allowance_used' | 'points_exhausted' | 'platform_paused' | 'usage_budget_exhausted' | 'billing_authorization_revoked' | 'billing_scope_missing' | 'billing_owner_missing' }
+  | { namespace: 'Billing.refusal'; key: 'unavailable' | 'verificationRequiredPlain' | HostedMessageKey }
   | { namespace: 'Coordinator'; key: `subscriptionRefusal.${SubscriptionRefusalNotice}` | `wakeErrors.${WakeCode}` | 'failedTitle' | 'apiBalance' | 'replyToolUnavailable' | 'modelRequired' }
   | { namespace: 'RunErrors'; key: `${CloudErrorCode}.default` }
 
 export function failureMessageKey(failure: ChatFailure): FailureMessageKey {
   switch (failure.kind) {
-    case 'hosted':
-      return { namespace: 'Billing.refusal', key: TRANSIENT_HOSTED.has(failure.code) ? 'unavailable' : failure.code === 'verification_required' ? 'verificationRequiredPlain' : failure.code as 'free_allowance_used' | 'points_exhausted' | 'platform_paused' | 'usage_budget_exhausted' | 'billing_authorization_revoked' | 'billing_scope_missing' | 'billing_owner_missing' }
+    case 'hosted': {
+      const code = failure.code
+      const key = code === 'usage_in_progress' || code === 'usage_concurrency_limit' ? 'unavailable'
+        : code === 'verification_required' ? 'verificationRequiredPlain' : code
+      return { namespace: 'Billing.refusal', key }
+    }
     case 'subscription': return { namespace: 'Coordinator', key: `subscriptionRefusal.${failure.notice}` }
     case 'wake': return { namespace: 'Coordinator', key: `wakeErrors.${failure.code}` }
     default: return failure.cloudCode ? { namespace: 'RunErrors', key: `${failure.cloudCode}.default` } : { namespace: 'Coordinator', key: failure.reason === 'modelRequired' ? 'modelRequired' : failure.reason === 'balance' ? 'apiBalance' : failure.reason === 'tools' ? 'replyToolUnavailable' : 'failedTitle' }

@@ -4,7 +4,7 @@ import type { Pool } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
 import { PaidResourceError } from '../abuse/policy'
 import { executionBillingScope } from '../billing/execution-scope'
-import { machineChunkId, type CloudflareMachineChunk } from './machine-billing'
+import { machineChunkId, reserveMachineUsage, type CloudflareMachineChunk } from './machine-billing'
 import { MACHINE_CHUNK_MS, machineLedgerLabel, machineListUsageMicroUsd, machineSkuGeometry, machineSkuListPrice } from './machine-pricing'
 import { releaseGrant } from './sponsored-task'
 import type { TaskMachineGrant } from '../eve/cloudflare-task-connection'
@@ -30,33 +30,34 @@ const rate = z.object({
  * are settled only after the isolated provider returns measured usage. */
 export async function holdCloudflareCompute(pool: Pick<Pool, 'query'>, chunk: CloudflareMachineChunk) {
   const price = machineSkuListPrice(chunk)
-  if (price?.basis !== 'active_cpu') return false
+  if (price?.basis !== 'active_cpu') throw new PaidResourceError('usage_cost_unavailable')
   const hold = machineListUsageMicroUsd(price, MACHINE_CHUNK_MS, machineSkuGeometry(chunk).vcpu * MACHINE_CHUNK_MS)
-  if (!hold) return false
+  if (!hold) throw new PaidResourceError('usage_cost_unavailable')
   const id = machineChunkId(chunk), label = machineLedgerLabel(chunk)
   const read = async () => (await pool.query<{ state: string; model: string; outcome: string | null }>(`
     SELECT state,model,"machineCompute"->>'outcome' AS outcome FROM hosted_usage WHERE id=$1 AND "usageWorkspaceId"=$2 AND "executionOwnerId"=$3
       AND "machineCompute"->>'source'='cloudflare_cgroup_list'`, [id, chunk.workspaceId, chunk.ownerId])).rows[0]
+  const matches = (row: Awaited<ReturnType<typeof read>>) =>
+    row?.model === label && row.outcome === null && ['unknown', 'settled'].includes(row.state)
   const prior = await read()
-  if (prior) return prior.model === label && prior.outcome === null && ['unknown', 'settled'].includes(prior.state)
+  if (prior) {
+    if (matches(prior)) return
+    throw new PaidResourceError('usage_in_progress')
+  }
   const [{ hostedUsage }, { hostedBillingScope }, { withSharedCredits }] = await Promise.all([
     import('../abuse/runtime'), import('../abuse/context'), import('../credit-shares'),
   ])
-  if (!hostedUsage.metered) return false
+  if (!hostedUsage.metered) throw new PaidResourceError('platform_paused')
   const scope = await executionBillingScope(pool, chunk)
-  if (!scope) return false
+  if (!scope) throw new PaidResourceError('billing_scope_missing')
   const grant = await releaseGrant(pool, { userId: chunk.ownerId, workspaceId: chunk.workspaceId }, chunk.runId, chunk.operationId)
-  try {
-    await hostedBillingScope.run(scope,
-    () => withSharedCredits(chunk.workspaceId, payer => hostedUsage.reserve(payer, label, id, runtimeEnv(), hold, {
-      machineMeter: { source: 'cloudflare_cgroup_list', provider: 'cloudflare', operationId: chunk.operationId, index: chunk.index, price, grant },
-    })))
-  } catch (error) {
-    if (!(error instanceof PaidResourceError)) throw error
-    if (error.code !== 'usage_in_progress') return false
-  }
-  const held = await read()
-  return held?.model === label && held.outcome === null && ['unknown', 'settled'].includes(held.state)
+  await reserveMachineUsage(
+    () => hostedBillingScope.run(scope, () => withSharedCredits(chunk.workspaceId,
+      payer => hostedUsage.reserve(payer, label, id, runtimeEnv(), hold, {
+        machineMeter: { source: 'cloudflare_cgroup_list', provider: 'cloudflare', operationId: chunk.operationId, index: chunk.index, price, grant },
+      }))),
+    async () => matches(await read()),
+  )
 }
 
 type MeterReceipt = {

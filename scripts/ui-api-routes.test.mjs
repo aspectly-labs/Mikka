@@ -22,7 +22,6 @@ import ts from 'typescript'
  * reason. Everything else the UI names must be a route the server has.
  */
 const UNSERVED = {
-  '/api/auth': 'the Better Auth client base path',
   '/api/agents': 'the Eve client\'s base path; its requests go below it (/api/agents/eve/v1/…)',
 }
 
@@ -163,7 +162,7 @@ test('the scan sees the requests whose drift shipped before, including calls thr
   const named = new Set([...modules('desktop').sites.keys()].map(key))
   const expected = [
     '/api/workspace/switcher', '/api/auth/sign-in/email', '/api/auth/sign-up/email', '/api/settings/personal',
-    '/api/factory/tasks/*/approval', '/api/threads/*/machine', '/api/integrations/github/repositories/pulls/detail',
+    '/api/factory/workers', '/api/factory/workers/*', '/api/factory/tasks/*/approval', '/api/threads/*/machine', '/api/integrations/github/repositories/pulls/detail',
     '/api/workspaces/*/environments/*/instructions', '/api/desktop/rpc',
   ]
   assert.ok(modules('web').sites.get('/api/rpc')?.methods.has('POST'))

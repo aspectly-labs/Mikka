@@ -7,13 +7,13 @@ import test, { after } from 'node:test'
 import { assertE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { Pool } from 'pg'
 import { observePoolCommits } from '../db/commit-effects'
-import { readCliRunPolicy, lockCliTaskScope, providerContinuationPolicy } from './policy-store'
+import { readCliRunPolicy, lockCliTaskScope } from './policy-store'
 import { readIssueMetadata } from '../issue-metadata'
 import { AgentToolApprovalStore } from './store'
 import { issuePolicySnapshot, policyDistributionContext } from './policy-distribution'
 import { verifyPolicySnapshot } from '@mikka/protocol/node-policy-snapshot'
 import { POLICY_SNAPSHOT_TTL_MS } from '@mikka/protocol/policy-snapshot'
-import { defaultRunPolicy, type RunPolicy } from '@mikka/protocol/agent-policy'
+import { defaultRunPolicy, readOnlyRunPolicy, type RunPolicy } from '@mikka/protocol/agent-policy'
 import { freezeWorkerDefinition } from '../agent-kit/worker'
 import { intersectRunPolicy } from '../run-assignment-policy'
 import { continuedRunPolicyCeiling } from '../computer/run-model'
@@ -65,7 +65,7 @@ test('task workspace policy applies to Coordinator and tenant-bound Bot runs', {
   const workspacePolicyA = { permissions: { install_dependency: 'deny' } }
   await pool.query('INSERT INTO workspace_computer_policies ("workspaceId",cli_run_policy) VALUES ($1,$2),($3,$4)', [workspaceA, workspacePolicyA, workspaceB, { permissions: { git_push: 'deny' } }])
   const personalWorkspace = await seedFixtureWorkspace(pool, owner)
-  async function fixture(workspaceId: string | null, botId: string | null = null, grouped = true) {
+  async function fixture(workspaceId: string | null, botId: string | null = null, grouped = true, policyCeiling?: RunPolicy) {
     const issue = randomUUID(), run = randomUUID()
     await pool.query('INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority,scope) VALUES ($1,$2,$4,\'Task policy fixture\',\'{"type":"doc","content":[]}\',\'doing\',\'normal\',$3)', [issue, owner, workspaceId ? 'workspace' : 'personal', workspaceId ?? personalWorkspace])
     let team: string | null = null
@@ -74,7 +74,8 @@ test('task workspace policy applies to Coordinator and tenant-bound Bot runs', {
       await pool.query('INSERT INTO mikka_teams (id,"workspaceId","userId",name,identifier) VALUES ($1,$2,$3,\'Task policy fixture\',$4)', [team, workspaceId, owner, `T${team.slice(0, 8)}`])
       await pool.query('INSERT INTO mikka_team_issues ("issueId","teamId","workspaceId","userId") VALUES ($1,$2,$3,$4)', [issue, team, workspaceId, owner])
     }
-    await pool.query('INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","botId",status,"leaseExpiresAt") VALUES ($1,$2,$3,$4,$5,$6,\'running\',now()+interval \'5 minutes\')', [run, owner, issue, agent, device, botId])
+    const assigned = policyCeiling && freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: 'Read only', parent: null, executionId: null, model: 'fixture-model', policyCeiling })
+    await pool.query('INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","botId",status,"leaseExpiresAt","agentDefinition") VALUES ($1,$2,$3,$4,$5,$6,\'running\',now()+interval \'5 minutes\',$7)', [run, owner, issue, agent, device, botId, assigned ? JSON.stringify(assigned) : null])
     return { issue, run, team }
   }
   const a = await fixture(workspaceA), b = await fixture(workspaceB), personal = await fixture(null), cross = await fixture(workspaceB, botB)
@@ -203,31 +204,13 @@ test('task workspace policy applies to Coordinator and tenant-bound Bot runs', {
     assert.equal((await fetch(`${url}?deviceId=${device}`,{headers:auth})).status,409)
     await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`,[a.run])
   })
-  await t.test('cross-harness provider policy keeps the read-only check role through broker grants and signed HTTP renewal', async () => {
-    const sourceAgent = randomUUID(), nextAgent = randomUUID()
-    await pool.query(`INSERT INTO agents(id,"userId",harness,name,"deviceId") VALUES($1,$2,'codex','Provider source fixture',$3),($4,$2,'claude_code','Provider target fixture',$3)`, [sourceAgent, owner, device, nextAgent])
+  await t.test('signed HTTP renewal respects the read-only Worker policy and the owning task', async () => {
     const isolationWorkspace = await seedFixtureWorkspace(pool, owner, 'team')
     const unrelatedWorkspace = await seedFixtureWorkspace(pool, owner, 'team')
-    const source = await fixture(isolationWorkspace), child = await fixture(isolationWorkspace), unrelated = await fixture(unrelatedWorkspace)
-    await pool.query('UPDATE agent_runs SET "agentId"=$2 WHERE id=$1', [source.run, sourceAgent])
-    await pool.query('UPDATE agent_runs SET "agentId"=$2,"issueId"=$3 WHERE id=$1', [child.run, nextAgent, source.issue])
-    await pool.query('UPDATE agent_runs SET "agentId"=$2 WHERE id=$1', [unrelated.run, nextAgent])
-    // The source is a read-only independent check: that run role, not a
-    // workspace setting, is what a provider continuation keeps.
-    await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1`, [source.run, JSON.stringify({ readOnly: true })])
-    // A stored read_only layer with denials and a network list restricts nothing.
-    await legacyWorkspaceLayer(isolationWorkspace, { approvalMode: 'read_only', permissions: { git_push: 'deny' }, networkAllow: ['*.example.invalid'] })
-    const capture = async (runId: string, userId = owner) => {
-      const tx = await pool.connect()
-      try { await tx.query('BEGIN'); const value = await providerContinuationPolicy(tx, userId, runId); await tx.query('COMMIT'); return value }
-      catch (error) { await tx.query('ROLLBACK'); throw error }
-      finally { tx.release() }
-    }
-    const ceiling = await capture(source.run)
-    assert.equal(ceiling.readOnly, true)
-    assert.equal(ceiling.networkCeiling, undefined)
-    const definition = freezeWorkerDefinition({ harness: 'claude_code', instructions: '', prompt: 'Same task', parent: null, executionId: null, model: 'fixture-model', policyCeiling: ceiling })
-    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2,"retryOf"=$3 WHERE id=$1', [child.run, JSON.stringify(definition), source.run])
+    await legacyWorkspaceLayer(isolationWorkspace, { approvalMode: 'read_only', permissions: { git_push: 'deny' } })
+    const ceiling = readOnlyRunPolicy(defaultRunPolicy())
+    const child = await fixture(isolationWorkspace, null, true, ceiling)
+    const unrelated = await fixture(unrelatedWorkspace)
     const current = await read(child.run)
     assert.equal(current.policy.readOnly, true)
     assert.equal(current.policy.permissions.install_dependency, 'deny')
@@ -235,10 +218,9 @@ test('task workspace policy applies to Coordinator and tenant-bound Bot runs', {
     assert.equal(current.policy.permissions.network, 'allow')
     assert.equal(current.policy.networkCeiling, undefined)
     fullAccess((await read(unrelated.run)).policy)
-    assert.deepEqual(await continuedRunPolicyCeiling(pool, owner, source.issue, child.run, undefined), ceiling)
+    assert.deepEqual(await continuedRunPolicyCeiling(pool, owner, child.issue, child.run, undefined), ceiling)
     assert.equal(await continuedRunPolicyCeiling(pool, owner, unrelated.issue, child.run, undefined), undefined)
-    assert.equal(await continuedRunPolicyCeiling(pool, 'foreign-owner', source.issue, child.run, undefined), undefined)
-    await assert.rejects(capture(source.run, 'foreign-owner'), /agentPolicyUnavailable/)
+    assert.equal(await continuedRunPolicyCeiling(pool, 'foreign-owner', child.issue, child.run, undefined), undefined)
     const finalPolicy = intersectRunPolicy({ ...current.policy, permissions: { ...current.policy.permissions, git_push: 'allow', computer_use: 'allow' } }, ceiling)
     const issuer = `http://127.0.0.1:${address.port}`, url = `${issuer}/v1/runs/${child.run}/policy-snapshot`
     const auth = { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${token}`, 'content-type': 'application/json' }
@@ -260,10 +242,10 @@ test('task workspace policy applies to Coordinator and tenant-bound Bot runs', {
     assert.equal((await renew()).status, 409, 'a layer write still revokes the old signed policy revision')
     assert.deepEqual(await (await checkHTTP(changed.revision, child.run)).json(), { live: true, paused: false })
     const computerOnly: RunPolicy = { ...defaultRunPolicy(), permissions: { ...defaultRunPolicy().permissions, computer_use: 'deny' } }
-    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [unrelated.run, JSON.stringify(freezeWorkerDefinition({ harness: 'claude_code', instructions: '', prompt: '', parent: null, executionId: null, model: 'fixture-model', policyCeiling: computerOnly }))])
-    const inherited = await capture(unrelated.run)
+    const limited = await fixture(unrelatedWorkspace, null, true, computerOnly)
+    const inherited = (await read(limited.run)).policy
     assert.equal(inherited.readOnly, undefined)
-    assert.equal(inherited.permissions.computer_use, 'deny', 'a subsequent fallback retains an explicit broker ceiling even without readOnly')
+    assert.equal(inherited.permissions.computer_use, 'deny')
   })
   await t.test('stored workspace layers restrict nothing, and the global head is unchanged', async () => {
     const policyA = await read(a.run), policyB = await read(b.run), privatePolicy = await read(personal.run)

@@ -98,8 +98,7 @@ test('tab and history commands are menu accelerators sent to the focused window,
   assert.equal(close.accelerator, 'CommandOrControl+W')
   click(close)
   assert.deepEqual(calls, ['closeTab'])
-  click(find(template, 'mikka-duplicate-tab'))
-  assert.deepEqual(sent.at(-1), { type: 'tab.duplicate' })
+  assert.equal(items(template).some(item => item.id === 'mikka-duplicate-tab'), false)
 })
 
 test('⌘1–⌘9 select tabs; aliases stay hidden but keep working', () => {

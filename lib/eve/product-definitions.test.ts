@@ -106,7 +106,7 @@ mock.module(new URL('../../workflows/coordinator/tools.ts', import.meta.url).hre
     if (lease) assert.deepEqual(scheduled, { scheduledRead: { botId, occurrence: lease } })
     const inputSchema = z.object({ id: z.string() })
     return { list_issues: { description: 'Read an issue', inputSchema },
-      load_skill: { inputSchema }, call_personal_mcp_tool: { inputSchema },
+      load_skill: { inputSchema }, call_personal_mcp_tool: { inputSchema }, start_web_subagent: { inputSchema },
       ...(options.computerEnabled ? { inspect_computer: { inputSchema } } : {}) }
   },
 } })

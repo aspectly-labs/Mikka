@@ -41,7 +41,7 @@ function fixture(change = {}) {
     })
     if (action === 'model-api-keys.getApiKeys') {
       assert.deepEqual(args, [workspace])
-      return rpc({ ...(change.unknownFallback ? {} : { apiKeyAfterQuota: change.paidFallback === true }), keys: [{ name: 'PRIVATE_KEY_METADATA' }] })
+      return rpc({ ...(change.missingRecovery ? {} : { quotaRecovery: change.invalidRecovery ? 'unknown' : 'owner_choice' }), keys: [{ name: 'PRIVATE_KEY_METADATA' }] })
     }
     if (action === 'agents.listDevices') return rpc(change.noDevice ? [] : [{ id: deviceId, online: !change.offline, enabled: !change.disabled,
       name: 'PRIVATE_DEVICE_METADATA', harnesses: Object.keys(PERSONAL_MODELS).map(harness => ({ harness, installed: true,
@@ -117,7 +117,7 @@ test('missing runtime, own subscription, exact model, device and native capabili
     [{ noDevice: true }, 'device_unavailable'], [{ offline: true }, 'device_unavailable'], [{ disabled: true }, 'device_unavailable'],
     [{ noBroker: true }, 'native_runtime_unavailable'], [{ preflight: true }, 'native_runtime_unavailable'],
     [{ oldCli: true }, 'native_runtime_unavailable'], [{ agentHarness: 'claude_code' }, 'agent_unavailable'],
-    [{ paidFallback: true }, 'paid_fallback_enabled'], [{ unknownFallback: true }, 'fallback_policy_unavailable']]) {
+    [{ invalidRecovery: true }, 'quota_recovery_unverified'], [{ missingRecovery: true }, 'quota_recovery_unverified']]) {
     const io = fixture(change), client = await io.client()
     const scope = await selectAcceptancePersonal(client, { ownerId, workspace })
     const report = await personalReadiness(client, scope, { harness: 'codex', deviceId, agentId })
@@ -135,24 +135,24 @@ test('a blocked personal execute stops before Bot/profile/run creation and does 
   assert.equal(report.error, 'startup_personal_readiness_blocked')
   assert.equal(report.readiness.checks[0].model, undefined)
   assert.deepEqual(report.samples, [])
-  assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('agent-profiles')), false)
+  assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('/factory/workers')), false)
 })
 
-test('an API-key quota fallback setting stops personal execution before any Bot/profile/run without changing the setting', async () => {
-  const io = fixture({ paidFallback: true })
+test('unverified quota recovery stops execution before any Bot, profile or run', async () => {
+  const io = fixture({ invalidRecovery: true })
   const report = await runCloudStartup(options(['--operation', 'execute', '--harness', 'codex', '--device-id', deviceId,
     '--agent-id', agentId, '--expected-build', build, '--revision', build]), { ...io, env })
   assert.equal(report.status, 'failed')
-  assert.ok(report.readiness.checks[0].codes.includes('startup_personal_paid_fallback_enabled'))
+  assert.ok(report.readiness.checks[0].codes.includes('startup_personal_quota_recovery_unverified'))
   assert.deepEqual(report.samples, [])
-  assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('agent-profiles')), false)
+  assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('/factory/workers')), false)
   assert.ok(io.calls.some(call => call.action === 'model-api-keys.getApiKeys'))
 })
 
 test('personal subscription evidence requires requester ownership and owner access, preserving the shared proof fence', async () => {
   const botId = id(20), profileId = id(21), bindingId = id(22), runId = id(23), issueId = id(24)
   const io = fixture(), scope = { ...(await selectAcceptancePersonal(await io.client(), { ownerId, workspace })), botId }
-  const profile = { id: profileId, version: 1, digest: 'b'.repeat(64), model: { model: PERSONAL_MODELS.codex, source: { connectionId: id(11) } } }
+  const profile = { id: profileId, version: 1, digest: 'b'.repeat(64), routing: { model: PERSONAL_MODELS.codex, source: { kind: 'subscription', connectionId: id(11) } } }
   const identity = { version: 1, requester: ownerId, executionPrincipal: ownerId, botId, botOwner: ownerId, outputOwner: ownerId,
     workspaceId: workspace, personalResourcePolicy: 'requester_only', resourceBindings: [
       { kind: 'device', id: deviceId, ownerId, access: 'owner' }, { kind: 'subscription', id: bindingId, ownerId, access: 'owner', revision: '1' }],
@@ -172,7 +172,7 @@ test('personal cases select the own subscription menu for each fixed harness bef
     const botId = id(70), profileId = id(71), ownOption = id(72), sharedOption = id(73)
     const provider = harness === 'codex' ? 'codex' : 'claude', chosen = []
     const route = { source: 'subscription', connectionId: id(88) }
-    let paidFallback = false
+    let quotaRecovery = 'owner_choice'
     const scope = { ownerId, adminId: ownerId, botId, workspaceId: workspace, workspaceKind: 'personal',
       acceptanceEmailHash: createHash('sha256').update(env.SMOKE_OWNER_EMAIL).digest('hex'), evidence: { personalWorkspaceConfirmed: true } }
     const client = { request() { throw Error('unexpected request') },
@@ -181,7 +181,7 @@ test('personal cases select the own subscription menu for each fixed harness bef
         if (path === '/api/workspace') return { currentUserId: ownerId, workspace: { id: workspace, kind: 'personal' }, role: 'admin' }
         assert.equal(path, '/api/bots/' + botId); return { id: botId, name: '测试1505 personal' }
       }, rpc: async (action, args) => {
-        if (action === 'model-api-keys.getApiKeys') return { apiKeyAfterQuota: paidFallback }
+        if (action === 'model-api-keys.getApiKeys') return { quotaRecovery }
         if (action === 'execution-settings.getBotModelMenu') return { groups: [
           { kind: 'subscription', provider, options: [{ id: ownOption, provider, modelId, route }] },
           { kind: 'subscription', provider, owner: 'foreign member', options: [{ id: sharedOption, provider, modelId, route }] },
@@ -192,15 +192,15 @@ test('personal cases select the own subscription menu for each fixed harness bef
         assert.equal(action, 'issues.saveIssue')
         throw Error('startup_issue_create_failed')
       } }
-    const input = { client, scope, botId, profileId, profile: { id: profileId, digest: 'a'.repeat(64), subscription: { model: modelId, source: { kind: 'subscription', connectionId: route.connectionId } } },
+    const input = { client, scope, botId, profileId, profile: { id: profileId, digest: 'a'.repeat(64), routing: { model: modelId, source: { kind: 'subscription', connectionId: route.connectionId } } },
       harness, deviceId, agentId, pinBuild: async () => {} }
     const record = await runSubscriptionCase(input)
     assert.deepEqual(chosen, [ownOption])
     assert.equal(record.error, 'startup_issue_create_failed')
     assert.equal(record.runId, undefined)
-    paidFallback = true; chosen.length = 0
+    quotaRecovery = 'unknown'; chosen.length = 0
     const denied = await runSubscriptionCase(input)
-    assert.equal(denied.error, 'startup_personal_paid_fallback_enabled')
+    assert.equal(denied.error, 'startup_personal_quota_recovery_unverified')
     assert.deepEqual(chosen, [])
     assert.equal(denied.runId, undefined)
   }
@@ -209,10 +209,10 @@ test('personal cases select the own subscription menu for each fixed harness bef
 test('personal Files issue creation uses the ordinary personal task action and never asks for a Team', async () => {
   const calls = [], scope = { ownerId, workspaceId: workspace, workspaceKind: 'personal', botId: id(30) }
   const probe = createWorkspaceProbe({ sourceCommit: build, workerSha: build, workerSourceCommit: build }, {
-    client: { rpc: async (action, args) => { calls.push({ action, args }); return { issue: { id: id(31) } } } },
+    client: { rpc: async (action, args) => { calls.push({ action, args }); return { issue: { id: id(31), userId: ownerId, workspaceId: workspace, title: args[0].title, revision: 1 } } } },
     record: { sampleId: 'personal_files', harness: 'codex' }, scope,
   })
-  await probe.createIssue({ title: '测试 personal', status: 'todo' })
+  await probe.createIssue({ title: '测试 personal', status: 'todo', priority: 'low' })
   assert.deepEqual(calls.map(call => call.action), ['issues.saveIssue'])
 })
 

@@ -58,9 +58,16 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
   const receipts = async () => (await fixture.query(`SELECT id,model,state,"costMicroUsd"::int AS cost,"usageRunId" AS "runId",
     "unpaidMicroUsd"::int AS unpaid FROM hosted_usage WHERE "usageWorkspaceId"=$1 ORDER BY id`, [workspaceId])).rows
 
-  await assert.rejects(create(), { code: 'e2b_limit_reached' })
+  await assert.rejects(create(), { code: 'points_exhausted' })
   assert.deepEqual(await receipts(), [])
   await fixture.query("INSERT INTO workspace_credit_grants (id,\"workspaceId\",points,bucket,reason,\"externalId\") VALUES ($1,$2,4,'purchased','test',$3)", [randomUUID(), workspaceId, randomUUID()])
+  const budgetId = randomUUID()
+  await fixture.query(`INSERT INTO billing_resource_budgets
+    (id,"workspaceId",scope,"scopeId",period,"limitPoints","warningPercent","updatedBy")
+    VALUES ($1,$2,'member',$3,'month',1,50,$3)`, [budgetId, workspaceId, ownerId])
+  await assert.rejects(create(), { code: 'usage_budget_exhausted' })
+  assert.deepEqual(await receipts(), [], 'a budget refusal leaves the available credits untouched')
+  await fixture.query('DELETE FROM billing_resource_budgets WHERE id=$1', [budgetId])
   const firstStopId = randomUUID()
   await fixture.query('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [runId])
   await assert.rejects(e2bCreationTimeout(ownerId, 'team:fixture', firstStopId, templates.codex.templateId,
@@ -119,6 +126,18 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
 
   await fixture.query(`UPDATE e2b_compute_leases SET "paidUntil"=now()+interval '30 seconds' WHERE "operationId"=$1`, [operationId])
   assert.ok(await readPaidE2BTimeout(ownerId, sandboxId, 900_000) < 30_000)
+  const { PaidResourceError } = await import('../abuse/policy')
+  const denyRenewal = t.mock.method(hostedUsage, 'reserve', async () => { throw new PaidResourceError('billing_authorization_revoked') })
+  try {
+    const remaining = await resume()
+    assert.ok(remaining > 0 && remaining < 30_000, 'a refused renewal can only use the old paid interval')
+    await fixture.query(`UPDATE e2b_compute_leases SET "paidUntil"=now()-interval '1 second' WHERE "operationId"=$1`, [operationId])
+    await assert.rejects(resume(), { code: 'billing_authorization_revoked' })
+    assert.deepEqual(await receipts(), [expected(0, runId)])
+  } finally {
+    denyRenewal.mock.restore()
+    await fixture.query(`UPDATE e2b_compute_leases SET "paidUntil"=now()+interval '30 seconds' WHERE "operationId"=$1`, [operationId])
+  }
   const shortReviewTimeout = await withE2BProviderTime(ownerId, sandboxId, 15_000, observe, async timeoutMs => timeoutMs)
   assert.ok(shortReviewTimeout > 0 && shortReviewTimeout <= 15_000)
   assert.deepEqual(await receipts(), [expected(0, runId)], 'a short review covered by current prepayment buys no new interval')
@@ -143,7 +162,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
   assert.deepEqual(await receipts(), [expected(0, runId), expected(1, runId)])
 
   await fixture.query(`UPDATE e2b_compute_leases SET "paidUntil"=now()-interval '1 second' WHERE "operationId"=$1`, [operationId])
-  await assert.rejects(resume(), { code: 'e2b_limit_reached' })
+  await assert.rejects(resume(), { code: 'points_exhausted' })
   assert.deepEqual(await receipts(), [expected(0, runId), expected(1, runId)])
 
   const successorId = await seedWorkRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
@@ -504,6 +523,17 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
     let body = ''
     for await (const chunk of req) body += chunk
     requests.push({ key: req.headers['idempotency-key'] as string | undefined, body, path: req.url })
+    if (responseStatus === 409 && req.url === `/v2/sandboxes/${sandboxId}/connect`) {
+      if (JSON.parse(body).memory === false) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ sandboxID: sandboxId, templateID: templates.codex.templateId, clientID: 'fixture',
+          envdVersion: '0.5.6', envdAccessToken: 'fixture', state:'running' }))
+      } else {
+        res.writeHead(409, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 409, error_code: 'sandbox_snapshot_guest_agent_unresponsive', message: 'Resume from disk' }))
+      }
+      return
+    }
     res.writeHead(responseStatus, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ code: responseStatus,
       error_code: responseStatus === 422 ? 'idempotency_outcome_unknown' : 'denied',
@@ -535,12 +565,30 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
     const beforePolicy = requests.length
     await assert.rejects(connectComputer(workspaceId, sandboxId, undefined, undefined, true), PolicySandboxUnavailable)
     assert.equal(requests.length, beforePolicy)
+    // A rejected memory restore cannot lose the paused disk, provision
+    // another machine, or buy a second interval.
+    responseStatus = 409
+    const priorReceipts = await receipts()
+    await fixture.query(`UPDATE e2b_compute_leases SET "paidUntil"=now()+interval '15 minutes' WHERE "operationId"=$1`, [operationId])
+    const beforeDisk = requests.length
+    const reopened = await connectComputer(workspaceId, sandboxId)
+    assert.equal(reopened.sandboxId, sandboxId)
+    const attempts = requests.slice(beforeDisk)
+    assert.deepEqual(attempts.map(r => r.path), Array(2).fill(`/v2/sandboxes/${sandboxId}/connect`))
+    const [memory, disk] = attempts.map(r => JSON.parse(r.body))
+    assert.equal(memory.memory, undefined)
+    assert.equal(disk.memory, false)
+    assert.ok(disk.timeout > 0 && disk.timeout <= memory.timeout)
+    assert.deepEqual(await receipts(), priorReceipts)
     for (const [index, status] of [[10, 403], [11, 503]] as const) {
       responseStatus = status
       await fixture.query(`UPDATE e2b_compute_leases SET "paidUntil"=now()+interval '30 seconds' WHERE "operationId"=$1`, [operationId])
       await fixture.query(`INSERT INTO workspace_credit_grants (id,"workspaceId",points,bucket,reason,"externalId") VALUES ($1,$2,2,'purchased','test',$3)`,
         [randomUUID(), workspaceId, randomUUID()])
+      const beforeFailure = requests.length
       await assert.rejects(connectComputer(workspaceId, sandboxId))
+      assert.equal(requests.length, beforeFailure + 1)
+      assert.equal(JSON.parse(requests.at(-1)!.body).memory, undefined)
       assert.equal(requests.at(-1)?.path, `/v2/sandboxes/${sandboxId}/connect`)
       assert.ok(JSON.parse(requests.at(-1)!.body).timeout > 300)
       assert.deepEqual(await remainingReceipt(index), status === 403

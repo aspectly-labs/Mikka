@@ -29,6 +29,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { execa } from "execa"
 
+import { userTexts } from '../agents/run-input'
 import { isRunChunk, type RunChunk } from "../chunks"
 import { readJson, writeJsonAtomic } from "../fs-util"
 import { assertSafeId, isSafeId } from "../ids"
@@ -139,16 +140,13 @@ export class MockAdapter implements AgentAdapter {
         writeJsonAtomic(this.stateFile(continued.sessionId), state)
         return this.open(continued.sessionId, state, options)
       }
-      options.log.info(
-        { session_id: continued.sessionId },
-        "mock session not found; starting a new one"
-      )
+      throw new Error("Original mock session is unavailable")
     }
     const sessionId = `mock-${randomUUID()}`
     const state: MockSessionState = {
       fixture,
       next: 0,
-      messages: [options.prompt],
+      messages: userTexts(options.prompt, options.inputContext),
     }
     writeJsonAtomic(this.stateFile(sessionId), state)
     return this.open(sessionId, state, options)

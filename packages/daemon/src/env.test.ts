@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { createServer } from "node:http"
 import { execa } from "execa"
 
-import { buildChildEnv, isDeniedEnvName } from "./env"
+import { buildChildEnv, hostedWorkerEnvironment, isDeniedEnvName } from "./env"
 
 const PLANTED = {
   CLAUDE_CONFIG_DIR: "/home/me/.claude",
@@ -29,6 +29,18 @@ const host = {
   LANG: "en_US.UTF-8",
   ...PLANTED,
 }
+
+describe("hostedWorkerEnvironment", () => {
+  it('skips competing provider credentials without reading their values and preserves unrelated settings', () => {
+    const settings = { HOME: '/machine', CLAUDE_CONFIG_DIR: '/machine/claude', CODEX_HOME: '/machine/codex',
+      HTTPS_PROXY: 'http://proxy.invalid', LANG: 'en', CLAUDE_CODE_MAX_RETRIES: '2' }
+    const host = { ...settings }
+    for (const name of ['ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'OpenAI_Api_Key', 'MIKKA_MODEL_API_KEY']) {
+      Object.defineProperty(host, name, { enumerable: true, get: () => { throw Error('host credential read') } })
+    }
+    expect(hostedWorkerEnvironment(host, undefined, { CODEX_API_KEY: 'other', LANG: 'de' })).toEqual({ ...settings, LANG: 'de' })
+  })
+})
 
 describe("buildChildEnv", () => {
   it("keeps the host's proxy and CA trust configuration without inheriting credentials or Node hooks", () => {

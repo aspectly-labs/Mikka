@@ -132,7 +132,7 @@ export async function startPortableComputeProviders(t, options) {
         await instance(grant).vm.write(cfDirectory + '/portable-workspaces/' + grant.runId + '.tar.zst', bytes)
         return json(response, receipt)
       }
-      const { grant, operation, id, index } = await bodyJson(request)
+      const { grant, operation, id, index, worktreeRunId } = await bodyJson(request)
       if (path === '/v1/open') {
         if (fail.cloudflare) return json(response, { error: 'capacity_unavailable' }, 503)
         if (!instances.has(grant.operationId)) {
@@ -151,7 +151,8 @@ export async function startPortableComputeProviders(t, options) {
       if (path === '/v1/portable-archive' && isId(id)) {
         const temporary = '/tmp/' + id + '.tar.zst'
         if (operation === 'capture') {
-          const receipt = await vm.vm.capture(grant.runId, temporary)
+          assert.ok(grant.archiveOnly && isId(worktreeRunId))
+          const receipt = await vm.vm.capture(worktreeRunId, temporary)
           archives.set(id, grant.operationId)
           return json(response, receipt)
         }

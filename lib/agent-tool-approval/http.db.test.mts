@@ -2,13 +2,13 @@ import { seedWorkRun } from '../../tests/support/workspace-admin-db'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { after, before, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { Pool } from 'pg'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER } from '@mikka/protocol/device'
+import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER, RUN_INPUT_CONTEXT_HEADER } from '@mikka/protocol/device'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import { remoteKey } from '@mikka/protocol/repository'
 
@@ -25,8 +25,9 @@ const database = `approval_http_${randomUUID().replaceAll('-','')}`
 const application = new URL(url); application.pathname = `/${database}`
 const isolatedEnv = {
   MIKKA_DATABASE_URL:application.toString(), DATABASE_URL:application.toString(),
-  // This is an ordinary local run with no Factory, Skill or BYOS assignment.
-  MIKKA_FACTORY_ROUTING_ENABLED:'0', MIKKA_FACTORY_LIFECYCLE_ENABLED:'0', MIKKA_BYOS_ENABLED:'0',
+  MIKKA_FACTORY_ROUTING_ENABLED:'1', MIKKA_FACTORY_LIFECYCLE_ENABLED:'1', MIKKA_BYOS_ENABLED:'0',
+  MIKKA_LITELLM_URL:'http://127.0.0.1:1', MIKKA_LITELLM_MASTER_KEY:'fixture-gateway-key', BETTER_AUTH_URL:'',
+  BETTER_AUTH_SECRET:process.env.BETTER_AUTH_SECRET || randomBytes(32).toString('hex'),
   AI_GATEWAY_API_KEY:'', VERCEL:'', VERCEL_ENV:'',
 }
 const previousEnv = Object.fromEntries(Object.keys(isolatedEnv).map(key=>[key,process.env[key]]))
@@ -71,6 +72,29 @@ before(async () => {
   await pool.query(`INSERT INTO workspace_computer_policies ("workspaceId",permission,cli_run_policy) VALUES ($1,'allow','{"permissions":{"install_dependency":"allow","network":"ask"}}'::jsonb)`, [workspaceId])
   await seedWorkRun(pool, { id: runId, userId: owner, deviceId, issueId, deviceRepoId: repoId, status: 'queued',
     agentId, workspaceId, kind: 'implement', prompt: 'APPROVAL_TEST' })
+  const [{ blueprintDigest, CORE_FACTORY_BLUEPRINT }, { resolveBlueprintIntake }, { digest }, { factoryEventId }] = await Promise.all([
+    import('../factory/blueprint-spec'), import('../factory/blueprint-engine'), import('../agent-kit/definition'), import('../factory/event-id'),
+  ])
+  const { stage, transitionIds } = resolveBlueprintIntake(CORE_FACTORY_BLUEPRINT, { needsSpec: false })
+  const taskId = randomUUID(), attemptId = randomUUID(), sourceEventId = randomUUID()
+  const nativeInput = { prompt: 'APPROVAL_TEST', inputContext: [] }
+  const inputDigest = digest(nativeInput)
+  await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1',
+    [runId, JSON.stringify({ harness: 'codex', credits: { model: 'openai/gpt-5' }, inputDigest })])
+  const tx = await pool.connect()
+  try {
+    await tx.query('BEGIN')
+    await tx.query(`INSERT INTO coordinator_events (id,"userId","issueId",kind,"dedupeKey",payload)
+      VALUES ($1,$2,$3,'user_message',$4,'{"text":"APPROVAL_TEST"}')`, [sourceEventId, owner, issueId, `approval-http:${sourceEventId}`])
+    await tx.query(`INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
+      VALUES ($1,$2,$3,$4,$5,'{}',$6,'running',$7,'Approval HTTP fixture')`, [taskId, owner, workspaceId, issueId, sourceEventId, stage, attemptId])
+    await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason,output)
+      VALUES ($1,$2,$3,1,1,'running',$4,'Approval HTTP fixture',$5)`,
+    [attemptId, taskId, stage, runId, JSON.stringify({ requestEpoch: sourceEventId, blueprint: { digest: blueprintDigest(CORE_FACTORY_BLUEPRINT), transitionIds } })])
+    await tx.query(`INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)`,
+      [taskId, factoryEventId('worker-input', `${taskId}:${inputDigest}`), JSON.stringify({ kind: 'worker_input', digest: inputDigest }), JSON.stringify(nativeInput)])
+    await tx.query('COMMIT')
+  } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
   const device = await import('../../app/v1/runs/[runId]/tool-approval/route')
   const policy = await import('../../app/v1/runs/[runId]/policy-snapshot/route')
   const claim = await import('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
@@ -95,6 +119,7 @@ before(async () => {
     }
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r)); origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  process.env.BETTER_AUTH_URL = origin
 })
 after(async () => {
   if (server) {server.closeAllConnections();await new Promise<void>(r => server.close(() => r()))}
@@ -127,7 +152,7 @@ test('real HTTP claim carries policy, and its run gate creates no approvals (dec
   assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1',[runId])).rows[0].status,'queued')
   assert.equal((await pool.query('SELECT count(*)::int n FROM run_tokens WHERE "runId"=$1',[runId])).rows[0].n,0)
   await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1',[deviceId,harnesses(true)])
-  const claim = await fetch(`${origin}/v1/devices/${deviceId}/runs/${runId}/claim`, { method:'POST', headers:{ 'x-mikka-client-version':'0.0.456','x-mikka-device-session':'1', authorization:'Bearer synthetic',[REPO_ORIGIN_HEADER]:'1',[POLICY_SNAPSHOT_HEADER]:POLICY_SNAPSHOT_VERSION,[RUN_CREDENTIALS_HEADER]:'1' } })
+  const claim = await fetch(`${origin}/v1/devices/${deviceId}/runs/${runId}/claim`, { method:'POST', headers:{ 'x-mikka-client-version':'0.0.456','x-mikka-device-session':'1', authorization:'Bearer synthetic',[REPO_ORIGIN_HEADER]:'1',[POLICY_SNAPSHOT_HEADER]:POLICY_SNAPSHOT_VERSION,[RUN_CREDENTIALS_HEADER]:'1',[RUN_INPUT_CONTEXT_HEADER]:'1',[MODEL_CREDENTIAL_HEADER]:'1',[MODEL_GATEWAY_LOOPBACK_HEADER]:'1' } })
   const claimBody = await claim.json()
   assert.equal(claim.status,200,`the real authenticated claim must pass its scope and lease fences: ${claim.status === 200 ? 'accepted' : JSON.stringify(claimBody)}`)
   assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1',[runId])).rows[0].status,'preparing')

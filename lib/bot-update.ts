@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { ACCEPTED_BOT_SHAPES, BOT_NAME_MAX, isStoredBotColor } from '@/lib/bot-shapes'
 import type { BotSettingsInput } from '@/lib/bot-settings'
-import { botConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
+import { botConflict, assertBotSettings, assertBotWorkerDefaults, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
 import { db, pool } from '@/lib/db'
 import { bots } from '@/lib/db/schema'
 import { botGroupsChanged, botListChanged } from './live/lists'
@@ -12,14 +12,15 @@ import { botGroupChatsChanged } from './live/groups'
 const patchSchema = z.object({
   botId: z.uuid(),
   name: z.string().trim().min(1).max(BOT_NAME_MAX).optional(),
+  factoryName: z.string().trim().min(1).max(BOT_NAME_MAX).nullable().optional(),
   color: z.string().refine(isStoredBotColor).optional(),
   shape: z.enum(ACCEPTED_BOT_SHAPES).optional(),
   publicRole: z.string().trim().max(2000).optional(),
 })
 
-export interface UpdateBotInput extends BotSettingsInput { botId: string; name?: string; color?: string; shape?: string; publicRole?: string }
+export interface UpdateBotInput extends BotSettingsInput { botId: string; name?: string; factoryName?: string | null; color?: string; shape?: string; publicRole?: string }
 
-const returned = { id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, publicRole: bots.publicRole }
+const returned = { id: bots.id, name: bots.name, factoryName: bots.factoryName, color: bots.color, shape: bots.shape, publicRole: bots.publicRole }
 
 /**
  * Renames a bot, changes its look, or its Captain settings (Bot Profile:
@@ -28,19 +29,22 @@ const returned = { id: bots.id, name: bots.name, color: bots.color, shape: bots.
  * as not found. Each setting's reference is checked against the owner.
  */
 export async function updateOwnedBot(owner: { ownerId: string; workspaceId: string }, input: UpdateBotInput) {
-  const { botId: id, name, color, shape, publicRole, ...rest } = input
-  const parsed = patchSchema.safeParse({ botId: id, name, color, shape, publicRole })
+  const { botId: id, name, factoryName, color, shape, publicRole, ...rest } = input
+  const parsed = patchSchema.safeParse({ botId: id, name, factoryName, color, shape, publicRole })
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
     if (issue?.path[0] === 'botId') throw new ActionFailureError('botNotFound')
-    if (issue?.path[0] === 'name') throw new ActionFailureError(issue.code === 'too_big' ? 'botNameTooLong' : 'validationNameRequired')
+    if (issue?.path[0] === 'name' || issue?.path[0] === 'factoryName') throw new ActionFailureError(issue.code === 'too_big' ? 'botNameTooLong' : 'validationNameRequired')
     throw new ActionFailureError('validationGeneric')
   }
   const { botId, ...look } = parsed.data
   const patch = Object.fromEntries(Object.entries(look).filter(([, value]) => value !== undefined))
   const settings = botSettingsColumns(parseBotSettings(rest))
   if (!Object.keys(patch).length && !Object.keys(settings).length) throw new ActionFailureError('validationGeneric')
-  const owned = and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId))
+  // A stale profile assignment or clear must also lose to an archive that
+  // commits between the ownership check and the write.
+  const owned = and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId),
+    settings.defaultProfileId !== undefined || settings.defaultPlannerId !== undefined ? isNull(bots.archivedAt) : undefined)
   const findMine = () => db.select({ id: bots.id }).from(bots).where(owned).limit(1)
   let binding: SQL | undefined
   if (Object.keys(settings).length) {
@@ -56,9 +60,15 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   }
   let row: { id: string; name: string; color: string; shape: string; publicRole: string } | undefined
   try {
-    [row] = await db.update(bots).set({ ...patch, ...settings, updatedAt: new Date() })
-      .where(and(owned, binding))
-      .returning(returned)
+    const write = (executor: Pick<typeof db, 'update'>) => executor.update(bots)
+      .set({ ...patch, ...settings, updatedAt: new Date() }).where(and(owned, binding)).returning(returned)
+    const rows = settings.defaultPlannerId || settings.defaultProfileId
+      ? await db.transaction(async tx => {
+        await assertBotWorkerDefaults(tx, owner, settings)
+        return write(tx)
+      })
+      : await write(db)
+    row = rows[0]
   } catch (error) {
     throw botConflict(error) ?? error
   }

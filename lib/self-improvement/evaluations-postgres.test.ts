@@ -58,8 +58,9 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
         queueCalls++
         assert.equal(u,userId)
         const runId=randomUUID()
-        await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"dispatchKey") VALUES($1,$2,$3,$4,$5,$6,'queued',$7)`,
-          [runId,u,input.issueId,input.agentId,deviceId,input.deviceRepoId,input.requestKey])
+        assert.ok(input.note?.startsWith(REPORT_BENCHMARK.taskInstructions[0]))
+        await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"dispatchKey",kind,prompt) VALUES($1,$2,$3,$4,$5,$6,'queued',$7,'implement',$8)`,
+          [runId,u,input.issueId,input.agentId,deviceId,input.deviceRepoId,input.requestKey,input.note])
         return {runId,status:'queued',replayed:false}
       },selectVersion:(...args)=>assignments.selectVersion(...args),selectBaseline:async(u,r,tx)=>{
         if(failSelection)throw Error('injected assignment failure')

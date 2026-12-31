@@ -11,7 +11,8 @@ export type ObservedDecisionFailure = DecisionFailureReason | 'invalid_response'
 export const DECISION_BILLING_FAILURE_CODES = [
   'verification_required', 'free_allowance_used', 'points_exhausted', 'platform_paused',
   'usage_in_progress', 'usage_concurrency_limit', 'usage_cost_unavailable',
-  'usage_budget_exhausted', 'billing_authorization_revoked', '55P03', '57014', 'unknown',
+  'usage_budget_exhausted', 'billing_authorization_revoked', 'billing_scope_missing', 'billing_owner_missing',
+  '55P03', '57014', 'unknown',
 ] as const satisfies readonly (PaidResourceCode | '55P03' | '57014' | 'unknown')[]
 export type DecisionBillingFailureCode = typeof DECISION_BILLING_FAILURE_CODES[number]
 

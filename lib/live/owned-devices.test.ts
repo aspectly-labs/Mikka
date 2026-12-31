@@ -14,9 +14,10 @@ let machines: Machine[], activeHome: boolean
 let pollDevices: typeof import('../../app/actions/agents').pollDevices
 const read = () => withActivitySession(scope.ownerId, pollDevices)
 let deviceReads = 0, membershipReads = 0
-const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
+const previous = { edition: process.env.MIKKA_EDITION, url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
 
 before(async () => {
+  process.env.MIKKA_EDITION = 'cloud'
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.test'
   process.env.DEVICE_GATEWAY_PUSH_SECRET = secret
   mock.method(Date, 'now', () => now)
@@ -52,6 +53,7 @@ beforeEach(() => {
 })
 after(() => {
   mock.restoreAll()
+  if (previous.edition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previous.edition
   if (previous.url === undefined) delete process.env.DEVICE_GATEWAY_URL; else process.env.DEVICE_GATEWAY_URL = previous.url
   if (previous.secret === undefined) delete process.env.DEVICE_GATEWAY_PUSH_SECRET; else process.env.DEVICE_GATEWAY_PUSH_SECRET = previous.secret
 })

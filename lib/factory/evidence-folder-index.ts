@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg'
+import { factoryStagesSql } from './public-flow'
 
 /** Called with visible, source-verified Factory IDs inside the presentation
  * snapshot. Count only entries that the existing activity reader can open,
@@ -10,7 +11,7 @@ export async function factoryEvidenceFolderCounts(tx: Pick<PoolClient, 'query'>,
     WITH runs AS (
       SELECT DISTINCT f.id AS "factoryId", r.id AS "runId", r."issueId", a.id AS "attemptId"
         FROM factory_tasks f
-        JOIN factory_attempts a ON a."taskId"=f.id
+        JOIN factory_attempts a ON a."taskId"=f.id AND a.stage IN (${factoryStagesSql})
         JOIN agent_runs r ON r.id=a."runId" AND r."userId"=f."userId" AND r."issueId"=f."issueId" AND r."workspaceId"=f."workspaceId"
        WHERE f.id=ANY($1::uuid[]) AND f."userId"=$2 AND f."workspaceId"=$3
     ), evidence AS (

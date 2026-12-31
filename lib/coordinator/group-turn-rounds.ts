@@ -9,7 +9,7 @@ import { groupCopy } from './group-copy'
 import { GROUP_MAX_RESPONDERS, type GroupDecisionRetain } from './group-decision-chain'
 import { recordGroupTraceEvent } from './group-decision-trace'
 import { appendGroupExchange } from './group-exchanges'
-import { addsNothing, followUpInstructions, UnknownMentionError, type GroupDelegation, type GroupMessage, type GroupRoute, type GroupTaskReference, type RoutingCorrection, type RoutingMember } from './group-routing'
+import { addsNothing, UnknownMentionError, type GroupDelegation, type GroupMessage, type GroupRoute, type GroupTaskReference, type RoutingCorrection, type RoutingMember } from './group-routing'
 
 export type QueuedTurnRow = {
   messageId: string
@@ -46,7 +46,7 @@ export type GroupRuntime = {
   tasks?(scope: { userId: string; workspaceId: string; conversationId: string }, client: PoolClient): Promise<GroupTaskReference[]>
   delegate?(scope: { userId: string; workspaceId: string; conversationId: string; messageId: string; reporter: RoutingMember; text: string; delegation: GroupDelegation }, client: PoolClient): Promise<GroupReply>
   correction(input: CorrectionInput): Promise<CorrectionJudgment>
-  generate(agent: RoutingMember, input: { message: GroupMessage; earlier: { author: string; text: string }[]; followUp: string; members: RoutingMember[]; ask?: string; privatePeer?: RoutingMember; modelRuntime?: HostedRuntimeSnapshot; signal?: AbortSignal; attachmentContext?: { userId: string; conversationId: string } }): Promise<GroupReply>
+  generate(agent: RoutingMember, input: { message: GroupMessage; earlier: { author: string; text: string }[]; clarify?: boolean; members: RoutingMember[]; ask?: string; privatePeer?: RoutingMember; modelRuntime?: HostedRuntimeSnapshot; signal?: AbortSignal; attachmentContext?: { userId: string; conversationId: string } }): Promise<GroupReply>
 }
 
 /** 停止 in a group: the turn's error once a member stopped it; it keeps the replies already posted and is never replayed. */
@@ -171,7 +171,7 @@ async function runPrivateExchange(
       privateReply = await io.generate(recipient, {
         message, earlier: [...privateEarlier],
         members: peers.map(({ id, name, description }) => ({ id, name, description })),
-        followUp: followUpInstructions(privateEarlier), privatePeer: sender,
+        privatePeer: sender,
       })
     } finally { await io.status(null) }
     if (!privateReply.text.trim() || addsNothing(privateReply.text)) break
@@ -218,7 +218,7 @@ export async function runGroupRounds(route: GroupRoute, message: GroupMessage, i
       try {
         reply = await io.generate(agent, {
           message, earlier: [...earlier], members: current,
-          followUp: route.action === 'clarify' ? 'Ask only for the essential missing information. Never ask for permission. Do not claim execution has started.' : followUpInstructions(earlier),
+          clarify: route.action === 'clarify',
           ask: route.by === 'lead' ? route.ask : undefined,
         })
       } finally { await io.status(null) }

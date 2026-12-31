@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'node:https'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import lockfile from 'proper-lockfile'
 import { daemonTestMode, normalizeRepository, remoteKey, repositoryBindingMatches } from '@mikka/protocol/repository'
 import { Daemon } from '../src/main'
@@ -19,6 +19,18 @@ import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const daemons: Daemon[] = []
 afterEach(async () => { for (const daemon of daemons.splice(0)) await daemon.stop() })
+
+const deviceToken = 'orv_' + 'i'.repeat(43)
+async function login(dataDir: string) {
+  const session = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ownerId: 'repository-owner' }))
+  const messages: string[] = []
+  try {
+    expect(await runCli(['daemon', 'login', '--dev', '--server', 'https://repository.test/mikka', '--data-dir', dataDir, '--token', deviceToken], {
+      out: message => messages.push(message), err: message => messages.push(message),
+    })).toBe(0)
+    expect(messages.join('\n')).not.toContain(deviceToken)
+  } finally { session.mockRestore() }
+}
 
 describe('repository URL boundary', () => {
   it('expands GitHub shorthand and matches HTTPS, SSH and scp identities', () => {
@@ -279,7 +291,7 @@ describe('daemon-owned clone cache', () => {
       git(tempDir(), 'init', '--bare', '--initial-branch=main', bare)
       const server = new MemoryServer('device-empty')
       const dataDir = tempDir()
-      expect(await runCli(['daemon', 'login', '--dev', '--data-dir', dataDir, '--token', 'isolated-test-token'], { out: () => {}, err: () => {} })).toBe(0)
+      await login(dataDir)
       const daemon = await new Daemon({ dataDir, flavor: 'dev', agentSandbox: null, link: server.link(),
         harnesses: [{ harness: 'mock', installed: true, version: 'test' }], mockSpeed: Infinity, quotaSource: null }).start()
       daemons.push(daemon)
@@ -320,11 +332,7 @@ describe('daemon-owned clone cache', () => {
     git(source, 'clone', '--bare', source, bare)
     const server = new MemoryServer('device-no-repos')
     const dataDir = tempDir()
-    const messages: string[] = []
-    expect(await runCli(['daemon', 'login', '--dev', '--data-dir', dataDir, '--token', 'isolated-test-token'], {
-      out: message => messages.push(message), err: message => messages.push(message),
-    })).toBe(0)
-    expect(messages.join('\n')).not.toContain('isolated-test-token')
+    await login(dataDir)
     const daemon = await new Daemon({ dataDir, flavor: 'dev', agentSandbox: null, link: server.link(),
       harnesses: [{ harness: 'mock', installed: true, version: 'test' }], mockSpeed: Infinity, quotaSource: null }).start()
     daemons.push(daemon)
@@ -336,7 +344,7 @@ describe('daemon-owned clone cache', () => {
     await daemon.supervisor.idle()
     await waitFor(() => daemon.status().pendingUploads === 0)
     expect(server.repos.size).toBe(0)
-    expect(server.registration?.credential).toBe('isolated-test-token')
+    expect(server.registration?.credential).toBe(deviceToken)
     expect(daemon.supervisor.get(runId).state).toBe('succeeded')
     expect(server.runs.get(runId)?.completion?.report.publish?.commit).toMatch(/^[a-f0-9]{40}$/)
     expect(git(source, 'worktree', 'list').split('\n')).toHaveLength(1)

@@ -4,9 +4,9 @@ const pending = new WeakMap<object, Map<string, Promise<void>>>()
 
 /** Coalesce committed stream batches before resolving their notification
  * scope. Every request awaits the same bounded work through after/waitUntil.
- * Match the previous two-second read cadence before doing scope queries. The
- * slot is released before IO, so a change during IO retains a next batch. */
-export function batchStreamInvalidation(scope: object, runId: string, work: () => Promise<void>, wait: () => Promise<void> = () => delay(2_000)) {
+ * Batch short bursts without hiding an entire reply. Release the slot
+ * before IO so changes during publication keep their own trailing batch. */
+export function batchStreamInvalidation(scope: object, runId: string, work: () => Promise<void>, wait: () => Promise<void> = () => delay(60)) {
   let queue = pending.get(scope)
   if (!queue) { queue = new Map(); pending.set(scope, queue) }
   const existing = queue.get(runId)

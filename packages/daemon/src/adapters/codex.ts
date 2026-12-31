@@ -1,3 +1,5 @@
+import { userTexts } from '../agents/run-input'
+import { codexInput } from './native-input'
 import { readCodexGoal, type CodexGoalProgress } from './codex-goal'
 import { codexGoalExecutionSchema } from '@mikka/protocol/run'
 import type { RunFailure } from "@mikka/protocol/run-failure"
@@ -19,8 +21,6 @@ import { codexGenerationReceiptAttributes, codexTraceEnvironment, startCodexGene
 import type { GenerationMetrics } from '../tracing-ai'
 import { runRuntimeTimings } from '../run-runtime-timing'
 
-import type { MessageConnection } from "vscode-jsonrpc/node"
-
 import {
   claimRunDir,
   endedSession,
@@ -34,20 +34,25 @@ import {
   prepareCodexHome,
   wipeRunCredentials,
 } from "../agents/harness-home"
+import { installedBinary, localCliEnvironment } from "../model-probe"
 import { codexCredential, credentialSource } from "../agents/run-credential"
 import { jsonlConnection } from "../agents/jsonl-rpc"
 import {
   MCP_SERVER_NAME,
   COMPUTER_MCP_SERVER_NAME,
   RESUME_MESSAGE,
+  RESUME_PLAN_MESSAGE,
   RunContext,
+  runMcpProfile,
   runPaths,
   type McpServerSpec,
   type ComputerSpecProvider,
 } from "../agents/run-context"
+import { mikkaMcpToolCatalogue } from "../agents/mikka-mcp-backend.mjs"
 import { requireRunToolApproval } from "../agents/tool-approval"
 import { codexMcpServer, nativeMcpProcess, registeredRunAppServer, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
+import { codexNativeCallbacks } from './native-callbacks'
 import { rawCliShellAvailable, runPolicy } from "../permissions"
 import { toolOutputTail, type RunChunk } from "../chunks"
 import { DAEMON_VERSION } from "../paths"
@@ -68,11 +73,8 @@ import type {
   TurnNotification,
   TurnPlanUpdatedNotification,
   TurnStartParams,
-  UserInput,
 } from "./codex-protocol"
-import { codexPlanQuestion, planQuestionExit } from './plan-question'
 import {
-  normalizeSendOptions,
   sessionRunContext,
   type AgentAdapter,
   type AgentSession,
@@ -124,10 +126,6 @@ function toml(value: string | string[]): string {
   return JSON.stringify(value)
 }
 
-function text(value: string): UserInput[] {
-  return [{ type: "text", text: value, text_elements: [] }]
-}
-
 /** Codex thread items as UI message chunks, at item start and completion. */
 export function codexItemChunks(
   phase: "started" | "completed",
@@ -147,7 +145,7 @@ export function codexItemChunks(
             { type: "text-delta", id: item.id, delta: message.text },
             { type: "text-end", id: item.id },
           ]
-        : []
+        : item.type === "plan" ? [{ type: "text-start", id: item.id }, { type: "text-end", id: item.id }] : []
     }
     case "reasoning":
       return phase === "completed" && streamed.has(item.id)
@@ -310,6 +308,67 @@ function codexPlanChunks(update: TurnPlanUpdatedNotification, seq: number): RunC
   ]
 }
 
+function handleCodexItemNotification(
+  method: string,
+  params: unknown,
+  context: {
+    sessionId: string | null
+    activeTurn: string | null
+    worktree: string
+    streamed: Set<string>
+    queue: EventQueue
+    observe: (phase: "started" | "completed", event: ItemNotification) => void
+  },
+): boolean {
+  switch (method) {
+    case "item/commandExecution/outputDelta": {
+      const progress = params as { threadId?: string; turnId?: string; delta?: string }
+      if (progress.threadId === context.sessionId && progress.turnId === context.activeTurn && typeof progress.delta === "string" && progress.delta.length > 0)
+        context.queue.progress()
+      return true
+    }
+    // Codex may revise a proposed plan on completion. Its draft must
+    // never enter the answer, exports or the next turn's input.
+    case "item/plan/delta": {
+      const { threadId, itemId, delta } = params as DeltaNotification
+      if (threadId === context.sessionId && typeof delta === "string" && delta)
+        context.queue.chunk({ type: "data-plan-delta", id: itemId, data: delta, transient: true })
+      return true
+    }
+    case "item/agentMessage/delta": {
+      const { itemId, delta } = params as DeltaNotification
+      // An empty delta must not hide the completed item's full message.
+      if (typeof delta !== "string" || delta.length === 0) return true
+      if (!context.streamed.has(itemId)) {
+        context.streamed.add(itemId)
+        context.queue.chunk({ type: "text-start", id: itemId })
+      }
+      context.queue.chunk({ type: "text-delta", id: itemId, delta })
+      return true
+    }
+    case "item/reasoning/summaryTextDelta": {
+      const { itemId, delta } = params as DeltaNotification
+      if (!context.streamed.has(itemId)) {
+        context.streamed.add(itemId)
+        context.queue.chunk({ type: "reasoning-start", id: itemId })
+      }
+      context.queue.chunk({ type: "reasoning-delta", id: itemId, delta })
+      return true
+    }
+    case "item/started":
+    case "item/completed": {
+      const phase = method === "item/started" ? "started" : "completed"
+      const event = params as ItemNotification
+      context.observe(phase, event)
+      for (const chunk of codexItemChunks(phase, event.item, context.streamed, context.worktree))
+        context.queue.chunk(chunk)
+      return true
+    }
+    default:
+      return false
+  }
+}
+
 export class CodexAdapter implements AgentAdapter {
   readonly harness = "codex" as const
   readonly capabilities = { supportsInterject: true, supportsResume: true }
@@ -329,20 +388,19 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   resume(sessionId: string, options: SessionOptions): Promise<AgentSession> {
-    return this.open(sessionId, "restart", RESUME_MESSAGE, options)
+    return this.open(sessionId, "restart", options.planTask ? RESUME_PLAN_MESSAGE : RESUME_MESSAGE, options)
   }
 
   /**
    * `restart`: this run's own thread after a daemon restart. `continue`:
-   * an earlier run's thread, for a follow-up run; when `thread/resume`
-   * fails, a new thread gets the full brief instead.
+   * an earlier run's thread, for a follow-up run. Both require the original thread.
    */
   private async open(
     threadId: string | null,
     mode: "new" | "restart" | "continue",
     firstMessage: string,
     options: SessionOptions &
-      Partial<Pick<StartOptions, "prompt" | "continueSession">>,
+      Partial<Pick<StartOptions, "prompt" | "inputContext" | "continueSession">>,
   ): Promise<AgentSession> {
     const goal = options.codexGoal ? codexGoalExecutionSchema.parse(options.codexGoal) : undefined
     if (goal && mode === 'restart') throw new Error('Codex goal recovery requires restored usage and authorization')
@@ -359,7 +417,9 @@ export class CodexAdapter implements AgentAdapter {
     const mailboxCatalogue = options.mailbox ? codexMailboxCatalogue(options.mailbox) : undefined
     const paths = runPaths(this.options.stateDir, options.runId)
     const runDir = await claimRunDir(paths)
-    if (!options.machineEnvironment && mode === "continue" && options.continueSession) {
+    if (options.localCli) options = { ...options, env: localCliEnvironment("codex", options.env) }
+    const nativeHome = options.localCli || options.machineEnvironment
+    if (!nativeHome && mode === "continue" && options.continueSession) {
       try {
         const earlier = runPaths(
           this.options.stateDir,
@@ -371,15 +431,14 @@ export class CodexAdapter implements AgentAdapter {
           CODEX_HISTORY,
         )
       } catch (error) {
-        if (options.requireSessionResume || options.mailbox || goal)
-          throw new Error(goal ? 'Original Codex Goal thread history is unavailable' : "Original Codex question history is unavailable", {
-            cause: error,
-          })
-        log.info({ err: error }, "could not copy the earlier codex threads")
+        approval.revoke()
+        throw new Error(goal ? 'Original Codex Goal thread history is unavailable' : "Original Codex thread history is unavailable", {
+          cause: error,
+        })
       }
     }
-    // Inside the run dir: one run's home is never another run's.
-    const codexHome = options.machineEnvironment
+    // Only a managed, run-owned home may be prepared, copied or wiped.
+    const codexHome = nativeHome
       ? { home: options.env.CODEX_HOME ?? join(options.env.HOME, '.codex') }
       : prepareCodexHome(join(runDir, "codex-home"), log)
     if (options.machineEnvironment) mkdirSync(codexHome.home, { recursive: true, mode: 0o700 })
@@ -388,30 +447,41 @@ export class CodexAdapter implements AgentAdapter {
       mode === 'continue' ? options.continueSession!.runId : options.runId,
       codexHome.home, threadId, mailboxCatalogue,
     ) : null
-    const computerMcp = planTask ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
-    const binary = this.options.binary ?? await this.options.ensureBinary?.() ?? "codex"
+    const computerMcp = planTask ? undefined : options.localTurns ? options.localTurns.computer?.spec
+      : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
+    const binary = options.localCli ? installedBinary("codex", this.options.binary)
+      : this.options.binary ?? await this.options.ensureBinary?.() ?? "codex"
+    if (!binary) throw new Error("The selected local Codex CLI is no longer installed")
     // The official platform package includes code-mode helpers beside Codex.
     // Only an absolute host-selected CLI directory enters the filtered PATH.
     const childPath = isAbsolute(binary) ? dirname(binary) + delimiter + (options.env.PATH ?? '') : options.env.PATH
     const credential = codexCredential(options.modelCredential)
-    const ctx = new RunContext({
+    const context = {
       ...sessionRunContext(options, this.harness),
       childPath,
       runDir,
       privateDir: paths.privateDir,
-    })
+    }
+    const ctx = new RunContext(context)
+    // Ask the same catalogue as tools/list, independent of the stdio transport.
+    const handInTools = new Set(mikkaMcpToolCatalogue(runMcpProfile(context)).map(tool => tool.name))
     // A hand-in the last daemon never got to act on ends the session now.
     const earlier = mode === "restart" ? ctx.readHandoff(log) : null
     if (threadId && earlier) return endedSession(threadId, earlier)
     ctx.clearHandoff()
-    const mcp = ctx.mcpServer()
+    const mcp = options.localTurns?.bind(ctx, handInTools) ?? ctx.mcpServer()
     const traceContext = options.traceContext ?? daemonTracer.capture()
+    const currentContext = () => options.localTurns?.context ?? ctx
+    const currentLog = () => options.localTurns?.log ?? log
+    const currentMailbox = () => options.localTurns ? options.localTurns.mailbox : options.mailbox
+    const currentTraceContext = () => options.localTurns?.traceContext ?? traceContext
+    const currentHandInTools = () => options.localTurns?.handInTools ?? handInTools
     let nativeGenerations: Awaited<ReturnType<typeof startCodexGenerationCollector>> | undefined
     let nativeUnavailableReason: GenerationMetrics['nativeUnavailableReason']
     const closeNativeGenerations = (cliExitObserved: boolean) => {
       if (!nativeGenerations) return
       const drain = nativeGenerations.close(cliExitObserved).then(receipt =>
-        daemonTracer.span('daemon.ai.collection', { 'mikka.harness': 'codex', ...codexGenerationReceiptAttributes(receipt) }, async () => {}, { traceContext }))
+        daemonTracer.span('daemon.ai.collection', { 'mikka.harness': 'codex', ...codexGenerationReceiptAttributes(receipt) }, async () => {}, { traceContext: currentTraceContext() }))
       daemonTracer.registerGenerationDrain(drain)
       void drain.then(() => daemonTracer.flush()).catch(() => {})
     }
@@ -419,6 +489,7 @@ export class CodexAdapter implements AgentAdapter {
       binary,
       "app-server",
       ...(goal ? ["--enable", "goals"] : []),
+      ...(options.nativeInput && !planTask ? ['-c', 'features.default_mode_request_user_input=true'] : []),
       "-c", `features.shell_tool=${rawCliShellAvailable(runPolicy(options.policy))}`,
       ...(planTask ? [] : [
         "-c", `mcp_servers.${MCP_SERVER_NAME}.command=${toml(mcp.command)}`,
@@ -426,7 +497,7 @@ export class CodexAdapter implements AgentAdapter {
         "-c", `mcp_servers.${MCP_SERVER_NAME}.required=true`,
         "-c",
         `mcp_servers.${MCP_SERVER_NAME}.args=${toml(mcp.args)}`,
-        ...(options.mcp ? ["-c", `mcp_servers.${MCP_SERVER_NAME}.env_vars=${toml(Object.keys(ctx.decisionMcpEnv()))}`] : []),
+        ...(options.mcp && !options.localTurns ? ["-c", `mcp_servers.${MCP_SERVER_NAME}.env_vars=${toml(Object.keys(ctx.decisionMcpEnv()))}`] : []),
         ...Object.entries(mcp.env).filter(([key]) => !key.startsWith("MIKKA_DECISION_MCP_")).flatMap(([key, value]) => [
           "-c",
           `mcp_servers.${MCP_SERVER_NAME}.env.${key}=${toml(value)}`,
@@ -457,7 +528,7 @@ export class CodexAdapter implements AgentAdapter {
     ctx.assertLaunchInputs()
     const spawnOptions = {
       cwd: ctx.worktree,
-      env: { ...options.env, ...(childPath ? { PATH: childPath } : {}), ...ctx.tempEnv(), ...ctx.decisionMcpEnv(), ...credential.env, CODEX_HOME: codexHome.home,
+      env: { ...options.env, ...(childPath ? { PATH: childPath } : {}), ...ctx.tempEnv(), ...(!options.localTurns && ctx.decisionMcpEnv()), ...credential.env, CODEX_HOME: codexHome.home,
         ...this.options.cliTiming?.env },
       pidFile: paths.pidFile,
       marker: ctx.runDir,
@@ -470,7 +541,7 @@ export class CodexAdapter implements AgentAdapter {
           async () => {}, { traceContext }).catch(() => {})
       } else {
         try {
-          nativeGenerations = await startCodexGenerationCollector(metrics => daemonTracer.generation(metrics, traceContext))
+          nativeGenerations = await startCodexGenerationCollector(metrics => daemonTracer.generation(metrics, currentTraceContext()))
           argv.push(...nativeGenerations.args)
           Object.assign(spawnOptions.env, nativeGenerations.env, bypass)
         } catch (error) {
@@ -487,19 +558,22 @@ export class CodexAdapter implements AgentAdapter {
     // stays live through native exporter shutdown and drains in the background.
     void child.exited.then(() => closeNativeGenerations(true))
     // A revoked run gate stops the CLI (no sandbox launcher owns it any more).
-    const off = options.toolApproval!.onRevoke(() => { void child.kill().catch(() => undefined) })
+    const queue = new EventQueue()
+    const off = options.toolApproval!.onRevoke(() => {
+      queue.cancelInputs()
+      void child.kill().catch(() => undefined)
+    })
     void child.exited.finally(off)
     // After the whole group is gone (`exited` kills it first).
     void child.exited.then(() => { wipeRunCredentials(runDir) })
-    const rpc: MessageConnection = jsonlConnection(
+    const { rpc, requestIds } = jsonlConnection(
       child.process.stdout,
       child.process.stdin,
     )
-    const queue = new EventQueue()
     const streamed = new Set<string>()
     let plans = 0
     let activeTurn: string | null = null
-    let pendingTurnStart: Promise<void> | null = null
+    let pendingTurnStart: Promise<void> | undefined
     let goalStarted = false
     let goalRestoredPaused = false
     let goalProgress: CodexGoalProgress | null = null
@@ -507,15 +581,17 @@ export class CodexAdapter implements AgentAdapter {
     let pendingControlTurn = false
     let ending = false
     let cancelling = false
-    const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.modelCredential?.key ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
-    const capture = (error: unknown) => codexTurnFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "codex", credential: credentialSource(options), sensitiveText })
+    const sensitiveText = [...userTexts(options.prompt ?? firstMessage, options.inputContext),
+      ...userTexts(options.continueSession?.message ?? "", options.continueSession?.inputContext),
+      options.modelCredential?.key ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
+    const capture = (error: unknown) => codexTurnFailure(error, { runId: options.localTurns?.runId ?? options.runId, appVersion: DAEMON_VERSION, provider: "codex", credential: credentialSource(options), sensitiveText })
     let failureDetails: RunFailure | undefined
     let lastError: string | undefined
     let lastFailure: CodexFailureInfo = { category: 'unknown' }
     let providerFailure: ProviderFailure | undefined
     let turnStartFailure: string | undefined
     const subscriptionFailure = (phase: CodexFailurePhase, info: CodexFailureInfo) => {
-      try { log.warn({ event: 'codex_subscription_turn_failed', phase, ...info }, 'Codex subscription turn failed') }
+      try { currentLog().warn({ event: 'codex_subscription_turn_failed', phase, ...info }, 'Codex subscription turn failed') }
       catch { /* Diagnostics never replace the original terminal outcome. */ }
       return codexFailureMessage(phase, info)
     }
@@ -530,25 +606,23 @@ export class CodexAdapter implements AgentAdapter {
         outputTokens: (turnUsage?.outputTokens ?? 0) + (metrics.outputTokens ?? 0),
       }
       if (nativeGenerations) nativeGenerations.collector.observeFallback(metrics, sessionId)
-      else daemonTracer.generation({ ...metrics, nativeUnavailableReason }, traceContext)
+      else daemonTracer.generation({ ...metrics, nativeUnavailableReason }, currentTraceContext())
     })
-    const pendingMcp = new Map<string,{turnId:string;server:string;tool:string;attempted:boolean}>()
-    // Match the host-created MCP server's advertised capabilities. A fixed
-    // check may inspect its artifact, but cannot select another repository.
-    const handInTools = new Set(['submit', 'request_help', 'ask_human', 'report_blocked', 'submit_capture',
-      ...(mcp.args.includes('--repository-selection') ? ['switch_repository'] : []),
-      ...(mcp.args.includes('--factory-artifacts') ? ['inspect_artifact', 'inspect_repository'] : []),
-      ...(mcp.args.includes('--factory-verify') ? ['verify_command'] : []),
-    ])
     const registeredMcpTool = (server: string, tool: string) =>
-      (server === MCP_SERVER_NAME && handInTools.has(tool)) ||
+      (server === MCP_SERVER_NAME && currentHandInTools().has(tool)) ||
       (Boolean(computerMcp) && server === COMPUTER_MCP_SERVER_NAME && ['get_desktop_state','click','type_text','press_key','scroll'].includes(tool)) ||
       registeredRunAppServer(options.apps,server)
 
-    /** The CLI and everything it started are gone before the exit is told. */
+    const callbacks = codexNativeCallbacks({
+      queue, approval, sensitiveText, requestIds, registeredMcpTool,
+      current: () => ({ sessionId, activeTurn, pendingTurnStart, ending, cancelling }),
+    })
+
+    /** A native local turn may finish while its App Server stays subscribed. */
     let ended: Promise<void> | undefined
     const finish = (event: Parameters<EventQueue["exit"]>[0] | null) => {
-      if (ended) return ended
+      if (ended !== undefined) return ended
+      if (event && !ending && !cancelling && options.localTurns?.idle(queue, event)) return Promise.resolve()
       ending = true
       // Publish before close revokes the gate: an owner revocation listener
       // can synchronously re-enter cancel(), which must join this outcome.
@@ -557,7 +631,7 @@ export class CodexAdapter implements AgentAdapter {
     }
     const close = async (event: Parameters<EventQueue["exit"]>[0] | null) => {
       ending = true
-      pendingMcp.clear()
+      callbacks.close()
       options.toolApproval?.revoke()
       rpc.dispose()
       await child.kill()
@@ -567,43 +641,17 @@ export class CodexAdapter implements AgentAdapter {
       }
     }
 
-    // Native requests retain their active turn identity and live run gate;
-    // callbacks cannot widen the enclosing sandbox's capability ceiling.
-    rpc.onRequest(async (method, params: unknown) => {
-      if (method === 'item/tool/requestUserInput' && planTask) {
-        if (pendingTurnStart) await pendingTurnStart
-        const turnId = activeTurn
-        const question = !ending && turnId ? codexPlanQuestion(params, sessionId, turnId) : null
-        if (question && await approval.checkLive() && !ending && !approval.revoked && activeTurn === turnId) {
-          void finish(planQuestionExit(question, options.canAskPlanQuestion, queue))
-        }
-        return { answers: {} }
-      }
-      if (method === 'mcpServer/elicitation/request') {
-        if (planTask) return { action: 'decline' }
-        if (pendingTurnStart) await pendingTurnStart
-        const call = params as {threadId?:unknown;turnId?:unknown;serverName?:unknown;mode?:unknown;_meta?:{codex_approval_kind?:unknown};requestedSchema?:{type?:unknown;properties?:unknown}} | null
-        const schema = call?.requestedSchema, properties = schema?.properties
-        // Codex's native transport approval is not the broker's action ask.
-        // Bind only an already observed fixed host tool to this live turn;
-        // human-readable elicitation messages never select authority.
-        if (!call || ending || !activeTurn || call.threadId !== sessionId || call.turnId !== activeTurn ||
-          call.mode !== 'form' || call._meta?.codex_approval_kind !== 'mcp_tool_call' ||
-          !schema || schema.type !== 'object' || Object.keys(schema).some(key => !['type','properties'].includes(key)) ||
-          !properties || typeof properties !== 'object' || Array.isArray(properties) || Object.keys(properties).length) return {action:'decline'}
-        const candidates = [...pendingMcp.entries()].filter(([,item]) => item.turnId === activeTurn && item.server === call.serverName && !item.attempted)
-        if (candidates.length !== 1) return {action:'decline'}
-        const [itemId,item] = candidates[0]
-        item.attempted = true // repeated native requests never mint another permit
-        // Nothing is asked per tool (decision 2026-11-01-2335); the run must still be live.
-        return await approval.checkLive() && !ending && !approval.revoked && call.turnId === activeTurn && pendingMcp.get(itemId) === item
-          ? {action:'accept',content:{}} : {action:'decline'}
-      }
+    rpc.onRequest(async (method, params, token) => {
+      if (method === 'item/tool/requestUserInput')
+        return options.nativeInput ? callbacks.requestInput(params, token) : { answers: {} }
+      if (method === 'mcpServer/elicitation/request')
+        return planTask ? { action: 'decline' } : callbacks.elicit(params)
       if (method === 'item/tool/call') {
-        if (pendingTurnStart) await pendingTurnStart
+        if (pendingTurnStart !== undefined) await pendingTurnStart
         const call = params as { threadId?: unknown; turnId?: unknown; namespace?: unknown; tool?: unknown; arguments?: unknown }
-        const valid = options.mailbox && !planTask && !ending && call.threadId === sessionId && call.turnId === activeTurn && activeTurn !== null && call.namespace === null && typeof call.tool === 'string'
-        const result = valid ? mailboxToolResult(await options.mailbox!.request({ operation: 'call', name: call.tool, arguments: call.arguments })) : { isError: true, content: [{ type: 'text' as const, text: 'Run mailbox scope unavailable' }] }
+        const mailbox = currentMailbox()
+        const valid = mailbox && !planTask && !ending && call.threadId === sessionId && call.turnId === activeTurn && activeTurn !== null && call.namespace === null && typeof call.tool === 'string'
+        const result = valid ? mailboxToolResult(await mailbox.request({ operation: 'call', name: call.tool, arguments: call.arguments })) : { isError: true, content: [{ type: 'text' as const, text: 'Run mailbox scope unavailable' }] }
         return { contentItems: result.content.map(part => ({ type: 'inputText', text: part.text })), success: !result.isError }
       }
       if (method === "account/chatgptAuthTokens/refresh") {
@@ -612,7 +660,7 @@ export class CodexAdapter implements AgentAdapter {
       }
       if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
         if (!options.toolApproval) return { decision: "decline" }
-        if (pendingTurnStart) await pendingTurnStart
+        if (pendingTurnStart !== undefined) await pendingTurnStart
         const call = params as { threadId?: unknown; turnId?: unknown; itemId?: unknown; approvalId?: unknown; grantRoot?: unknown; availableDecisions?: unknown } | null
         if (!call || ending || call.threadId !== sessionId || call.turnId !== activeTurn || typeof call.itemId !== 'string' || !activeTurn) return { decision: "decline" }
         // A grantRoot can widen writes for a session; this bridge grants only
@@ -625,7 +673,7 @@ export class CodexAdapter implements AgentAdapter {
         return { decision: !planTask && await options.toolApproval.checkLive() && !options.toolApproval.revoked && !ending && call.turnId === activeTurn ? 'accept' : 'decline' }
       }
       if (method === "item/permissions/requestApproval") return { permissions: {}, scope: "turn" }
-      log.warn({ method }, "unhandled codex request; declining")
+      currentLog().warn({ method }, "unhandled codex request; declining")
       return { decision: "decline" }
     })
     let pauseRequested = false
@@ -652,59 +700,20 @@ export class CodexAdapter implements AgentAdapter {
     rpc.onNotification((method: string, params: unknown) => {
       // A subagent/late foreign thread cannot rewrite the authority of this
       // host-bound run. Turn authority comes from our turn/start response.
-      if (options.mailbox && (method.startsWith('item/') || method.startsWith('turn/') || method === 'thread/tokenUsage/updated') && (params as { threadId?: unknown } | null)?.threadId !== sessionId) return
+      if (currentMailbox() && (method.startsWith('item/') || method.startsWith('turn/') || method === 'thread/tokenUsage/updated') && (params as { threadId?: unknown } | null)?.threadId !== sessionId) return
       if (goal && (method.startsWith('item/') || method.startsWith('turn/')) &&
           (!goalStarted || (params as { threadId?: unknown } | null)?.threadId !== sessionId)) return
+      if (handleCodexItemNotification(method, params, {
+        sessionId, activeTurn, worktree: ctx.worktree, streamed, queue, observe: callbacks.observe,
+      })) return
       switch (method) {
+        case 'serverRequest/resolved':
+          return callbacks.resolved(params)
         case 'thread/goal/updated': {
           const update = params as { threadId?: unknown; goal?: unknown } | null
           if (update?.threadId !== sessionId) return
           observeGoal(update.goal)
           if (goalStarted && !activeTurn) void finishGoal()
-          return
-        }
-        case 'item/commandExecution/outputDelta': {
-          const progress = params as { threadId?: string; turnId?: string; delta?: string }
-          if (progress.threadId === sessionId && progress.turnId === activeTurn && typeof progress.delta === 'string' && progress.delta.length > 0) queue.progress()
-          return
-        }
-        case "item/agentMessage/delta": {
-          const { itemId, delta } = params as DeltaNotification
-          // An empty delta must not hide the completed item's full message.
-          if (typeof delta !== "string" || delta.length === 0) return
-          if (!streamed.has(itemId)) {
-            streamed.add(itemId)
-            queue.chunk({ type: "text-start", id: itemId })
-          }
-          queue.chunk({ type: "text-delta", id: itemId, delta })
-          return
-        }
-        case "item/reasoning/summaryTextDelta": {
-          const { itemId, delta } = params as DeltaNotification
-          if (!streamed.has(itemId)) {
-            streamed.add(itemId)
-            queue.chunk({ type: "reasoning-start", id: itemId })
-          }
-          queue.chunk({ type: "reasoning-delta", id: itemId, delta })
-          return
-        }
-        case "item/started":
-        case "item/completed": {
-          const phase = method === "item/started" ? "started" : "completed"
-          const { item, threadId: itemThread, turnId: itemTurn } = params as ItemNotification
-          if (item.type === 'mcpToolCall' && itemThread === sessionId && typeof itemTurn === 'string') {
-            const mcpItem = item as Extract<ThreadItem,{type:'mcpToolCall'}>
-            if (phase === 'completed') pendingMcp.delete(item.id)
-            else if (!pendingMcp.has(item.id) && pendingMcp.size < 1024 && registeredMcpTool(mcpItem.server,mcpItem.tool))
-              pendingMcp.set(item.id,{turnId:itemTurn,server:mcpItem.server,tool:mcpItem.tool,attempted:false})
-          }
-          for (const chunk of codexItemChunks(
-            phase,
-            item,
-            streamed,
-            ctx.worktree,
-          ))
-            queue.chunk(chunk)
           return
         }
         case "turn/plan/updated": {
@@ -714,13 +723,14 @@ export class CodexAdapter implements AgentAdapter {
           return
         }
         case "turn/started": {
-          if (planTask && (params as TurnNotification).threadId !== sessionId) return
+          if ((params as TurnNotification).threadId !== sessionId) return
           const startedId = (params as TurnNotification).turn.id
+          if (options.nativeInput && activeTurn && startedId !== activeTurn) return
           if (goal) {
             if (ending || activeTurn) return
             activeTurn = startedId
             generations.startTurn()
-          } else if (!options.mailbox) activeTurn = startedId
+          } else if (!currentMailbox()) activeTurn = startedId
           else if (pendingControlTurn && !activeTurn) {
             activeTurn = startedId
             pendingControlTurn = false
@@ -756,8 +766,8 @@ export class CodexAdapter implements AgentAdapter {
         }
         case "turn/completed":
           if ((params as TurnNotification).threadId !== sessionId) return
-          if (goal && (params as TurnNotification).turn.id !== activeTurn) return
-          if (options.mailbox && pendingTurnStart) {
+          if ((goal || (options.nativeInput && activeTurn)) && (params as TurnNotification).turn.id !== activeTurn) return
+          if (currentMailbox() && pendingTurnStart !== undefined) {
             const completed = (params as TurnNotification).turn
             void pendingTurnStart.then(() => {
               if (!ending && (completed.id === activeTurn || pendingControlTurn)) {
@@ -768,7 +778,7 @@ export class CodexAdapter implements AgentAdapter {
             }).catch(() => undefined)
             return
           }
-          if (options.mailbox && (params as TurnNotification).turn.id !== activeTurn && !pendingControlTurn) return
+          if (currentMailbox() && (params as TurnNotification).turn.id !== activeTurn && !pendingControlTurn) return
           activeTurn = null
           pendingControlTurn = false
           void turnCompleted((params as TurnNotification).turn)
@@ -780,9 +790,9 @@ export class CodexAdapter implements AgentAdapter {
     rpc.listen()
 
     const turnCompleted = async (turn: TurnNotification["turn"]) => {
+      callbacks.endTurn(turn.id)
       if (pendingGoalInterrupt?.turnId === turn.id) pendingGoalInterrupt.settle()
       generations.endTurn()
-      for (const [id,item] of pendingMcp) if (item.turnId === turn.id) pendingMcp.delete(id)
       queue.chunk({
         type: "data-usage",
         data: {
@@ -797,7 +807,7 @@ export class CodexAdapter implements AgentAdapter {
       turnUsage = undefined
       if (ending) return
       if (cancelling) return finish({ outcome: "cancelled" })
-      const handoff = ctx.readHandoff(log)
+      const handoff = currentContext().readHandoff(currentLog())
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return finish(handoff)
       if (turn.status === "failed" || lastError) {
         const failure = turn.error ? capture(turn.error) : undefined
@@ -824,7 +834,8 @@ export class CodexAdapter implements AgentAdapter {
     let runtimeModel: string | null = null
     let supportsPlan = false
     let resumedInPlanMode = false
-    const startTurn = async (message: string, planning = false) => {
+    const startTurn = async (message: string, inputContext?: SendOptions['inputContext']) => {
+      const planning = Boolean(planTask)
       if (planning && (!supportsPlan || !runtimeModel)) throw new Error('Codex Plan Mode is unavailable')
       sensitiveText.push(message)
       failureDetails = undefined
@@ -838,7 +849,7 @@ export class CodexAdapter implements AgentAdapter {
       generations.startTurn()
       const result = rpc.sendRequest<{ turn: { id: string } }>("turn/start", {
         threadId: sessionId,
-        input: text(message),
+        input: codexInput(message, inputContext),
         ...(options.effort ? { effort: options.effort } : {}),
         ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
         ...(planning ? { sandboxPolicy: { type: 'readOnly', networkAccess: false } } : {}),
@@ -848,7 +859,7 @@ export class CodexAdapter implements AgentAdapter {
             settings: {
               model: runtimeModel,
               reasoning_effort: options.effort ?? null,
-              developer_instructions: planning ? null : ctx.instructions(),
+              developer_instructions: planning ? null : currentContext().instructions(),
             },
           },
         } : {}),
@@ -862,11 +873,11 @@ export class CodexAdapter implements AgentAdapter {
         if (options.subscriptionBinding) throw Object.assign(new Error(turnStartFailure, { cause: error }), { failureDetails })
         throw Object.assign(error instanceof Error ? error : new Error(errorMessage(error), { cause: error }), { failureDetails })
       })
-      if (options.mailbox) {
+      if (currentMailbox() || options.nativeInput) {
         pendingTurnStart = response.then(({ turn }) => { if (!ending) activeTurn = turn.id })
-        try { await pendingTurnStart } finally { pendingTurnStart = null }
+        try { await pendingTurnStart } finally { pendingTurnStart = undefined }
       } else { const { turn } = await response; activeTurn ??= turn.id }
-      runRuntimeTimings.agentAccepted(options.runId, 'codex_turn_start_ack')
+      runRuntimeTimings.agentAccepted(options.localTurns?.runId ?? options.runId, 'codex_turn_start_ack')
     }
 
     const startControl = async (method: "thread/compact/start" | "review/start", instructions?: string) => {
@@ -888,21 +899,21 @@ export class CodexAdapter implements AgentAdapter {
           pendingControlTurn = true
         }
       })
-      if (options.mailbox) {
+      if (currentMailbox()) {
         pendingControlTurn = true
         pendingTurnStart = tracked
       }
       try {
         await tracked
       } catch (error) {
-        if (options.mailbox) pendingControlTurn = false
+        if (currentMailbox()) pendingControlTurn = false
         if (compact) queue.chunk({
           type: "data-system-event",
           data: { kind: "status", status: "idle", compactResult: "failed", compactError: errorMessage(error) },
         })
         throw error
       } finally {
-        if (pendingTurnStart === tracked) pendingTurnStart = null
+        if (pendingTurnStart === tracked) pendingTurnStart = undefined
       }
     }
 
@@ -911,7 +922,7 @@ export class CodexAdapter implements AgentAdapter {
       ending = true
       rpc.dispose()
       if (cancelling) return queue.exit({ outcome: "cancelled" })
-      const handoff = ctx.readHandoff(log)
+      const handoff = currentContext().readHandoff(currentLog())
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return queue.exit(handoff)
       queue.exit({
         outcome: "failed",
@@ -937,7 +948,7 @@ export class CodexAdapter implements AgentAdapter {
         if (timer !== undefined) clearTimeout(timer)
       }
     }
-    const dispatch = async (message: string, { slashCommand, mode }: SendOptions, first = false) => {
+    const dispatch = async (message: string, { slashCommand, mode, inputContext }: SendOptions, first = false) => {
       if (slashCommand) {
         const command = normalizeCommandName(slashCommand.name).toLowerCase()
         if (command === "compact" || command === "review") {
@@ -953,12 +964,12 @@ export class CodexAdapter implements AgentAdapter {
         if (ending) throw new Error("The Codex session already ended")
         message = rewriteCodexSkillSlash(message, slashCommand, discoveredSkills)
       }
-      if (first) return ready(startTurn(message), "turn/start")
+      if (first) return ready(startTurn(message, inputContext), "turn/start")
       if (activeTurn) {
         try {
           await rpc.sendRequest("turn/steer", {
             threadId: sessionId,
-            input: text(message),
+            input: codexInput(message, inputContext),
             expectedTurnId: activeTurn,
           })
           return
@@ -972,7 +983,7 @@ export class CodexAdapter implements AgentAdapter {
         }
       }
       if (mode === "steer") throw new Error("The Codex turn is no longer active")
-      await startTurn(message)
+      await startTurn(message, inputContext)
     }
     try {
       const traceAttributes = { "mikka.harness": "codex", "mikka.run.id_hash": runIdHash(options.runId) }
@@ -993,11 +1004,11 @@ export class CodexAdapter implements AgentAdapter {
         throw new Error('Run mailbox requires a verified original Codex thread')
       const thread: Omit<ThreadResumeParams, 'threadId'> = {
         cwd: ctx.worktree,
-        // Nothing is asked and Codex's own sandbox is off: the equivalent of
-        // `--dangerously-bypass-approvals-and-sandbox` (decision 2026-11-01-2335).
+        // Apply the same read-only boundary to the thread and the plan turn.
         approvalPolicy: "never",
-        sandbox: "danger-full-access",
-        developerInstructions: ctx.instructions(goal ? 'goal' : undefined),
+        ...(planTask
+          ? { sandbox: "read-only", developerInstructions: ctx.instructions('plan') }
+          : { sandbox: "danger-full-access", developerInstructions: ctx.instructions(goal ? 'goal' : undefined) }),
         ...(options.model ? { model: options.model } : {}),
         ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
       }
@@ -1026,28 +1037,14 @@ export class CodexAdapter implements AgentAdapter {
             goalRestoredPaused = true
           }
         }
-        try {
-          response = await ready(
-            rpc.sendRequest<ThreadResponse>("thread/resume", {
-              ...thread,
-              threadId,
-            }),
-            "thread/resume",
-          )
-        } catch (error) {
-          if (mode !== "continue" || ending || options.requireSessionResume || options.mailbox || goal || options.continueSession?.followUpControl?.kind === "compact") throw error
-          log.info(
-            { err: error, thread_id: threadId },
-            "could not continue the earlier codex thread; starting a new one",
-          )
-          mode = "new"
-          firstMessage = options.prompt ?? firstMessage
-          response = await newThread()
-        }
+        response = await ready(
+          rpc.sendRequest<ThreadResponse>("thread/resume", { ...thread, threadId }),
+          "thread/resume",
+        )
       }
       sessionId = response.thread.id
-      if ((options.requireSessionResume || ((options.mailbox || goal) && threadId)) && sessionId !== threadId)
-        throw new Error(goal ? 'Codex resumed a different Goal thread' : "Codex resumed a different question thread")
+      if (threadId && sessionId !== threadId)
+        throw new Error(goal ? 'Codex resumed a different Goal thread' : "Codex resumed a different thread")
       if (mailboxCatalogue && mailboxNativeVersion) recordCodexMailboxSession(this.options.stateDir, options.runId, codexHome.home, response.thread, mailboxCatalogue, mode !== 'new', mailboxNativeVersion)
       runtimeModel = typeof response.model === "string" && response.model ? response.model : null
       resumedInPlanMode = response.collaborationMode?.mode === 'plan'
@@ -1086,15 +1083,17 @@ export class CodexAdapter implements AgentAdapter {
       void skillsDiscovery
 
       startupPhase = 'turn_start'
-      const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
+      const continuation = mode === "continue" ? options.continueSession : undefined
+      const inputContext = mode === "new" ? options.inputContext : continuation?.inputContext
+      const followUpControl = continuation?.followUpControl
       if (goal) {
         if (!await approval.checkLive()) throw new Error('Codex goal lease ended before execution')
-        sensitiveText.push(firstMessage)
         sensitiveText.push(goal.objective)
-        if (!priorUsage && firstMessage.trim()) {
+        const input = userTexts(firstMessage, inputContext)
+        if (!priorUsage && input.some(text => text.trim())) {
           await ready(rpc.sendRequest('thread/inject_items', {
             threadId: sessionId,
-            items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: firstMessage }] }],
+            items: [{ type: 'message', role: 'user', content: input.map(text => ({ type: 'input_text', text })) }],
           }), 'thread/inject_items')
         }
         if (!await approval.checkLive()) throw new Error('Codex goal lease ended before execution')
@@ -1109,22 +1108,20 @@ export class CodexAdapter implements AgentAdapter {
         const activated = readCodexGoal(receipt?.goal, sessionId, goal.objective)
         if (!activated || (priorUsage && activated.tokenBudget !== goalBudget)) throw new Error('Codex goal receipt was invalid')
         observeGoal(receipt.goal)
-      } else if (planTask) {
-        await ready(startTurn(firstMessage, true), 'turn/start')
       } else {
         const slashCommand = followUpControl?.kind === "compact" ? { name: "compact" }
           : followUpControl?.kind === "slash" ? followUpControl : undefined
-        await dispatch(firstMessage, { slashCommand }, true)
+        await dispatch(firstMessage, { inputContext, slashCommand: planTask ? undefined : slashCommand }, true)
       }
     } catch (error) {
       if (goal && priorUsage && goalRestoredPaused && !goalStarted && !ending && sessionId === threadId && await approval.checkLive()) {
-        log.warn({ phase: startupPhase }, 'Codex Goal resume settled before activation')
+        currentLog().warn({ phase: startupPhase }, 'Codex Goal resume settled before activation')
         queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, sessionId, status: 'paused', ...priorUsage } })
         await finish({ outcome: 'succeeded', stopReason: 'goal_stopped' })
       } else {
         if (options.subscriptionBinding) {
           const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
-          try { log.warn({ event: 'codex_subscription_startup_failed', phase: startupPhase,
+          try { currentLog().warn({ event: 'codex_subscription_startup_failed', phase: startupPhase,
             reason: typeof code === 'number' ? 'rpc_refused' : 'client_startup_failed',
             ...(typeof code === 'number' && Number.isInteger(code) && code >= -32768 && code <= -32000 ? { rpcCode: code } : {}) }, 'Subscription startup failed') } catch { /* Keep the original refusal. */ }
         }
@@ -1143,13 +1140,12 @@ export class CodexAdapter implements AgentAdapter {
       sessionId,
       runtimeModel,
       events: () => queue.drain(),
-      async send(message, modeOrOptions) {
-        const sendOpts = normalizeSendOptions(modeOrOptions)
-        sensitiveText.push(message)
+      async send(message, sendOptions = {}) {
         if (ending) throw new Error("The Codex session already ended")
-        if (goal && (sendOpts.slashCommand || !activeTurn || (goalProgress && goalProgress.status !== 'active')))
+        if (goal && (sendOptions.slashCommand || !activeTurn || (goalProgress && goalProgress.status !== 'active')))
           throw new Error('Codex goal can only be steered during its active turn')
-        await dispatch(message, sendOpts)
+        sensitiveText.push(...userTexts(message, sendOptions.inputContext))
+        await dispatch(message, sendOptions)
       },
       async compact() {
         if (goal) throw new Error('Codex goal is active')

@@ -2,6 +2,9 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { Sandbox } from 'e2b'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns, issues, threads } from '../db/schema'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { runChanged } from '../live/panels'
@@ -13,11 +16,13 @@ import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { withDatabaseClient } from '../db'
+import { captureE2BTaskWorkspace, e2bWorktreeRoot } from './e2b-task-workspace-archive'
 import { settleE2BAwakeInterval } from './e2b-compute-billing'
 import { logThreadLifecycle } from './thread-lifecycle-log'
 import { threadSnapshotsEnabled } from './thread-lifecycle-provider'
 import { hostedSnapshot } from './sponsored-task'
 import { portableTaskArchiveEnabled, prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
+import { isSafePointSettled } from '../run-safe-point'
 import type { Actor } from './subagents'
 import {
   cancelQuietly, isBoundThreadMachine, isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
@@ -38,26 +43,64 @@ type LockedParkRow = BoundThreadMachine & { workspaceReady: boolean; requiresNat
 type LockedParkState = { reviewHeldUntil: number } | LockedParkRow | null
 type ParkIntent = { sandboxId: string; epoch: number; failures: number }
 
-async function reservePortableArchive(client: PoolClient, actor: Actor, runId: string, machine: BoundThreadMachine & { workspaceReady: boolean }): Promise<{ scope: TaskWorkspaceArchiveScope; attemptId: string } | null> {
+type ArchiveReservation = { scope: TaskWorkspaceArchiveScope; attemptId: string; worktreeRunId: string }
+
+// The daemon may keep the first checkout across several continuations. Its
+// reported path is evidence only: return a server-owned ID on that exact
+// chain, stopping at a fresh checkout even when it also has a predecessor.
+// Without a path report only the current run's own directory is authorized.
+async function archiveWorktreeRunId(client: PoolClient, runId: string, machine: BoundThreadMachine, scope: TaskWorkspaceArchiveScope) {
+  const hosted = machine.snapshotId === hostedSnapshot
+  const root = hosted ? '/workspace/worktrees/' : e2bWorktreeRoot
+  const { rows: [tree] } = await drizzle(client).execute<{ id: string }>(sql`
+    WITH RECURSIVE eligible AS NOT MATERIALIZED (
+      SELECT r.id, r.thread_id, r."worktreePath", COALESCE(r."retryOf", r."continuesRunId") AS previous,
+        r."deviceId", r."deviceRepoId", repo."remoteUrl"
+      FROM ${agentRuns} r
+      JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
+        AND m."issueId"=r."issueId" AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
+      JOIN device_repos repo ON repo.id=m."repoId" AND repo."deviceId"=m."deviceId" AND repo."userId"=m."ownerId"
+      JOIN ${issues} task ON task.id=m."issueId" AND task."workspaceId"=m."workspaceId" AND task."ownershipState"='bound'
+      LEFT JOIN ${threads} t ON t.id=r.thread_id AND t.owner_id=m."ownerId" AND t.workspace_id=m."workspaceId" AND t.issue_id=m."issueId"
+      WHERE r."userId"=${scope.ownerId} AND r."workspaceId"=${scope.workspaceId} AND r."issueId"=${scope.issueId}
+        AND repo."repoPath"=${scope.repositoryKey} AND (m."snapshotId"=${hostedSnapshot})=${hosted}
+        AND (r.thread_id IS NULL OR t.id IS NOT NULL)
+    ), checkout AS (
+      SELECT * FROM eligible WHERE id=${runId} AND "deviceId"=${machine.deviceId} AND "deviceRepoId"=${machine.repoId}
+      UNION
+      SELECT parent.* FROM checkout child JOIN eligible parent ON parent.id=child.previous
+        AND parent.thread_id IS NOT DISTINCT FROM child.thread_id AND parent."worktreePath"=child."worktreePath"
+        AND parent."remoteUrl"=child."remoteUrl"
+      WHERE child."worktreePath"<>${root} || child.id::text
+    )
+    SELECT id FROM checkout WHERE "worktreePath"=${root} || id::text
+      OR ("worktreePath" IS NULL AND id=${runId})`)
+  if (!tree) throw new ComputerError(409, 'Portable task workspace checkout unavailable')
+  return tree.id
+}
+
+async function reservePortableArchive(client: PoolClient, actor: Actor, runId: string, machine: BoundThreadMachine & { workspaceReady: boolean }): Promise<ArchiveReservation | null> {
   if (!machine.workspaceReady || machine.lifecycle?.portableWorkspaceRestorePending
     || !machine.issueId || !machine.repoId || machine.lifecycle?.portableWorkspaceCapture === 'ready' || !portableTaskArchiveEnabled()) return null
   if (Number(machine.lifecycle?.portableWorkspaceCaptureUntil) > Date.now()) throw new ComputerError(409, 'Task workspace archive is being saved')
   const { rows: [repo] } = await client.query<{ repoPath: string; remoteUrl: string | null }>('SELECT "repoPath","remoteUrl" FROM device_repos WHERE id=$1 AND "userId"=$2', [machine.repoId, actor.userId])
   if (!repo?.remoteUrl) return null
   if (!repositoryBindingMatches(repo.repoPath, repo.remoteUrl)) throw new ComputerError(409, 'Portable task workspace repository authority unavailable')
+  const scope = { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: machine.issueId, repositoryKey: repo.repoPath }
+  const worktreeRunId = await archiveWorktreeRunId(client, runId, machine, scope)
   const attemptId = randomUUID()
   await client.query(`UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object(
     'portableWorkspaceCapture','pending','portableWorkspaceCaptureId',$4::text,'portableWorkspaceCaptureUntil',$5::bigint),
     "lifecycleAt"=to_timestamp($5::double precision/1000)
     WHERE "runId"=$1 AND epoch=$2 AND "operationId"=$3`, [runId, machine.epoch, machine.operationId, attemptId, Date.now() + 180_000])
-  return { scope: { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: machine.issueId, repositoryKey: repo.repoPath }, attemptId }
+  return { scope, attemptId, worktreeRunId }
 }
 
-async function capturePortableArchive(pool: Pool, actor: Actor, runId: string, machine: BoundThreadMachine, scope: TaskWorkspaceArchiveScope, mask: (text: string) => string) {
+async function capturePortableArchive(pool: Pool, actor: Actor, runId: string, machine: BoundThreadMachine, { scope, worktreeRunId }: ArchiveReservation, mask: (text: string) => string) {
   const signal = AbortSignal.timeout(120_000)
   const { manifest, stream, dispose } = machine.snapshotId === hostedSnapshot
-    ? await (await import('../eve/cloudflare-task-bridge')).captureOwnedCloudflareTaskWorkspace(pool, actor, runId, machine.operationId, mask, signal)
-    : await (await import('./e2b-task-workspace-archive')).captureE2BTaskWorkspace(await threadMachineArchiveProvider.connectRunning(actor.userId, machine.sandboxId), runId, mask, signal)
+    ? await (await import('../eve/cloudflare-task-bridge')).captureOwnedCloudflareTaskWorkspace(pool, actor, runId, machine.operationId, worktreeRunId, mask, signal)
+    : await captureE2BTaskWorkspace(await threadMachineArchiveProvider.connectRunning(actor.userId, machine.sandboxId), worktreeRunId, mask, signal)
   try { return await prepareTaskWorkspaceArchive(pool, scope, manifest, stream, signal) }
   finally {
     void cancelQuietly(stream)
@@ -102,7 +145,7 @@ async function lockMachineForPark(
   if (expectedFence?.revokeReview) await (await import('../coding-workspace/review-sessions'))
     .fenceReviewSessions(client, { runIds: [runId] }, 'machine_changed')
   else if ((run?.status === 'succeeded' || run?.status === 'failed') && !run.stopRequestedAt && run.stopReason !== 'device_lost'
-    && run.report?.safePoint?.session === 'exited') {
+    && isSafePointSettled({ session: run.report?.safePoint?.session, stopRequestedAt: run.stopRequestedAt, pauseReason: run.pauseReason, stopReason: run.stopReason })) {
     const held = (await client.query<{ until: Date | null }>(THREAD_MACHINE_SQL.activeReviewHold,
       [runId, actor.userId, actor.workspaceId, machine.sandboxId, machine.epoch, machine.operationId])).rows[0]?.until
     if (held) return { reviewHeldUntil: held.getTime() }
@@ -120,8 +163,15 @@ async function lockMachineForPark(
   // Forced suspension freezes the whole VM, including an unacknowledged
   // native process. A host-only terminal transition must never unfreeze it.
   const hostEndedNative = run?.stopReason === 'device_lost' && (run.startedAt != null || run.sessionId != null || run.deviceTokenId != null)
-  return { ...machine, workspaceReady: run?.report?.safePoint?.session === 'exited' && run?.startedAt != null && !run?.agentDefinition?.readOnly,
-    requiresNativeExit: Boolean(stopExpired || (run?.stopRequestedAt && !machine.lifecycle?.stoppedBeforeClaim) || hostEndedNative) || machine.lifecycle?.requiresNativeExit === true }
+  const requiresNativeExit = Boolean(stopExpired || (run?.stopRequestedAt && !machine.lifecycle?.stoppedBeforeClaim) || hostEndedNative) || machine.lifecycle?.requiresNativeExit === true
+  const workspaceReady = isSafePointSettled({
+    session: run?.report?.safePoint?.session,
+    stopRequestedAt: run?.stopRequestedAt,
+    pauseReason: run?.pauseReason,
+    stopReason: run?.stopReason,
+    requiresNativeExit,
+  }) && run?.startedAt != null && !run?.agentDefinition?.readOnly
+  return { ...machine, workspaceReady, requiresNativeExit }
 }
 
 async function recordParkFailure(pool: Pool, runId: string, intent: ParkIntent, archiveAttemptId?: string) {
@@ -218,7 +268,7 @@ export async function parkThreadMachine(
         return { done: true as const, value: undefined, reportPause }
       }
       await markPauseRequested(client, runId, intent.epoch, state.requiresNativeExit)
-      let reservation: { scope: TaskWorkspaceArchiveScope; attemptId: string } | null
+      let reservation: ArchiveReservation | null
       try { reservation = await reservePortableArchive(client, actor, runId, state) }
       catch (error) {
         if (error instanceof ComputerError && error.message === 'Task workspace archive is being saved') intent = undefined
@@ -245,13 +295,14 @@ export async function parkThreadMachine(
       const { machine, reservation } = phase1
       const fence = { runId, epoch: machine.epoch, operationId: machine.operationId, sandboxId: machine.sandboxId }
       const mask = await secretMaskerFor({ ownerId: actor.userId, workspaceId: actor.workspaceId })
-      const archive = await capturePortableArchive(pool, actor, runId, machine, reservation.scope, mask)
+      const archive = await capturePortableArchive(pool, actor, runId, machine, reservation, mask)
       const published = await writeTransaction(pool, async client => {
         const state = await lockMachineForPark(client, actor, runId, expectedFence, { epoch: activeIntent.epoch, sandboxId: activeIntent.sandboxId })
         if (!state) return { done: true as const, value: undefined }
         if (isReviewHold(state)) return { done: true as const, value: state }
         if (!state.workspaceReady || state.operationId !== fence.operationId ||
           state.lifecycle?.portableWorkspaceCaptureId !== archiveAttemptId ||
+          await archiveWorktreeRunId(client, runId, state, reservation.scope) !== reservation.worktreeRunId ||
           !await publishTaskWorkspaceArchive(client, reservation.scope, fence, archive))
           throw new ComputerError(409, 'Portable task workspace changed before it could be saved')
         await client.query(`UPDATE thread_machines SET lifecycle=(lifecycle-'portableWorkspaceCaptureId'-'portableWorkspaceCaptureUntil')

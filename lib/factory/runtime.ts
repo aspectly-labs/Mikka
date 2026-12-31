@@ -21,7 +21,6 @@ import { bindFactoryStoreWorkspace, bindFactoryQuestionsWorkspace, factoryBackgr
 export function factoryLifecycleEnabled() {
   return deploymentSwitch('factoryRouting') && deploymentSwitch('factoryLifecycle');
 }
-export { factoryAuthorize } from './authorize';
 /** Consumer owners supply actual validators/configurators. Sixth argument is host-only recovery I/O, never tool input. Text observations need no images. */
 export function factoryRuntimeForBot(botId: string | null, lifecycle: FactoryLifecycle = {}, configure: FactoryDispatchAdapters['configure'] = {}, validateCheck?: Parameters<typeof createFactoryClaim>[1], consumers: Parameters<typeof createFactoryReconciler>[3] = {}, recovery: FactoryCheckRecoveryDependencies = {}) {
   if (!factoryLifecycleEnabled()) throw new FactoryError('factoryLifecycleUnavailable');
@@ -40,7 +39,7 @@ export function factoryRuntimeForBot(botId: string | null, lifecycle: FactoryLif
     dispatch: ((...args:Parameters<typeof observedDispatch>) => workspace(args[0],factoryBackgroundReference(args[1],'taskId'),()=>observedDispatch(...args),args[2])),
     questions,
     recoverCheck: ((...args:Parameters<typeof recoverCheck>) => workspace(args[0],factoryBackgroundReference(args[1],'taskId'),()=>recoverCheck(...args))),
-    reconcile:createFactoryReconciler(pool,store,questions,{review:reconcileFactoryCheck,verify:reconcileFactoryCheck,...consumers},botId,dispatchCompletedFactoryTask,workspace),
+    reconcile:createFactoryReconciler(pool,store,questions,{review:reconcileFactoryCheck,...consumers},botId,dispatchCompletedFactoryTask,workspace),
     claim: ((...args:Parameters<typeof claim>) => withFactoryBackgroundWorkspace(pool,args[1],{kind:'run',id:args[3]},()=>claim(...args),args[0]))};
 }
 

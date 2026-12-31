@@ -22,7 +22,7 @@ export class BundledServers {
   async state(): Promise<BundledServerState> {
     await this.auth.restore()
     const accounts = this.auth.serverAccounts()
-    const urls = new Set([this.directory.cloud, ...accounts.keys()])
+    const urls = new Set([this.directory.cloud, ...this.directory.knownUrls(), ...accounts.keys()])
     return { current: this.describe(this.auth.serverUrl(), accounts), target: this.describe(this.auth.targetUrl(), accounts), servers: [...urls].map(url => this.describe(url, accounts)) }
   }
 
@@ -36,7 +36,8 @@ export class BundledServers {
 
   async select(url: unknown): Promise<BundledServerState> {
     if (url !== null && typeof url !== 'string') throw new Error('Invalid server')
-    await this.auth.setTarget(this.directory.select(url))
+    await this.auth.restore()
+    await this.auth.setTarget(this.directory.candidate(url))
     return this.state()
   }
 

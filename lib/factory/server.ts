@@ -16,14 +16,12 @@ import { factoryWorkspaceReader } from './workspace-reader';
 import { lockCliAgentPolicy, prelockCliRunPolicy } from "@/lib/agent-tool-approval/policy-store";
 import { createFactoryStore } from "./store";
 import { createFactoryHumanStore } from './human-store';
-import { createRetainedDeliverableObserver } from '../cloud-computer/retained-deliverable';
 import { automaticFactoryDispatch } from './automatic-dispatch';
 import { factoryCheckIndependent } from './check-independence';
 import { approvalGate, publishGate, createFactoryApprovals } from "./approval";
 import { createFactoryMerges, githubMergeApi } from "./merge";
 import { factoryCheckGates } from "./checks";
 import type { FactoryAuthorize } from "./store";
-import { createFactoryMonitorIssueLinks } from "./monitor-issue-links";
 
 // Resolve the effective human tenant; background work uses persisted task authority.
 const authorize: FactoryAuthorize = (userId, issueId, tx, lockedIssue) => {
@@ -54,8 +52,7 @@ export const factoryGates = {
 const humanStoreForBot = (botId: string | null) => createFactoryStore(pool, authorize, botId, { independent: factoryCheckIndependent, gates: factoryGates, onTransition: syncFactoryPresentation });
 export const dispatchCompletedFactoryTask = automaticFactoryDispatch(pool);
 export const factoryStore = bindFactoryStoreWorkspace(pool, humanStoreForBot(null), null);
-export const factoryHumanStore = createFactoryHumanStore(pool, humanStoreForBot, dispatchCompletedFactoryTask,
-  createRetainedDeliverableObserver(pool, (tx, scope) => humanStoreForBot(scope.botId).lockTask(tx, scope.ownerId, scope.taskId)));
+export const factoryHumanStore = createFactoryHumanStore(pool, humanStoreForBot, dispatchCompletedFactoryTask);
 // #528: a code candidate is accepted by the person's merge of its PR
 // (factoryMerges); deploy_preview/deploy_production are not Factory steps. Only a
 // skill candidate, which has no PR, is still approved and activated here.
@@ -72,8 +69,6 @@ export const factoryApprovals = createFactoryApprovals(
 );
 export const factorySpecApproval = createFactorySpecApproval(pool, factoryHumanStore, dispatchCompletedFactoryTask);
 export const factoryMerges = createFactoryMerges(pool, authorize, factoryHumanStore, githubMergeApi());
-export const factoryMonitorIssueLinks = createFactoryMonitorIssueLinks(pool, authorize,
-  async (...args) => (await import('../github/user-access')).readAuthorizedIssue(...args));
 
 import { queueFactoryRun } from "@/lib/agent-runs";
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, type FactoryDispatchAdapters } from "./dispatch";
@@ -124,7 +119,12 @@ export function factoryDispatchForStore(store: typeof factoryStore, botId: strin
       ?? await queueLocalQuestionContinuation(...args) ?? queueFactoryRun(...args), {
       ...defaultFactoryDispatchAdapters,
       configure: { ...defaultFactoryDispatchAdapters.configure, ...configure },
-      lockAdmission: async (tx, userId, input) => { await lockCliAgentPolicy(tx, userId, input.agentId, botId); },
+      lockAdmission: async (tx, userId, input, questionOriginRunId) => {
+        const worker = questionOriginRunId ? undefined : await (await import('./device-worker')).deviceWorkerAdmission(tx, userId, botId, input)
+        const agentId = worker?.agentId ?? input.agentId
+        if (agentId) await lockCliAgentPolicy(tx, userId, agentId, botId)
+        return worker
+      },
     });
 }
 

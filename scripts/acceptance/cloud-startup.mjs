@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { matchesRunProfile, matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { observeEveSession } from './eve-session.mjs'
 /** #1505: real, normal-session repository dispatch. No provider tokens or DB access.
  *
@@ -16,7 +17,7 @@ import { pathToFileURL } from 'node:url'
 import { modelId, ownRunIdentity, ownSubscription, subscriptionOptions } from './model-order-cases.mjs'
 import { readRuntimeTiming, runtimeEvidence } from './cloud-startup-evidence.mjs'
 import { releaseTemporaryTeam, selectTeamWorkspace } from './team-workspace.mjs'
-import { PERSONAL_FAILURE_CODES, selectAcceptancePersonal, personalReadiness, personalFallbackPolicy } from './personal-workspace.mjs'
+import { PERSONAL_FAILURE_CODES, selectAcceptancePersonal, personalReadiness, personalQuotaRecovery } from './personal-workspace.mjs'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { OWNED_CODEX_ACTOR, isOwnedCodexEmail, ownedCodexAccount, selectOwnedCodexWorkspace } from './owned-codex-actor.mjs'
 
@@ -49,7 +50,7 @@ export const STARTUP_FAILURE_CODES = Object.freeze([
   'live_capability_missing', 'live_disconnected', 'live_origin_invalid', 'live_scope_missing', 'live_ticket_expired', 'live_ticket_invalid',
   'mode_invalid', 'model_invalid', 'multiple_dispatches', 'node_websocket_required', 'observation_aborted',
   'official_agent_acceptance_missing', 'official_timing_invalid', 'option_invalid', 'origin_invalid', 'placement_mismatch',
-  'profile_create_failed', 'profile_not_content_only', 'profile_source_mismatch', 'request_failed', 'response_invalid', 'rpc_refused', 'runs_invalid',
+  'profile_create_failed', 'profile_source_mismatch', 'request_failed', 'response_invalid', 'rpc_refused', 'runs_invalid',
   'runtime_evidence_failed', 'runtime_evidence_invalid', 'runtime_evidence_required', 'sample_id_invalid', 'session_identity_mismatch',
   'own_chat_model_ambiguous', 'own_chat_model_unavailable', 'shared_scope_required', 'own_subscription_identity_mismatch',
   'own_subscription_model_missing_or_ambiguous', 'sign_in_failed', 'sign_out_failed', 'smoke_account_required', 'strategy_invalid',
@@ -803,15 +804,13 @@ function safeIdentity(identity) {
     subscriptionAccess: identity.resourceBindings?.filter(resource => resource.kind === 'subscription').map(resource => resource.access) ?? [] }
 }
 
-export async function subscriptionProof(client, record, scope, profile, { profileSource = 'explicit' } = {}) {
-  assert(['explicit', 'decision'].includes(profileSource), 'profile_source_mismatch')
+export async function subscriptionProof(client, record, scope, profile, { stage = 'execute' } = {}) {
   const personal = scope.workspaceKind === 'personal', owned = scope.actor === OWNED_CODEX_ACTOR
   // A subscription serves its owner only (decision 2026-11-17): every case runs on the account's own.
   const payerId = scope.ownerId, access = 'owner'
-  // The subscription the case chose: kept beside a content-only Agent 配置, or a legacy fixed profile's source.
-  const { source, model } = profile.subscription ?? profile.model
+  const { source, model } = profile.routing
   const { run } = await client.json(`/api/runs/${record.runId}/evidence`)
-  assert(UUID.test(source?.connectionId ?? '') && run?.id === record.runId && run.issueId === record.issueId && run.harness === record.harness
+  assert(source?.kind === 'subscription' && UUID.test(source.connectionId ?? '') && run?.id === record.runId && run.issueId === record.issueId && run.harness === record.harness
     && modelId(model) && run.model === model && run.credentialType === 'subscription'
     && run.subscriptionRoute === ROUTES[record.harness] && run.agentProfile?.profileId === record.profileId,
   'subscription_provenance_mismatch')
@@ -835,14 +834,14 @@ export async function subscriptionProof(client, record, scope, profile, { profil
     && subscription.ownerId === payerId && subscription.access === access
     && /^(0|[1-9][0-9]*)$/.test(subscription.revision ?? '')
     && payer.ownerId === payerId && payer.resourceId === subscription.id
-    && run.agentProfile.version === profile.version && run.agentProfile.digest === profile.digest && run.agentProfile.source === profileSource,
+    && matchesRunProfile(run.agentProfile, profile, stage),
   personal ? 'personal_subscription_identity_mismatch' : owned ? 'owned_subscription_identity_mismatch' : 'own_subscription_identity_mismatch')
   record.execution = { harness: run.harness, model: run.model, credentialType: run.credentialType,
     deviceId: device.id, subscriptionRoute: run.subscriptionRoute, identity: safeIdentity(identity),
     [personal ? 'personalScope' : owned ? 'ownedScope' : 'ownerScope']: { verified: true, requesterHash: sha(scope.ownerId).slice(0, 16), payerHash: sha(payerId).slice(0, 16),
       workspaceHash: personal ? scope.evidence.personalWorkspaceHash : owned ? scope.evidence.workspaceHash : scope.evidence.teamWorkspaceHash, connectionHash: sha(source.connectionId).slice(0, 16),
       bindingHash: sha(subscription.id).slice(0, 16), connectionRevision: subscription.revision,
-      profileVersion: profile.version, profileDigest: profile.digest, access } }
+      profileVersion: run.agentProfile.version, profileDigest: run.agentProfile.digest, access } }
   return run.status
 }
 
@@ -971,7 +970,7 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
       : scope.adminId && scope.ownerId !== scope.adminId) && scope.botId === botId
     && UUID.test(scope.workspaceId ?? '') && profile?.id === profileId && /^[a-f0-9]{64}$/.test(profile.digest ?? ''),
   owned ? 'owned_workspace_mismatch' : 'shared_scope_required')
-  const model = profile.subscription?.model
+  const model = profile.routing?.model
   assert(Object.hasOwn(ROUTES, harness) && modelId(model), 'model_invalid')
   assert(!owned || harness === 'codex', 'owned_actor_model_invalid')
   assert(repository === REPOSITORY && titlePrefix.includes('测试') && titlePrefix.length <= 80, 'fixture_scope_invalid')
@@ -1013,11 +1012,11 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
     assert(bot.id === botId && /^测试\s*1505(?:\s|$)/.test(bot.name ?? ''), 'test_bot_required')
     if (personal) {
       record.phase = 'personal_readiness'
-      const fallback = await personalFallbackPolicy(client, scope.workspaceId)
-      if (fallback.code) throw Error(fallback.code)
+      const recovery = await personalQuotaRecovery(client, scope.workspaceId)
+      if (recovery.code) throw Error(recovery.code)
     }
     record.phase = 'chat_model_selection'
-    await chooseOwnChatModel(client, botId, harness, profile.subscription)
+    await chooseOwnChatModel(client, botId, harness, profile.routing)
     record.phase = 'issue_create'
     const leaseDriver = leaseAudit ? await import('./cloud-lease-audit.mjs') : null
     const leaseInstructions = leaseDriver ? await leaseDriver.leaseAuditInstructions(sampleId, harness) : ''
@@ -1235,19 +1234,18 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
         assert(candidate, personal ? 'personal_model_missing_or_ambiguous'
           : owned ? 'owned_subscription_model_missing_or_ambiguous' : 'own_subscription_model_missing_or_ambiguous')
         phase = 'profile_create'
-        // An Agent 配置 holds content only (decision 2026-11-15-1630): the run
-        // follows the test chat's model, which runSubscriptionCase sets to this
-        // subscription model; the run's evidence proves the subscription was used.
-        const created = await client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: randomUUID(), profile: {
+        const routing = subscriptionRouting(candidate, options)
+        const { worker } = await client.json(workerPath(scope.workspaceId), post({
+          requestId: randomUUID(), routing,
           name: `测试1505 ${fixtureId.slice(0, 8)} ${harness}`, description: 'Temporary startup measurement', enabled: true,
           instructions: caseProfileInstructions ?? 'This is a read-only startup test. Do not modify files, commit, push, create a PR, send external messages, or spawn agents.', skills: [],
-        } }))
+        }))
         phase = 'profile_validation'
-        assert(UUID.test(created.profile?.id ?? '') && Number.isInteger(created.profile.version) && created.profile.version > 0, 'profile_create_failed')
-        const { id, version, digest } = created.profile
-        profiles.set(harness, { id, version, digest, subscription: candidate })
-        await onFixture?.({ kind: 'profile', id: created.profile.id, harness, workspaceId: scope.workspaceId })
-        assert(/^[a-f0-9]{64}$/.test(created.profile.digest ?? '') && created.profile.model?.mode === 'inherit', 'profile_not_content_only')
+        assert(UUID.test(worker?.id ?? '') && worker.version === 1, 'profile_create_failed')
+        const { id, version, digest } = worker
+        profiles.set(harness, { id, version, digest, routing })
+        await onFixture?.({ kind: 'profile', id, harness, workspaceId: scope.workspaceId })
+        assert(/^[a-f0-9]{64}$/.test(digest ?? '') && matchesWorker(worker, routing), 'profile_source_mismatch')
       } catch (error) {
         const failure = startupFailure(error, phase)
         profiles.set(harness, { ...profiles.get(harness), error: failure.code, failure })
@@ -1284,7 +1282,7 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
         catch (error) { report.cleanup.errors.push({ step: 'timing_variable_delete', id: timingVariableId, code: safeError(error) }) }
       }
       for (const profile of profiles.values()) if (profile.id) {
-        try { await client.json(`/api/factory/agent-profiles/${profile.id}`, { ...post({ workspaceId: scope.workspaceId, version: profile.version }), method: 'DELETE' }) }
+        try { await client.json(workerPath(scope.workspaceId, profile.id), { ...post({ version: profile.version }), method: 'DELETE' }) }
         catch (error) { report.cleanup.errors.push({ step: 'profile_archive', id: profile.id, code: safeError(error) }) }
       }
       if (testBotValidated) {

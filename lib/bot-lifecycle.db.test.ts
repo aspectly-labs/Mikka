@@ -25,7 +25,17 @@ dbTest('a person archives, restores and deletes their own bot; cannot alter othe
     const owner = `bot-lifecycle-${randomUUID()}`, stranger = `bot-lifecycle-${randomUUID()}`
     for (const id of [owner, stranger]) await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,'Lifecycle fixture',$2,true,now(),now())`, [id, `${id}@example.invalid`])
     const workspaceId = await seedFixtureWorkspace(pool, owner)
-    const [{ id: coordinatorId }] = await listOwnerBots(owner, workspaceId)
+    const [{ id: coordinatorId, factoryName }] = await listOwnerBots(owner, workspaceId)
+    assert.equal(factoryName, null, 'the seeded factory inherits the workspace name')
+    const { updateOwnedBot } = await import('./bot-update')
+    const actor = { ownerId: owner, workspaceId }
+    const renamed = await updateOwnedBot(actor, { botId: coordinatorId, factoryName: 'Platform' })
+    assert.equal(renamed.name, 'Coordinator', 'a factory rename must not rename the agent')
+    await updateOwnedBot(actor, { botId: coordinatorId, name: 'Dispatcher' })
+    assert.equal((await listOwnerBots(owner, workspaceId))[0].factoryName, 'Platform')
+    await assert.rejects(updateOwnedBot({ ...actor, ownerId: stranger }, { botId: coordinatorId, factoryName: 'Foreign' }))
+    await updateOwnedBot(actor, { botId: coordinatorId, factoryName: null })
+    assert.equal((await listOwnerBots(owner, workspaceId))[0].factoryName, null)
     // Opening the list after archiving the only Bot never provisions another.
     await lifecycle.setOwnedBotArchived({ ownerId: owner, workspaceId }, coordinatorId, true)
     assert.deepEqual(await listOwnerBots(owner, workspaceId), [])

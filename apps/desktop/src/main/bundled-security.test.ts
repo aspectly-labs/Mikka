@@ -5,13 +5,14 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, safeAppNext } from './bundled-policy'
-import { isTrustedFrame, navigationDecision, trustedIpcSender } from './security'
+import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, safeAppNext, sameUrlPath } from './bundled-policy'
+import { activatedExternalUrl, isTrustedFrame, navigationDecision, trustedIpcSender } from './security'
+import { serverDestination } from './server-policy'
 import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protocol'
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
-import { BundledAuth, sameUrlPath } from './bundled-auth'
+import { BundledAuth } from './bundled-auth'
 import { trayBridge, windowKindArgument, windowKindFromArgv } from '../window-kind'
-import { notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
+import { closeBundledWindows, isArtifactPreviewUrl, notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
 import { startBundledLoopback } from './bundled-loopback'
 
@@ -42,7 +43,9 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
   assert.equal(trustedIpcSender({ url: RENDERER_URL, parent: {} }, RENDERER_URL), false)
   assert.equal(trustedIpcSender(null, RENDERER_URL), false)
   assert.equal(trustedIpcSender({ url: RENDERER_URL, parent: null }, RENDERER_URL), true)
-  assert.equal(navigationDecision('https://app.aspectlylabs.com/mikka', RENDERER_URL), 'external')
+  for (const url of ['https://app.aspectlylabs.com/mikka', 'https://github.com/org/repo/pull/1', 'mailto:a@example.test']) {
+    assert.equal(navigationDecision(url, RENDERER_URL), 'deny')
+  }
   assert.equal(navigationDecision('mikka://other/mikka', RENDERER_URL), 'deny')
   for (const path of ['/settings?section=models', '/a/shared-fixture', '/w/fixture-workspace', '/fixture-workspace']) {
     assert.equal(navigationDecision(RENDERER_URL + path, RENDERER_URL), 'allow')
@@ -55,6 +58,15 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
     assert.equal(trustedIpcSender({ url, parent: null }, RENDERER_URL), false, path)
     assert.equal(navigationDecision(url, RENDERER_URL), 'deny', path)
   }
+})
+
+test('following an external link never permits loading its content or using it for app traffic', () => {
+  const scope = { serverUrl: 'https://team.example/mikka', ownerId: 'owner' }
+  const pr = 'https://github.com/org/repo/pull/42'
+  assert.equal(activatedExternalUrl(pr, scope.serverUrl, true), pr)
+  assert.equal(serverDestination(scope, new URL(pr)), false)
+  assert.equal(serverDestination(scope, new URL('wss://app.aspectlylabs.com/mikka/live')), false)
+  assert.equal(serverDestination(scope, new URL(scope.serverUrl + '/api/media')), true)
 })
 
 test('only the preview shell is a local page and its child window has no tray authority', () => {
@@ -478,6 +490,62 @@ test('pending PKCE skips only the navigating main window and ordinary changes st
   assert.deepEqual(notified, ['main', 'settings'], 'without a navigating main no trusted window is suppressed')
 })
 
+test('multi-window logout destroys only artifact previews and notifies every remaining workspace window', () => {
+  assert.equal(isArtifactPreviewUrl(`${RENDERER_URL}/preview/artifacts/a/versions/1/frame`, RENDERER_URL), true)
+  assert.equal(isArtifactPreviewUrl(`${RENDERER_URL}/en/preview/artifacts/a/versions/1/frame`, RENDERER_URL), true)
+  assert.equal(isArtifactPreviewUrl(RENDERER_URL, RENDERER_URL), false)
+  assert.equal(isArtifactPreviewUrl(`${RENDERER_URL}/threads/123`, RENDERER_URL), false)
+  assert.equal(isArtifactPreviewUrl('https://evil.example/mikka/preview/artifacts/a/versions/1/frame', RENDERER_URL), false)
+
+  const makeWindow = (id: string, url: string) => {
+    let destroyed = false
+    const notified: string[] = []
+    return {
+      id,
+      destroyed: () => destroyed,
+      notified,
+      isDestroyed: () => destroyed,
+      destroy: () => { destroyed = true },
+      webContents: {
+        isDestroyed: () => destroyed,
+        getURL: () => url,
+        send: (channel: string) => { notified.push(`${id}:${channel}`) },
+      },
+    }
+  }
+  const main = makeWindow('main', RENDERER_URL)
+  const child = makeWindow('child', `${RENDERER_URL}/threads/t1`)
+  const preview = makeWindow('preview', `${RENDERER_URL}/preview/artifacts/a/versions/1/frame`)
+  const previews = new Set([preview])
+
+  closeBundledWindows({
+    artifactPreviews: previews,
+    workspaceWindows: [main, child],
+    main,
+    pageURL: RENDERER_URL,
+    notify: true,
+  })
+  assert.equal(preview.destroyed(), true, 'artifact preview must be destroyed')
+  assert.equal(main.destroyed(), false, 'main window must remain open')
+  assert.equal(child.destroyed(), false, 'child workspace window must remain open')
+  assert.deepEqual(main.notified, ['main:bundled:session-changed'])
+  assert.deepEqual(child.notified, ['child:bundled:session-changed'])
+  assert.deepEqual(preview.notified, [])
+
+  main.notified.length = 0
+  child.notified.length = 0
+  closeBundledWindows({
+    artifactPreviews: previews,
+    workspaceWindows: [main, child],
+    main,
+    pageURL: RENDERER_URL,
+    notify: true,
+    change: { pendingReturn: true },
+  })
+  assert.deepEqual(main.notified, [], 'navigating main window is skipped during PKCE return')
+  assert.deepEqual(child.notified, ['child:bundled:session-changed'], 'child workspace window still refreshes during PKCE return')
+})
+
 test('PKCE navigation failure restores notification only for its current authentication generation', { timeout: 5000 }, async t => {
   for (const superseded of [false, true]) await t.test(superseded ? 'signed out during navigation' : 'current sign-in', async t => {
     const vault = new SessionVault(await fixture(t), 'https://server.test/mikka', encryption())
@@ -584,7 +652,7 @@ test('saved-account switching uses that account bearer, safely projects choices 
 })
 
 test('live hands renderer only owner-bound handles and refuses cross-window use or arbitrary messages', async () => {
-  const live = new BundledLive({ session: () => identity, request: async () => Response.json({ url: `wss://gateway.test/v1/live/${'a'.repeat(64)}/socket`, protocol: 'private-ticket', expiresAt: Date.now() + 60_000 }) }, () => {})
+  const live = new BundledLive({ account: () => ({ serverUrl: 'https://app.aspectlylabs.com/mikka', ownerId: identity.user.id }), request: async () => Response.json({ url: `wss://gateway.test/v1/live/${'a'.repeat(64)}/socket`, protocol: 'private-ticket', expiresAt: Date.now() + 60_000 }) }, () => {})
   const prepared = await live.prepare(1, identity.user.id)
   assert.ok(prepared && 'id' in prepared)
   assert.deepEqual(Object.keys(prepared).sort(), ['expiresAt', 'id'])

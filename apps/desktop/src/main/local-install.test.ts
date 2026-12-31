@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { installFailure, InstallProcessError, nodeDiscoveryScript } from './local-install'
+import { OFFICIAL_SERVER } from './server-policy'
 import { runProcess, LocalInstaller } from './ssh-install'
 
 test('installation failure keeps complete output beyond the old 4 KB stderr tail', async () => {
@@ -17,27 +18,38 @@ test('installation failure keeps complete output beyond the old 4 KB stderr tail
   assert.equal(installFailure(new Error('npm error EACCES ~/.npm/_cacache is root-owned'), 'install').cause, 'npm_cache_permission')
 })
 
-test('local install uses its own npm prefix and cache and preserves the selected Node for service/login/status', async t => {
+test('local install uses its own npm prefix and cache and preserves the selected Node for service/login without shell status polling', async t => {
   const calls: string[] = []
-  const installer = new LocalInstaller('https://example.com/mikka', async () => 'synthetic-grant', async id => id === 'owned-device', 'prod', async (_command, args) => {
-    const script = args.at(-1)!
-    calls.push(script)
-    if (script.includes('MIKKA_NODE_BIN=')) return 'MIKKA_NODE_BIN=/opt/homebrew/opt/node@22/bin'
-    if (script.includes('mikka daemon status')) return '{"server":"online","deviceId":"owned-device"}'
-    return ''
-  }, '/home/installer fixture')
+  let statusReads = 0
+  const installer = new LocalInstaller(
+    ownerId => ({ ownerId, serverUrl: OFFICIAL_SERVER, dataDir: '/tmp/test-profile' }),
+    async () => 'synthetic-grant',
+    async id => id === 'owned-device',
+    'prod',
+    async (_command, args) => {
+      const script = args.at(-1)!
+      calls.push(script)
+      if (script.includes('MIKKA_NODE_BIN=')) return 'MIKKA_NODE_BIN=/opt/homebrew/opt/node@22/bin'
+      return ''
+    },
+    '/home/installer fixture',
+    undefined,
+    async () => { statusReads++; return { server: 'online', deviceId: 'owned-device' } },
+  )
   await installer.start('owner', 'install')
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   const install = calls.find(command => command.includes('npm install'))!
   assert.match(install, /--cache '\/home\/installer fixture\/\.mikka\/npm-cache'/)
   assert.match(install, /--prefix '\/home\/installer fixture\/\.mikka\/npm'/)
   for (const command of calls.slice(1)) assert.match(command, /export PATH=.*node@22\/bin/)
+  assert.equal(calls.some(command => command.includes('mikka daemon status')), false)
+  assert.equal(statusReads, 1)
 })
 
 test('check failure is structured, writes a private full log, and never starts npm', async t => {
   const home = await mkdtemp(join(tmpdir(), 'mikka-check-'))
   const calls: string[] = []
-  const installer = new LocalInstaller('https://example.com/mikka', async () => { throw new Error('must not mint') }, async () => false, 'prod', async (_command, args) => {
+  const installer = new LocalInstaller(ownerId => ({ ownerId, serverUrl: OFFICIAL_SERVER, dataDir: '/tmp/test-profile' }), async () => { throw new Error('must not mint') }, async () => false, 'prod', async (_command, args) => {
     calls.push(args.at(-1)!)
     throw new InstallProcessError('Node.js >=22 required', 'v18.20.8\n', 'Node.js >=22 required\n', 1)
   }, home)

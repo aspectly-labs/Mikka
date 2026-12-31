@@ -1,3 +1,4 @@
+import { PaidResourceError } from '../abuse/policy'
 import { cloudTemplateModels, type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { runtimeEnv } from '@/lib/env/server'
 import { machineSkuListPrice, type E2BMachineSize } from './machine-pricing'
@@ -19,7 +20,9 @@ export function e2bTemplatePricing(templateId: string, env: Env = runtimeEnv()) 
   if (!row) return null
   const size = sizes[row.size]
   if (row.cpuCount !== size.cpuCount || row.memoryMB !== size.memoryMB) return null
-  return ratedE2BSku(row.size)
+  const price = ratedE2BSku(row.size)
+  if (!price) throw new PaidResourceError('usage_cost_unavailable')
+  return price
 }
 
 export function e2bTemplateForSize(kind: CloudTemplateKind, size: E2BMachineSize = 'medium', env: Env = runtimeEnv()) {

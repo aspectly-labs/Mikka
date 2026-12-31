@@ -32,9 +32,9 @@ test('versioned cloud tool keeps host owner, native scope and parent execution',
  const run=execution(),scope={holder:'holder',turnId:'turn',callId:'call'}
  const tools=registry.coordinatorTools(owner,botId,scope,{execution:run,computerEnabled:true})
  const execute=tools.dispatch_bot_computer.execute as unknown as (input:unknown,options:typeof context)=>Promise<unknown>
- await execute({issueId,harness:'codex'},context)
+ await execute({issueId},context)
  const args=dispatched.mock.calls[0].arguments as unknown[]
- assert.equal(args[0],owner);assert.deepEqual(args[1],{issueId,harness:'codex',botId});assert.equal(args[2],context.toolCallId);assert.deepEqual(args[3],scope);assert.equal(args[4],run)
+ assert.equal(args[0],owner);assert.deepEqual(args[1],{issueId,botId});assert.equal(args[2],context.toolCallId);assert.deepEqual(args[3],scope);assert.equal(args[4],run)
  assert.equal(beforeCall.mock.callCount(),1);assert.equal(afterCall.mock.callCount(),1)
 })
 test('a failed finish audit rejects the tool call without repeating the dispatch',async()=>{
@@ -48,7 +48,7 @@ test('a failed finish audit rejects the tool call without repeating the dispatch
 test('a named Bot cannot redirect its cloud tool to another Bot',async()=>{
  const tools=registry.coordinatorTools(owner,botId,undefined,{execution:execution(),computerEnabled:true})
  const execute=tools.dispatch_bot_computer.execute as unknown as (input:unknown,options:typeof context)=>Promise<unknown>
- assert.deepEqual(await execute({botId:randomUUID(),issueId,harness:'codex'},context),{error:'botMismatch'});assert.equal(dispatched.mock.callCount(),0)
+ assert.deepEqual(await execute({botId:randomUUID(),issueId},context),{error:'botMismatch'});assert.equal(dispatched.mock.callCount(),0)
 })
 
 
@@ -66,6 +66,10 @@ test('native subscription requests retain the run snapshot after Agent harness/d
  }
  row={...row,agentDefinition:freezeWorkerDefinition({harness:'codex',instructions:'Review',prompt:'task',parent:null,executionId:null})}
  await assert.rejects(service.nativeRun(owner,device,run),{code:'binding_mismatch'})
+ for (const agentDefinition of [null, { ...snapshot, harness: undefined }, { ...snapshot, apiKey: { keyId: randomUUID(), model: binding.modelId } }]) {
+  Object.assign(row, { harness: 'codex', agentDefinition })
+  await assert.rejects(service.nativeRun(owner,device,run),{code:'binding_mismatch'})
+ }
 })
 
 test('registration and execution wrappers keep a readable display name for every enabled tool', () => {
@@ -90,7 +94,7 @@ test('dispatch tools carry the entry provenance to the host step',async()=>{
  const runInput=runArgs[1] as {origin?:unknown;originRef?:unknown}
  assert.equal(runArgs[0],owner);assert.equal(runInput.origin,'telegram');assert.deepEqual(runInput.originRef,originRef)
  const computer=tools.dispatch_bot_computer!.execute as unknown as (input:unknown,options:typeof context)=>Promise<unknown>
- await computer({issueId,harness:'codex'},context)
+ await computer({issueId},context)
  const computerArgs=dispatched.mock.calls[1].arguments as unknown[]
  const computerInput=computerArgs[1] as {origin?:unknown;originRef?:unknown}
  assert.equal(computerInput.origin,'telegram');assert.deepEqual(computerInput.originRef,originRef)

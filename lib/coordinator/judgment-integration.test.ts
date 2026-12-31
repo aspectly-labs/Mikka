@@ -38,6 +38,7 @@ stub('../attention/store.ts',{releaseAttention:async()=>{}})
 // The model boundary is real; only product outbox persistence and Eve delivery
 // are synthetic. No old Workflow loop or lease engine participates.
 stub('../default-model.ts',{defaultModelAvailable:async()=>true})
+stub('../threads/device-models.ts',{hasDeviceForeman:async()=>false})
 stub('./coordinator-bot.ts',{coordinatorBot:async()=>{if(backfill)backfill();else for(const event of events)event.botId??='fixture-bot';return {botId:'fixture-bot',workspaceId:'fixture-workspace'}}})
 stub('../db/index.ts',{pool:{query:async(sql:string,parameters?:unknown[])=>{
  if(sql.includes('SELECT DISTINCT "userId","botId" FROM coordinator_events'))return {rows:dueScopes}

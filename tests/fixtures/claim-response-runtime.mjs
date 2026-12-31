@@ -186,7 +186,18 @@ export async function environmentSecretSnapshot(...args){
   return p.environmentSnapshot??p.environmentInjection.snapshot
 }
 `
+export function blueprintRows(sql, args, step) {
+  const p = globalThis.claimResponseProbe
+  assert.match(sql, /FROM factory_tasks t JOIN factory_attempts a/)
+  assert.match(sql, /FOR UPDATE OF t,a/)
+  assert.deepEqual(args, [p.run.id, p.run.userId, p.run.workspaceId, p.device.id, p.device.id, 'launch', 'launch'])
+  p.blueprintChecks.push(step)
+  const rows = p.assignment && !p.run.stopRequestedAt ? [structuredClone(p.assignment)] : []
+  return { rows, rowCount: rows.length }
+}
+
 const dbSource = `import assert from 'node:assert/strict'
+import {blueprintRows} from ${JSON.stringify(import.meta.url)}
 import {PgDialect} from ${JSON.stringify(import.meta.resolve('drizzle-orm/pg-core'))}
 import {observeCommitEffects} from ${JSON.stringify(new URL('../../lib/db/commit-effects.ts', import.meta.url).href)}
 
@@ -232,10 +243,7 @@ let checkedOutClient
 export const db={session:{client:committedWriter},select:query,update,transaction:async fn=>{const p=globalThis.claimResponseProbe;assert.equal(p.appActive,1,'claim transaction uses the checked-out APP client');p.transactions++;const error=p.transactionErrors.shift();if(error)throw error;return fn({select:query,update,session:{client:checkedOutClient}})}}
 export const pool={async query(sql,args){
   const p=globalThis.claimResponseProbe
-  if (sql === 'SELECT 1 FROM thread_reply_versions WHERE "resultRunId"=$1 AND "userId"=$2 AND "workspaceId"=$3') {
-    assert.deepEqual(args,[p.run.id,p.run.userId,p.run.workspaceId])
-    return {rows:p.historicalReplyVersion ? [{}] : [],rowCount:p.historicalReplyVersion ? 1 : 0}
-  }
+  if(sql.includes('FROM factory_tasks t JOIN factory_attempts a'))return blueprintRows(sql,args,'preflight')
   assert.equal(p.appActive,1,'execution identity remains inside the checked-out APP transaction')
   assert.equal(sql,'SELECT "ownerId",kind,enabled FROM devices WHERE id=$1')
   assert.deepEqual(args,[p.device.id]);return {rows:[p.device]}
@@ -246,7 +254,7 @@ export const pool={async query(sql,args){
   assert.equal(p.projectAdmission.active,true,'resource lease survives through the final response fence')
   assert.equal(p.locks.at(-1),'workspace_members','Workspace admission precedes APP checkout')
   p.appActive=1;p.appCheckouts++
-  const client={async query(){throw new Error('unexpected raw claim transaction query')},release(){
+  const client={async query(sql,args){return blueprintRows(sql,args,'response')},release(){
     assert.equal(checkedOutClient,client,'release the exact owning APP client')
     assert.equal(p.appActive,1)
     checkedOutClient=undefined;p.appActive=0;p.appReleases++
@@ -291,6 +299,11 @@ const sources = new Map([
   ['/lib/cloud-computer/task-workspace-archive-store.ts', 'export function portableTaskArchiveEnabled(){return Boolean(globalThis.claimResponseProbe.portableMachine)}'],
   ['/lib/computer/claim.ts', `
     import assert from 'node:assert/strict'
+    import {blueprintRows} from ${JSON.stringify(import.meta.url)}
+    import {authorizeBlueprintWorker} from ${JSON.stringify(new URL('../../lib/factory/blueprint-authority.ts',import.meta.url).href)}
+    function assignment(tx,p,runId,deviceId){
+      return authorizeBlueprintWorker(tx,{userId:p.run.userId,workspaceId:p.run.workspaceId,runId,deviceId})
+    }
     // The same lease-scoped requeue as lib/computer/claim.ts: only this claim's still-preparing lease.
     export const CLAIM_REQUEUE_LIMIT=3
     export async function requeueLocalClaim(_pool,claim){
@@ -303,6 +316,12 @@ const sources = new Map([
     function claimTransaction(){
       const p=globalThis.claimResponseProbe
       return {query(sql,args){
+        if(sql.includes('FROM factory_tasks t JOIN factory_attempts a'))return blueprintRows(sql,args,'lease')
+        if(sql.includes('SELECT result FROM factory_events')){
+          assert.match(sql,/worker_input/)
+          assert.deepEqual(args,[p.assignment.taskId,p.inputEvent,p.run.agentDefinition.inputDigest])
+          return {rows:p.input ? [{result:structuredClone(p.input)}] : []}
+        }
         if(sql==='SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE'){
           assert.deepEqual(args,[p.run.id,p.run.userId]);if(p.portableMachine)p.portableOperations.push('lock-run')
           return Promise.resolve({rows:[{id:p.run.id}],rowCount:1})
@@ -327,7 +346,8 @@ const sources = new Map([
     export async function claimLocalRun(_pool,_run,_device,lease,_binding,beforeClaim,afterClaim){
       const p=globalThis.claimResponseProbe;const tx=claimTransaction()
       if(typeof beforeClaim!=="function"||typeof afterClaim!=="function")throw new Error("claim callbacks missing")
-      if(await beforeClaim(tx)===false)return "unavailable"
+      const blueprint=await assignment(tx,p,_run,_device)
+      if(!blueprint||await beforeClaim(tx,blueprint)===false)return "unavailable"
       if(p.claimError){p.preparation.push("claim-rejected");throw p.claimError}
       p.preparation.push("claim");p.run.status="preparing";p.run.leaseExpiresAt=lease
       await afterClaim(tx);return "claimed"
@@ -335,7 +355,8 @@ const sources = new Map([
     export async function claimCloudRun(_pool,_actor,_run,_device,lease,_binding,beforeClaim,afterClaim){
       const p=globalThis.claimResponseProbe;const tx=claimTransaction()
       if(!p.cloud)throw new Error("unexpected cloud claim")
-      if(await beforeClaim(tx)===false)return null
+      const blueprint=await assignment(tx,p,_run,_device)
+      if(!blueprint||await beforeClaim(tx,blueprint)===false)return null
       if(p.claimError){p.preparation.push("claim-rejected");throw p.claimError}
       p.preparation.push("claim");p.run.status="preparing";p.run.leaseExpiresAt=lease
       await afterClaim(tx);return {botId:"bot",ownerId:"member",display:":1",policyVersion:1,permission:"ask"}
@@ -348,7 +369,8 @@ const sources = new Map([
       constructor(query){assert.equal(typeof query.query,'function')}
       async nativeBinding(owner,agent,harness,bindingId,workspaceId,options){
         const p=globalThis.claimResponseProbe
-        assert.deepEqual([owner,agent,harness],[p.run.userId,p.agent.id,p.run.agentDefinition?.harness??p.agent.harness])
+        assert.deepEqual([owner,agent,harness],[p.run.userId,p.agent.id,p.run.agentDefinition.harness])
+        assert.deepEqual([bindingId,workspaceId],[p.run.agentDefinition.subscription.bindingId,p.run.workspaceId])
         assert.deepEqual(options,{currentConnection:true})
         assert.equal(p.projectAdmission.active,true)
         assert.ok(p.cloud?.subscription,'subscription metadata must be explicitly configured')
@@ -398,9 +420,28 @@ const sources = new Map([
     export async function cloudGitHubCredential(owner,remoteKey){const p=scope(owner);assert.equal(remoteKey,p.repo.repoPath);p.cloudGitHubCredentials.push([owner,remoteKey]);return null}
   `],
   ['/lib/github/user-access.ts', 'export async function githubTokenForUser(owner){const p=globalThis.claimResponseProbe;p.credentialOwners.push(owner);await p.beforeCredential?.();if(p.credentialFailure)throw p.credentialFailure;return {token:"fixture-claim-github-token",githubAccountId:"123",expiresAt:new Date("2030-01-01T00:00:00.000Z")}}'],
+  ['/lib/model-api-keys.ts', `import assert from 'node:assert/strict'
+    export async function usableApiKeys(){assert.fail('claim must never discover a substitute key')}
+    export async function validateRunApiKey(_query,runId,keyId){
+      const p=globalThis.claimResponseProbe
+      assert.ok(p.boundApiKey)
+      assert.equal(runId,p.run.id)
+      assert.equal(keyId,p.run.agentDefinition.apiKey.keyId)
+    }`],
   ['/lib/model-gateway/token.ts', `import assert from 'node:assert/strict'
+    export function hashGatewayToken(){return 'c'.repeat(64)}
     export async function mintGatewayToken(_query,grant,options){
       const p=globalThis.claimResponseProbe
+      if (p.run.agentDefinition.credits) {
+        assert.deepEqual(grant.source,{kind:'credits'})
+        assert.equal(grant.model,p.run.agentDefinition.credits.model)
+        return {token:'mkg_'+'c'.repeat(43),expiresAt:new Date('2030-01-01T00:00:00.000Z')}
+      }
+      if (p.boundApiKey) {
+        assert.deepEqual(grant.source,{kind:'api_key',keyId:p.run.agentDefinition.apiKey.keyId})
+        assert.equal(grant.model,p.run.agentDefinition.apiKey.model)
+        return {token:'mkg_'+'k'.repeat(43),expiresAt:new Date('2030-01-01T00:00:00.000Z')}
+      }
       assert.equal(grant.source.kind,'subscription')
       assert.equal(options?.subscriptionLeaseExpiresAt, p.run.leaseExpiresAt.toISOString())
       p.subscriptionGatewayGrants.push(structuredClone(grant))
@@ -414,9 +455,8 @@ const sources = new Map([
       return {
         repository:{async nativeBinding(owner,agent,harness){
           assert.deepEqual([owner,agent,harness],[p.run.userId,p.agent.id,p.agent.harness])
-          assert.equal(p.device.kind,'local');assert.equal(p.run.agentDefinition??null,null)
-          assert.equal(p.ownNativeBinding,null,'legacy fixture explicitly has no subscription binding')
-          p.localBindingLookups.push([owner,agent,harness]);return null
+          p.localBindingLookups.push([owner,agent,harness])
+          assert.fail('claim must not discover a substitute login')
         }},
         async nativeRun(owner,device,run){
           assert.ok(p.nativeContext || p.cloud?.subscription,'native custody must be explicitly configured')

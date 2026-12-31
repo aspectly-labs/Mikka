@@ -1,11 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { createServer, type Server, type ServerResponse } from 'node:http'
-
-import { desktopAuthFinishUrl, desktopAuthState } from './security'
+import type { ServerResponse } from 'node:http'
 
 const COPY = {
-  'zh-CN': { returning: '正在返回 Mikka…', invalid: '登录链接无效或已过期', done: '已登录，可以关闭此页', open: '打开 Mikka' },
-  en: { returning: 'Returning to Mikka…', invalid: 'This sign-in link is invalid or expired', done: 'Signed in. You can close this page.', open: 'Open Mikka' },
+  'zh-CN': { returning: '正在返回 Mikka…', done: '已登录，可以关闭此页', open: '打开 Mikka' },
+  en: { returning: 'Returning to Mikka…', done: 'Signed in. You can close this page.', open: 'Open Mikka' },
 } as const
 
 type LoopbackLocale = keyof typeof COPY
@@ -53,66 +51,4 @@ export function sendReturnPage(response: ServerResponse, locale: LoopbackLocale,
 export interface LoopbackAuthServer {
   callback: string
   close(): void
-}
-
-/**
- * A one-shot listener for the OAuth return. It is bound to 127.0.0.1, echoes
- * the nonce the renderer registered, and hands back only the in-app finish
- * URL. The caller owns the lifetime and closes it on timeout or quit.
- */
-export async function startLoopbackAuth(options: {
-  state: unknown
-  appUrl: string
-  /** Opened by the callback page to bring the app forward (app-link.ts). */
-  link?: string
-  onFinish: (finishUrl: string) => void
-}): Promise<LoopbackAuthServer> {
-  const state = desktopAuthState(options.state)
-  if (!state) throw new Error('A desktop nonce is required')
-  let closed = false
-  const server: Server = createServer((request, response) => {
-    const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1')
-    if (request.method !== 'GET' || requestUrl.pathname !== '/auth/callback') {
-      response.writeHead(404, { 'Cache-Control': 'no-store' })
-      response.end()
-      return
-    }
-    const code = requestUrl.searchParams.get('code')
-    const returnedState = requestUrl.searchParams.get('state')
-    const next = requestUrl.searchParams.get('next') ?? '/'
-    const locale = loopbackLocale(request.headers['accept-language'])
-    const copy = COPY[locale]
-    const finish = returnedState === state ? desktopAuthFinishUrl(code, returnedState, next, options.appUrl) : null
-    if (!finish) {
-      response.writeHead(400, { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' })
-      response.end(copy.invalid)
-      close()
-      return
-    }
-    sendReturnPage(response, locale, options.link)
-    close()
-    options.onFinish(finish)
-  })
-  function close() {
-    if (closed) return
-    closed = true
-    server.close()
-  }
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => resolve())
-  }).catch(error => {
-    server.close()
-    throw error
-  })
-  const address = server.address()
-  if (!address || typeof address === 'string') {
-    server.close()
-    throw new Error('The sign-in listener did not start')
-  }
-  const callback = `http://127.0.0.1:${address.port}/auth/callback`
-  return {
-    callback,
-    close,
-  }
 }

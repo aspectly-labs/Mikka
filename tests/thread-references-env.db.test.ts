@@ -15,7 +15,7 @@ test('thread references + thread env vars', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl })
   t.after(() => pool.end())
-  const { resolveThreadReferences, expandReferences } = await import('../lib/thread-references-server')
+  const { resolveThreadReferences } = await import('../lib/thread-references-server')
   const { setThreadScopeSecret, deleteThreadScopeSecret } = await import('../lib/secrets/thread-scope')
   const { listWorkspaceSecrets } = await import('../lib/secrets/store')
   const { loadTaskRuntimeSecrets } = await import('../lib/secrets/runtime')
@@ -44,9 +44,6 @@ test('thread references + thread env vars', { skip: !dbUrl }, async t => {
   assert.equal(resolved[3].state, 'ok')
   assert.equal(resolved[4].state, 'ok')
   assert.equal(resolved[5].state, 'broken')
-  const expanded = expandReferences(resolved)
-  assert.match(expanded, /<references>/)
-  assert.match(expanded, /\[bot\]/)
   // An archived bot still resolves but is reported as archived.
   await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [bot])
   const archived = await resolveThreadReferences(pool, owner, workspace.id, [{ type: 'bot', id: bot }])

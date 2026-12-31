@@ -1,3 +1,4 @@
+import { lockAuthorizedRetry } from '../tenant-data/factory-dispatch'
 import type { FactoryWorkspaceBoundary } from './background-workspace';
 import type { Pool, PoolClient } from "pg";
 import { factoryBinding, FactoryError } from "./contract";
@@ -7,9 +8,9 @@ import type { FactoryCompletionDispatch, FactoryTask, createFactoryStore } from 
 import { MAX_RUN_ATTEMPTS } from "../run-retry";
 import type { createFactoryQuestions } from "./questions/store";
 import { checkFactoryRepairBudget } from "./check-recovery-evidence";
-import { modelFallbackRecordSchema } from "../run-model-fallback-view";
+import { providerFailureSchema } from "@mikka/protocol/provider-failure";
 import { AgentProfileError } from "./agent-profile-definition";
-import { factoryReconcilePendingSql, pendingFactoryReconciliation } from './reconcile-pending';
+import { pendingFactoryRun, pendingFactoryReconciliation } from './reconcile-pending';
 import { beginFactoryTransaction, commitFactoryTransaction, factoryAuthorizationCheckpoint, forgetFactoryTransaction, rollbackFactoryTransaction } from './transaction';
 
 type FactoryStore = ReturnType<typeof createFactoryStore>;
@@ -18,17 +19,17 @@ type StageConsumer = (tx: PoolClient, store: FactoryStore, task: FactoryTask, ru
 type DispatchNext = (tx: PoolClient, store: FactoryStore, task: FactoryTask, run: Record<string, any>) => Promise<(() => Promise<void>) | undefined>;
 type ReconcileItem = { id: string; attemptId?: string; completedRunId?: string };
 type ReconcileState = { pendingStart?: () => Promise<void>; recoveredItem: number; recovering: boolean };
-type ReconcilerDeps = { pool: Pool; store: FactoryStore; questions?: FactoryQuestions; consumers: Partial<Record<"review" | "verify" | "monitor", StageConsumer>>; dispatchNext?: DispatchNext };
+type ReconcilerDeps = { pool: Pool; store: FactoryStore; questions?: FactoryQuestions; consumers: { review?: StageConsumer }; dispatchNext?: DispatchNext };
 
-/** A failed run or a failed verify gate is a visible failed attempt that
+/** A failed run or a failed review gate is a visible failed attempt that
  * re-enters the existing repair loop (retry at execute, repair from
- * review/verify/monitor) under the check-recovery cap (MAX_FIX_ATTEMPTS). Past
+ * review) under the check-recovery cap (MAX_FIX_ATTEMPTS). Past
  * the cap the task stays failed with reasonCode repair_budget_exhausted. */
 async function failIntoRepairLoop(
   tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask,
   eventKey: string, reason: string, reasonCode: string, output: Record<string, unknown> = {},
 ) {
-  const loop = task.stage === "execute" ? "retry" : ["review", "verify", "monitor"].includes(task.stage) ? "repair" : null;
+  const loop = task.stage === "execute" ? "retry" : task.stage === "review" ? "repair" : null;
   let exhausted = false;
   if (loop) {
     try { await checkFactoryRepairBudget(tx, task); }
@@ -52,7 +53,7 @@ async function failIntoRepairLoop(
 export function observeFactoryProfileDispatch(dispatch: FactoryCompletionDispatch): FactoryCompletionDispatch {
   return async (tx, store, prior, run, checkStart) => {
     const before = await store.lockTask(tx, prior.userId, prior.id);
-    if (before.status !== 'pending' || !['review', 'verify'].includes(before.stage)) return dispatch(tx, store, before, run, checkStart);
+    if (before.status !== 'pending' || before.stage !== 'review') return dispatch(tx, store, before, run, checkStart);
     const restoreAuthority = factoryAuthorizationCheckpoint(tx);
     await tx.query('SAVEPOINT factory_profile_dispatch');
     try {
@@ -106,59 +107,44 @@ async function settleMissingRun(tx: PoolClient, store: FactoryStore, questions: 
 }
 
 async function adoptRetryChain(tx: PoolClient, store: FactoryStore, userId: string, initialTask: FactoryTask, initialRun: Record<string, any> | undefined) {
-  // The provider's ordered continuation has its own finite model list.
-  // Consuming it must not exhaust the unrelated device retry budget.
   let task = initialTask;
   let run = initialRun;
-  const seen = new Set<string>();
-  let transportRetries = 1;
-  while (["spec", "execute", "review", "verify"].includes(task.stage) && run && !run.agentDefinition?.codexGoal && !run.stopRequestedAt && !seen.has(run.id)) {
-    const provider = run.stopReason === "provider_failure";
-    const fallback = modelFallbackRecordSchema.safeParse(run.report?.modelFallback);
-    if (provider ? !fallback.success || fallback.data.state !== "switched" || !fallback.data.retryRunId
-      : !["device_lost", "quota_exhausted"].includes(run.stopReason) || transportRetries >= MAX_RUN_ATTEMPTS) break;
-    seen.add(run.id);
-    const { rows: [child] } = await tx.query(
-      `SELECT r.*,repo."remoteUrl",repo."repoPath" FROM agent_runs r LEFT JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r."retryOf"=$1 AND r."userId"=$2 AND r."issueId"=$3
-        AND ($4::text IS NULL OR r.id::text=$4) ORDER BY r."createdAt" LIMIT 1 FOR UPDATE OF r`,
-      [run.id, userId, task.issueId, provider && fallback.success ? fallback.data.retryRunId : null],
-    );
+  for (let attempt = 1; attempt < MAX_RUN_ATTEMPTS; attempt++) {
+    if (!["spec", "execute", "review"].includes(task.stage) || !run || run.agentDefinition?.codexGoal ||
+      run.stopRequestedAt || !["device_lost", "quota_exhausted"].includes(run.stopReason)) break;
+    const { rows: [child] } = await tx.query(...lockAuthorizedRetry(task, run.id));
     if (!child) break;
     const adopted = await store.apply(userId, factoryBinding(task), factoryEventId("adopt-retry", child.id), {
       action: "adopt_retry",
       runId: child.id,
-      reason: provider ? "Continue with the next preferred model after the provider failed" : "Resumed the existing device-loss or quota continuation; no new dispatch",
+      reason: "Resume the authorized device or quota retry",
     }, tx);
     task = adopted.task;
     run = child;
-    if (!provider) transportRetries++;
   }
   return { task, run };
 }
 
+// A model refusal cannot authorize another run or consume a code repair attempt.
 async function handleProviderFailure(tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask, run: Record<string, any>) {
-  const parsed = modelFallbackRecordSchema.safeParse(run.report?.modelFallback);
-  const fallback = parsed.success ? parsed.data : undefined;
-  if (run.stopRequestedAt || fallback?.state === "stopped") {
+  if (run.stopRequestedAt) {
     await store.apply(userId, factoryBinding(task), factoryEventId("provider-stopped", run.id), {
-      action: "cancel", reason: "The original request ended before model recovery could continue.", internal: true,
+      action: "cancel", reason: "The owner stopped this request.", internal: true,
     }, tx);
     return true;
   }
-  if (fallback?.state === "pending") {
-    // Recovery owns this durable intent. A completion replay or the
-    // recovery sweep will settle it before checks or repair can run.
-    return false;
-  }
+  const failure = providerFailureSchema.safeParse(run.report?.providerFailure);
+  const kind = failure.success ? failure.data.kind : "unavailable";
+  const reason = {
+    balance: "The selected account has insufficient balance. Check its billing before continuing.",
+    auth: "The model provider rejected the selected credential. Reconnect this account before continuing.",
+    model: "The selected model is unavailable. Check the model assigned to this Worker.",
+    unavailable: "The model provider is temporarily unavailable. Try again later.",
+  }[kind];
   await store.apply(userId, factoryBinding(task), factoryEventId("provider-blocked", run.id), {
-    action: "finish", status: "blocked",
-    reason: (fallback?.card?.description ?? (fallback?.state === "picked"
-      ? "The selected model is unavailable. Choose another model or restore its credential."
-      : "No authorized preferred model can continue this task. Restore a model or update the preferred order.")).slice(0, 4000),
-    evidence: [],
-    output: { runId: run.id, recovery: "provider_failure", reasonCode: fallback?.state === "picked" ? "model_picked_unavailable" : "model_unavailable", ...(fallback ? { modelFallback: fallback } : {}) },
+    action: "finish", status: "blocked", reason, evidence: [],
+    output: { runId: run.id, reasonCode: "model_unavailable", providerFailure: kind },
   }, tx);
-  return true;
 }
 
 async function handleRepositorySelection(pool: Pool, tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask, run: Record<string, any>) {
@@ -300,8 +286,10 @@ async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: s
     }, tx);
     return { recovered: true };
   }
-  if (run.status === "failed" && run.stopReason === "provider_failure")
-    return { recovered: await handleProviderFailure(tx, store, userId, task, run) };
+  if (run.status === "failed" && run.stopReason === "provider_failure") {
+    await handleProviderFailure(tx, store, userId, task, run);
+    return { recovered: true };
+  }
   if (run.report?.repositorySelection && !run.stopRequestedAt && run.stopReason === 'blocked')
     return { recovered: true, pendingStart: await handleRepositorySelection(pool, tx, store, userId, task, run) };
   if (questions) await questions.settle(userId, run.id, tx);
@@ -333,8 +321,8 @@ async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: s
   }
   if (task.stage === 'execute' && run.status === 'succeeded' && run.report?.awaitingCi && !run.stopRequestedAt)
     return { recovered: false };
-  if (task.stage === "review" || task.stage === "verify" || task.stage === "monitor") {
-    const consumer = consumers[task.stage];
+  if (task.stage === "review") {
+    const consumer = consumers.review;
     if (!consumer) throw new FactoryError("factoryDispatchAdapterRequired");
     await consumer(tx, store, task, run);
   } else {
@@ -400,7 +388,7 @@ export function createFactoryReconciler(
   pool: Pool,
   store: FactoryStore,
   questions?: FactoryQuestions,
-  consumers: Partial<Record<"review" | "verify" | "monitor", StageConsumer>> = {},
+  consumers: { review?: StageConsumer } = {},
   botId: string | null = null,
   dispatchNext?: DispatchNext,
   withWorkspace?: FactoryWorkspaceBoundary,
@@ -421,19 +409,7 @@ export function createFactoryReconciler(
   /** BE-9: only the task(s) whose current attempt is bound to this run (or to a
    * run it retried), so a completion never advances an unrelated task. */
   reconcile.run = async (userId: string, runId: string) => {
-    const { rows: pending } = await pool.query(
-      `SELECT t.id, a.id AS "attemptId",$3::uuid AS "completedRunId" FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-        WHERE t."userId"=$1 AND t."botId" IS NOT DISTINCT FROM $2::uuid AND ${factoryReconcilePendingSql}
-          AND (a."runId"=$3::uuid OR EXISTS (SELECT 1 FROM agent_runs c WHERE c.id=$3::uuid AND c."retryOf"=a."runId")
-            OR EXISTS (SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND (q."originRunId"=$3::uuid OR q."continuationRunId"=$3::uuid))
-            OR (t.status='pending' AND EXISTS(SELECT 1 FROM factory_events f WHERE f."taskId"=t.id
-              AND f.request->>'kind'='request_epoch' AND f.request->>'sourceEventId'=t."sourceEventId"::text
-              AND f.request->'supersededRunIds' ? $3::text))
-            OR (t.status='pending' AND EXISTS(SELECT 1 FROM coordinator_events e WHERE e.id=t."sourceEventId" AND e."userId"=$1
-              AND e.payload->>'source'='thread_continuation' AND e.payload->>'previousRunId'=$3::text)))
-        ORDER BY t.id`,
-      [userId, botId, runId],
-    );
+    const pending = await pendingFactoryRun(pool, userId, botId, runId);
     return reconcileTasks(userId, pending);
   };
   return reconcile;

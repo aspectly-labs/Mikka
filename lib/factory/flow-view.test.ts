@@ -10,7 +10,7 @@ import { publicFactoryReceipt } from './public-receipt';
 test('browser flow approval rejects delegated credentials, cross-origin writes and forged actions before touching SQL', async () => {
   const noDatabase = new Proxy({}, { get() { assert.fail('must not touch the database'); } }) as never;
   const taskId: string = randomUUID(), req = { actor: { userId:'owner',sessionId:'browser' }, authorization:null, method:'POST', taskId,
-    origin:'https://app.invalid',url:`https://app.invalid/api/factory/tasks/${taskId}/flow`,body:{operation:'approve_spec',input:{binding:{taskId,revision:1},eventId:randomUUID()}} };
+    origin:'https://app.invalid',url:`https://app.invalid/api/factory/tasks/${taskId}/flow`,body:{operation:'approve_spec',input:{specificationDigest:'a'.repeat(64),binding:{taskId,revision:1},eventId:randomUUID()}} };
   const call = (patch: Partial<typeof req>) => handleFactoryFlow(noDatabase,noDatabase,noDatabase,{...req,...patch});
   assert.equal((await call({actor:null as never})).status,401);
   assert.equal((await call({authorization:'Bearer delegated' as never})).status,401);
@@ -24,7 +24,6 @@ test('browser flow approval rejects delegated credentials, cross-origin writes a
 test('public stages require merge evidence and keep cancellation distinct', () => {
   assert.equal(publicFactoryStage('approval','passed',false),'handoff');
   assert.equal(publicFactoryStage('publish','passed',false),'handoff');
-  assert.equal(publicFactoryStage('monitor','passed',false),'handoff');
   assert.equal(publicFactoryStage('publish','passed',true),'completed');
   assert.equal(publicFactoryStage('execute','cancelled',false),'cancelled');
 });
@@ -41,9 +40,9 @@ test('review summary is a cache projection: no PR is empty and historical fields
   assert.equal(publicReviewSummary({ url, headSha: 'b'.repeat(40), reviewChecks }, null)?.checks, null);
 });
 
-test('v2 action receipts keep exact fences and replay metadata without a second task state or a post-commit read', () => {
-  const task = { id: randomUUID(), issueId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), revision: 7, route: { flowVersion: 2 }, stage: 'execute', status: 'running' };
-  const snapshot = { contractVersion: 1, task, attempts: [{ stage: 'verify', runId: null }], candidates: [{ id: task.candidateId }] };
+test('Public action receipts keep exact fences and replay metadata without a second task state or a post-commit read', () => {
+  const task = { id: randomUUID(), issueId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), revision: 7, route: {}, stage: 'execute', status: 'running' };
+  const snapshot = { contractVersion: 1, task, attempts: [{ stage: 'review', runId: null }], candidates: [{ id: task.candidateId }] };
   const receipt = publicFactoryReceipt(snapshot);
   assert.deepEqual(receipt, { contractVersion: 2, binding: { taskId: task.id, issueId: task.issueId, attemptId: task.attemptId, candidateId: task.candidateId, revision: 7 },
     readTask: { tool: 'get_factory_task', input: { taskId: task.id } } });
@@ -54,8 +53,6 @@ test('v2 action receipts keep exact fences and replay metadata without a second 
     assert.deepEqual(dispatched, { ...receipt, runId, replayed });
     for (const key of ['task','attempts','candidates','status','route','stage']) assert.equal(key in dispatched, false);
   }
-  const legacy = { ...snapshot, task: { ...task, route: {} } };
-  assert.equal(publicFactoryReceipt(legacy), legacy, 'v1 remains the same object and contract');
   for (const result of [{ error: 'factoryReplayMismatch' }, { pending: true, reason: 'Evidence unavailable', binding: { taskId: task.id, revision: 7 } }, { proposalId: 'proposal', binding: { taskId: task.id, revision: 7 }, replayed: true, productionEligible: false }])
     assert.equal(publicFactoryReceipt(result), result, 'non-snapshot outcomes keep their original semantics');
 });
@@ -82,7 +79,12 @@ test('acceptance Markdown keeps unverified reasons first, records resolutions wi
   const hostile=acceptanceMarkdown(escaped,{candidateId:randomUUID(),report:escaped.report},[{captureId,kind:'image',url:`https://app.invalid/api/captures/${captureId}`,title:'\\'.repeat(200),criterion:criterionId,runId:source.id}]);
   assert.ok(Buffer.byteLength(hostile.content)<1000000);
   assert.equal(hostile.content.split(`/api/captures/${captureId}`).length-1,1,'duplicate criterion identifiers cannot multiply one capture');
-
+  const approvedCriteria = [{ criterionId, text: escaped.report.criteria[0].text },
+    ...Array.from({ length: 199 }, (_, i) => ({ criterionId: randomUUID(), text: `Requirement ${i + 2}` }))];
+  const repeated = acceptanceMarkdown({ ...escaped, approvedCriteria }, { candidateId: source.candidateId, report: escaped.report }, []);
+  assert.deepEqual(repeated.counts, { passed: 0, failed: 0, unverified: 200 });
+  assert.match(repeated.content, /200\. Requirement 200 · Unverified/);
+  assert.ok(Buffer.byteLength(repeated.content) < 1_000_000, '400 observations on one approved criterion remain bounded');
 });
 
 test('only the current review can add or change negative observations in the current report', () => {
@@ -109,11 +111,71 @@ test('only the current review can add or change negative observations in the cur
   assert.ok(Buffer.byteLength(maximum.content)<1000000);
 });
 
+test('approved criteria require implementation observations and coverage by any review of this candidate', () => {
+  const candidateId = randomUUID(), captureId = randomUUID();
+  const approvedCriteria = ['Saved', 'Restored', 'Deleted', 'Synced'].map(text => ({ criterionId: randomUUID(), text }));
+  const [saved, restored, deleted, synced] = approvedCriteria;
+  const report = { summary: 'Implemented', filesChanged: [], verify: { status: 'passed' }, criteria: [
+    { criterionId: saved.criterionId, passed: true, evidence: 'Save response' },
+    { ...restored, passed: true, evidence: 'Restore response', resolution: 'Repaired restore' },
+    { text: 'Additional boundary', passed: true, evidence: 'Boundary response' },
+  ] };
+  const source = { id: randomUUID(), candidateId, sha: null, author: 'Agent', title: 'Fixture', locale: 'en', pullRequest: null, approvedCriteria, report };
+  const review = { candidateId, report: { ...report, summary: 'Reviewed', criteria: [
+    { text: saved.text, passed: true, evidence: `Independent save ${captureId}` },
+    { ...deleted, passed: true, evidence: 'Independent delete' },
+    { text: 'Independent finding', passed: false, evidence: 'Observed mismatch' },
+  ] } };
+  const current = acceptanceMarkdown(source, review, [{ captureId, runId: randomUUID(), criterion: null,
+    kind: 'image', url: `https://app.invalid/api/captures/${captureId}`, title: 'Saved state' }]);
+  assert.deepEqual(current.counts, { passed: 2, failed: 1, unverified: 3 });
+  assert.equal(current.media[0].criterion, saved.criterionId);
+  assert.match(current.content, /Saved · Verified/);
+  for (const { text } of [restored, deleted, synced]) assert.ok(current.content.includes(`${text} · Unverified`));
+  for (const text of ['Review observation: unrecorded', 'Implementation reported: Verified', 'Independent save',
+    'Independent delete', 'Restore response', 'Repaired restore', 'Observed mismatch']) assert.ok(current.content.includes(text), text);
+  const prior = acceptanceMarkdown(source, { ...review, candidateId: randomUUID() }, []);
+  assert.deepEqual(prior.counts, { passed: 3, failed: 0, unverified: 2 });
+  assert.match(prior.content, /Restored · Verified/);
+  assert.match(prior.content, /earlier candidate/);
+  assert.deepEqual(acceptanceMarkdown({ ...source, report: { ...report, criteria: [] } }, null, []).counts, { passed: 0, failed: 0, unverified: 4 });
+});
+
+test('a repeated observation, a conflicting ID or ambiguous text cannot stand in for another approved criterion', () => {
+  const prefix = 'x'.repeat(550);
+  const approvedCriteria = ['Shared', 'Shared', 'Stable', prefix + 'Portable'].map(text => ({ criterionId: randomUUID(), text }));
+  const [first, , stable, portable] = approvedCriteria;
+  const criteria = [
+    { ...first, passed: true, evidence: 'Original observation' },
+    { ...first, passed: true, evidence: 'Repeated observation' },
+    { text: first.text, passed: true, evidence: 'Ambiguous' },
+    { ...stable, passed: true, evidence: 'Stable fixture' },
+    { ...portable, passed: true, evidence: 'Portable fixture' },
+  ];
+  const report = { summary: 'Implemented', filesChanged: [], verify: {}, criteria };
+  const source = { id: randomUUID(), candidateId: randomUUID(), sha: null, author: 'Agent', title: 'Fixture', locale: 'en', pullRequest: null, approvedCriteria, report };
+  const review = { candidateId: source.candidateId, report: { ...report, criteria: [
+    { ...first, passed: false, status: 'failed' as const, evidence: 'Independent mismatch' },
+    { ...first, passed: false, status: 'unverified' as const, reason: 'Device unavailable' },
+    { ...first, passed: true, evidence: 'Another pass' },
+    { ...stable, criterionId: randomUUID(), passed: true, evidence: 'Unrelated ID' },
+    { ...portable, text: prefix + 'Different', passed: true, evidence: 'Unrelated text' },
+  ] } };
+  const current = acceptanceMarkdown(source, review, []);
+  assert.deepEqual(current.counts, { passed: 0, failed: 1, unverified: 3 });
+  assert.match(current.content, /1\. Shared · Failed/);
+  assert.match(current.content, /2\. Shared · Unverified/);
+  assert.match(current.content, /Stable · Unverified/);
+  assert.match(current.content, /Portable · Unverified/);
+  for (const text of ['Original observation', 'Repeated observation', 'Device unavailable', 'Independent mismatch', 'Ambiguous', 'Unrelated ID', 'Unrelated text'])
+    assert.ok(current.content.includes(text), text);
+});
+
 test('browser spec approval preserves known profile refusal status/code/detail and unknown causes', async () => {
   const noDatabase = new Proxy({}, {get(){assert.fail('must not touch the database');}}) as never;
   const taskId=randomUUID(),cause=new Error('synthetic provider refusal');
   const req={actor:{userId:'owner',sessionId:'browser'},authorization:null,method:'POST',taskId,origin:'https://app.invalid',url:`https://app.invalid/api/factory/tasks/${taskId}/flow`,
-    body:{operation:'approve_spec',input:{binding:{taskId,revision:2},eventId:randomUUID()}}};
+    body:{operation:'approve_spec',input:{specificationDigest:'a'.repeat(64),binding:{taskId,revision:2},eventId:randomUUID()}}};
   const refusal=new AgentProfileError('agentProfileModelUnavailable',409,{detail:'quota',cause});
   assert.deepEqual(await handleFactoryFlow(noDatabase,noDatabase,async()=>{throw refusal;},req),{status:409,body:{error:'agentProfileModelUnavailable',detail:'quota'}});
   assert.equal(refusal.cause,cause);
@@ -150,24 +212,24 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   const viaOutcome = publicFactoryState({ stage: 'execute', status: 'passed' }, { outcome: 'answer', finishedAt: now });
   assert.deepEqual(viaOutcome, { stage: 'completed', completion: 'answered', workStatus: 'done' });
 
-  const viaRoute = publicFactoryState({ stage: 'execute', status: 'passed', route: { flowVersion: 2, outcome: 'answer' } }, { finishedAt: now });
+  const viaRoute = publicFactoryState({ stage: 'execute', status: 'passed', route: { outcome: 'answer' } }, { finishedAt: now });
   assert.deepEqual(viaRoute, { stage: 'completed', completion: 'answered', workStatus: 'done' });
 
   // Invalid states: failed, blocked, running, or cancelled answer tasks must NEVER report completed/answered.
   const failedAnswer = publicFactoryState({ stage: 'execute', status: 'failed' }, { answered: true, outcome: 'answer', finishedAt: now });
-  assert.equal(failedAnswer.stage, 'triage');
+  assert.equal(failedAnswer.stage, 'implement');
   assert.equal(failedAnswer.completion, undefined);
   assert.equal(failedAnswer.needsYou?.kind, 'failed');
   assert.equal(failedAnswer.workStatus, 'blocked');
 
   const runningAnswer = publicFactoryState({ stage: 'execute', status: 'running' }, { answered: true, outcome: 'answer', createdAt: now });
-  assert.equal(runningAnswer.stage, 'triage');
+  assert.equal(runningAnswer.stage, 'implement');
   assert.equal(runningAnswer.completion, undefined);
   assert.equal(runningAnswer.needsYou, undefined);
   assert.equal(runningAnswer.workStatus, 'working');
 
   const blocked = publicFactoryState({ stage: 'execute', status: 'blocked', route: { outcome: 'answer' } }, { finishedAt: now });
-  assert.deepEqual(blocked, { stage: 'triage', needsYou: { kind: 'blocked', since: now }, workStatus: 'blocked' });
+  assert.deepEqual(blocked, { stage: 'implement', needsYou: { kind: 'blocked', since: now }, workStatus: 'blocked' });
   for (const outcome of ['pull_request', 'deliverable', 'detect'] as const) {
     assert.deepEqual(publicFactoryState({ stage: 'execute', status: 'running' }, { outcome }), { stage: 'implement', workStatus: 'working' });
   }
@@ -178,12 +240,19 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   assert.equal(cancelledAnswer.workStatus, 'done');
 
   // Pull request outcome still requires review/merge and surfaces needs_you at handoff.
-  const prHandoff = publicFactoryState({ stage: 'approval', status: 'passed' }, { outcome: 'pull_request', createdAt: now });
+  const prHandoff = publicFactoryState({ stage: 'approval', status: 'pending' }, { outcome: 'pull_request', createdAt: now });
   assert.equal(prHandoff.stage, 'handoff');
   assert.equal(prHandoff.completion, undefined);
   assert.equal(prHandoff.needsYou?.kind, 'pr_review');
   assert.equal(prHandoff.workStatus, 'needs_you');
 
+  for (const stage of ['approval', 'publish'] as const) {
+    const postDecision = publicFactoryState({ stage, status: 'passed' }, { outcome: 'pull_request', createdAt: now });
+    assert.deepEqual(postDecision, { stage: 'handoff', workStatus: 'waiting' }, 'a decision is no longer possible, but completion still requires a receipt');
+  }
+  assert.equal(publicFactoryState({ stage: 'approval', status: 'waiting' }).needsYou?.kind, 'pr_review');
+  assert.deepEqual(publicFactoryState({ stage: 'publish', status: 'running' }), { stage: 'handoff', workStatus: 'working' });
+  assert.equal(publicFactoryState({ stage: 'publish', status: 'failed' }).needsYou?.kind, 'failed');
   const prMerged = publicFactoryState({ stage: 'publish', status: 'passed' }, { outcome: 'pull_request', merged: true, finishedAt: now });
   assert.deepEqual(prMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
 
@@ -200,6 +269,29 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   assert.equal(factoryWorkStatus({ stage: 'approval', status: 'pending' }, { stage: 'completed', completion: 'merged' }), 'done');
   const externallyMerged = publicFactoryState({ stage: 'approval', status: 'pending' }, { merged: true, finishedAt: now });
   assert.deepEqual(externallyMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
+
+  // Thread-only deliverable (factoryExecution.entrypoint === 'thread', issueId === null, passed) completes without Task acceptance.
+  assert.deepEqual(
+    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now }),
+    { stage: 'completed', completion: 'delivered', workStatus: 'done' },
+  );
+  // Missing canonical factoryExecution.entrypoint or non-null issueId does not auto-complete.
+  assert.equal(
+    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { outcome: 'deliverable' } }, { finishedAt: now }).stage,
+    'implement',
+  );
+  const issueDeliverable = publicFactoryState({ stage: 'execute', status: 'passed', issueId: randomUUID(), route: { outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now });
+  assert.equal(issueDeliverable.stage, 'implement');
+});
+
+test('syncFactoryPresentation returns immediately for thread-only tasks without touching Postgres', async () => {
+  const { syncFactoryPresentation } = await import('./stage-progress');
+  const noDatabase = new Proxy({}, { get() { assert.fail('thread-only presentation sync must not touch SQL'); } }) as never;
+  await syncFactoryPresentation(noDatabase, {
+    id: randomUUID(), userId: 'owner', botId: null, issueId: null, threadId: randomUUID(),
+    scopeVersion: null, sourceEventId: null, route: {},
+    stage: 'execute', status: 'running', revision: 1, attemptId: randomUUID(), candidateId: null, reason: 'Direct thread',
+  });
 });
 
 test('Factory work status gives completion then attention precedence over an active attempt', () => {

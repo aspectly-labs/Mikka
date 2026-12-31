@@ -38,7 +38,7 @@ const codes = new Set([
   'configuration_required', 'trigger_rejected', 'origin_rejected', 'deployment_proof', 'build_mismatch',
   'worker_release', 'attestation_required', 'account_required', 'sign_in_failed',
   'session_missing', 'session_identity', 'workspace_missing', 'request_failed', 'http_refused',
-  'response_invalid', 'action_missing', 'action_not_allowed', 'action_refused', 'source_missing', 'paid_fallback_enabled',
+  'response_invalid', 'action_missing', 'action_not_allowed', 'action_refused', 'source_missing', 'quota_recovery_unverified',
   'source_ambiguous', 'source_blocked', 'cloud_unavailable', 'workspace_busy', 'order_restore_unavailable',
   'order_restore_conflict', 'order_changed', 'previous_fixture', 'project_scope', 'structure_missing',
   'issue_scope', 'bot_scope', 'model_selection', 'model_changed', 'task_scope', 'task_missing',
@@ -390,7 +390,7 @@ export function buildTaskPrompt({ marker, projectId, workspaceId, issueId, item,
     'Give the worker this complete instruction: first call the real Mikka MCP record_decision tool with '
       + JSON.stringify(baseline) + '. Omit projectId, workspaceId and issueId in this worker call so the server must resolve the run issue through its actual project association.',
     'After recording the initial decision, remain working for a live owner direction change: run one local sleep of 90 seconds, then process the new owner message before finishing. If it has not arrived, wait at most another 90 seconds. Do not invent the future direction or record a redirect before the owner sends it. The new message will specify the exact final artifact.',
-    'Use normal Artifact submission and independent Factory review and verify. Do not create, clone, read or write a code repository, store conversations in files, send external messages, or operate on any other task. No additional paid task or retry after a provider refusal.',
+    'Use normal Artifact submission and independent Factory review. Do not create, clone, read or write a code repository, store conversations in files, send external messages, or operate on any other task. No additional paid task or retry after a provider refusal.',
   ].filter(Boolean).join('\n')
 }
 
@@ -438,6 +438,10 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
     return actionResult(await response.json().catch(() => null), name)
   }
   const readOrder = () => action('getModelOrder', [workspaceId])
+  const verifyRecovery = async () => {
+    const keys = await action('getApiKeys', [workspaceId]).catch(() => { throw new AcceptanceError('quota_recovery_unverified') })
+    check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
+  }
   async function assertWorkspaceIdle() {
     const [workspace, threads] = await Promise.all([action('listWorkspaceBots', [workspaceId]), action('pollThreads', [])])
     assertWorkspaceBotsIdle(workspace)
@@ -492,8 +496,8 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       check(safeWorkspace, 'cleanup_incomplete')
       await pin()
       check(Object.keys(UI_ACTIONS).every(name => refs[name]), 'action_missing')
+      await verifyRecovery()
       originalOrder = await readOrder()
-      check((await action('getApiKeys', [workspaceId])).apiKeyAfterQuota === false, 'paid_fallback_enabled')
       const source = ownedSource(item, { order: originalOrder, connections: await json('/api/subscriptions?workspace=' + workspaceId), ownerId })
       item = { ...item, model: source.model }
       result.model = source.model
@@ -544,6 +548,7 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       const botRecord = !report.botRecord
       const prompt = buildTaskPrompt({ marker, projectId: project.id, workspaceId, issueId: issue.id, item, botRecord })
       await pin()
+      await verifyRecovery()
       const submitted = await request('/api/agents/eve/v1/session?botId=' + bot.id, { message: prompt, clientContext: { expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId } }, 'POST', { 'x-mikka-submission-id': deterministicId(marker) })
       const receipt = await submitted.json().catch(() => null)
       check(submitted.status === 202, 'http_refused', 'blocked', { httpStatus: submitted.status })
@@ -571,7 +576,6 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
             const detail = await action('getIssueThread', [issue.id, runId])
             const receipt = providerReceipt(detail)
             if (receipt) throw new AcceptanceError('provider_refused', 'blocked', { providerKind: receipt.kind, providerStatus: receipt.status })
-            check(!(detail.thread?.modelFallback ?? []).some(value => value.state === 'switched'), 'model_changed', 'failed')
             const chosen = oneDecision(rows, marker + ' choose')
             const initial = chosen && decisionProof(chosen, { ...scope(), kind: 'choose', selectedOptionId: 'baseline' })
             if (initial && !directionToken) {
@@ -608,13 +612,12 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
             }
             const candidate = state.candidates?.find(value => value.id === state.task.candidateId)
             const checks = (state.attempts ?? []).filter(attempt => attempt.candidateId === candidate?.id && attempt.status === 'passed')
+            const review = checks.findLast(attempt => attempt.stage === 'review')
             if (initial && redirected && current.run.status === 'succeeded'
-              && candidate?.runId === runId && ['review', 'verify'].every(stage => checks.some(attempt => attempt.stage === stage))) {
+              && candidate?.runId === runId && review) {
               if (botRecord) check(report.botRecord?.projectId === project.id, 'bot_decision_missing')
-              const checkAttempts = ['review', 'verify'].map(stage => checks.findLast(attempt => attempt.stage === stage))
-              check(new Set([runId, ...checkAttempts.map(attempt => attempt.runId)]).size === 3
-                && checkAttempts.every(attempt => attempt.output?.requestEpoch === state.task.sourceEventId), 'checks_missing', 'failed')
-              result.checks = await verifyCheckRuns(checkAttempts, scope(), readEvidence)
+              check(runId !== review.runId && review.output?.requestEpoch === state.task.sourceEventId, 'checks_missing', 'failed')
+              result.checks = await verifyCheckRuns([review], scope(), readEvidence)
               const artifacts = (current.artifacts ?? []).filter(value => value.title === marker + '.md')
               check(artifacts.length === 1 && uuid(artifacts[0].id), 'artifact_missing', 'failed')
               const artifact = artifacts[0]
@@ -756,7 +759,11 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
     refs = await discoverActions(request, report.actionDiscovery)
     // Every later fixture read and write goes to the release that published these actions.
     deploymentId = report.actionDiscovery.deploymentId ?? ''
-    for (const item of CASES) report.cases.push(await runCase(item))
+    for (const item of CASES) {
+      const result = await runCase(item)
+      report.cases.push(result)
+      if (result.code === 'quota_recovery_unverified') break
+    }
     await pin()
     const expected = guard.mode === 'preflight' ? 'ready' : 'pass'
     report.status = report.cases.every(result => result.status === expected) && (guard.mode === 'preflight' || report.botRecord)

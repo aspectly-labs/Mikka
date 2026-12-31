@@ -219,6 +219,10 @@ async function runTurn(text) {
   }
   // `PLAN` sends Codex's plan updates (`turn/plan/updated`), first the plan, then a revision.
   if (text.includes('PLAN')) {
+    const draft = { type: 'plan', id: 'proposed', text: '' }
+    item('started', draft)
+    notify('item/plan/delta', { threadId, turnId: open, itemId: draft.id, delta: 'A draft' })
+    item('completed', { ...draft, text: 'A revised plan' })
     notify('turn/plan/updated', { threadId, turnId: open, explanation: 'Small steps', plan: [{ step: 'Read the brief', status: 'inProgress' }, { step: 'Write NOTES.md', status: 'pending' }] })
     notify('turn/plan/updated', { threadId: 'foreign-thread', turnId: open, explanation: null, plan: [{ step: 'Foreign', status: 'pending' }] })
     notify('turn/plan/updated', { threadId, turnId: open, explanation: null, plan: [{ step: 'Read the brief', status: 'completed' }, { step: 'Write NOTES.md', status: 'inProgress' }] })
@@ -240,6 +244,11 @@ async function runTurn(text) {
   })
   item("completed", { ...message, text: said })
   if (text.includes("WAIT")) return
+  if (text === 'SUBMIT_WITH_TOOLS') {
+    const { result } = await callMcpTool(computer, 'get_desktop_state', {})
+    const repo = readFileSync(join(process.env.GH_CONFIG_DIR, 'fixture'), 'utf8')
+    appendFileSync('turns.txt', repo + ' ' + result + '\n')
+  }
   if (text.includes("SUBMIT")) {
     const command = {
       type: "commandExecution",
@@ -310,9 +319,10 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
         ...(model === "protocol-omits-model" ? {} : { model: model ? `observed:${model}` : "observed-default" }) } })
     }
     case "turn/start":
+      // Context arrives before the current user input on the wire.
       fixtureTrace({ method })
-      if (params.input[0].text.startsWith('PROVIDER_DIAGNOSTIC ')) {
-        const scenario = JSON.parse(params.input[0].text.slice('PROVIDER_DIAGNOSTIC '.length))
+      if (params.input.at(-1).text.startsWith('PROVIDER_DIAGNOSTIC ')) {
+        const scenario = JSON.parse(params.input.at(-1).text.slice('PROVIDER_DIAGNOSTIC '.length))
         if (scenario.rpcError) {
           turn++
           writeFileSync(join(process.env.CODEX_HOME, 'provider-prompts.json'), JSON.stringify({ prompts: turn }))
@@ -325,14 +335,14 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
           turn: { id: `turn-${turn + 1}`, status: "inProgress", error: null },
         },
       })
-      return runTurn(params.input[0].text)
+      return runTurn(params.input.at(-1).text)
     case "turn/steer": {
-      if (params.input[0].text === "REFUSE_STEER")
+      if (params.input.at(-1).text === "REFUSE_STEER")
         return send({ id, error: { code: -32000, message: "private-fixture-rpc-diagnostic" } })
       if (params.expectedTurnId !== open)
         return send({ id, error: { code: -1, message: "no such turn" } })
       send({ id, result: {} })
-      const text = params.input[0].text
+      const text = params.input.at(-1).text
       if (text.includes("SUBMIT")) {
         writeFileSync("NOTES.md", "notes\n")
         await callMcpTool(mcp, "submit", {

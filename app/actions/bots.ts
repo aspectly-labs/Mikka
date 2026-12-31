@@ -20,6 +20,8 @@ export interface BotView {
   name: string
   color: string
   shape: string
+  /** Null inherits the current workspace name. A rename never renames the agent. */
+  factoryName?: string | null
   /** Current default chat route; not a pin or a permission. */
   coordinator?: boolean
   /** The single Environment this Bot is bound to. */

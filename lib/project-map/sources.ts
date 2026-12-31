@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { pool } from '@/lib/db'
 import { issueForUser } from '@/lib/issue-access'
-import { isCoordinationMessage } from '@/lib/run-message-prompt'
 import { isPersonalWorkspace, runOutsideToken } from '@/lib/tokens/scope'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WORKSPACE_ID } from '@/lib/device-link'
@@ -304,7 +303,7 @@ async function loadSource(ctx: Context, raw: DecisionSourceLocator): Promise<Loa
       const { rows: [row] } = await pool.query<{ id: string; runId: string | null; mailboxId: string | null; userId: string; text: string; origin: string; createdAt: Date }>('SELECT id,"runId","mailboxId","userId",text,origin,"createdAt" FROM run_messages WHERE id=$1 AND "userId"=$2', [input.id, scope.userId])
       if (!row) unavailable()
       const run = row.runId ? await requireRun(ctx, row.runId) : await requireMailboxRun(ctx, row.mailboxId)
-      return { locator: constrain(input, { type: input.type, id: row.id, ...runCoordinates(run) }), relation: 'host_verified', occurredAt: row.createdAt, ...(row.origin === 'owner' && !isCoordinationMessage(row.text) ? { authorKind: 'human' as const, authorId: row.userId } : {}), maskRunId: run.id, content: row.text }
+      return { locator: constrain(input, { type: input.type, id: row.id, ...runCoordinates(run) }), relation: 'host_verified', occurredAt: row.createdAt, ...(row.origin === 'owner' ? { authorKind: 'human' as const, authorId: row.userId } : {}), maskRunId: run.id, content: row.text }
     }
     case 'bot_message':
     case 'group_message':

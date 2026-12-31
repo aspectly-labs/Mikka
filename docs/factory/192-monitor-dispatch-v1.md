@@ -1,6 +1,6 @@
 # Normal monitor dispatch (#192 compatibility increment)
 
-> Historical design. Factory retired monitor execution. See the [current flow contract](1276-flow-v2.md#historical-monitor-attempts) for retained operations.
+> Historical design. Factory retired monitor execution. See the [current flow contract](flow.md#historical-monitor-attempts) for retained operations.
 
 Base: #195 integration `e5d88921d4c6981535e2d8056cef503726d9f586`. This increment repairs the normal Factory dispatch allowlist and configuration/claim path; it does not modify #195 monitor, probe, publication receipt readers or its branch. No migration or frontend change.
 

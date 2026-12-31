@@ -7,7 +7,6 @@ const hasControl = (value: string) => [...value].some(char => char.charCodeAt(0)
 export const pullRequestTitlePrefix = z.string().trim().max(80).refine(value => !hasControl(value))
 export const REVIEW_SEVERITIES = ['low', 'medium', 'high', 'critical'] as const
 export const REVIEW_OUTPUTS = ['comments', 'summary'] as const
-export const reviewModel = z.string().trim().max(200).refine(value => !hasControl(value) && !value.includes(' '))
 export const reviewIgnoredPaths = z.array(z.string().trim().min(1).max(250)
   .refine(value => !value.startsWith('/') && !value.includes('\\') && !value.split('/').includes('..') && !hasControl(value)))
   .max(100).transform(values => [...new Set(values)])
@@ -24,8 +23,6 @@ export interface PullRequestDefaults {
   draft: boolean
 }
 export interface CodeReviewConfiguration {
-  /** Empty uses the actor's existing authorized model preference. */
-  model: string
   severity: typeof REVIEW_SEVERITIES[number]
   ignoredPaths: string[]
   output: typeof REVIEW_OUTPUTS[number]

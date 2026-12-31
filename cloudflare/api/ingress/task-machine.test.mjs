@@ -137,3 +137,18 @@ test('the task process handshake requires the private host capability, binding a
   assert.equal((await send(url.replace('task-machine.internal', 'another.internal'), { headers })).status, 404)
   assert.equal((await send(url, { headers }, {})).status, 503)
 })
+
+test('archive capture forwards the selected checkout only for capture', async () => {
+  const id = randomUUID(), worktreeRunId = randomUUID()
+  const calls = []
+  const TASK_MACHINE = { async portableArchive(...args) { calls.push(args); return { id } } }
+  for (const operation of ['capture', 'read', 'delete']) {
+    const response = await taskMachine(new Request('http://task-machine.internal/v1/portable-archive', {
+      method: 'POST', headers: { authorization: 'Bearer fixture-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ grant, id, operation, worktreeRunId }),
+    }), { TASK_MACHINE }, { params: { token: 'fixture-token' } })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { id })
+    assert.deepEqual(calls.shift(), [grant, operation, id, operation === 'capture' ? worktreeRunId : undefined])
+  }
+})

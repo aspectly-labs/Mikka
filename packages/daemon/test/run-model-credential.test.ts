@@ -81,6 +81,6 @@ it("a restarted daemon stops a run whose key it no longer has instead of running
   await boot(server, dataDir)
   await waitFor(() => server.runs.get(runId)?.completion)
   expect(server.runs.get(runId)?.completion?.stopReason).toBe("error")
-  expect(JSON.stringify(server.runs.get(runId)?.completion)).toContain("API key is not kept")
+  expect(JSON.stringify(server.runs.get(runId)?.completion)).toContain("model credential")
   expect(started).not.toHaveBeenCalled()
 })

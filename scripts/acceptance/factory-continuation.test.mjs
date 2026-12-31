@@ -93,7 +93,7 @@ test('continuation binds the verified owner and task workspace to the persistent
       if (path === '/auth/sign-out') return Response.json({})
       if (path === `/factory/tasks/${first.taskId}`) return Response.json({
         task: { id: first.taskId, issueId, candidateId, ...scope }, candidates: [{ id: candidateId, runId }],
-        attempts: ['review', 'verify'].map(stage => ({ stage, status: 'passed', candidateId })),
+        attempts: [{ stage: 'review', status: 'passed', candidateId }],
       })
       if (path === `/runs/${runId}/evidence`) return Response.json({
         run: { harness: first.harness, credentialType: 'subscription', subscriptionRoute: 'claude_code_cli' },

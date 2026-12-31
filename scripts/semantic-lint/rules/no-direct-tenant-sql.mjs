@@ -36,7 +36,7 @@ function fingerprint(value) {
 
 function looksLikeTenantSql(value) {
   const normalized = normalizeSqlish(value)
-  // Dotted RPC action names such as `issues.getDispatchedTaskReceipt` and
+  // Dotted RPC action names such as `issues.getIssue` and
   // `bots.pollBots` contain domain nouns but are wire identifiers, not SQL.
   // Keep every other tenant-table spelling conservative: SQL fragments may be
   // only a table plus alias (for example `issues i`) before a builder assembles

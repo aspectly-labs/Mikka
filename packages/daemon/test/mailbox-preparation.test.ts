@@ -18,7 +18,7 @@ import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { acquireCloudWorkspaceControl } from '../src/runs/workspace-control'
 import { WorktreeManager } from '../src/worktrees'
-import { cleanupTempDirs, loseDeviceSession, makeRepo, tempDir, waitFor } from './helpers'
+import { blueprintGrant, cleanupTempDirs, gatewayCredential, loseDeviceSession, makeRepo, tempDir, waitFor } from './helpers'
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void
@@ -111,12 +111,52 @@ async function fixture(options: { cloneFailure?: boolean; pausedMethod?: string;
     repositoryEntered, repositoryRelease, repositoryDone, handshakeEntered, handshakeRelease, handshakeAborted, abortDrain, handoffEntered, handoffRelease }
 }
 
+it.each(['codex', 'claude_code'] as const)(
+  'refuses a restored %s job before preparing a workspace when its Blueprint grant is missing or mismatched', async harness => {
+    const f = await fixture()
+    const adapter = f.deps.adapters.get('mock')!
+    f.deps.adapters = new Map(f.deps.adapters).set(harness, { ...adapter, harness })
+    const prepare = vi.spyOn(f.deps, 'prepareRepository')
+    f.repositoryRelease.resolve()
+    const assignments = [undefined, blueprintGrant('review')].map(blueprint => ({
+      ...f.assignment, runId: randomUUID(), harness, kind: 'implement' as const, blueprint, mcp: undefined,
+    }))
+    for (const assignment of assignments) {
+      f.deps.journal.put({ assignment, state: 'preparing', sessionId: null, worktree: null, lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
+    }
+    await f.supervisor.resumeAll()
+    await f.supervisor.idle()
+    for (const { runId } of assignments) expect(f.deps.journal.get(runId)?.error).toContain('Blueprint')
+    expect(prepare).not.toHaveBeenCalled()
+    expect(f.start).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['codex', 'claude_code'] as const)(
+  'refuses a restored %s job without a matching gateway even when its Blueprint grant is valid', async harness => {
+    const f = await fixture()
+    const adapter = f.deps.adapters.get('mock')!
+    f.deps.adapters = new Map(f.deps.adapters).set(harness, { ...adapter, harness })
+    const prepare = vi.spyOn(f.deps, 'prepareRepository')
+    f.repositoryRelease.resolve()
+    const assignment = { ...f.assignment, harness, blueprint: blueprintGrant(), mcp: undefined }
+    f.deps.journal.put({ assignment, state: 'preparing', sessionId: null, worktree: null, lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
+    await f.supervisor.resumeAll()
+    const mismatch = { ...assignment, runId: randomUUID(), modelCredential: gatewayCredential(harness === 'codex' ? 'anthropic' : 'openai') }
+    f.supervisor.start(mismatch)
+    await f.supervisor.idle()
+    for (const { runId } of [assignment, mismatch]) expect(f.deps.journal.get(runId)?.error).toContain('gateway credential')
+    expect(prepare).not.toHaveBeenCalled()
+    expect(f.start).not.toHaveBeenCalled()
+  },
+)
+
 it.each(['restart', 'missing worktree', 'managed credential', 'subscription'] as const)(
   'does not start a new native Goal after losing its exact activation boundary: %s', async scenario => {
     const f = await fixture()
     const adapter = f.deps.adapters.get('mock')!
     f.deps.adapters = new Map(f.deps.adapters).set('codex', { ...adapter, harness: 'codex', capabilities: { ...adapter.capabilities, supportsResume: true } })
-    const assignment = { ...f.assignment, harness: 'codex' as const, mcp: undefined,
+    const assignment = { ...f.assignment, blueprint: blueprintGrant(), harness: 'codex' as const, mcp: undefined, modelCredential: gatewayCredential('openai'),
       codexGoal: { id: randomUUID(), runId: f.assignment.runId, objective: 'Verify the fixture', tokenBudget: 1_000 } }
     const managed = vi.fn<NonNullable<SupervisorDeps['startCredential']>>((_assignment, options) => adapter.start(options))
     if (scenario === 'restart') {
@@ -126,7 +166,6 @@ it.each(['restart', 'missing worktree', 'managed credential', 'subscription'] as
     } else {
       const continuation = { ...assignment, continuesRunId: randomUUID(), resumeSessionId: 'native-original' }
       if (scenario !== 'missing worktree') {
-        continuation.modelCredential = { kind: 'provider', protocol: 'openai', key: 'mkg_' + 'a'.repeat(43), baseUrl: 'https://mikka.invalid/api/model-gateway/openai/v1' }
         if (scenario === 'managed credential') f.deps.startCredential = managed
         else {
           continuation.subscriptionBinding = { bindingId: randomUUID(), ownerId: 'fixture-owner', workspaceId: randomUUID(), consumerId: randomUUID(), route: 'codex_cli' }
@@ -152,18 +191,12 @@ it.each(['missing worktree', 'managed credential'] as const)(
       ...adapter, harness: 'claude_code', capabilities: { ...adapter.capabilities, supportsResume: true },
     })
     const assignment: RunAssignment = {
-      ...f.assignment, harness: 'claude_code', mcp: undefined,
+      ...f.assignment, blueprint: blueprintGrant(), harness: 'claude_code', mcp: undefined, modelCredential: gatewayCredential('anthropic'),
       continuesRunId: randomUUID(), resumeSessionId: 'native-original',
       followUpControl: { kind: 'slash', name: 'goal', args: 'clear' },
     }
     const managed = vi.fn<NonNullable<SupervisorDeps['startCredential']>>((_assignment, options) => adapter.start(options))
-    if (scenario === 'managed credential') {
-      assignment.modelCredential = {
-        kind: 'provider', protocol: 'anthropic', key: 'mkg_' + 'a'.repeat(43),
-        baseUrl: 'https://mikka.invalid/api/model-gateway/anthropic',
-      }
-      f.deps.startCredential = managed
-    }
+    if (scenario === 'managed credential') f.deps.startCredential = managed
     f.repositoryRelease.resolve()
     f.supervisor.start(assignment)
     await f.supervisor.idle()

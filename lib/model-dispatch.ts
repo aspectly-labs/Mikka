@@ -11,7 +11,7 @@ import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
 import { isCatalogId } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { effectiveAgentHarness, entriesForAgent, entryKey, pickedModelEntries, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { effectiveAgentHarness, entriesForAgent, entryKey, sameModelSource, pickedModelEntries, planDispatch, whyNoDevice, type DispatchEntry, type NoDeviceWhy, type NothingReason, type OrderEntry, type OrderHarness, type PoolDevice, type RunLocation, type SkippedEntry, type WorkerHarness } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, parseDaybreakAccess, type CyberAccessProgram, type ModelCapabilities } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
@@ -35,11 +35,11 @@ import type { TaskRunSettings } from './task-run-settings-schema'
  */
 /** Why nothing runs: the list's reasons, or the model the thread named (decision 2026-11-02-1400). */
 export type DispatchNothingReason = NothingReason | 'cloudTemporarilyUnavailable' | 'notOffered' | 'namedDevice' | 'pickedNoDevice' | 'pickedUnavailable'
-interface DispatchTarget {
+interface DispatchTarget<E extends DispatchEntry = DispatchEntry> {
   model: string
   /** A qualified request verified against the selected preset's own native ID. */
   matchedCatalogId?: string
-  entry: OrderEntry
+  entry: E
   effort?: ModelRoutingEffort
   serviceTier?: ModelSpeedMode
   cyberAccessProgram?: CyberAccessProgram
@@ -47,11 +47,11 @@ interface DispatchTarget {
   quotaCheckPending?: true
 }
 export type ModelDispatch =
-  | DispatchTarget & { kind: 'device'; deviceId: string; agentId: string; subscriptionBindingId?: string }
-  | DispatchTarget & { kind: 'cloud'; harness: OrderEntry['harness']; apiKey: boolean }
+  | DispatchTarget<DispatchEntry> & { kind: 'device'; deviceId: string; agentId: string; subscriptionBindingId?: string }
+  | DispatchTarget<OrderEntry> & { kind: 'cloud'; harness: OrderHarness; apiKey: boolean }
   | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[] }
 
-type ModelRequest = { harness: OrderEntry['harness']; model?: string }
+type ModelRequest = { harness: WorkerHarness; model?: string }
 
 /** Qualified IDs are verified against the actual source. */
 export async function modelNotAllowed(pool: Pool, scope: OrderScope, asked?: ModelRequest) {
@@ -65,13 +65,15 @@ export async function modelNotAllowed(pool: Pool, scope: OrderScope, asked?: Mod
 type DispatchOptions = {
   cloudPurpose?: import('./cloud-template-models').CloudModelPurpose; refreshQuota?: RefreshOrderQuota
   /** Host-only placement constraint: the Agent is already chosen, but its model still follows preferences. */
-  harness?: OrderEntry['harness']
+  harness?: WorkerHarness
   /** Host-only continuation fence: a task never cycles through failed entries again. */
   excludeEntryKeys?: readonly string[]
+  /** Provider recovery can try another model only on the already authorized source. */
+  frozenSource?: OrderEntry['source']
   /** Host-only continuation constraint. Claim keeps the admitted Profile effort unless the target uses Pro. */
   frozenEffort?: ModelRoutingEffort
   /** Host-selected profile source; still verified against authorized candidates. */
-  exactEntry?: OrderEntry
+  exactEntry?: DispatchEntry
   /** Candidate enumeration is read-only: bind only the selected Agent. */
   bindSubscription?: boolean
   probeQuota?: boolean
@@ -86,10 +88,74 @@ type DispatchOptions = {
   requestedModel?: TaskRunSettings['model']
 }
 
+function dispatchFilter({ excludeEntryKeys, frozenSource }: DispatchOptions) {
+  const excluded = new Set(excludeEntryKeys)
+  return (entry: Parameters<typeof entryKey>[0]) =>
+    (!frozenSource || sameModelSource(frozenSource, entry.source)) && !excluded.has(entryKey(entry))
+}
+
+async function localCliTarget(pool: Pool, scope: OrderScope, exact: DispatchEntry, dependencies: DispatchOptions,
+  asked?: ModelRequest | null, location?: RunLocation, deviceId?: string): Promise<ModelDispatch> {
+  const { agentId, frozenEffort, requestedModel } = dependencies
+  const unavailable = { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered',
+    { agent: HARNESS_NAMES[exact.harness], model: exact.model }) } as const
+  if (location !== 'local' || !deviceId || !agentId || !dispatchFilter(dependencies)(exact) ||
+      exact.harness !== dependencies.harness || asked?.harness !== exact.harness || asked.model !== exact.model ||
+      (requestedModel && requestedModel.id !== exact.model)) return unavailable
+  const { readLocalCliModels } = await import('./local-cli-models')
+  const offers = await readLocalCliModels(pool, scope.ownerId, exact.harness, agentId, deviceId)
+  const selected = offers.find(option => option.model === exact.model)
+  const effort = frozenEffort ?? requestedModel?.effort ?? selected?.defaultEffort
+  if (!selected || (effort && !selected.efforts.includes(effort))) return unavailable
+  return { kind: 'device', deviceId, agentId, entry: { ...exact, id: agentId }, model: exact.model,
+    ...(effort ? { effort } : {}) }
+}
+
+function namedDeviceUnavailable(devices: readonly PoolDevice[], wanted: OrderEntry): ModelDispatch {
+  const device = whyNoDevice(devices, wanted)
+  const named = { agent: HARNESS_NAMES[wanted.harness], model: wanted.model }
+  if (device.why === 'notInstalled')
+    return { kind: 'none', reason: 'namedDevice', card: modelUnavailableCard('namedDevice', { ...named, installed: false }) }
+  return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { ...named, device }) }
+}
+
+async function resolveCodexPreferenceOverrides(
+  pool: Pool,
+  scope: OrderScope & { botId: string | null },
+  entry: OrderEntry,
+  model: string,
+): Promise<{ pro: boolean; cyberProgram?: CyberAccessProgram }> {
+  if (entry.source.kind !== 'subscription') {
+    const keyId = entry.source.kind === 'api_key' ? entry.source.keyId : null
+    const { rows: [row] } = await pool.query<{ pro: boolean; daybreak: unknown }>(
+      `SELECT c.pro, CASE WHEN k.provider='openai' AND k."responsesApi" AND c.daybreak THEN k.daybreak END AS daybreak
+         FROM bot_model_choices c LEFT JOIN model_api_keys k ON k.id=c."apiKeyId" AND k.id=$4
+        WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3
+          AND (($4::uuid IS NULL AND c."creditsModel"=$5) OR (k.id=$4 AND c."apiKeyModel"=$5))`,
+      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', keyId, model])
+    const tier = daybreakTierFor(parseDaybreakAccess(row?.daybreak), model)
+    return { pro: row?.pro === true, ...(tier ? { cyberProgram: cyberAccessProgram(tier) } : {}) }
+  }
+  const { rows: [row] } = await pool.query<{ epoch: string; modelCatalog: unknown }>(
+    `SELECT conn.epoch::text AS epoch, conn."modelCatalog" FROM bot_model_choices c
+      JOIN byos_bindings b ON b.id=c."bindingId"
+      JOIN byos_connections conn ON conn.id=b."connectionId"
+      WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3 AND (to_jsonb(c)->'daybreak' = 'true'::jsonb)
+        AND conn.id=$4 AND conn.provider='codex' AND conn.state='connected' AND b."modelId"=$5`,
+    [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', entry.source.connectionId, model])
+  const tiers = row ? codexDaybreakSupport(row.modelCatalog, Number(row.epoch), model) : []
+  const tier = tiers.includes('blue') ? 'blue' : tiers.includes('red') ? 'red' : undefined
+  return { pro: false, ...(tier ? { cyberProgram: cyberAccessProgram(tier) } : {}) }
+}
+
 export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: ModelRequest | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
+  const exact = dependencies.exactEntry
+  if (exact?.source.kind === 'local_cli') return localCliTarget(pool, scope, exact, dependencies, asked, location, deviceId)
+  if (exact?.harness === 'cursor' || asked?.harness === 'cursor' || dependencies.harness === 'cursor') {
+    return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES.cursor, model: exact?.model ?? asked?.model ?? '' }) }
+  }
   // A subscription never asked for its models offers none yet: ask it first (once per revision).
   if (!dependencies.skipCatalogueRefresh) await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
-  const exact = dependencies.exactEntry
   // A host-frozen source cannot fall through to another account. A harness-only
   // request still needs the full preference list to resolve its unspecified model.
   const candidates = exact && (!asked || asked.model)
@@ -102,8 +168,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // A harness-only request pins the first preference, even when its credential has since failed.
   const model = asked && (asked.model || preferences[0]?.model || offered[0]?.model)
   const named = asked && { agent: HARNESS_NAMES[targetHarness], model: model || '' }
-  const excluded = new Set(dependencies.excludeEntryKeys)
-  const available = (entry: Parameters<typeof entryKey>[0]) => !excluded.has(entryKey(entry))
+  const available = dispatchFilter(dependencies)
   if (exact && (exact.harness !== targetHarness || (model && model !== exact.model) || !available(exact)
     || (exact.source.kind !== 'credits' && !byKey.has(entryKey(exact))))) {
     return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
@@ -155,12 +220,10 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     }
     return deferStaleQuota && state?.quotaCheckPending ? { usable: true } : state?.credential ?? { usable: false, reason: 'missing' }
   }, cloudReady: ready, cloudModel: entry => cloudModelSupport(entry, dependencies.cloudPurpose) })
-  if (plan.kind === 'none' && deviceId && devices[0] && plan.reason === 'noDevice') {
+  if (plan.kind === 'none' && deviceId && plan.reason === 'noDevice') {
     // What the named computer lacks for the model that would otherwise run (the thread's own model when it named one).
     const wanted = chosen ?? plan.skipped.find(item => item.block.reason === 'noDevice')?.entry ?? ordered[0]
-    const installed = devices[0].harnesses.some(item => item.harness === wanted.harness && item.installed)
-    const detail = wanted.source.kind === 'subscription' ? devices[0].harnesses.find(info => info.harness === wanted.harness)?.subscriptionPreflight : undefined
-    return { kind: 'none', reason: 'namedDevice', card: modelUnavailableCard('namedDevice', { agent: HARNESS_NAMES[wanted.harness], model: wanted.model, installed, detail }) }
+    return namedDeviceUnavailable(devices, wanted)
   }
   if (plan.kind === 'none' && plan.reason === 'noDevice' && !named) {
     // 云端 with a key that should run: the cloud being off is the news, not the computers.
@@ -182,32 +245,12 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // actual key provider or subscription epoch before the run gets its immutable gateway grant.
   const selected = byKey.get(entryKey(plan.entry))
   let capabilities = offer ? creditsCapabilities(offer) : selected?.capabilities
-  let pro = false
-  let cyberProgram: CyberAccessProgram | undefined
-  if (plan.entry.harness === 'codex' && plan.entry.source.kind !== 'subscription') {
-    const keyId = plan.entry.source.kind === 'api_key' ? plan.entry.source.keyId : null
-    const { rows: [row] } = await pool.query<{ pro: boolean; daybreak: unknown }>(
-      `SELECT c.pro, CASE WHEN k.provider='openai' AND k."responsesApi" AND c.daybreak THEN k.daybreak END AS daybreak
-         FROM bot_model_choices c LEFT JOIN model_api_keys k ON k.id=c."apiKeyId" AND k.id=$4
-        WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3
-          AND (($4::uuid IS NULL AND c."creditsModel"=$5) OR (k.id=$4 AND c."apiKeyModel"=$5))`,
-      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', keyId, plan.model])
-    pro = row?.pro === true
-    // A concurrent change to the exact Pro preference must not send the Profile effort to an incompatible key.
-    if (!supports(capabilities, pro)) return { kind: 'none', reason: 'pickedUnavailable', card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }) }
-    const tier = daybreakTierFor(parseDaybreakAccess(row?.daybreak), plan.model)
-    if (tier) cyberProgram = cyberAccessProgram(tier)
-  } else if (plan.entry.harness === 'codex' && plan.entry.source.kind === 'subscription') {
-    const { rows: [row] } = await pool.query<{ epoch: string; modelCatalog: unknown }>(
-      `SELECT conn.epoch::text AS epoch, conn."modelCatalog" FROM bot_model_choices c
-        JOIN byos_bindings b ON b.id=c."bindingId"
-        JOIN byos_connections conn ON conn.id=b."connectionId"
-        WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3 AND (to_jsonb(c)->'daybreak' = 'true'::jsonb)
-          AND conn.id=$4 AND conn.provider='codex' AND conn.state='connected' AND b."modelId"=$5`,
-      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', plan.entry.source.connectionId, plan.model])
-    const tiers = row ? codexDaybreakSupport(row.modelCatalog, Number(row.epoch), plan.model) : []
-    const tier = tiers.includes('blue') ? 'blue' : tiers.includes('red') ? 'red' : undefined
-    if (tier) cyberProgram = cyberAccessProgram(tier)
+  const codexOverrides = plan.entry.harness === 'codex'
+    ? await resolveCodexPreferenceOverrides(pool, scope, plan.entry, plan.model) : { pro: false, cyberProgram: undefined }
+  const { pro, cyberProgram } = codexOverrides
+  // A concurrent change to the exact Pro preference must not send the Profile effort to an incompatible key.
+  if (plan.entry.harness === 'codex' && plan.entry.source.kind !== 'subscription' && !supports(capabilities, pro)) {
+    return { kind: 'none', reason: 'pickedUnavailable', card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }) }
   }
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
   const matchedCatalogId = match && match.model !== model ? model : undefined
@@ -273,7 +316,7 @@ async function e2bKeyWouldFix(query: Pick<Pool, 'query'>, ownerId: string) {
   } catch { return false }
 }
 
-const HARNESS_NAMES: Record<OrderEntry['harness'], string> = { claude_code: 'Claude Code', codex: 'Codex' }
+const HARNESS_NAMES: Record<WorkerHarness, string> = { claude_code: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }
 
 /** 没有能跑这个任务的模型: the reason, and the rows that fix it. A model or computer the thread named is named in it. */
 export function modelUnavailableCard(reason: DispatchNothingReason, named?: { agent: string; model: string; installed?: boolean; device?: NoDeviceWhy; detail?: SubscriptionPreflightFailure }, place: { /** 云端 without a cloud that runs: an E2B key would also fix it. */ offerE2B?: boolean; rejection?: ModelRouteRejection } = {}) {
