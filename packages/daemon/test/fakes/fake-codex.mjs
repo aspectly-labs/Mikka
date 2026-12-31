@@ -107,12 +107,18 @@ async function runTurn(text) {
   if (text.startsWith('STRESS_STREAM_SHELL ')) {
     const { secretA = '', secretB = '' } = JSON.parse(text.slice('STRESS_STREAM_SHELL '.length))
     const command = { type: 'commandExecution', id: `cmd-stream-${turn}`, command: 'pnpm test', aggregatedOutput: null, exitCode: null }
+    // Unstarted command delta must not produce preliminary output.
+    notify('item/commandExecution/outputDelta', { threadId, turnId: open, itemId: 'cmd-unstarted', delta: 'U'.repeat(2200) })
     item('started', command)
     notify('item/commandExecution/outputDelta', { threadId: 'foreign-thread', turnId: open, itemId: command.id, delta: 'FOREIGN_IGNORED' })
     notify('item/commandExecution/outputDelta', { threadId, turnId: 'stale-turn', itemId: command.id, delta: 'STALE_IGNORED' })
     notify('item/commandExecution/outputDelta', { threadId, turnId: open, itemId: command.id, delta: `start ${secretA} ${'a'.repeat(2100)} ${secretB.slice(0, 12)}` })
     notify('item/commandExecution/outputDelta', { threadId, turnId: open, itemId: command.id, delta: `${secretB.slice(12)} ${'b'.repeat(4200)}STREAM_TAIL\n` })
-    item('completed', { ...command, aggregatedOutput: `done ${secretA} final`, exitCode: 0 })
+    // Place secretA across the raw 4000-char tail cut of final aggregatedOutput (200 + 26 + 3970 + 9 = 4205, cut at 205).
+    const finalOutput = `${'h'.repeat(200)}${secretA}${'t'.repeat(3970)}FINAL_END`
+    item('completed', { ...command, aggregatedOutput: finalOutput, exitCode: 0 })
+    // Post-completion delta must not produce preliminary output.
+    notify('item/commandExecution/outputDelta', { threadId, turnId: open, itemId: command.id, delta: 'L'.repeat(2200) })
     complete()
     return
   }

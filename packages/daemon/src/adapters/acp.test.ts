@@ -343,3 +343,55 @@ test("streams live preliminary tool output on ACP in_progress updates with 4KB c
     output: { exitCode: 0, output: "done" },
   })
 })
+
+test("masks secrets straddling index len-4000 in ACP content and rejects unstarted or post-completion preliminary updates", async () => {
+  const { adapter, options } = await fixture()
+  const secret = "sk_live_acp_boundary_secret_4000_xyz"
+  // Place secret across raw len-4000 cut (200 + 36 + 3975 = 4211, cut at 211) while keeping masked label in tail.
+  const boundaryContent = `${"a".repeat(200)}${secret}${"b".repeat(3975)}`
+  const session = await adapter.start({
+    ...options,
+    modelCredential: { kind: "provider", protocol: "openai", baseUrl: "https://api.example/v1", key: secret },
+    prompt: "ACP_CONTRACT " + JSON.stringify({
+      updates: [
+        // Unstarted tool update must be ignored for preliminary streaming.
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-unstarted",
+          status: "in_progress",
+          rawOutput: "x".repeat(2500),
+        },
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-boundary",
+          kind: "execute",
+          title: "Boundary test",
+          rawInput: { cmd: "echo boundary" },
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-boundary",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: boundaryContent } }],
+        },
+        // Post-completion in_progress update must be ignored.
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-boundary",
+          status: "in_progress",
+          rawOutput: "y".repeat(2500),
+        },
+      ],
+    }),
+  })
+  const chunks = await collect(session, "succeeded", 2)
+  const serialized = JSON.stringify(chunks)
+  assert.ok(!serialized.includes(secret), "full secret leaked")
+  assert.ok(!serialized.includes(secret.slice(-12)), "trailing secret suffix leaked across 4000-char cut")
+  const preliminary = chunks.filter((c) => c.type === "tool-output-available" && c.preliminary === true)
+  assert.equal(preliminary.length, 0)
+  const final = chunks.find(
+    (c) => c.type === "tool-output-available" && c.toolCallId === "tc-boundary" && !c.preliminary,
+  ) as { output?: string } | undefined
+  assert.ok(final?.output?.includes("[secret:MODEL_API_KEY]"))
+})

@@ -125,6 +125,12 @@ async function createManagedFixture(harness: HarnessKind) {
   const { binary, pids } = makeTrackedBinary(root, harness)
   const adapter = createHarnessAdapter(harness, stateDir, binary)
   const sessions = new LocalSessions()
+  const rawStart = sessions.start.bind(sessions)
+  sessions.start = async (...args) => {
+    const session = await rawStart(...args)
+    cleanups.push(() => session.detach?.())
+    return session
+  }
   cleanups.push(() => sessions.stop())
 
   const baseEnv = (runId: string) => ({
@@ -203,10 +209,14 @@ describe("Live shell tool output streaming end-to-end", () => {
     const chunks = server.chunksFor(runId)
     const serialized = JSON.stringify(chunks)
     expect(serialized).not.toContain(secretA)
+    expect(serialized).not.toContain(secretA.slice(-12))
     expect(serialized).not.toContain(secretB)
     expect(serialized).not.toContain(secretB.slice(0, 12))
     expect(serialized).not.toContain("FOREIGN_IGNORED")
     expect(serialized).not.toContain("STALE_IGNORED")
+    expect(serialized).not.toContain("UUUUUUUU")
+    expect(serialized).not.toContain("LLLLLLLL")
+    expect(chunks.some((c) => c.type === "tool-output-available" && c.toolCallId === "cmd-unstarted")).toBe(false)
 
     const toolOutputs = chunks.filter(
       (c): c is Extract<RunChunk, { type: "tool-output-available" }> =>
@@ -228,7 +238,11 @@ describe("Live shell tool output streaming end-to-end", () => {
     expect((lastPreliminary.output as string).length).toBe(4096)
     expect((lastPreliminary.output as string).endsWith("STREAM_TAIL\n")).toBe(true)
     expect(final[0]!.toolDurationMs).toBeGreaterThanOrEqual(0)
-    expect(final[0]!.output).toEqual({ exitCode: 0, output: "done [secret:SECRET_A] final" })
+    expect(final[0]!.outputTruncated).toBe(true)
+    expect(final[0]!.output).toMatchObject({ exitCode: 0 })
+    const finalText = (final[0]!.output as { output: string }).output
+    expect(finalText.endsWith("FINAL_END")).toBe(true)
+    expect(finalText).toContain("[secret:SECRET_A]")
   }, 20_000)
 
   it("streams Cursor ACP in-progress tool output through RunSupervisor with workspace secret masking and final toolDurationMs", async () => {
@@ -757,10 +771,15 @@ describe("Invariant 4: Daemon Restart Recovery (RunJournal + Outbox idempotency)
       expect(completionDeliveries).toBe(1)
       expect(server.runs.get(runId)?.completion).toBeDefined()
 
-      // Sequence numbers delivered to server never regressed or skipped across the crash boundary.
+      // Sequence numbers delivered to server never regressed or skipped across the crash boundary,
+      // and the reconciled outbox-ahead chunk arrived intact right after persistedSeq.
       const deliveredChunks = server.chunksFor(runId)
       expect(deliveredChunks.length).toBe(daemon2.supervisor.get(runId).chunks)
       expect(deliveredChunks.length).toBeGreaterThan(persistedSeq + 1)
+      expect(deliveredChunks[persistedSeq]).toEqual({
+        type: "data-system-event",
+        data: { kind: "status", status: "idle" },
+      })
       expect(batchSeqs[0]).toBe(1)
 
       if (hasGatewayCred) {
@@ -973,7 +992,7 @@ describe("Invariant 5: Disconnect / Reconnect & Multi-Session Isolation + Strict
     const keyA = "mkg_" + "a".repeat(43)
     const keyB = "mkg_" + "b".repeat(43)
 
-    // Start Session A (Codex) with SessionGateway and observe its loopback URL, then detach.
+    // Start Session A (Codex) with SessionGateway + SessionMcp, observe both endpoints, then detach.
     let gatewayUrlA = ""
     let secretA = ""
     const sA1 = await fCodex.sessions.start(
@@ -990,8 +1009,17 @@ describe("Invariant 5: Disconnect / Reconnect & Multi-Session Isolation + Strict
     const eA1 = await drainSession(sA1)
     gatewayUrlA = (JSON.parse(extractText(eA1)) as { baseUrl: string }).baseUrl
     const [pidA] = fCodex.pids()
+    const idleCodex = (fCodex.sessions as unknown as { idle: Map<string, { turns: { mcp: { spec: { args: string[] } } } }> }).idle
+    const mcpPipeA = idleCodex.get("teardown-a1")!.turns.mcp.spec.args.at(-1)!
+    expect(existsSync(mcpPipeA)).toBe(true)
 
     // Start concurrent Session B (Claude) while Session A is idle; revoking/detaching A must not touch B.
+    let mcpPipeB = ""
+    const rawClaudeStart = fClaude.adapter.start.bind(fClaude.adapter)
+    vi.spyOn(fClaude.adapter, "start").mockImplementationOnce((opts) => {
+      mcpPipeB = opts.localTurns!.mcp.spec.args.at(-1)!
+      return rawClaudeStart(opts)
+    })
     const gateB = new ToolApprovalGate("teardown-b1", { isLive: () => true })
     const sB1 = await fClaude.sessions.start(
       fClaude.adapter,
@@ -1002,10 +1030,12 @@ describe("Invariant 5: Disconnect / Reconnect & Multi-Session Isolation + Strict
       }),
       fClaude.stateDir,
     )
+    expect(existsSync(mcpPipeB)).toBe(true)
 
-    // Detach Session A -> child dies AND SessionGateway port closes completely (connection refused).
+    // Detach Session A -> child dies, SessionMcp pipe is removed, AND SessionGateway port closes completely.
     await sA1.detach?.()
     await waitFor(() => isProcessGone(pidA!), 5_000)
+    expect(existsSync(mcpPipeA)).toBe(false)
     await expect(
       fetch(`${gatewayUrlA}/responses`, {
         method: "POST",
@@ -1014,13 +1044,14 @@ describe("Invariant 5: Disconnect / Reconnect & Multi-Session Isolation + Strict
       }),
     ).rejects.toThrow()
 
-    // Session B is still completely unaffected; revoking Session B's gate terminates B cleanly too.
+    // Session B is still completely unaffected; revoking Session B's gate terminates B and tears down its SessionMcp too.
     const [pidB] = fClaude.pids()
     expect(isProcessGone(pidB!)).toBe(false)
+    expect(existsSync(mcpPipeB)).toBe(true)
     const eventsBPromise = drainSession(sB1)
     gateB.revoke()
     const eventsB = await eventsBPromise
     expect(eventsB.at(-1)).toMatchObject({ type: "exit", outcome: "failed" })
-    await waitFor(() => isProcessGone(pidB!), 5_000)
+    await waitFor(() => isProcessGone(pidB!) && !existsSync(mcpPipeB), 5_000)
   }, 25_000)
 })

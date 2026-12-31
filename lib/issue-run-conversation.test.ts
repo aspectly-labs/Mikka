@@ -243,25 +243,30 @@ test('tool calls carry kind, status, target and the daemon\'s truncation mark (#
   ])
 })
 
-test('preliminary tool-output-available keeps step running until final output lands', async () => {
+test('preliminary tool-output-available coalesces while running and ignores late chunks after final output', async () => {
   const at = new Date(0)
   const streaming = [
     { chunk: { type: 'tool-input-available', toolCallId: 'cmd', toolName: 'bash', input: { command: 'pnpm test' } }, at },
-    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, output: 'running tests...\n', outputTruncated: true }, at },
+    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, output: 'step 1\n' }, at },
+    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, output: 'step 1\nstep 2\n', outputTruncated: true }, at },
   ]
   const [live] = await threadItems(streaming, [])
   assert.ok(live.kind === 'steps')
   assert.equal(live.steps[0]?.status, 'running')
-  assert.equal(live.steps[0]?.output, 'running tests...\n')
+  assert.equal(live.steps[0]?.output, 'step 1\nstep 2\n')
   assert.equal(live.steps[0]?.outputTruncated, true)
   assert.equal(live.steps[0]?.ms, undefined)
 
   const [done] = await threadItems([
     ...streaming,
     { chunk: { type: 'tool-output-available', toolCallId: 'cmd', output: { exitCode: 0, output: 'all passed' }, toolDurationMs: 850 }, at },
+    // Late out-of-order preliminary chunk after final output must not revert status or overwrite output.
+    { chunk: { type: 'tool-output-available', toolCallId: 'cmd', preliminary: true, output: 'stale late output', outputTruncated: true }, at },
   ], [])
   assert.ok(done.kind === 'steps')
   assert.equal(done.steps[0]?.status, 'ok')
   assert.equal(done.steps[0]?.ms, 850)
   assert.equal(done.steps[0]?.outputTruncated, undefined)
+  assert.match(done.steps[0]?.output ?? '', /all passed/)
+  assert.doesNotMatch(done.steps[0]?.output ?? '', /stale late output/)
 })

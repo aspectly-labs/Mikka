@@ -1,22 +1,24 @@
 // Throttled live shell/tool output streamer shared by native adapters.
 // Emits preliminary `tool-output-available` snapshots (500ms / 2KB flush,
-// 4KB tail-capped, secret-masked via ../secret-mask) and cancels pending timers
-// cleanly when a tool completes, a turn ends, or a session closes.
+// 4KB tail-capped, secret-masked via ../secret-mask without splitting partial
+// or capability tokens across buffer trims) and cancels pending timers cleanly
+// when a tool completes, a turn ends, or a session closes.
+import { createHash } from "node:crypto"
 import { taskMcpSecretValues } from "@mikka/protocol"
 
 import type { RunChunk } from "../chunks"
 import { createRunMasker, type RunMasker } from "../secret-mask"
 import type { SessionOptions } from "./types"
 
-export const TOOL_OUTPUT_FLUSH_MS = 500
-export const TOOL_OUTPUT_FLUSH_BYTES = 2048
-export const TOOL_OUTPUT_STREAM_TAIL_CHARS = 4096
+const TOOL_OUTPUT_FLUSH_MS = 500
+const TOOL_OUTPUT_FLUSH_BYTES = 2048
+const TOOL_OUTPUT_STREAM_TAIL_CHARS = 4096
 
-export interface ToolOutputStreamOptions {
+interface ToolOutputStreamOptions {
   emit: (chunk: RunChunk) => void
-  /** Live turn masker supplied by RunSupervisor (covers workspace task secrets and rotated tokens). */
+  /** Live turn masker supplied by RunSupervisor (covers all workspace secrets and rotated tokens in one pass). */
   getMasker?: () => RunMasker | null | undefined
-  /** Adapter-visible credentials masked even when an adapter runs outside RunSupervisor. */
+  /** Adapter-visible credentials masked when an adapter runs outside RunSupervisor. */
   secrets?: ReadonlyArray<{ name: string; value: string }>
   flushMs?: number
   flushBytes?: number
@@ -24,10 +26,15 @@ export interface ToolOutputStreamOptions {
 }
 
 interface StreamEntry {
-  buffer: string
+  /** Already-masked output head, trimmed only after secrets have been committed. */
+  committed: string
+  /** Raw uncommitted holdback suffix (never trimmed so split/capability tokens complete intact). */
+  tail: string
   trimmed: boolean
   pendingBytes: number
   lastEmitted: string
+  rawLength: number
+  rawHash: string
   timer?: NodeJS.Timeout
 }
 
@@ -62,11 +69,27 @@ export class ToolOutputStream {
     this.maxBufferChars = this.maxTailChars * 2
   }
 
+  /** Mask a complete string before any final tail truncation. */
+  maskText(value: string): string {
+    const masker = this.activeMasker()
+    return masker ? masker.text(value) : value
+  }
+
+  /** Mask a complete structured output value before emitting it. */
+  maskDeep<T>(value: T): T {
+    const masker = this.activeMasker()
+    return masker ? masker.deep(value) : value
+  }
+
   /** Append an incremental stdout/stderr delta (e.g. Codex `item/commandExecution/outputDelta`). */
   append(toolCallId: string, delta: string) {
     if (this.disposed || !toolCallId || !delta) return
     const entry = this.entry(toolCallId)
-    this.setBuffer(entry, entry.buffer + delta)
+    const masker = this.activeMasker()
+    const combined = entry.tail + delta
+    const [head, nextTail] = masker ? masker.split(combined) : [combined, ""]
+    entry.tail = nextTail
+    this.appendCommitted(entry, head)
     entry.pendingBytes += Buffer.byteLength(delta, "utf8")
     this.schedule(toolCallId, entry)
   }
@@ -75,11 +98,19 @@ export class ToolOutputStream {
   replace(toolCallId: string, snapshot: string) {
     if (this.disposed || !toolCallId || !snapshot) return
     const entry = this.entry(toolCallId)
-    if (snapshot === entry.buffer) return
-    const added = snapshot.startsWith(entry.buffer) ? snapshot.slice(entry.buffer.length) : snapshot
-    entry.trimmed = false
-    this.setBuffer(entry, snapshot)
-    entry.pendingBytes += Buffer.byteLength(added, "utf8")
+    const rawHash = createHash("sha1").update(snapshot).digest("hex")
+    if (snapshot.length === entry.rawLength && rawHash === entry.rawHash) return
+    const addedBytes = snapshot.length > entry.rawLength
+      ? Buffer.byteLength(snapshot.slice(entry.rawLength), "utf8")
+      : Buffer.byteLength(snapshot, "utf8")
+    entry.rawLength = snapshot.length
+    entry.rawHash = rawHash
+    const masker = this.activeMasker()
+    const [head, nextTail] = masker ? masker.split(snapshot) : [snapshot, ""]
+    entry.tail = nextTail
+    entry.trimmed = head.length > this.maxBufferChars
+    entry.committed = entry.trimmed ? head.slice(-this.maxBufferChars) : head
+    entry.pendingBytes += addedBytes
     this.schedule(toolCallId, entry)
   }
 
@@ -93,7 +124,9 @@ export class ToolOutputStream {
     }
     entry.pendingBytes = 0
     if (this.disposed) return
-    const safe = this.maskPreview(entry.buffer)
+    const masker = this.activeMasker()
+    // Re-mask committed head in case a renewed credential was added mid-turn.
+    const safe = masker ? masker.text(entry.committed) : entry.committed
     const cut = safe.length > this.maxTailChars
     const tail = cut ? safe.slice(-this.maxTailChars) : safe
     if (!tail || tail === entry.lastEmitted) return
@@ -130,13 +163,28 @@ export class ToolOutputStream {
     this.ownMasker?.dispose()
   }
 
+  private activeMasker(): RunMasker | null {
+    return this.options.getMasker?.() ?? this.ownMasker
+  }
+
   private entry(toolCallId: string): StreamEntry {
     let entry = this.entries.get(toolCallId)
     if (!entry) {
-      entry = { buffer: "", trimmed: false, pendingBytes: 0, lastEmitted: "" }
+      entry = { committed: "", tail: "", trimmed: false, pendingBytes: 0, lastEmitted: "", rawLength: 0, rawHash: "" }
       this.entries.set(toolCallId, entry)
     }
     return entry
+  }
+
+  private appendCommitted(entry: StreamEntry, head: string) {
+    if (!head) return
+    const next = entry.committed + head
+    if (next.length > this.maxBufferChars) {
+      entry.trimmed = true
+      entry.committed = next.slice(-this.maxBufferChars)
+      return
+    }
+    entry.committed = next
   }
 
   private schedule(toolCallId: string, entry: StreamEntry) {
@@ -148,34 +196,5 @@ export class ToolOutputStream {
       entry.timer = setTimeout(() => this.flush(toolCallId), this.flushMs)
       entry.timer.unref?.()
     }
-  }
-
-  private maskComplete(value: string): string {
-    let out = this.ownMasker ? this.ownMasker.text(value) : value
-    const external = this.options.getMasker?.()
-    if (external) out = external.text(out)
-    return out
-  }
-
-  private maskPreview(value: string): string {
-    let out = this.ownMasker ? this.ownMasker.preview(value) : value
-    const external = this.options.getMasker?.()
-    if (external) out = external.preview(out)
-    return out
-  }
-
-  /** Keep memory bounded while masking complete secrets before trimming old head bytes. */
-  private setBuffer(entry: StreamEntry, raw: string) {
-    if (raw.length <= this.maxBufferChars) {
-      entry.buffer = raw
-      return
-    }
-    const masked = this.maskComplete(raw)
-    if (masked.length > this.maxBufferChars) {
-      entry.trimmed = true
-      entry.buffer = masked.slice(-this.maxBufferChars)
-      return
-    }
-    entry.buffer = masked
   }
 }

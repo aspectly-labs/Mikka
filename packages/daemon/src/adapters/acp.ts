@@ -60,13 +60,14 @@ function toolProgressText(update: acp.ToolCallUpdate): string {
     const out = (update.rawOutput as { output?: unknown }).output
     if (typeof out === "string") return out
   }
-  return toolText(update.content)
+  return rawToolText(update.content)
 }
 
 class CursorEvents extends EventQueue {
   private part?: { kind: "text" | "reasoning"; id: string }
   private parts = 0
   private plans = 0
+  private readonly activeTools = new Set<string>()
   private readonly toolOutput: ToolOutputStream
 
   constructor(readonly sessionId: string, options: CursorStart) {
@@ -78,8 +79,13 @@ class CursorEvents extends EventQueue {
     })
   }
 
-  endTurn(usage: acp.PromptResponse["usage"]) {
+  resetTurn() {
     this.toolOutput.reset()
+    this.activeTools.clear()
+  }
+
+  endTurn(usage: acp.PromptResponse["usage"]) {
+    this.resetTurn()
     this.endPart()
     if (usage) {
       // ACP reports turn totals, not individual provider generations.
@@ -92,6 +98,7 @@ class CursorEvents extends EventQueue {
   }
 
   dispose() {
+    this.activeTools.clear()
     this.toolOutput.dispose()
   }
 
@@ -119,6 +126,7 @@ class CursorEvents extends EventQueue {
       }
       case "tool_call":
         this.endPart()
+        this.activeTools.add(update.toolCallId)
         this.chunk({
           type: "tool-input-available",
           toolCallId: update.toolCallId,
@@ -131,14 +139,18 @@ class CursorEvents extends EventQueue {
         const { status, toolCallId } = update
         if (status === "in_progress" || status == null) {
           this.progress()
+          if (!this.activeTools.has(toolCallId)) return
           const text = toolProgressText(update)
           if (text) this.toolOutput.replace(toolCallId, text)
           return
         }
         if (status !== "completed" && status !== "failed") return
+        this.activeTools.delete(toolCallId)
         this.toolOutput.finish(toolCallId)
         this.endPart()
-        const output = update.rawOutput ?? toolText(update.content)
+        const output = update.rawOutput !== undefined
+          ? this.toolOutput.maskDeep(update.rawOutput)
+          : this.toolOutput.maskText(rawToolText(update.content)).slice(-4000)
         if (status === "completed") {
           this.chunk({ type: "tool-output-available", toolCallId, output })
         } else {
@@ -158,7 +170,7 @@ class CursorEvents extends EventQueue {
   }
 }
 
-function toolText(content: acp.ToolCallContent[] | null | undefined): string {
+function rawToolText(content: acp.ToolCallContent[] | null | undefined): string {
   return (content ?? [])
     .map((item) =>
       item.type === "content" && item.content.type === "text"
@@ -166,7 +178,6 @@ function toolText(content: acp.ToolCallContent[] | null | undefined): string {
         : ""
     )
     .join("\n")
-    .slice(-4000)
 }
 
 export type CursorStart = StartOptions | (SessionOptions & { restartId: string })
@@ -242,16 +253,20 @@ export async function startCursorSession(
   const { agent } = connection
   const pending: string[][] = []
   let idle = false
+  let childExited = false
   let activePrompt: Promise<acp.PromptResponse>
   let closing: Promise<void> | undefined
   const currentLog = () => options.localTurns?.log ?? log
   const currentTraceContext = () => options.localTurns?.traceContext ?? options.traceContext
   type End = Omit<ExitEvent, "type"> | null
   const finish = (event: End, cancelId?: string) => {
-    if (event && closing === undefined && options.localTurns?.idle(queue, event)) {
-      idle = true
-      pending.length = 0
-      return Promise.resolve()
+    if (event && closing === undefined && !childExited && !connection.signal.aborted) {
+      queue.resetTurn()
+      if (options.localTurns?.idle(queue, event)) {
+        idle = true
+        pending.length = 0
+        return Promise.resolve()
+      }
     }
     return closing ??= close(event, cancelId)
   }
@@ -288,6 +303,7 @@ export async function startCursorSession(
   live = queue
   // Closing the SDK rejects its outstanding prompt even if a descendant holds stdout open.
   void child.exited.then(({ code, signal }) => {
+    childExited = true
     connection.close(new Error(`cursor agent exited (${signal ?? code})`))
     if (queue.idleTurn) void (closing ??= close({ outcome: 'failed' }))
   })
@@ -335,7 +351,7 @@ export async function startCursorSession(
     sessionId,
     events: () => queue.drain(),
     async send(text, { inputContext }: SendOptions = {}) {
-      if (closing !== undefined) throw new Error("The Cursor session already ended")
+      if (closing !== undefined || childExited) throw new Error("The Cursor session already ended")
       pending.push(userTexts(text, inputContext))
       if (idle) { idle = false; prompt() }
     },

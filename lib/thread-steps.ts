@@ -30,7 +30,8 @@ export async function readStepOutput(user: RequestWorkspaceUser, runId: string, 
   if (!reference) return null
   const offset = Math.max(0, segment.offset ?? 0), limit = Math.min(Math.max(1, segment.limit ?? OUTPUT_READ_MAX), OUTPUT_READ_MAX)
   const { rows: [row] } = await pool.query(
-    `SELECT chunk->>'toolCallId' AS "callId", chunk->>'type' AS type, chunk->'output' AS output, chunk->>'errorText' AS "errorText", chunk->>'toolName' AS "toolName"
+    `SELECT chunk->>'toolCallId' AS "callId", chunk->>'type' AS type, chunk->'output' AS output, chunk->>'errorText' AS "errorText",
+       chunk->>'toolName' AS "toolName", (chunk->'preliminary' = 'true'::jsonb) AS preliminary
      FROM run_chunks WHERE "runId"=$1 AND chunk->>'toolCallId' = $2
        AND chunk->>'type' IN ('tool-input-available','tool-output-available','tool-output-error')
      ORDER BY seq DESC LIMIT 1`,
@@ -42,6 +43,13 @@ export async function readStepOutput(user: RequestWorkspaceUser, runId: string, 
   const raw = row.output ?? row.errorText
   const masked = maskDeep(raw, credentialMasker)
   const output = typeof masked === 'string' ? masked : JSON.stringify(masked)
+  if (row.type === 'tool-output-available' && row.preliminary === true) {
+    return {
+      toolCallId: row.callId, toolName: row.toolName ?? null, status: 'running' as const,
+      output: output.slice(offset, offset + limit), offset, totalLength: output.length,
+      hasMore: offset + limit < output.length,
+    }
+  }
   const result = commandResult(row.output ?? row.errorText)
   const failed = row.type === 'tool-output-error' || (result?.exitCode !== null && result?.exitCode !== undefined && result.exitCode !== 0)
   return {
@@ -57,9 +65,9 @@ export async function cancelStepCall(user: RequestWorkspaceUser, runId: string, 
   const reference = await stepReference(user, runId, stepId)
   if (!reference) return 'notFound'
   const { rows: [step] } = await pool.query(
-    `SELECT chunk->>'type' AS type FROM run_chunks WHERE "runId"=$1 AND chunk->>'toolCallId'=$2
-     ORDER BY seq DESC LIMIT 1`, reference)
+    `SELECT chunk->>'type' AS type, (chunk->'preliminary' = 'true'::jsonb) AS preliminary FROM run_chunks
+     WHERE "runId"=$1 AND chunk->>'toolCallId'=$2 ORDER BY seq DESC LIMIT 1`, reference)
   if (!step) return 'notFound'
-  if (step.type !== 'tool-input-available') return 'notRunning'
+  if (step.type !== 'tool-input-available' && !(step.type === 'tool-output-available' && step.preliminary === true)) return 'notRunning'
   return 'unsupported'
 }

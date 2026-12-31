@@ -74,6 +74,8 @@ export interface RunMasker {
   add(secrets: ReadonlyArray<{ name: string; value: string }>): void
   /** Masks one string. */
   text(value: string): string
+  /** Splits a streaming buffer into `[maskedCommittedHead, rawHoldbackTail]` without slicing partial or overlapping secrets. */
+  split(value: string): [committed: string, tail: string]
   /** Masks a live streaming snapshot, trimming any trailing prefix that could grow into a secret. */
   preview(value: string): string
   /** Masks every string (values and object keys) in a JSON-like value. */
@@ -141,7 +143,11 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
     }
     return cut
   }
-  const preview = (value: string) => text(value.slice(0, safeCut(value)))
+  const split = (value: string): [string, string] => {
+    const cut = safeCut(value)
+    return [text(value.slice(0, cut)), value.slice(cut)]
+  }
+  const preview = (value: string) => split(value)[0]
   const deep = <T,>(value: T): T => {
     const walk = (input: unknown): unknown => {
       if (typeof input === "string") return text(input)
@@ -173,6 +179,7 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
   return {
     add,
     text,
+    split,
     preview,
     deep,
     flush,
