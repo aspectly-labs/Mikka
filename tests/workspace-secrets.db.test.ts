@@ -103,6 +103,7 @@ test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
     process.env.E2B_TEAM_ID = 'another-team'
     await assert.rejects(e2bResourceAccount(member, 'snapshot', snapshot), /e2b_unavailable/)
     await assert.rejects(e2bCreateAccount(member, operation, environmentSnapshotScope()), /e2b_unavailable/)
+    await rejects(e2b.removeE2BKey(member, ws.id), 'workspaceAccessDenied')
     process.env.MIKKA_EDITION = 'community'
     assert.equal((await e2bCreateAccount(member, randomUUID())).apiKey, personalKey)
     await e2b.removeE2BKey(member, ws.id)

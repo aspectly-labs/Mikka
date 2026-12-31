@@ -6,7 +6,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { PaidResourceError } from '../abuse/policy'
 import { toMikkaErrorContract } from '../primitives/error-contract'
 import { routeError } from '../primitives/define-route'
-import { E2BKeyError } from '@/lib/secrets/flag'
+import { E2BKeyError, publicE2BErrorCode } from '@/lib/secrets/flag'
 
 type Actor = { userId: string; workspaceId: string }
 
@@ -37,7 +37,7 @@ export function createComputerHandler(store: Pick<ComputerStore, 'state' | 'oper
     } catch (error) {
       if (error instanceof ActionFailureError) return response({ error: error.code }, 403)
       if (error instanceof PaidResourceError) return routeError(toMikkaErrorContract(error))
-      if (error instanceof E2BKeyError) return response({ error: error.code }, 503)
+      if (error instanceof E2BKeyError) return response({ error: publicE2BErrorCode(error.code) }, 503)
       if (error instanceof ComputerError) return response({ error: error.message }, error.status)
       if (error instanceof z.ZodError || error instanceof SyntaxError) return response({ error: 'Invalid request' }, 400)
       // Provider errors may contain request URLs or headers. Never serialize them: the log

@@ -58,17 +58,27 @@ test('concurrent owners and bots keep independent display snapshots', async () =
 })
 
 test('a rejected display read is shared only within that invocation and never poisons the next one', async () => {
-  failScope = true; failDevices = true
-  const failed = await readExecutionFacts('alice', 'bot-a')
-  assert.deepEqual(failed, { workspace: null, devices: null, order: null, e2b: true, hosted: null })
-  assert.deepEqual(calls.scopes, ['alice:bot-a'])
-  assert.deepEqual(calls.devices, ['alice'])
-  failScope = false; failDevices = false
-  const recovered = await readExecutionFacts('alice', 'bot-a')
-  assert.equal(recovered.workspace?.name, 'workspace-alice-bot-a')
-  assert.equal(recovered.devices?.[0].name, "alice's computer")
-  assert.deepEqual(calls.scopes, ['alice:bot-a', 'alice:bot-a'])
-  assert.deepEqual(calls.devices, ['alice', 'alice'])
+  const prevEdition = process.env.MIKKA_EDITION
+  try {
+    process.env.MIKKA_EDITION = 'community'
+    failScope = true; failDevices = true
+    const failed = await readExecutionFacts('alice', 'bot-a')
+    assert.deepEqual(failed, { workspace: null, devices: null, order: null, e2b: true, hosted: null })
+    assert.deepEqual(calls.scopes, ['alice:bot-a'])
+    assert.deepEqual(calls.devices, ['alice'])
+    process.env.MIKKA_EDITION = 'cloud'
+    const failedCloud = await readExecutionFacts('alice', 'bot-a')
+    assert.deepEqual(failedCloud, { workspace: null, devices: null, order: null, e2b: null, hosted: null })
+    failScope = false; failDevices = false
+    const recovered = await readExecutionFacts('alice', 'bot-a')
+    assert.equal(recovered.workspace?.name, 'workspace-alice-bot-a')
+    assert.equal(recovered.devices?.[0].name, "alice's computer")
+    assert.deepEqual(calls.scopes, ['alice:bot-a', 'alice:bot-a', 'alice:bot-a'])
+    assert.deepEqual(calls.devices, ['alice', 'alice', 'alice'])
+  } finally {
+    if (prevEdition === undefined) delete process.env.MIKKA_EDITION
+    else process.env.MIKKA_EDITION = prevEdition
+  }
 })
 
 test('an explicit facts source retains its arguments and does not invoke the default sources', async () => {

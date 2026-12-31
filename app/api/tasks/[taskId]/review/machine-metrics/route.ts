@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { computerGone, readComputerMetrics } from '@/lib/computer/e2b-provider'
 import { ReviewAuthorityError } from '@/lib/coding-workspace/review-authority'
 import { taskReviewAuthority } from '@/lib/coding-workspace/http'
-import { E2BKeyError } from '@/lib/secrets/flag'
+import { E2BKeyError, publicE2BErrorCode } from '@/lib/secrets/flag'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 export const maxDuration = 30
@@ -45,7 +45,7 @@ export const GET = defineRoute<'public','none',{ taskId: string }>(
     } catch (error) {
       if (error instanceof ReviewAuthorityError) return json({ error: error.code }, error.status)
       if (computerGone(error)) return json({ error: 'review_machine_gone' }, 409)
-      if (error instanceof E2BKeyError) return json({ error: error.code }, 503)
+      if (error instanceof E2BKeyError) return json({ error: publicE2BErrorCode(error.code) }, 503)
       return json({ error: 'machine_metrics_unavailable' }, 503)
     }
   },
