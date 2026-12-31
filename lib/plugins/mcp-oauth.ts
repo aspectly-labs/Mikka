@@ -7,6 +7,7 @@ import { withBasePath } from '@/lib/base-path'
 import { runtimeEnv } from '@/lib/env/server'
 import { PluginError } from './contracts'
 import { publicMcpFetch } from './public-fetch'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 
 type Credentials = {
   client?: OAuthClientInformation; tokens?: OAuthTokens; verifier?: string;
@@ -215,8 +216,16 @@ export class McpOAuthStore extends McpOAuthFlow {
     }
   }
 
-  start(userId: string, serverId: string) { return this.startSlot(this.slot(userId, serverId)) }
-  callback(userId: string, serverId: string, input: { code: string; state: string; issuer?: string }) { return this.callbackSlot(this.slot(userId, serverId), input) }
+  async start(userId: string, serverId: string) {
+    const result = await this.startSlot(this.slot(userId, serverId))
+    await ownerIntegrationSettingsChanged(this.pool, userId)
+    return result
+  }
+  async callback(userId: string, serverId: string, input: { code: string; state: string; issuer?: string }) {
+    const result = await this.callbackSlot(this.slot(userId, serverId), input)
+    await ownerIntegrationSettingsChanged(this.pool, userId)
+    return result
+  }
   accessToken(userId: string, serverId: string) { return this.accessTokenSlot(this.slot(userId, serverId)) }
 
   async authorizationUrl(userId: string, serverId: string): Promise<string | null> {

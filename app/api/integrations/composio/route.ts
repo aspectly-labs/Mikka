@@ -14,6 +14,8 @@ import { PluginError } from '@/lib/plugins/contracts'
 import { sameOriginMutationAllowed } from '@/lib/http-security'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { readEnv } from '@/lib/env/server'
+import { pool } from '@/lib/db'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 
 const accountIdSchema = z.string().trim().min(1).max(255)
 const returnToSchema = z.string().max(512).optional()
@@ -117,6 +119,7 @@ export const POST = defineRoute(
       // Bound to this link: the callback acts on `replace` only when it completes `link`.
       const returnTo = safeReturnPath(body.returnTo) ?? undefined
       response.cookies.set(COMPOSIO_FLOW_COOKIE, encodeComposioFlow({ link: connection.id, replace: replacing?.id, returnTo }), composioFlowCookieOptions(request.url, 600))
+      await ownerIntegrationSettingsChanged(pool, session.user.id)
       return response
     } catch (error) {
       if (error instanceof PluginError) return RouteResponse.json({ error: error.code }, { status: error.status })
@@ -143,6 +146,7 @@ export const DELETE = defineRoute(
       const account = await findOwnAccount(composio, session.user.id, body.accountId)
       if (!account) return RouteResponse.json({ error: 'integrationNotFound' }, { status: 404 })
       await retireComposioAccount(composio, session.user.id, account.id, 'disconnect')
+      await ownerIntegrationSettingsChanged(pool, session.user.id)
       return new Response(null, { status: 204 })
     } catch {
       return RouteResponse.json({ error: 'integrationDisconnectFailed' }, { status: 502 })
@@ -181,6 +185,7 @@ export const PATCH = defineRoute(
           throw error
         }
       }
+      await ownerIntegrationSettingsChanged(pool, session.user.id)
       return new Response(null, { status: 204 })
     } catch {
       return RouteResponse.json({ error: 'integrationUpdateFailed' }, { status: 502 })

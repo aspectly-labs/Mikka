@@ -1327,7 +1327,7 @@
         "PATCH",
         "POST"
       ],
-      "sourceHash": "88163fb5dea4d2d8d13a8ee27545d9bc33794127f6c053e2fc0ee48b8ae832f8"
+      "sourceHash": "31bbc65569bb9dd9dcb8acc2ea95cc841682194a9f6b41552bc59a5f70f73a57"
     },
     {
       "path": "/mikka/api/integrations/composio/callback",
@@ -1336,7 +1336,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "3bf95b9d5785b7c786f6441c821c03241500da31446808ab153ad0ffb1b9b0e9"
+      "sourceHash": "bee8f837c6b80f3e2aec40088d2998cc1a916db02fff4ee5768551f8b7107051"
     },
     {
       "path": "/mikka/api/integrations/composio/catalog",
@@ -1381,7 +1381,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "30adec0aead94b3607f8fcf158bb8656cbc7ff6a0e20074e3a6d5a6783686fd2"
+      "sourceHash": "47c6dcac131317b151a186e25a44735cbe5eae4070ad735a3115aa6ece6ee105"
     },
     {
       "path": "/mikka/api/integrations/github",
@@ -3261,6 +3261,33 @@
         "DELETE"
       ],
       "sourceHash": "d4d24b0bb72ce667b68338335394d2f268764a95b8b134b232f93f33c93869ab"
+    },
+    {
+      "path": "/mikka/api/v1/llms.txt",
+      "template": "/api/v1/llms.txt",
+      "source": "app/api/v1/llms.txt/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "1f58f587a572d54bf9f1cd8debc8b9e72f684dfe96f01e5a5b5dff8257868776"
+    },
+    {
+      "path": "/mikka/api/v1/me",
+      "template": "/api/v1/me",
+      "source": "app/api/v1/me/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "e1eae4c381aa991af9aa4721eebeed816f78133748ed62a9a066a23ba6188ab9"
+    },
+    {
+      "path": "/mikka/api/v1/openapi.json",
+      "template": "/api/v1/openapi.json",
+      "source": "app/api/v1/openapi.json/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "0431b91516e3007fff380338a1c408e1c7b290aaafe7839e3272a42501752a81"
     },
     {
       "path": "/mikka/api/v1/threads",
