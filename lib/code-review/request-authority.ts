@@ -48,8 +48,8 @@ async function withReviewAuthority<T>(userId: string, source: Source | null, wor
   const { rows: [hint] } = await pool.query<{ workspace_id: string }>('SELECT workspace_id FROM user_schedules WHERE id=$1', [stored.scheduleId])
   if (!hint?.workspace_id) throw unavailable()
   return workspaceDb.transaction(async workspace => {
-    await requireWorkspace(workspace, hint.workspace_id, userId, true)
-    const run = () => db.transaction(database => withDatabaseTransaction(database, async () => {
+    await requireWorkspace(workspace, hint.workspace_id, userId, true, undefined, 'share')
+    const check = async (database: typeof db) => {
       const { rows: [row] } = await database.execute<{ repository: string; pullNumber: number | null }>(sql`SELECT r.repository,${jsonbSafeInt(sql.raw(`o.trigger->'event'`), 'number')} AS "pullNumber"
         FROM workspace_code_review_repositories r JOIN user_schedules s ON s.id=r."scheduleId"
         JOIN schedule_occurrences o ON o.schedule_id=s.id AND o.id=${stored.occurrenceId}::uuid
@@ -67,12 +67,14 @@ async function withReviewAuthority<T>(userId: string, source: Source | null, wor
       if (!await repositoryAvailable(hint.workspace_id, row.repository)) throw unavailable()
       const config = await codeReviewConfiguration(hint.workspace_id, database)
       return work({ repository: row.repository, pullNumber: row.pullNumber, output: config.output })
-    }))
-    if (inDatabaseTransaction()) return run()
+    }
+    if (inDatabaseTransaction()) return check(db)
     // Native credential and repository readers use both Drizzle and raw pg.
     // Pin both interfaces, including the callback, to this one checkout.
     const client = await connectForCommitEffects(pool)
-    try { return await withDatabaseClient(client, run) } finally { client.release() }
+    try {
+      return await withDatabaseClient(client, () => db.transaction(database => withDatabaseTransaction(database, () => check(database as unknown as typeof db))))
+    } finally { client.release() }
   })
 }
 
