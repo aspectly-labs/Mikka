@@ -94,6 +94,8 @@ export interface SessionOptions extends ModelAccess, RunMcpOptions {
   machineEnvironment?: true
   /** Add a refreshed credential to the existing in-memory output masker before use. */
   onCredential?(name: string, value: string): void
+  /** Active in-memory secret masker for live adapter output streams. */
+  masker?: () => import('../secret-mask').RunMasker | undefined
   /** Acceptance-only host receiver, passed only to the Mikka MCP child. */
   mcpHttpObservationUrl?: string
   /** Fixed container paths supplied by the hosted runner, never by the assignment. */

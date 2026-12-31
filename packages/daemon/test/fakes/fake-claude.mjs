@@ -17,8 +17,9 @@
 //
 // The SDK also writes its control requests (`initialize`, …) on the same
 // stdin, and names flags as `--flag=value`; both are handled here.
-import { randomUUID } from 'node:crypto'
-import { writeFileSync } from "node:fs"
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 
 import { callMcpTool } from "./mcp-call.mjs"
@@ -32,9 +33,17 @@ const flag = (name) => {
   return index >= 0 ? argv[index + 1] : undefined
 }
 const sessionId = flag("--session-id") ?? flag("--resume")
-if (flag("--resume")?.startsWith("gone-")) {
+const enforceHistory = process.env.FAKE_CLAUDE_ENFORCE_HISTORY === "1"
+const historyFile = enforceHistory && process.env.CLAUDE_CONFIG_DIR
+  ? join(process.env.CLAUDE_CONFIG_DIR, "projects", `${sessionId}.jsonl`)
+  : null
+if (flag("--resume")?.startsWith("gone-") || (flag("--resume") && historyFile && !existsSync(historyFile))) {
   process.stderr.write(`No conversation found with session ID: ${sessionId}\n`)
   process.exit(1)
+}
+if (historyFile && !flag("--resume")) {
+  mkdirSync(dirname(historyFile), { recursive: true })
+  writeFileSync(historyFile, `${JSON.stringify({ type: "session_start", sessionId, pid: process.pid })}\n`)
 }
 const mcpServers = JSON.parse(flag("--mcp-config") ?? '{"mcpServers":{}}').mcpServers
 const mcp = mcpServers.mikka
@@ -89,6 +98,26 @@ lines.on("line", async (line) => {
   const asked = JSON.parse(line)?.message?.content?.[0]?.text
   if (typeof asked !== "string") return
   const message = asked
+  if (historyFile) appendFileSync(historyFile, `${JSON.stringify({ type: "turn", message, pid: process.pid })}\n`)
+  if (message.startsWith("STRESS_GATEWAY")) {
+    const key = process.env.ANTHROPIC_API_KEY ?? ""
+    const baseUrl = process.env.ANTHROPIC_BASE_URL ?? ""
+    const res = await fetch(`${baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": key, "content-type": "application/json" },
+      body: JSON.stringify({ message }),
+    })
+    if (!res.ok) throw new Error(`gateway returned ${res.status}`)
+    const ghFile = process.env.GH_CONFIG_DIR ? join(process.env.GH_CONFIG_DIR, "fixture") : ""
+    const ghFixture = ghFile && existsSync(ghFile) ? readFileSync(ghFile, "utf8") : null
+    if (message.includes("SUBMIT")) await callMcpTool(mcp, "submit", { summary: `claude-gateway-${n + 1}` })
+    text(JSON.stringify({
+      pid: process.pid, status: res.status, baseUrl,
+      keySha: createHash("sha256").update(key).digest("hex"), ghFixture,
+    }))
+    result()
+    return
+  }
   if (message === 'INSPECT_PLAN_INSTRUCTIONS') {
     text(JSON.stringify({ instructions: sdkInitialization.appendSystemPrompt, plan: sdkInitialization.planModeInstructions,
       permissionMode: flag('--permission-mode'), mikka: Boolean(mcp) }))

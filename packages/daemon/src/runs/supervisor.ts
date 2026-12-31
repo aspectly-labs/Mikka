@@ -1408,6 +1408,7 @@ export class RunSupervisor {
         ? { ...assignment.github, runToken: assignment.mcp?.token, issueId: assignment.issueId } : undefined,
       githubEnvironment: run.github?.env,
       onCredential: (name: string, value: string) => this.addCredential(runId, name, value),
+      masker: () => this.maskers.get(runId),
       ...runMcpOptions(assignment.mcp, traceContext),
       runId,
       ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
@@ -1793,10 +1794,7 @@ export class RunSupervisor {
           // Streamed text is not progress; tool calls, steps and files are.
           if (!event.chunk.type.endsWith("-delta"))
             run.lastProgressAt = Date.now()
-          if (
-            event.chunk.type === "tool-output-available" ||
-            event.chunk.type === "tool-output-error"
-          ) {
+          if ((event.chunk.type === "tool-output-available" && !event.chunk.preliminary) || event.chunk.type === "tool-output-error") {
             run.checkpointDue = true
             // A tool call ended, perhaps submit_capture: upload in the background.
             void this.deps.captures?.flush(runId)

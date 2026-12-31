@@ -21,12 +21,13 @@ export function toolDuration(clock: () => number = () => performance.now()) {
       delete rest.toolKind
       return { ...rest, toolKind: toolKind(chunk.toolName) } as unknown as RunChunk
     } else if (chunk.type === 'tool-output-available' || chunk.type === 'tool-output-error') {
+      const preliminary = chunk.type === 'tool-output-available' && chunk.preliminary === true
       const started = starts.get(chunk.toolCallId)
-      starts.delete(chunk.toolCallId)
+      if (!preliminary) starts.delete(chunk.toolCallId)
       // Discard adapter-supplied timing; only the start observed in this session counts.
       const result = { ...(chunk as Record<string, unknown>) }
       delete result.toolDurationMs; delete result.toolName; delete result.toolKind
-      const elapsed = started === undefined ? undefined : clock() - started.at
+      const elapsed = preliminary || started === undefined ? undefined : clock() - started.at
       return {
         ...result,
         ...(started?.name ? { toolName: started.name, toolKind: toolKind(started.name) } : {}),
