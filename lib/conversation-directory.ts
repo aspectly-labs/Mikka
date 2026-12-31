@@ -104,7 +104,7 @@ function conversationQuery(groups = false, references?: string) {
   return `WITH RECURSIVE thread_settings AS (
     SELECT ${resolvedSettingSql('archiveIdleAfterDays', owner, workspace)} AS days,
       ${resolvedSettingSql('keepPinnedThreadsActive', owner, workspace)} AS "keepPins"
-  ), ${latestThreadRunsSql(scope)}, ambiguous_links AS (
+  ), ${latestThreadRunsSql(scope)}, ambiguous_links AS MATERIALIZED (
     SELECT link.id FROM assigned a
     CROSS JOIN LATERAL (VALUES (a.id),(a.thread_id)) link(id)
     WHERE link.id IS NOT NULL GROUP BY link.id HAVING count(DISTINCT a.root)>1

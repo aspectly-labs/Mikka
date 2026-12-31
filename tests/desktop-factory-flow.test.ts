@@ -30,7 +30,14 @@ test('Factory flow routes accept only a freshly verified native or browser human
         return work()
       },
     } }),
-    mock.module(new URL('../lib/db/index.ts', import.meta.url).href, { namedExports: { pool: { connect: async () => tx } } }),
+    mock.module(new URL('../lib/db/index.ts', import.meta.url).href, { namedExports: {
+      pool: { connect: async () => tx },
+      db: {},
+      withDatabaseClient: <T,>(_client: unknown, callback: () => T) => callback(),
+      withDatabaseTransaction: <T,>(_transaction: unknown, callback: () => T) => callback(),
+      createRequestDatabaseScope: () => { throw new Error('unexpected request scope') },
+      readUnderDeviceAuthority: () => { throw new Error('unexpected device authority read') },
+    } }),
     mock.module(new URL('../lib/factory/server.ts', import.meta.url).href, { namedExports: {
       factoryHumanStore: { readFlowTask: async (client: unknown, userId: string, id: string) => {
         readTasks++

@@ -322,12 +322,16 @@ test(
       await t.test("cloud question answer keeps the exact task VM, frozen identity and original SID; replay dispatches once", async (t) => {
         const { seedBoundBot, seedIssue } = await import('../../../tests/support/workspace-admin-db');
         const templates = templateModelsFixture([ALLOWED_MODEL]);
+        const previousEdition = process.env.MIKKA_EDITION;
         const previousRoutes = process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES;
         const previousE2bKey = process.env.E2B_API_KEY;
+        process.env.MIKKA_EDITION = 'community';
         process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'codex_cpa';
         process.env.E2B_API_KEY = 'synthetic-question-e2b-key';
         t.after(() => {
           templates.restore();
+          if (previousEdition === undefined) delete process.env.MIKKA_EDITION;
+          else process.env.MIKKA_EDITION = previousEdition;
           if (previousRoutes === undefined) delete process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES;
           else process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = previousRoutes;
           if (previousE2bKey === undefined) delete process.env.E2B_API_KEY;

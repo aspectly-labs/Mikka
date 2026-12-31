@@ -60,8 +60,8 @@ export function runChainSql(scope: string, threadId?: string) {
     ), edges AS (
       SELECT c.id AS child,p.id AS parent,c.thread_id AS child_thread,p.thread_id AS parent_thread,
         (p."createdAt",p.id) >= (c."createdAt",c.id) AS reversed
-      FROM (SELECT *,unnest(ARRAY[origin,"retryOf","continuesRunId"]) AS parent FROM ${nodes}) c
-      JOIN ${nodes} p ON p.id=c.parent AND ${sameScope('c','p')}
+      FROM ${nodes} c CROSS JOIN LATERAL unnest(ARRAY[c.origin,c."retryOf",c."continuesRunId"]) AS u(parent)
+      JOIN ${nodes} p ON u.parent IS NOT NULL AND p.id=u.parent AND ${sameScope('c','p')}
       UNION ALL
       SELECT c.id,p.id,c.thread_id,p.thread_id,(p."createdAt",p.id)>=(c."createdAt",c.id)
       FROM runs c JOIN runs p ON p.id=${stagePredecessor('c', 'c.worker_stage')}
@@ -70,7 +70,7 @@ export function runChainSql(scope: string, threadId?: string) {
       SELECT child AS start,parent AS node FROM edges WHERE reversed AND child_thread=parent_thread
       UNION
       SELECT p.start,e.parent FROM cycle_probe p JOIN edges e ON e.child=p.node AND e.child_thread=e.parent_thread
-    ), bound_roots AS (
+    ), bound_roots AS MATERIALIZED (
       SELECT r.thread_id, min(r.id::text) FILTER (WHERE e.child IS NULL)::uuid AS root
       FROM runs r JOIN threads t ON t.id=r.thread_id
       LEFT JOIN edges e ON e.child=r.id

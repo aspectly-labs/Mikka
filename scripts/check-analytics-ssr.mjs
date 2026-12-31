@@ -217,6 +217,48 @@ async function closeApplication(child, ended) {
   }
 }
 
+function parseCookiePairs(response) {
+  return response.headersArray()
+    .filter(header => header.name.toLowerCase() === 'set-cookie')
+    .map(header => header.value.split(';', 1)[0]?.trim() ?? '')
+    .filter(pair => pair.includes('='))
+    .map(pair => {
+      const index = pair.indexOf('=')
+      return { name: pair.slice(0, index).trim(), value: pair.slice(index + 1).trim() }
+    })
+    .filter(cookie => cookie.name.length > 0)
+}
+
+async function fetchAnalyticsFixture(context, route, request, fixture, origin) {
+  const baseHeaders = request.resourceType() === 'document'
+    ? { ...request.headers(), 'sec-fetch-dest': request.headers()['sec-fetch-dest'] ?? 'document' }
+    : undefined
+  let target = fixture
+  let headers = baseHeaders
+  const cookies = new Map()
+  for (const part of (request.headers().cookie ?? '').split(';')) {
+    const index = part.indexOf('=')
+    if (index > 0) cookies.set(part.slice(0, index).trim(), part.slice(index + 1).trim())
+  }
+  for (let hop = 0; hop < 5; hop++) {
+    const response = await route.fetch({ url: target, ...(headers ? { headers } : {}), maxRedirects: 0 })
+    const location = response.headers().location
+    if (response.status() < 300 || response.status() >= 400 || !location) return response
+    const redirected = analyticsFixtureRedirect(location, origin)
+    const next = redirected ? analyticsFixtureUrl(redirected, origin) : null
+    if (!next) throw new Error('ANALYTICS_FIXTURE_REDIRECT_BLOCKED')
+    const added = parseCookiePairs(response)
+    await response.dispose()
+    if (added.length) {
+      for (const cookie of added) cookies.set(cookie.name, cookie.value)
+      await context.addCookies(added.map(cookie => ({ name: cookie.name, value: cookie.value, url: rendererOrigin })))
+    }
+    target = next
+    headers = { ...(baseHeaders ?? request.headers()), ...(cookies.size ? { cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') } : {}) }
+  }
+  throw new Error('ANALYTICS_FIXTURE_REDIRECT_LIMIT')
+}
+
 export async function checkAnalytics({ root = process.cwd(), env = process.env } = {}) {
   root = await realpath(root)
   const database = analyticsEnvironment(env)
@@ -259,13 +301,13 @@ export async function checkAnalytics({ root = process.cwd(), env = process.env }
           const request = route.request()
           const fixture = analyticsFixtureUrl(request.url(), origin)
           if (fixture) {
-            const headers = request.resourceType() === 'document'
-              ? { ...request.headers(), 'sec-fetch-dest': request.headers()['sec-fetch-dest'] ?? 'document' }
-              : undefined
-            const response = await route.fetch({ url: fixture, ...(headers ? { headers } : {}), maxRedirects: 0 })
-            const responseHeaders = response.headers()
-            const location = responseHeaders.location ? analyticsFixtureRedirect(responseHeaders.location, origin) : null
-            await route.fulfill(location ? { response, headers: { ...responseHeaders, location } } : { response })
+            try {
+              const response = await fetchAnalyticsFixture(context, route, request, fixture, origin)
+              await route.fulfill({ response })
+            } catch (error) {
+              await route.abort('blockedbyclient')
+              throw error
+            }
             return
           }
           if (localAnalyticsRequest(request.url(), origin)) { await route.continue(); return }
