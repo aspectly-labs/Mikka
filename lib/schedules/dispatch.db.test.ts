@@ -1442,7 +1442,14 @@ test('dispatch_task automations run as their creator through their Factory', { s
     const [turn] = await admitted(run.id)
     assert.deepEqual([turn.owner_id, turn.execution_device_id, turn.bot_id], [member, teammate.deviceId, memberChat])
     const history = (who: string, bot: string) => page<{ occurrences: Occurrence[] }>(who, bot, { action:'history', scheduleId: named.id })
-    assert.equal((await history(owner, chat)).occurrences[0].result, null, 'the creator cannot read another runner’s private thread')
+    const ownerHistory = await history(owner, chat)
+    const isoUtc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+    const latestRun = ownerHistory.occurrences[0] as unknown as Record<string, unknown>
+    assert.match(String(latestRun.due_at), isoUtc, 'scheduleHistory due_at must be strict UTC ISO-8601')
+    assert.match(String(latestRun.started_at), isoUtc, 'scheduleHistory started_at must be strict UTC ISO-8601')
+    assert.match(String(latestRun.finished_at), isoUtc, 'scheduleHistory finished_at must be strict UTC ISO-8601')
+    assert.match(String(latestRun.reported_at), isoUtc, 'scheduleHistory reported_at must be strict UTC ISO-8601')
+    assert.equal(ownerHistory.occurrences[0].result, null, 'the creator cannot read another runner’s private thread')
     assert.equal((await history(member, memberChat)).occurrences[0].result?.threadId, turn.thread_id, 'the runner can reach their own thread')
     assert.equal((await fixture.query('SELECT "userId" FROM coordinator_messages WHERE id=(SELECT operation_id FROM schedule_occurrences WHERE id=$1)', [run.id])).rows[0].userId, owner, 'the report still goes to the creator')
 
