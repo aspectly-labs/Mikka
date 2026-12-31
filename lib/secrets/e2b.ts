@@ -108,6 +108,7 @@ export async function setE2BKey(userId: string, workspaceId: string, input: unkn
 /** Removes the caller's own key. Their next cloud run has none: it takes the next machine in the fallback order. */
 export async function removeE2BKey(userId: string, workspaceId: string, audit: SecretAuditHook = noAudit): Promise<{ removed: boolean }> {
   await requireSecretPermission(userId, workspaceId, 'e2b.status')
+  if (!byoE2BKeyEnabled()) throw new WorkspaceError('workspaceAccessDenied')
   return guardSecretsDb(() => db.transaction(async tx => {
     const gone = await tx.delete(userE2bKeys).where(eq(userE2bKeys.userId, userId)).returning({ id: userE2bKeys.userId })
     const legacy = await tx.delete(workspaceE2bKeys).where(eq(workspaceE2bKeys.createdBy, userId)).returning({ id: workspaceE2bKeys.workspaceId })

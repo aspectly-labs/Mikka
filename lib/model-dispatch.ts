@@ -6,6 +6,7 @@ import { defaultAgentCopy } from './agent-copy'
 import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
+import { byoE2BKeyEnabled } from './secrets/flag'
 import { botModelPreference } from './bot-model-choice'
 import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
@@ -308,10 +309,10 @@ export async function bindAgentToConnection(pool: Pick<Pool, 'query'>, scope: Or
 
 /** No E2B key of their own, or one E2B refused: 填入 E2B Key would let 云端 run. A failed read offers nothing. */
 async function e2bKeyWouldFix(query: Pick<Pool, 'query'>, ownerId: string) {
-  if (!(await import('./secrets/flag')).byoE2BKeyEnabled()) return false
-  const { ownE2BKeySql } = await import('./secrets/e2b-owner-sql')
+  if (!byoE2BKeyEnabled()) return false
+  const { ownE2BKeyReadySql } = await import('./secrets/e2b-owner-sql')
   try {
-    const { rows: [row] } = await query.query<{ fixes: boolean }>(`SELECT NOT ${ownE2BKeySql('$1::text')} OR EXISTS (SELECT 1 FROM user_e2b_keys uk WHERE uk."userId"=$1::text AND uk."lastErrorCode"='invalid') AS fixes`, [ownerId])
+    const { rows: [row] } = await query.query<{ fixes: boolean }>(`SELECT NOT ${ownE2BKeyReadySql('$1::text')} AS fixes`, [ownerId])
     return row?.fixes === true
   } catch { return false }
 }
@@ -319,10 +320,11 @@ async function e2bKeyWouldFix(query: Pick<Pool, 'query'>, ownerId: string) {
 const HARNESS_NAMES: Record<WorkerHarness, string> = { claude_code: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }
 
 /** 没有能跑这个任务的模型: the reason, and the rows that fix it. A model or computer the thread named is named in it. */
-export function modelUnavailableCard(reason: DispatchNothingReason, named?: { agent: string; model: string; installed?: boolean; device?: NoDeviceWhy; detail?: SubscriptionPreflightFailure }, place: { /** 云端 without a cloud that runs: an E2B key would also fix it. */ offerE2B?: boolean; rejection?: ModelRouteRejection } = {}) {
+export function modelUnavailableCard(reason: DispatchNothingReason, named?: { agent: string; model: string; installed?: boolean; device?: NoDeviceWhy; detail?: SubscriptionPreflightFailure }, place: { /** 云端 without a cloud that runs: an E2B key would also fix it on self-hosted. */ offerE2B?: boolean; rejection?: ModelRouteRejection } = {}) {
   const copy = defaultAgentCopy
+  const allowByoE2b = byoE2BKeyEnabled()
   const line = {
-    noModels: copy.needsModelNoModels, cloudNotConfigured: copy.needsModelCloud, cloudModelsUnknown: copy.needsModelCloudModelsUnknown, cloudModelNotReported: copy.needsModelCloudModelNotReported, cloudTemporarilyUnavailable: copy.needsModelCloudUnavailable, noDevice: noDeviceLine(named?.device), checking: copy.needsModelChecking, unavailable: copy.needsModelUnavailable,
+    noModels: copy.needsModelNoModels, cloudNotConfigured: allowByoE2b ? copy.needsModelCloud : copy.needsModelCloudUnavailable, cloudModelsUnknown: copy.needsModelCloudModelsUnknown, cloudModelNotReported: copy.needsModelCloudModelNotReported, cloudTemporarilyUnavailable: copy.needsModelCloudUnavailable, noDevice: noDeviceLine(named?.device), checking: copy.needsModelChecking, unavailable: copy.needsModelUnavailable,
     // Installed but nothing it can run: a subscription model on a Mikka too old to take a subscription run.
     notOffered: copy.needsModelNotOffered, namedDevice: named?.installed ? copy.needsModelDeviceUpdate : copy.needsModelDeviceAgent,
     pickedNoDevice: copy.needsModelPickedNoDevice, pickedUnavailable: copy.needsModelPickedUnavailable,
@@ -332,10 +334,10 @@ export function modelUnavailableCard(reason: DispatchNothingReason, named?: { ag
     : reason === 'notOffered' && named && !named.model ? copy.needsModelAgentNotOffered : line).replace('{agent}', named?.agent ?? '').replace('{model}', named?.model ?? '')
     .replace('{device}', named?.device && named.device.why !== 'none' ? named.device.device : '')
   const options = reason === 'cloudNotConfigured'
-    ? [{ value: 'e2b', label: copy.needsMachineE2B, action: 'e2bKey' as const }, { value: 'models', label: copy.needsModelSettings, action: 'modelSettings' as const }]
+    ? [...(allowByoE2b ? [{ value: 'e2b', label: copy.needsMachineE2B, action: 'e2bKey' as const }] : []), { value: 'models', label: copy.needsModelSettings, action: 'modelSettings' as const }]
     : reason === 'noDevice' || reason === 'pickedNoDevice'
       ? [{ value: 'computer', label: copy.needsMachineConnect, action: 'connectServer' as const },
-        ...(place.offerE2B ? [{ value: 'e2b', label: copy.needsMachineE2B, action: 'e2bKey' as const }] : []),
+        ...(allowByoE2b && place.offerE2B ? [{ value: 'e2b', label: copy.needsMachineE2B, action: 'e2bKey' as const }] : []),
         { value: 'models', label: copy.needsModelSettings, action: 'modelSettings' as const }]
       : [{ value: 'models', label: copy.needsModelSettings, action: 'modelSettings' as const }]
   return { title: copy.needsModelTitle, description, options, ...place.rejection }

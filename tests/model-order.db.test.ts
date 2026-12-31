@@ -710,9 +710,9 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const paused = await resolveModelDispatch(pool, ctx, { harness: 'claude_code', model: 'acct-sonnet-c' })
     assert.deepEqual([paused.kind === 'none' && paused.reason, paused.kind === 'none' && paused.card.description], ['pickedUnavailable', 'Claude Code 的 acct-sonnet-c 暂时不可用'])
     await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [claude])
-    // 云端 without the person's E2B key: the card says so.
+    // Official Cloud edition forbids BYO E2B: cloudNotConfigured never offers e2bKey.
     const cloud = await resolveModelDispatch(pool, ctx, null, 'cloud')
-    assert.deepEqual([cloud.kind, cloud.kind === 'none' && cloud.reason, cloud.kind === 'none' && cloud.card.options.map(option => option.action)], ['none', 'cloudNotConfigured', ['e2bKey', 'modelSettings']])
+    assert.deepEqual([cloud.kind, cloud.kind === 'none' && cloud.reason, cloud.kind === 'none' && cloud.card.description, cloud.kind === 'none' && cloud.card.options.map(option => option.action)], ['none', 'cloudNotConfigured', '云端暂时无法启动', ['modelSettings']])
     // An emptied list: noModels.
     for (const entry of (await order.orderView(pool, scope)).entries) await order.changeOrder(pool, scope, { kind: 'remove', id: entry.id })
     const none = await resolveModelDispatch(pool, ctx)

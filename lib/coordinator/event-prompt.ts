@@ -2,6 +2,7 @@ import { handoffPrompt, type HandoffPayload } from '@/lib/attention/handoff'
 import type { CoordinatorEventKind, CoordinatorEventTier } from '@/lib/db/schema'
 import { PUBLICATION_ERRORS, type PublicationErrorCode } from '@/lib/run-publication-result'
 import { pullRequestSchema } from '@/lib/issue-metadata'
+import { byoE2BKeyEnabled } from '@/lib/secrets/flag'
 
 type CoordinatorPromptEvent = {
   kind: CoordinatorEventKind
@@ -169,7 +170,9 @@ export function eventPrompt(event: CoordinatorPromptEvent): string {
       return [
         `[Event] Factory run ${event.runId} for task ${payload.taskId} cannot start on device ${payload.deviceId}: ${payload.reasonCode}.`,
         event.issueId ? `Issue: ${event.issueId}.` : null,
-        'It stays queued and starts by itself when the device is back. Tell the person only if they are waiting on it; a cloud computer needs their own E2B key.',
+        byoE2BKeyEnabled()
+          ? 'It stays queued and starts by itself when the device is back. Tell the person only if they are waiting on it; a cloud computer needs their own E2B key.'
+          : 'It stays queued and starts by itself when the device is back. Tell the person only if they are waiting on it.',
         note,
       ].filter(Boolean).join('\n')
     case 'run_redispatched':
