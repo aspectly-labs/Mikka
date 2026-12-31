@@ -105,6 +105,22 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
   return session
 }
 
+function acquireSharedSession(database: { options: PoolConfig }, channel: Channel): SharedSession {
+  const id = `${channel}:${String(database.options?.connectionString ?? database.options?.host ?? '')}:${String(database.options?.database ?? '')}`
+  let session = sharedSessions.get(id)
+  if (!session) { session = openSharedSession(database, channel, id); sharedSessions.set(id, session) }
+  clearTimeout(session.idle)
+  session.idle = undefined
+  return session
+}
+
+function releaseSharedSubscriber(current: SharedSession, subscriber: SharedSubscriber): void {
+  if (!current.subscribers.delete(subscriber) || current.subscribers.size) return
+  clearTimeout(current.idle)
+  current.idle = setTimeout(() => { if (!current.subscribers.size) void current.close() }, SHARED_IDLE_MS)
+  current.idle.unref?.()
+}
+
 /**
  * Waits on `channel` for any of `keys` over one direct session per process,
  * shared by every concurrent waiter (a long poll per idle device must not hold
@@ -112,32 +128,22 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
  */
 export async function subscribeShared(database: { options: PoolConfig }, channel: Channel, keys: readonly string[], signal?: AbortSignal): Promise<SharedSubscription | null> {
   if (signal?.aborted) return null
-  const id = `${channel}:${String(database.options?.connectionString ?? database.options?.host ?? '')}:${String(database.options?.database ?? '')}`
-  let session = sharedSessions.get(id)
-  if (!session) { session = openSharedSession(database, channel, id); sharedSessions.set(id, session) }
-  clearTimeout(session.idle)
-  session.idle = undefined
+  const current = acquireSharedSession(database, channel)
   let heard = false, lost = false, wake: (() => void) | undefined
   const subscriber: SharedSubscriber = {
     keys: new Set(keys),
     notify: () => { heard = true; wake?.() },
     lost: () => { lost = true; heard = true; wake?.() },
   }
-  session.subscribers.add(subscriber)
-  const current = session
-  const leave = () => {
-    if (!current.subscribers.delete(subscriber) || current.subscribers.size) return
-    clearTimeout(current.idle)
-    current.idle = setTimeout(() => { if (!current.subscribers.size) void current.close() }, SHARED_IDLE_MS)
-    current.idle.unref?.()
-  }
+  current.subscribers.add(subscriber)
+  const leave = () => releaseSharedSubscriber(current, subscriber)
   let cancel = () => {}
   const cancelled = new Promise<false>(resolve => {
     cancel = () => { leave(); resolve(false) }
     signal?.addEventListener('abort', cancel, { once: true })
   })
   let ready: boolean
-  try { ready = await Promise.race([session.ready, cancelled]) }
+  try { ready = await Promise.race([current.ready, cancelled]) }
   finally { signal?.removeEventListener('abort', cancel) }
   if (!ready || signal?.aborted) { leave(); return null }
   return {
@@ -170,26 +176,17 @@ export function subscribeSharedCallback(
   onNotify: (payload: string) => void,
   onLost?: () => void,
 ): { addKey(key: string): void; ready: Promise<boolean>; close(): void } {
-  const id = `${channel}:${String(database.options?.connectionString ?? database.options?.host ?? '')}:${String(database.options?.database ?? '')}`
-  let session = sharedSessions.get(id)
-  if (!session) { session = openSharedSession(database, channel, id); sharedSessions.set(id, session) }
-  clearTimeout(session.idle)
-  session.idle = undefined
+  const current = acquireSharedSession(database, channel)
   const subscriber: SharedSubscriber = {
     keys: new Set(initialKeys),
     notify: onNotify,
     lost: () => { onLost?.() },
   }
-  session.subscribers.add(subscriber)
-  const current = session
+  current.subscribers.add(subscriber)
+  const leave = () => releaseSharedSubscriber(current, subscriber)
   return {
     addKey(key: string) { subscriber.keys.add(key) },
     ready: current.ready,
-    close() {
-      if (!current.subscribers.delete(subscriber) || current.subscribers.size) return
-      clearTimeout(current.idle)
-      current.idle = setTimeout(() => { if (!current.subscribers.size) void current.close() }, SHARED_IDLE_MS)
-      current.idle.unref?.()
-    },
+    close: leave,
   }
 }
