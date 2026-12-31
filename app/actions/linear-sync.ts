@@ -7,7 +7,7 @@ export async function startLinearOAuth() {
   const user = await requireUser()
   const authorization = await createLinearAuthorizationUrl(user.id)
   ;(await cookies()).set(LINEAR_OAUTH_STATE_COOKIE, authorization.state, stateCookieOptions(600))
-  return { url: authorization.url }
+  return { url: authorization.url, authAttemptId: authorization.authAttemptId }
 }
 
 export async function disconnectLinearAccount() {

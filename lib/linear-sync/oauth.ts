@@ -3,13 +3,14 @@ import { randomBytes, createHash } from 'node:crypto'
 import { and, eq, gt, lt } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { linearConnections, linearOAuthStates, linearTeamSyncs } from '@/lib/db/schema'
-import { ownerIntegrationSettingsChanged, ownerWorkspaceSettingsChanged } from '@/lib/live/lists'
+import { ownerIntegrationSettingsChanged, ownerLinearAuthChanged, ownerWorkspaceSettingsChanged } from '@/lib/live/lists'
 import { authBaseURL } from '@/lib/auth'
 import { withBasePath } from '@/lib/base-path'
 import { LOCALHOST_HOSTNAME } from '@/lib/env/hosts'
 import { readEnv } from '@/lib/env/server'
 import { hashValue, seal, unseal } from './crypto'
 import { linearIdentity } from './client'
+import { clearLinearAuthCompletion, linearAuthAttemptId, recordLinearAuthCompletion } from './oauth-completion'
 import { oauthCredentials, postToken } from './tokens'
 export const LINEAR_OAUTH_STATE_COOKIE = 'linear-oauth-state'
 const LINEAR_OAUTH_CALLBACK_PATH = withBasePath('/api/integrations/linear/callback')
@@ -32,6 +33,7 @@ export async function createLinearAuthorizationUrl(userId: string) {
   const { clientId } = oauthCredentials()
   const redirectUri = linearRedirectUrl()
   const state = randomBytes(32).toString('base64url')
+  const authAttemptId = linearAuthAttemptId(state)
   const verifier = randomBytes(32).toString('base64url')
   const challenge = createHash('sha256').update(verifier).digest('base64url')
   await db.delete(linearOAuthStates).where(and(eq(linearOAuthStates.userId, userId), lt(linearOAuthStates.expiresAt, new Date())))
@@ -47,7 +49,7 @@ export async function createLinearAuthorizationUrl(userId: string) {
     code_challenge_method: 'S256',
     prompt: 'consent',
   }).toString()
-  return { url: url.toString(), state }
+  return { url: url.toString(), state, authAttemptId }
 }
 
 export async function exchangeLinearCode(state: string, code: string, userId: string) {
@@ -61,9 +63,12 @@ export async function exchangeLinearCode(state: string, code: string, userId: st
   const token = await postToken(new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: grant.verifier }))
   const identity = await linearIdentity(token.access_token)
   const old = await db.select({ organizationId: linearConnections.organizationId }).from(linearConnections).where(eq(linearConnections.userId, grant.userId)).limit(1)
+  const completedAt = new Date()
+  const authAttemptId = linearAuthAttemptId(state)
+  const reauthorizedAt = completedAt.toISOString()
   await db.transaction(async tx => {
     if (old[0] && old[0].organizationId !== identity.organization.id) {
-      await tx.update(linearTeamSyncs).set({ active: false, updatedAt: new Date() }).where(eq(linearTeamSyncs.ownerId, grant.userId))
+      await tx.update(linearTeamSyncs).set({ active: false, updatedAt: completedAt }).where(eq(linearTeamSyncs.ownerId, grant.userId))
     }
     await tx.insert(linearConnections).values({
       userId: grant.userId,
@@ -72,7 +77,8 @@ export async function exchangeLinearCode(state: string, code: string, userId: st
       organizationName: identity.organization.name,
       accessToken: seal(token.access_token),
       refreshToken: seal(token.refresh_token),
-      expiresAt: new Date(Date.now() + token.expires_in * 1000),
+      expiresAt: new Date(completedAt.getTime() + token.expires_in * 1000),
+      updatedAt: completedAt,
     }).onConflictDoUpdate({
       target: linearConnections.userId,
       set: {
@@ -81,15 +87,16 @@ export async function exchangeLinearCode(state: string, code: string, userId: st
         organizationName: identity.organization.name,
         accessToken: seal(token.access_token),
         refreshToken: seal(token.refresh_token),
-        expiresAt: new Date(Date.now() + token.expires_in * 1000),
+        expiresAt: new Date(completedAt.getTime() + token.expires_in * 1000),
         revokedAt: null,
-        updatedAt: new Date(),
+        updatedAt: completedAt,
       },
     })
     await ownerWorkspaceSettingsChanged(tx, grant.userId)
-    await ownerIntegrationSettingsChanged(tx, grant.userId)
+    await ownerLinearAuthChanged(tx, grant.userId, authAttemptId)
   })
-  return grant.userId
+  recordLinearAuthCompletion(grant.userId, { authAttemptId, reauthorizedAt })
+  return { userId: grant.userId, authAttemptId, reauthorizedAt }
 }
 
 export async function disconnectLinear(userId: string) {
@@ -111,4 +118,5 @@ export async function disconnectLinear(userId: string) {
     await ownerWorkspaceSettingsChanged(tx, userId)
     await ownerIntegrationSettingsChanged(tx, userId)
   })
+  clearLinearAuthCompletion(userId)
 }

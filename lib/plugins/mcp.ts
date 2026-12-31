@@ -29,19 +29,22 @@ type McpResult = { tools: unknown[]; nextCursor: string | null } | Record<string
  * or mcpOutcomeUnknown once a tool call was sent.
  */
 export async function runMcpCommand(target: () => Promise<McpTarget>, command: { resourceUri: string }, dependencies?: McpDependencies, hooks?: {
-  ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined;
+  ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined; timeoutMs?: number;
 }): Promise<McpAppResourceResult | { error: string }>
 export async function runMcpCommand(target: () => Promise<McpTarget>, command: { cursor?: string } | { name: string; arguments: Record<string, unknown> }, dependencies?: McpDependencies, hooks?: {
   ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined;
   beforeCall?: (client: MCPClient, command: Extract<McpCommand, { name: string }>, signal: AbortSignal) => Promise<unknown>;
+  timeoutMs?: number;
 }): Promise<McpResult | { error: string }>
 export async function runMcpCommand(target: () => Promise<McpTarget>, command: McpCommand, dependencies?: McpDependencies, hooks?: {
   ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined;
   beforeCall?: (client: MCPClient, command: Extract<McpCommand, { name: string }>, signal: AbortSignal) => Promise<unknown>;
+  timeoutMs?: number;
 }): Promise<McpResult | McpAppResourceResult | { error: string }>
 export async function runMcpCommand(target: () => Promise<McpTarget>, command: McpCommand, dependencies: McpDependencies = {}, hooks: {
   ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined;
   beforeCall?: (client: MCPClient, command: Extract<McpCommand, { name: string }>, signal: AbortSignal) => Promise<unknown>;
+  timeoutMs?: number;
 } = {}): Promise<McpResult | McpAppResourceResult | { error: string }> {
   if ('resourceUri' in command) {
     try { parseUiResourceUri(command.resourceUri) } catch (error) {
@@ -50,7 +53,10 @@ export async function runMcpCommand(target: () => Promise<McpTarget>, command: M
   }
   let client: MCPClient | undefined
   let transport: ReturnType<typeof publicMcpFetch> | undefined
-  const signal = AbortSignal.timeout(25_000)
+  const boundedTimeout = typeof hooks.timeoutMs === 'number' && Number.isFinite(hooks.timeoutMs)
+    ? Math.max(1_000, Math.min(25_000, Math.trunc(hooks.timeoutMs)))
+    : 25_000
+  const signal = AbortSignal.timeout(boundedTimeout)
   let dispatched = false
   let stage: McpStage = 'target'
   let host: string | undefined

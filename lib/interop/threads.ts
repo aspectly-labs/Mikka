@@ -12,6 +12,7 @@ import { latestThreadRunsSql } from '@/lib/threads/history-sql'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
+import { publishThreadStream } from './thread-stream'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ContinuationGrantRequired, hasExplicitContinuationGrant, type ContinuationSubject } from './continuation-grant'
 import { aclParams, aclPredicate, admitPrincipal, principalOwner, principalReader, principalSender, principalSubject, requireInterop, type InteropPrincipal } from './principal'
@@ -200,5 +201,6 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
     throw error
   }
   await pool.query(`UPDATE interop_thread_sends SET result=$5 WHERE "rootRunId"=$1 AND "senderKind"=$2 AND "senderId"=$3 AND key=$4`, [...receipt, JSON.stringify(result)])
+  publishThreadStream(chain.rootRunId, { kind: 'message', runId: result.runId })
   return { ...threadReference(chain), ...result }
 }

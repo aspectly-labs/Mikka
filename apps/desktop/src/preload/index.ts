@@ -91,6 +91,11 @@ if (appOrigin === RENDERER_ORIGIN && window.top === window && localOrigin === RE
       write: (patch: unknown) => ipcRenderer.invoke(IPC.appSettingsWrite, patch),
     },
     tray: trayBridge(windowKind, state => ipcRenderer.invoke(IPC.trayUpdate, state)),
+    shell: {
+      openInEditor: (input: unknown) => ipcRenderer.invoke(IPC.shellOpenInEditor, input),
+      openInTerminal: (input: unknown) => ipcRenderer.invoke(IPC.shellOpenInTerminal, input),
+      revealPath: (input: unknown) => ipcRenderer.invoke(IPC.shellRevealPath, input),
+    },
   } satisfies MikkaBridge
   // Bind clicks to the identity actually returned to this document, never
   // whichever account happens to be active by the time main gets the IPC.

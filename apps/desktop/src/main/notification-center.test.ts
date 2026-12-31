@@ -120,3 +120,34 @@ test('access changes only for OS permission refusals', () => {
     assert.equal(center.access(), access, error)
   }
 })
+
+test('needs_you and completed notifications deliver validated href and mikka://app/mikka/... deep-links and reject traversal', () => {
+  const recorder = recordingSink()
+  const delivered: { href: string; deepLink: string }[] = []
+  const center = new NotificationCenter(recorder.sink, (href, deepLink) => delivered.push({ href, deepLink }), () => 0)
+
+  center.show({
+    id: 'need-1',
+    kind: 'needs_you',
+    title: 'Question waiting',
+    body: 'Choose deployment target',
+    href: '/?view=thread%3At1&question=q1',
+  })
+  center.show({
+    id: 'done-1',
+    kind: 'completed',
+    title: 'Thread completed',
+    body: 'Ready for review',
+    href: 'mikka://app/mikka/?view=thread%3At2',
+  })
+  assert.throws(() => center.show({ id: 'bad-1', kind: 'needs_you', title: 'x', body: 'y', href: 'mikka://app/mikka/api/secret' }))
+  assert.throws(() => center.show({ id: 'bad-2', kind: 'completed', title: 'x', body: 'y', href: '/threads/../secret' }))
+
+  assert.equal(recorder.shown.length, 2)
+  recorder.shown[0]!.onClick()
+  recorder.shown[1]!.onClick()
+  assert.deepEqual(delivered, [
+    { href: '/?view=thread%3At1&question=q1', deepLink: 'mikka://app/mikka/?view=thread%3At1&question=q1' },
+    { href: '/?view=thread%3At2', deepLink: 'mikka://app/mikka/?view=thread%3At2' },
+  ])
+})

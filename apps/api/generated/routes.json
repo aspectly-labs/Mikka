@@ -338,6 +338,16 @@
       "sourceHash": "338e6b96214f4c958189a56f8e63302b63ba6d0b25407f6a6ba540e63eaf7db1"
     },
     {
+      "path": "/mikka/api/bots/[botId]/mcp",
+      "template": "/api/bots/[botId]/mcp",
+      "source": "app/api/bots/[botId]/mcp/route.ts",
+      "methods": [
+        "GET",
+        "PUT"
+      ],
+      "sourceHash": "adc7cf84980f40087a10e4d0a7bb8c380839500bf9767b67273032a22aee0123"
+    },
+    {
       "path": "/mikka/api/bots/[botId]/subagents",
       "template": "/api/bots/[botId]/subagents",
       "source": "app/api/bots/[botId]/subagents/route.ts",
@@ -1613,7 +1623,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "bbb7278a1124d4c3c8f915b10eebb4c1a228e6d76eb6cf9f217d8eb768e799a6"
+      "sourceHash": "5b2abf5c3af594fcc5da71e7f4e1b5aecc0fa5c6214d5934c79f186447c9e9d9"
     },
     {
       "path": "/mikka/api/integrations/mcp",
@@ -1674,6 +1684,15 @@
       "sourceHash": "0ebd81a93d76e909b800e267b13652cab5958e268690d2bd5c677a9675424d71"
     },
     {
+      "path": "/mikka/api/integrations/mcp/[id]/discover",
+      "template": "/api/integrations/mcp/[id]/discover",
+      "source": "app/api/integrations/mcp/[id]/discover/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "5a14c46d0915e59ed5d608529848d7ad4245834e56190640a2652f09c306d65d"
+    },
+    {
       "path": "/mikka/api/integrations/mcp/[id]/environments",
       "template": "/api/integrations/mcp/[id]/environments",
       "source": "app/api/integrations/mcp/[id]/environments/route.ts",
@@ -1708,6 +1727,16 @@
         "GET"
       ],
       "sourceHash": "94ae92b75792e3fcd25cbfc9639c915bbd003f6735413e614b3c4b5ed8eebbaa"
+    },
+    {
+      "path": "/mikka/api/integrations/mcp/[id]/tools",
+      "template": "/api/integrations/mcp/[id]/tools",
+      "source": "app/api/integrations/mcp/[id]/tools/route.ts",
+      "methods": [
+        "GET",
+        "PATCH"
+      ],
+      "sourceHash": "7e611924d30ffcca69f68977cdbe5f1f1a86f7bfdc1c9a7e5ff7a70f15de187e"
     },
     {
       "path": "/mikka/api/integrations/mcp/[id]/tools/[name]",
@@ -3284,6 +3313,15 @@
         "POST"
       ],
       "sourceHash": "05db6753cb464e5d3104816e3d2414f4fa2b82b813f05217e5686c11e6fc55ae"
+    },
+    {
+      "path": "/mikka/api/v1/threads/[runId]/stream",
+      "template": "/api/v1/threads/[runId]/stream",
+      "source": "app/api/v1/threads/[runId]/stream/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "1c87a792e6630f9090ee5ef98bbb6a477bb9e026aa3ce9aa6b5dc95a1213b436"
     },
     {
       "path": "/mikka/api/version",

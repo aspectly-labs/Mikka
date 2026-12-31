@@ -12,7 +12,7 @@ import { nativeFactoryItem } from './native-factory-menu'
 import { desktopProfiles } from './desktop-profiles'
 import { registerBridge } from './bridge'
 import { allowBundledRequest, allowsOfficialUpdateGate, officialAccount } from './server-policy'
-import { NotificationCenter } from './notification-center'
+import { NotificationCenter, deliverNotificationClick } from './notification-center'
 import { appExternalUrl, isTrustedFrame, navigationDecision } from './security'
 import { Updates, updateCopy, updateFailure } from './updates'
 import { UpdateGate, gateCopy, gateView, type GateState } from './launch-update'
@@ -35,7 +35,7 @@ import { openBundledWebPage } from './bundled-web'
 import { applicationMenu, unresponsiveChoice, unresponsiveCopy } from './window-menu'
 import type { DesktopMenuCommand, DesktopNotificationAccess, DesktopTrayState } from '@mikka/protocol/bridge'
 import { guardAppAction, closeWindowTarget } from './window-actions'
-import { trayCopy, trayMenu } from './tray'
+import { trayMenu, traySummary } from './tray'
 import { TRAY_ICON_1X, TRAY_ICON_2X } from './tray-icon'
 import { markStartup } from '../startup'
 import { DesktopTelemetry } from './telemetry'
@@ -96,16 +96,14 @@ app.on('open-url', (event, url) => {
   if (appLinks.accepts(url)) bringToFront()
 })
 
-function deliverClick(href: string): void {
-  if (gate) { bringToFront(); return }
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    pendingClick = href
-    return
-  }
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.show()
-  mainWindow.focus()
-  mainWindow.webContents.send(IPC.notificationsClicked, href)
+function deliverClick(href: string, deepLink?: string): void {
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+  deliverNotificationClick(href, deepLink, {
+    gated: gate !== null, bundled: BUNDLED, platform: process.platform, hasWindow: win !== null, windowReady: app.isReady(),
+    trustedFrame: win !== null && isTrustedFrame(win.webContents.getURL(), PAGE_URL), bringToFront, setPending: next => { pendingClick = next }, createWindow: createMainWindow,
+    focusWindow: () => { if (win!.isMinimized()) win!.restore(); win!.show(); if (process.platform === 'darwin') app.focus({ steal: true }); win!.focus() },
+    sendClick: next => { win!.webContents.send(IPC.notificationsClicked, next) }, loadDeepLink: url => { void win!.loadURL(url) },
+  })
 }
 
 /** Every Mikka page this app shows (main and child windows), for pushes the page subscribes to. */
@@ -325,6 +323,7 @@ let trayState = signedOutTray
 
 function resetTray(): void {
   trayState = signedOutTray
+  notifications.setBadge(0)
   renderTray()
 }
 
@@ -350,6 +349,7 @@ function renderTray(): void {
   if (!tray || tray.isDestroyed()) return
   const locale = app.getLocale()
   const state = trayState
+  const summary = traySummary(state, locale)
   tray.setContextMenu(Menu.buildFromTemplate(trayMenu(state, locale, {
     factory: factoryMenuItem(),
     openHref: guardAppAction(() => gate !== null, bringToFront, href => {
@@ -362,9 +362,8 @@ function renderTray(): void {
     }),
     openApp: bringToFront,
   })))
-  // The menu bar shows the waiting count beside the mark on macOS, as Capy's tray item does.
-  if (process.platform === 'darwin') tray.setTitle(trayState.signedIn && trayState.waiting > 0 ? String(trayState.waiting) : '')
-  tray.setToolTip(trayCopy(locale).tooltip)
+  if (process.platform === 'darwin') tray.setTitle(summary.title)
+  tray.setToolTip(summary.tooltip)
 }
 
 /** The tray / menu bar icon (decision C6). Its menu fills in once the page reports its threads. */
@@ -379,6 +378,7 @@ function installTray(): void {
 
 function updateTray(raw: unknown): void {
   trayState = desktopTrayState.parse(raw)
+  notifications.setBadge(traySummary(trayState, app.getLocale()).badgeCount)
   renderTray()
 }
 
