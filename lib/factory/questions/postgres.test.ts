@@ -323,15 +323,19 @@ test(
         const { seedBoundBot, seedIssue } = await import('../../../tests/support/workspace-admin-db');
         const templates = templateModelsFixture([ALLOWED_MODEL]);
         const previousEdition = process.env.MIKKA_EDITION;
+        const previousAuthUrl = process.env.BETTER_AUTH_URL;
         const previousRoutes = process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES;
         const previousE2bKey = process.env.E2B_API_KEY;
         process.env.MIKKA_EDITION = 'community';
+        delete process.env.BETTER_AUTH_URL;
         process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'codex_cpa';
         process.env.E2B_API_KEY = 'synthetic-question-e2b-key';
         t.after(() => {
           templates.restore();
           if (previousEdition === undefined) delete process.env.MIKKA_EDITION;
           else process.env.MIKKA_EDITION = previousEdition;
+          if (previousAuthUrl === undefined) delete process.env.BETTER_AUTH_URL;
+          else process.env.BETTER_AUTH_URL = previousAuthUrl;
           if (previousRoutes === undefined) delete process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES;
           else process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = previousRoutes;
           if (previousE2bKey === undefined) delete process.env.E2B_API_KEY;

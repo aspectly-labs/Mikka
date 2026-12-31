@@ -7,7 +7,7 @@ import { localRunFixture } from './support/local-run-fixture'
 import { cleanAllowedModels } from './support/allowed-model'
 
 test('shared Eve admission compares the displayed account and delivery keeps the admitted choice', { skip: !dbUrl }, async t => {
-  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'community',
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'community', BETTER_AUTH_URL: undefined,
     MIKKA_LITELLM_URL: 'http://127.0.0.1:11438/v1', MIKKA_LITELLM_MASTER_KEY: 'test-only',
     WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
   const { db, pool } = await import('../lib/db')

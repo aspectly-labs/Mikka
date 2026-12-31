@@ -648,7 +648,8 @@ dbTest('archive and pin writers publish exact directory scopes after commit and 
     } catch (error) { errors.push(error); response.writeHead(500).end() }
   })
   receiver.listen(0, '127.0.0.1'); await once(receiver, 'listening')
-  const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
+  const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET, authUrl: process.env.BETTER_AUTH_URL }
+  delete process.env.BETTER_AUTH_URL
   process.env.DEVICE_GATEWAY_URL = `http://127.0.0.1:${(receiver.address() as { port: number }).port}`
   process.env.DEVICE_GATEWAY_PUSH_SECRET = 'settings-directory-live-fixture'
   const drain = async () => { while (scheduledLive.length) { const work = scheduledLive.shift()!; await (typeof work === 'function' ? work() : work) } assert.deepEqual(errors, []) }
@@ -689,6 +690,7 @@ dbTest('archive and pin writers publish exact directory scopes after commit and 
     await workspacePool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, member])
     if (previous.url === undefined) delete process.env.DEVICE_GATEWAY_URL; else process.env.DEVICE_GATEWAY_URL = previous.url
     if (previous.secret === undefined) delete process.env.DEVICE_GATEWAY_PUSH_SECRET; else process.env.DEVICE_GATEWAY_PUSH_SECRET = previous.secret
+    if (previous.authUrl === undefined) delete process.env.BETTER_AUTH_URL; else process.env.BETTER_AUTH_URL = previous.authUrl
     receiver.closeAllConnections(); await new Promise<void>(resolve => receiver.close(() => resolve()))
   }
 })
