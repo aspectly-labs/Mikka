@@ -135,6 +135,7 @@ interface ThreadStreamAttemptDelta {
   nextSeq: number
   nextPending: string
   textDelta: string
+  hasMore: boolean
   messages: { id: string; text: string; createdAt: string }[]
 }
 
@@ -152,6 +153,7 @@ export interface ThreadStreamDelta {
   threadId?: string
   rootRunId: string
   latestRunId: string
+  hasMore: boolean
   attempts: ThreadStreamAttemptDelta[]
 }
 
@@ -161,8 +163,12 @@ function textFromChunkRows(rows: readonly { chunk: Record<string, unknown> }[]):
   let text = ''
   let ended = false
   for (const row of rows) {
-    if (row.chunk.type === 'text-delta' && typeof row.chunk.delta === 'string') text += row.chunk.delta
-    else if (row.chunk.type === 'text-end' || row.chunk.type === 'finish') ended = true
+    if (row.chunk.type === 'text-delta' && typeof row.chunk.delta === 'string') {
+      text += row.chunk.delta
+      ended = false
+    } else if (row.chunk.type === 'text-end' || row.chunk.type === 'finish') {
+      ended = true
+    }
   }
   return { text, ended }
 }
@@ -233,7 +239,8 @@ export async function readThreadStreamSnapshot(principal: InteropPrincipal, runI
  * Reads only newly appended `run_chunks` rows past each attempt's monotonic `seq`
  * cursor (never clamped at 8 KiB) and messages past each run's `(createdAt, id)`
  * cursor, applying `maskStreamStep` with cross-chunk holdback so secrets split
- * across two chunk flushes never leak unmasked.
+ * across two chunk flushes never leak unmasked. When a burst hits `STREAM_CHUNK_LIMIT`,
+ * `hasMore` stays true and `isFinal` stays false until all pages drain.
  */
 export async function readThreadStreamDelta(
   principal: InteropPrincipal,
@@ -262,9 +269,10 @@ export async function readThreadStreamDelta(
   const attempts: ThreadStreamAttemptDelta[] = chain.attempts.map(attempt => {
     const afterSeq = afterSeqByRun.get(attempt.runId) ?? 0
     const freshChunks = chunksByRun.get(attempt.runId) ?? []
+    const hasMore = freshChunks.length === STREAM_CHUNK_LIMIT
     const nextSeq = freshChunks.at(-1)?.seq ?? afterSeq
     const { text, ended } = textFromChunkRows(freshChunks)
-    const isFinal = isTerminalRunState(attempt.status) || ended
+    const isFinal = !hasMore && (isTerminalRunState(attempt.status) || ended)
     const stepped = maskStreamStep(mask, pendingByRun.get(attempt.runId) ?? '', text, isFinal)
     const cursor = afterMessageByRun.get(attempt.runId)
     const freshMessages = messages
@@ -279,6 +287,7 @@ export async function readThreadStreamDelta(
       nextSeq,
       nextPending: stepped.pending,
       textDelta: stepped.release,
+      hasMore,
       messages: freshMessages,
     }
   })
@@ -286,6 +295,7 @@ export async function readThreadStreamDelta(
     ...threadReference(chain),
     rootRunId: chain.rootRunId,
     latestRunId: chain.latestRunId,
+    hasMore: attempts.some(attempt => attempt.hasMore),
     attempts: attempts.map(attempt => ({
       ...attempt,
       summary: attempt.summary ? mask(attempt.summary) : null,

@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm'
 import { afterDatabaseCommit } from '@/lib/db/commit-effects'
 import { notifyChannel, subscribeSharedCallback, THREAD_STREAM_CHANNEL } from '@/lib/db/listen'
+import { withoutDatabaseClient } from '@/lib/db/request-scope'
 import { db, pool } from '@/lib/db'
 import { agentRuns } from '@/lib/db/schema'
 import { readEnv } from '@/lib/env/server'
@@ -132,8 +133,9 @@ export function notifyThreadStreamAfterCommit(
   runId: string,
   kind: ThreadStreamSignal['kind'],
 ): void {
-  afterDatabaseCommit(executor, `thread-stream:${kind}:${runId}`, async () => {
-    const keys = await resolveThreadStreamKeys(runId)
-    publishThreadStream(runId, { kind, runId, extraKeys: keys })
-  })
+  afterDatabaseCommit(executor, `thread-stream:${kind}:${runId}`, () =>
+    withoutDatabaseClient(async () => {
+      const keys = await resolveThreadStreamKeys(runId)
+      publishThreadStream(runId, { kind, runId, extraKeys: keys })
+    }))
 }

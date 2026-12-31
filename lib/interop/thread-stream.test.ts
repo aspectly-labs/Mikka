@@ -27,8 +27,10 @@ let nextRawDelta = ''
 let nextStatus = 'running'
 let nextSummary: string | null = null
 let nextSeq = 10
+let nextHasMore = false
 let nextNewMessages: { id: string; text: string; createdAt: string }[] = []
 let includeContinuation = false
+let onDeltaRead: (() => void) | undefined
 
 mock.module('@/lib/interop/http', {
   namedExports: {
@@ -91,7 +93,9 @@ mock.module('@/lib/interop/threads', {
       deltaReads += 1
       observedAfterSeqs.push(afterSeqByRun.get(rootRunId) ?? 0)
       observedMessageCursors.push(afterMessageByRun.get(rootRunId))
-      const stepped = maskStreamStep(secretMask, pendingByRun.get(rootRunId) ?? '', nextRawDelta, nextStatus === 'succeeded')
+      const pageHasMore = nextHasMore
+      const isFinal = !pageHasMore && nextStatus === 'succeeded'
+      const stepped = maskStreamStep(secretMask, pendingByRun.get(rootRunId) ?? '', nextRawDelta, isFinal)
       const attempts = [{
         runId: rootRunId,
         attempt: 1,
@@ -100,6 +104,7 @@ mock.module('@/lib/interop/threads', {
         nextSeq,
         nextPending: stepped.pending,
         textDelta: stepped.release,
+        hasMore: pageHasMore,
         messages: nextNewMessages,
       }]
       if (includeContinuation) {
@@ -111,13 +116,16 @@ mock.module('@/lib/interop/threads', {
           nextSeq: 1,
           nextPending: '',
           textDelta: 'Continuation turn started',
+          hasMore: false,
           messages: [],
         })
       }
+      onDeltaRead?.()
       return {
         threadId: durableThreadId,
         rootRunId,
         latestRunId: includeContinuation ? continuationRunId : rootRunId,
+        hasMore: pageHasMore,
         attempts,
       }
     },
@@ -137,7 +145,7 @@ test('thread SSE stream rejects unauthenticated, missing scope, and unauthorized
   assert.equal((await GET(new Request(`https://mikka.test/api/v1/threads/${rootRunId}/stream`), { params: Promise.resolve({ runId: rootRunId }) })).status, 404)
 })
 
-test('thread SSE stream masks secrets split across sequential chunks, wakes on durable threadId for continuations, tracks monotonic seq & message cursors, and cleans up on cancel', async () => {
+test('thread SSE stream masks split secrets, drains >400-chunk bursts before done, wakes on durable threadId, and handles pre-aborted signals', async () => {
   authState = { kind: 'account', scopes: ['threads:read'] }
   snapshotReads = 0
   deltaReads = 0
@@ -146,7 +154,19 @@ test('thread SSE stream masks secrets split across sequential chunks, wakes on d
   includeContinuation = false
   nextStatus = 'running'
   nextSummary = null
+  nextHasMore = false
   nextNewMessages = []
+  onDeltaRead = undefined
+
+  // Pre-aborted request unsubscribes immediately without reading snapshot
+  const aborted = new AbortController()
+  aborted.abort()
+  const abortedRes = await GET(
+    new Request(`https://mikka.test/api/v1/threads/${rootRunId}/stream`, { signal: aborted.signal }),
+    { params: Promise.resolve({ runId: rootRunId }) },
+  )
+  assert.equal(abortedRes.status, 204)
+  assert.equal(snapshotReads, 0)
 
   const controller = new AbortController()
   const response = await GET(
@@ -190,13 +210,20 @@ test('thread SSE stream masks secrets split across sequential chunks, wakes on d
   assert.match(chunk2, /event: delta\ndata: .*"delta":"\[secret:API_KEY\]-after"/)
   assert.equal(chunk2.includes(secretValue), false, 'plaintext secret must never appear in SSE output')
 
-  // Chunk 3: Continuation attempt broadcast via durable threadId wakes stream, then terminal completion closes stream
-  includeContinuation = false
-  nextSeq = 13
-  nextRawDelta = ' done'
+  // Chunk 3 (burst >400): page 1 arrives with status=succeeded AND hasMore=true -> must drain page 2 before emitting done!
+  nextSeq = 412
+  nextHasMore = true
+  nextRawDelta = ' page1'
   nextNewMessages = []
   nextStatus = 'succeeded'
   nextSummary = 'All done'
+  onDeltaRead = () => {
+    // Queue page 2 for immediate drain
+    nextHasMore = false
+    nextSeq = 450
+    nextRawDelta = ' page2-final'
+    onDeltaRead = undefined
+  }
   publishThreadStream(durableThreadId, { kind: 'status', runId: continuationRunId })
 
   let rest = ''
@@ -205,13 +232,15 @@ test('thread SSE stream masks secrets split across sequential chunks, wakes on d
     if (value) rest += decoder.decode(value, { stream: true })
     if (done) break
   }
-  assert.match(rest, /event: status\ndata: .*"status":"succeeded"/)
-  assert.match(rest, /event: delta\ndata: .*"delta":" done"/)
+  assert.match(rest, /event: delta\ndata: .*"delta":" page1"/)
+  assert.match(rest, /event: delta\ndata: .*"delta":" page2-final"/)
   assert.match(rest, /event: done\ndata: .*"status":"succeeded"/)
-  assert.deepEqual(observedAfterSeqs, [10, 11, 12])
+  assert.ok(rest.indexOf('page2-final') < rest.indexOf('event: done'), 'burst page 2 must drain before done closes stream')
+  assert.deepEqual(observedAfterSeqs, [10, 11, 12, 412])
   assert.deepEqual(observedMessageCursors, [
     { createdAt: '2026-12-31T00:00:00.000Z', id: 'msg-50' },
     { createdAt: '2026-12-31T00:00:00.000Z', id: 'msg-50' },
+    { createdAt: '2026-12-31T00:01:00.000Z', id: 'msg-51' },
     { createdAt: '2026-12-31T00:01:00.000Z', id: 'msg-51' },
   ])
 

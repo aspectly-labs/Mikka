@@ -146,6 +146,7 @@ function createThreadSseStream(options: {
         if (!closed && safeEnqueue(sseFrame('error', { error: 'stream_unavailable' }))) close()
       }
 
+      if (signal.aborted) { close(); return }
       const { seqByRun: _s, pendingByRun: _p, messageCursorByRun: _m, ...snapshotPayload } = initial
       if (!safeEnqueue(sseFrame('snapshot', snapshotPayload))) return
       if (closeOnTerminal && isLatestTerminal(initial.attempts)) {
@@ -164,7 +165,9 @@ function createThreadSseStream(options: {
           .then(next => {
             if (closed) return
             const ok = emitDeltaFrames(safeEnqueue, next, sentStatuses, messageCursorByRun, seqByRun, pendingByRun, subscription)
-            if (ok && closeOnTerminal && isLatestTerminal(next.attempts)) {
+            if (!ok) return
+            if (next.hasMore) { queued = true; return }
+            if (closeOnTerminal && isLatestTerminal(next.attempts)) {
               if (safeEnqueue(sseFrame('done', { rootRunId, status: next.attempts.at(-1)?.status ?? 'unknown' }))) close()
             }
           })
@@ -194,8 +197,8 @@ function createThreadSseStream(options: {
 /**
  * Event-driven multi-instance SSE stream for `mikka thread <id> --follow` (zero DB polling).
  * Subscribes and awaits PG `LISTEN` readiness BEFORE reading the initial snapshot to eliminate
- * missed-event races, masks split secrets via `maskStreamStep`, tracks monotonic `run_chunks.seq`
- * and `(createdAt, id)` message cursors, and fails closed if `LISTEN` drops.
+ * missed-event races, masks split secrets via `maskStreamStep`, drains >400-chunk bursts cleanly,
+ * tracks monotonic `run_chunks.seq` and `(createdAt, id)` message cursors, and fails closed if `LISTEN` drops.
  */
 export const GET = defineRoute<'public', 'none', { runId: string }>(
   {
@@ -246,6 +249,10 @@ export const GET = defineRoute<'public', 'none', { runId: string }>(
     )
 
     const ready = await subscription.ready
+    if (request.signal.aborted) {
+      subscription.unsubscribe()
+      return new Response(null, { status: 204 })
+    }
     if (!ready) {
       subscription.unsubscribe()
       return interopJson({ error: 'stream_unavailable' }, 503)
