@@ -13,7 +13,8 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 process.env.MIKKA_BYOS_ENABLED = '1'
 
-test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-source dispatch and Decision admission', { skip: !dbUrl, timeout: 120_000 }, async t => {
+// 41 real-PG subtests including a 21s membership-lease wait and 4 watchdog claim loops.
+test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-source dispatch and Decision admission', { skip: !dbUrl, timeout: 180_000 }, async t => {
   gatewayCatalog(t)
   await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 8 })

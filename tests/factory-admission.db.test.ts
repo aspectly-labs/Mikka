@@ -80,7 +80,12 @@ test('real Factory admission preserves host scope, policy and transaction owners
     await pool.query('INSERT INTO issue_prefixes ("userId",prefix) VALUES ($1,\'FADM\')', [userId])
     await pool.query('INSERT INTO devices (id,"ownerId",name,kind,harnesses,"protocolVersion") VALUES ($1,$2,\'Admission CI computer\',\'local\',$3,3)', [identity.deviceId, userId, JSON.stringify([{ harness: 'codex', installed: true }])])
     await pool.query('INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,\'codex\',\'Admission CI worker\')', [identity.agentId, userId, identity.deviceId])
-    const { workspaceId } = await seedAllowedModel(pool, userId, { deviceIds: [identity.deviceId] })
+    const { workspaceId, connectionId } = await seedAllowedModel(pool, userId, { deviceIds: [identity.deviceId] })
+    const { seedWorkerAssignments } = await import('./support/worker-routing')
+    await seedWorkerAssignments(pool, { ownerId: userId, workspaceId }, {
+      place: 'device', deviceId: identity.deviceId, agentId: identity.agentId, harness: 'codex', model: ALLOWED_MODEL,
+      source: { kind: 'subscription', connectionId },
+    })
     await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl","baseBranch") VALUES ($1,$2,$3,$4,$5,null)', [identity.repoId, identity.deviceId, userId, identity.remoteKey, remoteUrl])
     await pool.query('INSERT INTO issues (id,"userId","workspaceId","ownershipState",title,content,status,priority,scope,"linearSyncPolicy","linearSyncBlocked") VALUES ($1,$2,$4,\'bound\',\'Synthetic admission task\',$3,\'todo\',\'normal\',\'workspace\',\'disabled\',true)', [identity.issueId, userId, JSON.stringify({ type: 'doc', attrs: { mikka: { number: 1 } }, content: [] }), workspaceId])
     const eventId = await addEvent(identity, { destination: options.destination === 'selected' ? { kind: 'device', deviceId: identity.deviceId } : options.destination, delivered: options.delivered })
@@ -137,7 +142,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
       assert.equal(defaultOrder.entries[0].source.kind, 'subscription')
       assert.ok(defaultOrder.entries[0].id.startsWith('default:'))
       assert.ok(!defaultOrder.entries[0].id.includes('\u0000'), 'the default row id is safe to freeze in JSONB')
-      assert.deepEqual(run.agentDefinition.modelDispatch.entry, defaultOrder.entries[0], 'admission preserves the chosen model and credential identity')
+      assert.deepEqual(run.agentDefinition.modelDispatch.entry, { ...defaultOrder.entries[0], id: 'implementer' }, 'admission preserves the assigned Worker model and credential identity')
       assert.equal(run.agentDefinition.repositoryAdmission.authority, 'owner_credential')
       assert.equal(run.agentDefinition.repositoryAdmission.approvedAt, undefined)
       assert.equal(run.agentDefinition.repositoryAdmission.remoteKey, f.remoteKey)
@@ -379,7 +384,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
 
     await t.test('destination, delivery and source identity cannot be discarded by an internal dispatch', async () => {
       for (const [options, rejection] of [
-        [{ destination: { kind: 'device', deviceId: randomUUID() } }, /runInvalid/],
+        [{ destination: { kind: 'device', deviceId: randomUUID() } }, /factorySourceMismatch/],
         [{ destination: { kind: 'cloud' } }, /factorySourceMismatch/],
         [{ destination: { kind: 'device' } }, /factorySourceMismatch/],
         [{ destination: 'selected', delivered: false }, /runInvalid/],

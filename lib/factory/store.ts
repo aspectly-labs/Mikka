@@ -27,7 +27,7 @@ import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartReco
 import { quotaContinuationMatches } from "../run-quota-continuation";
 import { sameRunInput } from '../run-prompt-copy'
 import { sameExecutionTarget } from '../execution-identity'
-import { factoryRunBotMatches, factoryStageAccountMatches } from './run-scope'
+import { factoryRunBotMatches, factoryStageAccountMatches, factoryStageExecutionMatches } from './run-scope'
 import { AgentProfileError } from './agent-profile-definition'
 import { randomUUID } from "node:crypto";
 import { factoryChanged } from '../live/factory';
@@ -417,10 +417,10 @@ async function applyBindRunChange(
     lt(factoryAttempts.position, attempt.position), isNotNull(factoryAttempts.runId),
   )).orderBy(desc(factoryAttempts.position)).limit(1);
   if (bound?.runId) {
-    const [prior] = await database.select({ deviceId: agentRuns.deviceId, deviceRepoId: agentRuns.deviceRepoId, agentId: agentRuns.agentId, agentDefinition: agentRuns.agentDefinition })
+    const [prior] = await database.select({ id: agentRuns.id, deviceId: agentRuns.deviceId, deviceRepoId: agentRuns.deviceRepoId, agentId: agentRuns.agentId, agentDefinition: agentRuns.agentDefinition })
       .from(agentRuns).where(and(eq(agentRuns.id, bound.runId), eq(agentRuns.userId, task.userId),
         eq(agentRuns.issueId, task.issueId), eq(agentRuns.workspaceId, run.workspaceId), isNull(agentRuns.deletedAt))).for('share');
-    if (!prior || !sameExecutionTarget(prior,run) ||
+    if (!prior || !(await factoryStageExecutionMatches(tx, task, attempt.id, prior, run)) ||
         !(await factoryStageAccountMatches(tx, task, prior, run)))
       throw new AgentProfileError('agentProfileModelUnavailable');
   }
