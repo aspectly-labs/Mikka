@@ -38,6 +38,7 @@ test("thread filesystem snapshots and worker claims stay with the assigned task 
   const savedEnv: [string, string | undefined][] = [
     ['MIKKA_DATABASE_URL', process.env.MIKKA_DATABASE_URL], ['DATABASE_URL', process.env.DATABASE_URL],
     ['E2B_CODEX_TEMPLATE', process.env.E2B_CODEX_TEMPLATE], ['MIKKA_THREAD_SNAPSHOTS', process.env.MIKKA_THREAD_SNAPSHOTS],
+    ['E2B_API_KEY', process.env.E2B_API_KEY], ['E2B_TEAM_ID', process.env.E2B_TEAM_ID],
     ['MIKKA_CLOUD_WORKER_URL', process.env.MIKKA_CLOUD_WORKER_URL], ['MIKKA_CLOUD_WORKER_SHA', process.env.MIKKA_CLOUD_WORKER_SHA],
   ];
   const templates = templateModelsFixture();
@@ -49,6 +50,8 @@ test("thread filesystem snapshots and worker claims stay with the assigned task 
       await pool.query(await readFile(new URL(f, dir), "utf8"));
     process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
     process.env.MIKKA_THREAD_SNAPSHOTS = '1';
+    process.env.E2B_API_KEY = 'synthetic-only';
+    process.env.E2B_TEAM_ID = 'fixture';
     process.env.MIKKA_CLOUD_WORKER_URL = 'https://worker.example.invalid/mikka';
     const db = await import("../db");
     appPool = db.pool;

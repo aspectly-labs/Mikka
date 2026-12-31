@@ -213,6 +213,8 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
           await assert.rejects(() => queueCloudRun(pool, actor, input))
           delete process.env.MIKKA_CLOUDFLARE_TASKS_DISABLED
           const { runId: sponsored } = await queueCloudRun(pool, actor, input)
+          const { bindCloudWorkerFixture } = await import('../tests/support/cloud-worker-admission')
+          await bindCloudWorkerFixture(pool, { userId: requester, issueId: taskId, botId: bot, runId: sponsored })
           const machines = await import('./cloud-computer/thread-machines')
           const originalOrigin = process.env.MIKKA_CLOUD_WORKER_URL
           try {
@@ -274,6 +276,8 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
       try {
         const actor = { userId: requester, workspaceId: workspace }
         const source = await queueCloudRun(pool, actor, { botId: bot, issueId: cloudIssue, agentId: cloudAgent, deviceRepoId: cloudRepo, title: 'Cloud quota', body: '', model: 'gpt-5', subscriptionBindingId: binding })
+        const { bindCloudWorkerFixture } = await import('../tests/support/cloud-worker-admission')
+        await bindCloudWorkerFixture(pool, { userId: requester, issueId: cloudIssue, botId: bot, runId: source.runId })
         const scheduled = (await pool.query('SELECT "workspaceId","agentDefinition" FROM agent_runs WHERE id=$1', [source.runId])).rows[0]
         assert.equal(scheduled.workspaceId, workspace)
         assert.equal(scheduled.agentDefinition.subscription?.bindingId, binding)
