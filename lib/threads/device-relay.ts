@@ -1,0 +1,83 @@
+import 'server-only'
+import type { DeviceForemanCommand, DeviceForemanRequest } from '@mikka/protocol/device'
+import type { ThreadForemanInput } from '@mikka/protocol/eve-foreman'
+import { ActionFailureError } from '../action-error'
+import { pool } from '../db'
+import { pendingDeviceWorkspaces, readDeviceTurn } from '../tenant-data/device-turns'
+import { notifyDeviceWork } from '../device-gateway-notify'
+import { writeTransaction } from '../operations/write-transaction'
+import { requireTaskWorkspace, withTaskWorkspace } from '../task-workspace'
+import { cancelPendingTurn, finishForemanTurn, previousWorkForEve } from './foreman-runtime'
+
+type Actor = { ownerId: string; deviceId: string; tokenId: string }
+type RequestFor<A> = Extract<DeviceForemanRequest,{action:A}>
+
+// The authorising server is the only queue. The device supplies capability
+// names, never a URL, an account id or a destination for another device.
+async function configure({ ownerId,deviceId,tokenId }:Actor, { model,models }:RequestFor<'configure'>) {
+  const result = await writeTransaction(pool,async client=>{
+    const {rowCount}=await client.query(`SELECT 1 FROM devices WHERE id=$1 AND "ownerId"=$2
+      AND kind='local' AND "removedAt" IS NULL AND (enabled OR $3::boolean) FOR UPDATE`,[deviceId,ownerId,!model])
+    if(!rowCount) throw new ActionFailureError('executionPlaceInvalid')
+    const allowed = model ? models ?? [model] : []
+    const pending=await client.query<ThreadForemanInput>(`SELECT workspace_id AS "workspaceId", thread_id AS "threadId",
+        attempt_id AS "attemptId" FROM factory_thread_turns WHERE owner_id=$1 AND execution_device_id=$2
+        AND outcome IS NULL AND (execution_token_id IS DISTINCT FROM $4 OR NOT (runtime->>'model'=ANY($3::text[])))
+        ORDER BY attempt_id FOR UPDATE`, [ownerId,deviceId,allowed,tokenId])
+    for (const turn of pending.rows)
+      await cancelPendingTurn(client,ownerId,turn.workspaceId,turn.threadId,turn.attemptId)
+    if(!model) {
+      await client.query('DELETE FROM device_foremen WHERE device_id=$1 AND owner_id=$2',[deviceId,ownerId])
+      return {configured:false}
+    }
+    const changed=await client.query(`INSERT INTO device_foremen(device_id,owner_id,model,models,token_id,configured_at)
+      VALUES ($1,$2,$3,$4,$5,clock_timestamp())
+      ON CONFLICT(device_id) DO UPDATE SET model=EXCLUDED.model,models=EXCLUDED.models,
+        configured_at=EXCLUDED.configured_at,token_id=EXCLUDED.token_id WHERE device_foremen.owner_id=EXCLUDED.owner_id`,
+      [deviceId,ownerId,model,allowed,tokenId])
+    if(!changed.rowCount) throw new ActionFailureError('executionPlaceInvalid')
+    // A delisted model remains selected and unavailable until its owner chooses another.
+    return {configured:true}
+  })
+  // A model may have become available after the gateway's initial read.
+  if (result.configured) notifyDeviceWork(deviceId)
+  return result
+}
+
+/** A command read is a snapshot. It never claims a job or extends a lease. */
+export async function readDeviceForemanCommand(actor: Actor): Promise<DeviceForemanCommand | null> {
+  for (const { workspaceId } of await pendingDeviceWorkspaces(pool, actor)) {
+    try {
+      const job = await withTaskWorkspace(actor.ownerId, workspaceId, async () => {
+        const turn = await readDeviceTurn(pool, actor, workspaceId)
+        if (!turn) return
+        const { quote, ...input } = turn
+        return { ...input, ...await previousWorkForEve(pool, input, quote) }
+      })
+      if (job) return job
+    } catch (error) {
+      // The owner may still have work elsewhere on this same device.
+      if (!(error instanceof ActionFailureError && error.code === 'workspaceAccessDenied')) throw error
+    }
+  }
+  return null
+}
+
+export async function relayForeman(actor: Actor, request: DeviceForemanRequest) {
+  if (request.action === 'configure') return configure(actor, request)
+  const { ownerId, deviceId, tokenId } = actor
+  const { attemptId } = request
+  const { rows: [row] } = await pool.query<ThreadForemanInput>(`
+    SELECT thread_id AS "threadId", bot_id AS "botId", workspace_id AS "workspaceId"
+    FROM factory_thread_turns WHERE execution_device_id=$1 AND owner_id=$2 AND attempt_id=$3
+      AND execution_token_id=$4 AND stop_requested_at IS NULL`, [deviceId, ownerId, attemptId, tokenId])
+  if (!row) return { accepted: false }
+  try {
+    await requireTaskWorkspace(ownerId, row.workspaceId)
+    await finishForemanTurn({ ...row, ownerId, attemptId }, null, request.result, { deviceId, tokenId })
+    return { accepted: true }
+  } catch (error) {
+    if (error instanceof ActionFailureError) return { accepted: false }
+    throw error
+  }
+}

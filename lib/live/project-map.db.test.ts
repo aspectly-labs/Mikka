@@ -20,6 +20,7 @@ test('project map invalidations use current scope and only committed writes', { 
     },
   } })
   const oldUrl = process.env.DEVICE_GATEWAY_URL, oldSecret = process.env.DEVICE_GATEWAY_PUSH_SECRET
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid'; process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-map-live'
   const { Pool } = await import('pg'), { observePoolCommits } = await import('../db/commit-effects')
   const connection = new Pool({ connectionString: dbUrl, max: 3 }); observePoolCommits(connection)

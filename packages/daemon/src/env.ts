@@ -67,11 +67,39 @@ export interface ChildEnvOptions {
   runId?: string
 }
 
+const childHost = (host?: NodeJS.ProcessEnv) => host ?? process.env
+
+// Claude checks cloud provider switches and bearer tokens before an API
+// key. Keep ordinary machine settings, including the session directories.
+const modelAuthVariables = [
+  /^(?:ANTHROPIC|OPENAI|CODEX|CHATGPT)_(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL|CUSTOM_HEADERS)$/,
+  /^ANTHROPIC_(?:PROFILE|BEDROCK_BASE_URL|VERTEX_BASE_URL|FOUNDRY_BASE_URL)$/,
+  /^OPENAI_(?:ORGANIZATION|ORG_ID|PROJECT_ID)$/,
+  /^CLAUDE_CODE_(?:USE_BEDROCK|USE_VERTEX|USE_FOUNDRY|PROVIDER_MANAGED_BY_HOST|OAUTH_.*|API_KEY_FILE_DESCRIPTOR|SESSION_ACCESS_TOKEN.*)$/,
+]
+
+/** Only for a hosted run with its own assigned model credential. */
+export function hostedWorkerEnvironment(
+  host: NodeJS.ProcessEnv = childHost(), ...overlays: (Readonly<Record<string, string | undefined>> | undefined)[]
+) {
+  const result: Record<string, string> = {}
+  for (const source of [host, ...overlays]) {
+    if (!source) continue
+    for (const name of Object.keys(source)) {
+      const upper = name.toUpperCase()
+      if (upper === "MIKKA_MODEL_API_KEY" || modelAuthVariables.some(pattern => pattern.test(upper))) continue
+      const value = source[name]
+      if (typeof value === "string") result[name] = value
+    }
+  }
+  return result
+}
+
 /** Environment for a spawned child; pass with `extendEnv: false`. */
 export function buildChildEnv(
   options: ChildEnvOptions = {}
 ): Record<string, string> {
-  const host = options.host ?? process.env
+  const host = childHost(options.host)
   const env: Record<string, string> = {}
   for (const name of [...BASE_ENV_ALLOW, ...(options.adapterAllow ?? [])]) {
     const value = host[name]

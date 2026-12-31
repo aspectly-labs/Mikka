@@ -8,7 +8,7 @@ import type { PresenceDevice } from '@mikka/protocol/live-presence'
 const now = 1_800_000_000_000
 const live = { ownerId: 'owner', workspaceId: '10000000-0000-4000-8000-000000000001', revisions: { thread_list: 4 }, deadline: { at: '2027-02-01T00:00:00Z', afterMs: 5_000 } }
 const devices: PresenceDevice[] = [['20000000-0000-4000-8000-000000000001', true, now + 60_000]]
-const env = { DEVICE_GATEWAY_URL: 'https://gateway.example', DEVICE_GATEWAY_PUSH_SECRET: 'fixture-presence-secret' }
+const env = { MIKKA_EDITION: 'cloud', DEVICE_GATEWAY_URL: 'https://gateway.example', DEVICE_GATEWAY_PUSH_SECRET: 'fixture-presence-secret' }
 
 test('presence attaches to the already-resolved home and observed rows without changing list coverage or inputs', () => {
   const before = structuredClone({ live, devices })

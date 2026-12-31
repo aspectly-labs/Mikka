@@ -2,8 +2,9 @@ import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { entryKey } from '@/lib/model-order-plan'
+import { sameExecutionTarget } from '../execution-identity'
 import { factoryEventId } from './event-id'
-import { isBuiltinAgentProfileSelection, profileFixedModel, type AgentProfileSelection } from './agent-profile-definition'
+import { isBuiltinAgentProfileSelection, type AgentProfileSelection } from './agent-profile-definition'
 
 export type ProfileFactoryContext = { attemptId: string; sourceEventId: string; runId?: string }
 type Query = Pick<Pool | PoolClient, 'query'>
@@ -68,8 +69,7 @@ export async function watchdogProfileAdmission(query: Query, input: {
       original.targetEntry.harness !== input.harness || original.targetEntry.model !== input.model ||
       !isDeepStrictEqual({ ...original, targetEntry: undefined }, { ...input.selection, targetEntry: undefined })) return 'invalid'
   if ((original.source === 'default' || original.profileId === 'default') && !isBuiltinAgentProfileSelection(original)) return 'invalid'
-  if ((profileFixedModel(original) || source.agentDefinition.modelDispatch?.mode === 'picked') &&
-      entryKey(original.targetEntry) !== entryKey(input.selection.targetEntry)) return 'invalid'
+  if (entryKey(original.targetEntry) !== entryKey(input.selection.targetEntry)) return 'invalid'
   const observedId = factoryEventId('task-watchdog', `${source.originAttemptId}:${current.sourceEventId}`)
   const retryId = factoryEventId('watchdog-retry', observedId)
   const { rows: events } = await query.query<Event>('SELECT "eventId",request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=ANY($2::uuid[]) FOR SHARE', [current.id, [observedId, retryId]])
@@ -86,7 +86,8 @@ export async function watchdogProfileAdmission(query: Query, input: {
   if (!handoff.rowCount) return 'invalid'
   if (context.runId) {
     const { rows: [run] } = await query.query(`SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE`, [context.runId, input.ownerId, input.issueId])
-    if (!run || run.retryOf !== source.id || run.continuesRunId !== source.id || run.stopRequestedAt ||
+    if (!run || !sameExecutionTarget(source,run) ||
+        run.retryOf !== source.id || run.continuesRunId !== source.id || run.stopRequestedAt ||
         run.agentDefinition?.profileOriginRunId || run.agentDefinition?.executionIdentity?.workspaceId !== input.workspaceId ||
         !isDeepStrictEqual(run.agentDefinition?.agentProfile, input.selection)) return 'invalid'
   }

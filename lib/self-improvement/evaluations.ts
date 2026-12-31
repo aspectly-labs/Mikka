@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { notifyQueuedLocalRun } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
-import { sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agents, agentRuns, devices, deviceRepos } from '../db/schema'
 import { z } from 'zod'
@@ -224,11 +225,16 @@ async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: stri
       const task = buildTask(slot.caseId, instance.benchmark)
       const result = await ctx.dependencies.queue(tx, userId, {
         issueId: instance.issueId, agentId: instance.agentId, deviceRepoId: instance.repoId,
-        note: `Frozen benchmark ${instance.id} ${slot.arm} ${slot.caseId}`, requestKey: `benchmark:${evaluation?.id ?? instance.id}:${slot.arm}:${slot.caseId}`,
+        note: task.prompt, requestKey: `benchmark:${evaluation?.id ?? instance.id}:${slot.arm}:${slot.caseId}`,
       }, instance.sourceRunId)
       if (result.replayed) throw new ImprovementError('conflict')
-      const updated = await tx.query('UPDATE agent_runs SET kind=$2,"baseBranch"=$3,prompt=$4,"promptTaskStart"=0,"promptTaskLength"=0 WHERE id=$1 AND "userId"=$5 AND status=\'queued\' RETURNING id', [result.runId, 'implement', instance.sourceCommit, task.prompt, userId])
-      if (updated.rowCount !== 1) throw new ImprovementError('runUnavailable')
+      // Dispatch already froze the exact case text for the worker and the
+      // visible run. Pin only the checkout, never replace the request afterwards.
+      const [updated] = await drizzle(tx).update(agentRuns).set({ baseBranch: instance.sourceCommit })
+        .where(and(eq(agentRuns.id, result.runId), eq(agentRuns.userId, userId), eq(agentRuns.issueId, instance.issueId),
+          eq(agentRuns.status, 'queued'), eq(agentRuns.kind, 'implement'), eq(agentRuns.prompt, task.prompt)))
+        .returning({ id: agentRuns.id })
+      if (!updated) throw new ImprovementError('runUnavailable')
       if (slot.arm !== 'candidate') await ctx.dependencies.selectBaseline(userId, result.runId, tx)
       await tx.query(`INSERT INTO improvement_benchmark_runs("runId","instanceId","evaluationId","caseId",arm,"versionId","userId") VALUES($1,$2,$3,$4,$5,$6,$7)`,
         [result.runId, instance.id, evaluation?.id ?? null, slot.caseId, slot.arm, slot.versionId, userId])

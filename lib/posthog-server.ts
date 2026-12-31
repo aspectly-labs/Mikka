@@ -5,6 +5,7 @@ import { posthogConfig } from '@/lib/posthog-config'
 import { registerTelemetryFlush } from '@/lib/tracing/flush'
 import { safeErrorAttributes } from '@mikka/protocol/tracing'
 import { readEnv } from '@/lib/env/server'
+import { isCloudEdition } from '@/lib/edition'
 
 // PostHog on the server, for per-person flags and LLM usage. It uses the same
 // project as the browser (MIKKA_PUBLIC_POSTHOG_KEY) and the same distinct id,
@@ -30,6 +31,7 @@ let client: ServerPostHog | null | undefined
 let localEvaluation = false
 
 export function serverPostHog(): ServerPostHog | null {
+  if (!isCloudEdition()) return null
   if (client !== undefined) return client
   const secretKey = readEnv('POSTHOG_SECRET_KEY') || undefined
   localEvaluation = Boolean(secretKey)
@@ -50,14 +52,14 @@ const flagCache = new Map<string, { enabled: boolean; at: number }>()
 function cachedFlag(key: FlagKey, userId: string, now: number) {
   const local = localFlagOverride(key)
   if (typeof local === 'boolean') return local
-  const cached = flagCache.get(`${key}|${userId}`)
+  const cached = flagCache.get(`${isCloudEdition()}|${key}|${userId}`)
   if (cached && now - cached.at < FLAG_CACHE_MS) return cached.enabled
 }
 
 function cacheFlag(key: FlagKey, userId: string, now: number, value: boolean | string | undefined) {
   const enabled = gatedFeatureEnabled(value)
   if (flagCache.size >= CACHE_MAX) flagCache.clear()
-  flagCache.set(`${key}|${userId}`, { enabled, at: now })
+  flagCache.set(`${isCloudEdition()}|${key}|${userId}`, { enabled, at: now })
   return enabled
 }
 

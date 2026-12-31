@@ -1,52 +1,13 @@
-// A quote from an artifact rides at the head of the person's message, so the
-// Coordinator reads it in place and the chat can show it above the text:
-//   <quote artifact="<id>" version="2" kind="text">核对首页并保存截图</quote>
-//   请把首页截图放大一点
-// `kind` is text (a selection in a document) or element (a part of a web page,
-// with the label shown on its chip and the selector that finds it again).
+import { z } from 'zod'
 
-export interface ArtifactQuote {
-  artifactId: string
-  version: number
-  kind: 'text' | 'element'
-  /** The quoted words, or the element's text. */
-  text: string
-  /** For an element: its chip label, such as 「卡片 · 首页截图」. */
-  label?: string
-  /** For an element: a CSS selector that finds it in that version. */
-  selector?: string
-}
-
-export const QUOTE_TEXT_MAX = 2000
-
-const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/\n/g, ' ')
-const escapeBody = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-const unescape = (value: string) => value.replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
-
-/** The message text with the quote in front. */
-export function withQuote(text: string, quote: ArtifactQuote | null | undefined): string {
-  if (!quote) return text
-  const attributes = [`artifact="${escapeAttribute(quote.artifactId)}"`, `version="${quote.version}"`, `kind="${quote.kind}"`]
-  if (quote.label) attributes.push(`label="${escapeAttribute(quote.label)}"`)
-  if (quote.selector) attributes.push(`selector="${escapeAttribute(quote.selector)}"`)
-  return `<quote ${attributes.join(' ')}>${escapeBody(quote.text.slice(0, QUOTE_TEXT_MAX))}</quote>\n${text}`
-}
-
-const QUOTE = /^<quote ((?:[a-z]+="[^"]*"\s*)+)>([\s\S]*?)<\/quote>\n?/
-
-/** Splits a stored message into its quote, if it starts with one, and the rest. */
-export function splitQuote(message: string): { quote: ArtifactQuote | null; text: string } {
-  const match = QUOTE.exec(message)
-  if (!match) return { quote: null, text: message }
-  const attributes = Object.fromEntries([...match[1].matchAll(/([a-z]+)="([^"]*)"/g)].map(([, key, value]) => [key, unescape(value)]))
-  const version = Number(attributes.version)
-  if (!attributes.artifact || !Number.isInteger(version) || version < 1 || (attributes.kind !== 'text' && attributes.kind !== 'element')) return { quote: null, text: message }
-  return {
-    quote: {
-      artifactId: attributes.artifact, version, kind: attributes.kind, text: unescape(match[2]),
-      ...(attributes.label ? { label: attributes.label } : {}),
-      ...(attributes.selector ? { selector: attributes.selector } : {}),
-    },
-    text: message.slice(match[0].length),
-  }
-}
+/** A selection in an artifact or an element in its reader. The host never
+ * interprets text in the user's message as a reference. */
+export const artifactQuoteSchema = z.object({
+  artifactId: z.uuid(),
+  version: z.number().int().positive(),
+  kind: z.enum(['text', 'element']),
+  text: z.string().min(1).max(2000),
+  label: z.string().max(200).optional(),
+  selector: z.string().max(1000).optional(),
+})
+export type ArtifactQuote = z.infer<typeof artifactQuoteSchema>

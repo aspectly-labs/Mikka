@@ -9,11 +9,11 @@ import { issueMembersChanged } from '@/lib/live/issue-detail'
 import { agents, bots, issues, issueMembers, users } from '@/lib/db/schema'
 import { factoryAgentProfiles } from '@/lib/db/agent-profile-schema'
 import { builtinAgentProfileDefinition, BUILTIN_AGENT_PROFILE_ID } from '@/lib/factory/agent-profile-definition'
-import { withTaskAssigneeChoices, workspaceAssigneeChoices } from '@/lib/task-assignee-choices'
+import { withTaskAssigneeChoices } from '@/lib/task-assignee-choices'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { projectViewsForTasks } from '@/lib/project-access'
 import { issuePropertyChoices } from '@/lib/issue-property-choices'
-import { requireIssueAccess, requireUser } from '@/lib/issue-access'
+import { requireIssueAccess } from '@/lib/issue-access'
 import { listWorkspaceProjects } from '@/app/actions/projects'
 import { issueView } from '@/lib/task-identifier-server'
 import { assigneeSchema, delegateSchema, blockFlagSchema, labelSchema, pullRequestSchema, readIssueMetadata } from '@/lib/issue-metadata'
@@ -50,17 +50,6 @@ export async function getIssuePropertyOptions(id: string) {
       labelRecords: choices.labelRecords,
       isOwner,
     }
-  })
-}
-
-/** 新建任务's Assignee, Labels and Access choices for one workspace, before any task exists: its active members and
- * its label registry. Bots come from the person's own Bot list (listBots). */
-export async function getNewTaskOptions(workspaceId: string) {
-  const user = await requireUser()
-  return withTaskWorkspace(user, workspaceId, async (workspace, membership) => {
-    const members = await workspaceAssigneeChoices(workspace.id, db, membership)
-    const { labels, labelRecords } = await issuePropertyChoices(user, workspace.id, db)
-    return { viewerId: user.id, members: members.sort((a, b) => (a.id === user.id ? -1 : b.id === user.id ? 1 : a.name.localeCompare(b.name))), labels, labelRecords }
   })
 }
 

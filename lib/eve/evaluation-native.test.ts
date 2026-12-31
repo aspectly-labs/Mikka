@@ -16,6 +16,7 @@ import {makeSnapshot} from '../agent-kit/definition'
 import {DEFAULT_AGENT_DEFINITION} from '../agent-kit/builtin'
 import {CORE_EVAL_CASES} from '../agent-kit/evals'
 import type {EvaluationPlan} from './evaluation-store'
+import { prepareForemanFixture, verifyForemanFixture } from '../../tests/support/eve-foreman-native'
 
 const root=resolve(import.meta.dirname,'../..')
 const secret='synthetic-evaluation-service-key-1918-test-only'
@@ -31,14 +32,15 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
   await logs.close();await runtimeLog.close();if(!process.env.MIKKA_TEST_KEEP_EVAL)await rm(fixture,{recursive:true,force:true});else t.diagnostic(fixture)
   for(const [key,value]of Object.entries(saved))if(value===undefined)delete process.env[key];else process.env[key]=value
  })
- for(const folder of ['apps/eve/agent/channels','apps/eve/agent/tools','apps/eve/agent/hooks','apps/eve/agent/connections','apps/eve/agent/skills','lib/env','lib/eve','lib/eve/factory','lib/abuse','lib/agent-kit','lib/factory','workflows/coordinator','packages/protocol/src','node_modules','bindings'])await mkdir(join(fixture,folder),{recursive:true})
+ for(const folder of ['apps/eve/agent/channels','apps/eve/agent/tools','apps/eve/agent/hooks','apps/eve/agent/connections','apps/eve/agent/skills','lib/env','lib/eve','lib/abuse','lib/agent-kit','lib/factory','workflows/coordinator','packages/protocol/src','node_modules','bindings'])await mkdir(join(fixture,folder),{recursive:true})
  for(const name of await readdir(join(root,'node_modules')))if(name!=='.cache')await symlink(join(root,'node_modules',name),join(fixture,'node_modules',name))
  await writeFile(join(fixture,'package.json'),JSON.stringify({private:true,type:'module',dependencies:{eve:'1.9.0'}}))
  await writeFile(join(cwd,'package.json'),JSON.stringify({private:true,type:'module',dependencies:{eve:'1.9.0'}}))
  await writeFile(join(fixture,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'ESNext',target:'ES2022',moduleResolution:'Bundler',strict:true,skipLibCheck:true}}))
  await writeFile(join(cwd,'tsconfig.json'),JSON.stringify({extends:'../../tsconfig.json'}))
- const sources=['apps/eve/agent/agent.ts','apps/eve/agent/instructions.ts','apps/eve/agent/channels/evaluation.ts','apps/eve/agent/tools/product.ts','apps/eve/agent/tools/agent.ts','apps/eve/agent/tools/no_reply.ts','apps/eve/agent/tools/ask_question.ts','apps/eve/agent/hooks/product.ts','apps/eve/agent/connections/personal.ts','apps/eve/agent/skills/assigned.ts','lib/public-env.mjs','lib/env/runtime.mjs','packages/protocol/src/host-constants.mjs','lib/env/hosts.ts','lib/env/public.ts','lib/env/server.ts','lib/env/index.ts','lib/eve/auth.ts','lib/action-error.ts','lib/workspace-error.ts','lib/eve/host-authorization.mjs','lib/eve/scope.ts','lib/eve/turn-source.ts','lib/eve/runtime.ts','lib/eve/subscription-command.ts','lib/eve/subscription-release.ts','lib/eve/scheduled-occurrence.ts','lib/eve/evaluation-channel.ts','lib/eve/evaluation-context.ts','lib/eve/evaluation-runtime.ts','lib/eve/streaming-model.ts','lib/model-catalog-metadata.ts','lib/model-effort.ts','lib/model-routing.ts','lib/model-capabilities.ts','lib/subscription-service-tier.ts','lib/agent-kit/eval-fixtures.ts','lib/eve/factory/session.ts','lib/eve/factory/contract.ts','lib/factory/contract.ts']
+ const sources=['apps/eve/agent/agent.ts','apps/eve/agent/instructions.ts','apps/eve/agent/channels/evaluation.ts','apps/eve/agent/tools/product.ts','apps/eve/agent/tools/agent.ts','apps/eve/agent/tools/no_reply.ts','apps/eve/agent/tools/ask_question.ts','apps/eve/agent/hooks/product.ts','apps/eve/agent/connections/personal.ts','apps/eve/agent/skills/assigned.ts','lib/public-env.mjs','lib/env/runtime.mjs','packages/protocol/src/host-constants.mjs','lib/env/hosts.ts','lib/env/public.ts','lib/env/server.ts','lib/env/index.ts','lib/eve/auth.ts','lib/action-error.ts','lib/workspace-error.ts','lib/eve/host-authorization.mjs','lib/eve/scope.ts','lib/eve/turn-source.ts','lib/eve/runtime.ts','lib/eve/subscription-command.ts','lib/eve/subscription-release.ts','lib/eve/scheduled-occurrence.ts','lib/eve/evaluation-channel.ts','lib/eve/evaluation-context.ts','lib/eve/evaluation-runtime.ts','lib/eve/streaming-model.ts','lib/model-catalog-metadata.ts','lib/model-effort.ts','lib/model-routing.ts','lib/model-capabilities.ts','lib/subscription-service-tier.ts','lib/agent-kit/eval-fixtures.ts','lib/factory/contract.ts']
  for(const source of sources)await writeFile(join(fixture,source),await readFile(join(root,source)))
+ await prepareForemanFixture(root, fixture)
  await writeFile(join(fixture,'lib/hosted-model-selection.ts'),await readFile(join(root,'lib/hosted-model-selection.ts')))
  await writeFile(join(fixture,'lib/eve/goal-auth.ts'),await readFile(join(root,'lib/eve/goal-auth.ts')))
  // Only provider/account boundaries and storage are synthetic. Channel, auth,
@@ -51,7 +53,6 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  await writeFile(join(fixture,'lib/api-auth.ts'),`export function getApiSession(){throw Error('Human cookies cannot enable evaluation')};export function apiWorkspaceAllowed(){return false}`)
  await writeFile(join(fixture,'lib/eve/auth-bot.ts'),`export function resolveEveRequestBot(){throw Error('Human auth cannot enable evaluation')}`)
  await writeFile(join(fixture,'lib/task-workspace.ts'),`export async function requireTaskWorkspace(owner,workspace){if(owner!=='${scope.ownerId}'||workspace!=='${scope.workspaceId}')throw Error('workspaceAccessDenied')}`)
- await writeFile(join(fixture,'lib/eve/product-rpc.ts'),`export async function productRpc(){throw Error('Real business effects forbidden')}export async function discoverProductCatalogue(){throw Error('Real product catalogue forbidden')}`)
  await writeFile(join(fixture,'lib/eve/product-principal.ts'),`export async function asProductPrincipal(){throw Error('Real product principal forbidden')}`)
  await writeFile(join(fixture,'lib/model-api-key-chat.ts'),`export function apiKeyNativeSearchBackend(){throw Error('Real API key capability lookup forbidden')}`)
  await mkdir(join(fixture,'lib/model-gateway'),{recursive:true})
@@ -68,7 +69,15 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  await writeFile(join(fixture,'lib/eve/scheduled-read.ts'),`export async function loadScheduledRead(){throw Error('Scheduled authority forbidden')}`)
  await mkdir(join(fixture,'lib/plugins'),{recursive:true})
  await writeFile(join(fixture,'lib/plugins/runtime.ts'),`export const personalPlugins={async snapshot(){throw Error('Personal MCP forbidden')}}`)
- const modelSource=`import{mockModel}from'eve/evals';import{writeFile}from'node:fs/promises';import{join}from'node:path';export class HostedWorkflowModel{constructor(_owner,_bot,model){return mockModel({provider:'frozen-fixture',modelId:model,respond:async({lastUserMessage,toolResults,messages})=>{
+ const modelSource=`import{mockModel}from'eve/evals';import{appendFile,writeFile}from'node:fs/promises';import{join}from'node:path';export class HostedWorkflowModel{constructor(_owner,_bot,model,_ref,_speed,effort){return mockModel({provider:'frozen-fixture',modelId:model,respond:async({lastUserMessage,toolResults,messages,tools})=>{
+ if(model==='thread-foreman'){
+  if(effort!=='high'||tools.map(tool=>tool.name).join()!=='eve__reply')throw Error('Unexpected Foreman capabilities')
+  if(lastUserMessage==='detail')await appendFile(join(process.env.FIXTURE_BINDINGS,'foreman-detail'),'1')
+  if(lastUserMessage==='slow'){await writeFile(join(process.env.FIXTURE_BINDINGS,'foreman-started'),'started');await new Promise(resolve=>setTimeout(resolve,3000))}
+  const followedUp=messages.some(m=>m.role==='user'&&m.text==='detail')&&messages.some(m=>m.role==='assistant'&&m.text.includes('Which project?'))
+  const input=lastUserMessage==='detail'?{kind:'question',text:'Which project?'}:followedUp?{kind:'execution',text:'Update project'}:{kind:'answer',text:'Separate context'}
+  return{toolCalls:[{name:'eve__reply',input}]}
+ }
  if(lastUserMessage==='abort'){await writeFile(join(process.env.FIXTURE_BINDINGS,'abort-started'),'started');await new Promise(resolve=>setTimeout(resolve,2000));}
 
  if(lastUserMessage==='provider-failure')throw Error('Synthetic provider failure');
@@ -92,6 +101,7 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  const deadline=Date.now()+30000
  while(true){assert.equal(child.exitCode,null,(await readFile(join(fixture,'runtime.log'),'utf8')).slice(-3000));try{if((await fetch(origin+'/eve/v1/health',{signal:AbortSignal.timeout(500)})).ok)break}catch{}assert.ok(Date.now()<deadline,'native health timeout');await delay(100)}
  process.env.BETTER_AUTH_SECRET=secret;process.env.MIKKA_EVE_ORIGIN=origin
+ await t.test('Thread Foreman keeps follow-ups private and supports Stop', () => verifyForemanFixture(fixture, scope))
  const definition={...DEFAULT_AGENT_DEFINITION,tools:['web_search'] as typeof DEFAULT_AGENT_DEFINITION.tools}
  const ids:string[]=[]
  for(const kind of ['baseline','candidate','subscription','native-blocked','provider-failure','abort'])await t.test(kind,async t=>{

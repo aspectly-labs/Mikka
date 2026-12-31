@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import { withPoolTransaction } from '../db/pool-transaction'
+import { PaidResourceError } from '../abuse/policy'
 import { matchesRepositoryAdmission } from '../repository-admission'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '../computer/store'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
@@ -46,25 +47,24 @@ export async function resolveSponsoredComputeAndArchive(
   tx: PoolClient,
   actor: TaskMachineActor,
   runId: string,
-  run: { issueId: string; repoPath: string; retryOf: string | null; questionContinuation: unknown; threadRelation: string | null; agentDefinition: any },
+  run: { issueId: string; repoPath: string; retryOf: string | null; questionContinuation: unknown; agentDefinition: any },
 ): Promise<{
   size: MachineSize
-  portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string; required: boolean }
+  portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string }
 }> {
   const compute = admittedTaskCompute(run.agentDefinition)
   if (compute?.sku?.provider !== 'cloudflare') throw unavailable()
   const { size } = compute.sku
-  if (provisionableMachineSize(size, verifiedMachineQuota()).adjusted || !machineSkuListPrice(compute.sku))
+  if (provisionableMachineSize(size, verifiedMachineQuota()).adjusted)
     throw new ComputerError(503, 'Cloudflare task machine size is unavailable')
+  if (!machineSkuListPrice(compute.sku)) throw new PaidResourceError('usage_cost_unavailable')
   const scope = { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, repositoryKey: run.repoPath }
   const source = !run.retryOf && !run.questionContinuation
     ? await previousTaskComputeSource(tx, { ...scope, runId }) : null
   const needsSource = source && (allocatedTaskProvider(source) !== 'cloudflare' || (source.size !== null && source.size !== size) || source.capture === 'ready')
   if (needsSource && (source.capture !== 'ready' || !portableTaskArchiveEnabled()))
     throw new TaskWorkspaceArchiveUnavailable()
-  // A new conversation Fork may use its selected attempt's archive, but
-  // it does not require historical files once that archive was superseded.
-  const portableSource = needsSource ? { scope, runId: source.runId, required: run.threadRelation !== 'fork' } : undefined
+  const portableSource = needsSource ? { scope, runId: source.runId } : undefined
   return { size, portableSource }
 }
 

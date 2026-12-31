@@ -5,7 +5,7 @@ import test from 'node:test'
 import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { isolatedPostgresURL } from '../../tests/helpers/isolated-postgres.mjs'
-import { readFactoryComputerSessions, recordCancelledThreadSessionEnd, recordThreadMaintenanceSession } from './thread-machine-sessions'
+import { readFactoryComputerSessions, recordCancelledThreadSessionEnd } from './thread-machine-sessions'
 import { observePoolCommits } from '../db/commit-effects'
 
 const url = process.env.E2E_DATABASE_URL
@@ -30,7 +30,7 @@ test('real PG: VM intervals follow confirmed lifecycle and stay inside the Facto
       CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid);
       CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"agentDefinition" jsonb DEFAULT '{}',"workspaceId" uuid);
       CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"workspaceId" uuid);
-      CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid UNIQUE);
+      CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid UNIQUE,stage text DEFAULT 'execute');
       CREATE TABLE computer_run_bindings ("runId" uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"botId" uuid);
       CREATE TABLE thread_machines ("runId" uuid PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE,
         "ownerId" text REFERENCES "user"(id) ON DELETE CASCADE,"workspaceId" uuid NOT NULL,"botId" uuid,
@@ -67,6 +67,16 @@ test('real PG: VM intervals follow confirmed lifecycle and stay inside the Facto
       await pool.query(migration)
       assert.equal((await intervals(known)).length, 1)
       assert.equal((await intervals(resuming)).length, 1)
+    })
+
+    await t.test('a retired check retains its interval outside the task timeline', async () => {
+      await pool.query(`UPDATE factory_attempts SET stage='monitor' WHERE "runId"=$1`, [known])
+      try {
+        assert.deepEqual(await visible(known), [])
+        assert.equal((await intervals(known)).length, 1)
+      } finally {
+        await pool.query(`UPDATE factory_attempts SET stage='execute' WHERE "runId"=$1`, [known])
+      }
     })
 
     await t.test('create intent has no session; confirmed create, pause and resume produce distinct intervals', async () => {
@@ -124,10 +134,9 @@ test('real PG: VM intervals follow confirmed lifecycle and stay inside the Facto
 
     await t.test('session starts wait on the parent run before locking its machine', async () => {
       const { recordThreadSandbox, recordCancelledSandbox } = await import('./thread-machines')
-      for (const kind of ['create','cancelled','maintenance'] as const) {
+      for (const kind of ['create','cancelled'] as const) {
         const sandboxId = `lock-order-${kind}`, leaseId = randomUUID()
-        const id = await run({ state:kind==='cancelled' ? 'ended' : kind==='maintenance' ? 'paused' : 'starting',
-          sandbox:kind==='maintenance' ? sandboxId : null })
+        const id = await run({ state: kind === 'cancelled' ? 'ended' : 'starting' })
         const operationId = (await pool.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '3 minutes'
           WHERE "runId"=$1 RETURNING "operationId"`,[id,leaseId])).rows[0].operationId
         const first = await pool.connect(), writer = await pool.connect()
@@ -139,8 +148,7 @@ test('real PG: VM intervals follow confirmed lifecycle and stay inside the Facto
           await first.query('BEGIN')
           await first.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE',[id])
           const operation = kind==='create' ? recordThreadSandbox(writer,id,sandboxId,leaseId,operationId,true)
-            : kind==='cancelled' ? recordCancelledSandbox(writer,id,sandboxId,operationId)
-            : recordThreadMaintenanceSession(writer,{runId:id,ownerId:owner,workspaceId:workspace,sandboxId,operationId},leaseId,'running')
+            : recordCancelledSandbox(writer,id,sandboxId,operationId)
           pending = operation.then(value=>({value}),error=>({error}))
           // Observe the actual PG lock wait before checking the machine. A
           // simple sleep could pass before the writer reaches its statement.
@@ -208,64 +216,15 @@ test('real PG: VM intervals follow confirmed lifecycle and stay inside the Facto
       assert.equal((await intervals(id))[0].endedAt.getTime(), ended.getTime())
     })
 
-    await t.test('maintenance observations preserve paused custody, fence the lease and roll back atomically', async () => {
-      const id = await run({ state: 'paused', sandbox: 'vm-maintenance' }), leaseId = randomUUID()
-      const operationId = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [id])).rows[0].operationId
-      const scope = { runId: id, ownerId: owner, workspaceId: workspace, sandboxId: 'vm-maintenance', operationId }
-      await pool.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '3 minutes' WHERE "runId"=$1`, [id,leaseId])
-      for (const wrong of [{ ...scope, ownerId: otherOwner }, { ...scope, workspaceId: otherWorkspace },
-        { ...scope, sandboxId: 'foreign-vm' }, { ...scope, operationId: randomUUID() }]) {
-        assert.equal(await recordThreadMaintenanceSession(pool,wrong,leaseId,'running'), false)
-      }
-      assert.equal(await recordThreadMaintenanceSession(pool,scope,randomUUID(),'running'), false)
-      assert.deepEqual(await intervals(id), [])
-      const tx = await pool.connect()
-      try {
-        await tx.query('BEGIN')
-        assert.equal(await recordThreadMaintenanceSession(tx,scope,leaseId,'running'), true)
-        assert.deepEqual(await intervals(id), [], 'uncommitted observation is invisible to another connection')
-        await tx.query('ROLLBACK')
-        assert.deepEqual(await intervals(id), [])
-        assert.equal(await recordThreadMaintenanceSession(pool,scope,leaseId,'running'), true)
-        assert.equal(await recordThreadMaintenanceSession(pool,scope,leaseId,'running'), true)
-        assert.equal((await intervals(id)).length, 1, 'duplicate confirmed start keeps one open interval')
-        assert.equal((await intervals(id))[0].source, 'observed')
-        assert.deepEqual((await pool.query('SELECT state,"runningSince" FROM thread_machines WHERE "runId"=$1', [id])).rows[0], { state: 'paused', runningSince: null })
-        await tx.query('BEGIN')
-        await recordThreadMaintenanceSession(tx,scope,leaseId,'paused')
-        await tx.query('ROLLBACK')
-        assert.equal((await intervals(id))[0].endedAt, null, 'a rolled-back pause does not fabricate an end')
-        assert.equal(await recordThreadMaintenanceSession(pool,scope,randomUUID(),'paused'), false)
-        assert.equal((await intervals(id))[0].endedAt, null)
-        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second' WHERE "runId"=$1`, [id])
-        assert.equal(await recordThreadMaintenanceSession(pool,scope,leaseId,'paused'), false)
-        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '3 minutes' WHERE "runId"=$1`, [id])
-        await pool.query(`UPDATE thread_machine_sessions SET source='running_since' WHERE "runId"=$1`, [id])
-        assert.equal(await recordThreadMaintenanceSession(pool,scope,leaseId,'paused'), true, 'a proven pause closes every same-VM source')
-        const first = (await intervals(id))[0]
-        assert.equal(first.reason,'paused')
-        assert.ok(first.endedAt >= first.startedAt)
-        await recordThreadMaintenanceSession(pool,scope,leaseId,'running')
-        const history = await intervals(id)
-        assert.equal(history.length,2)
-        assert.equal(history[1].source,'observed')
-        assert.equal(history[1].endedAt,null)
-        assert.ok(history[1].startedAt >= first.endedAt)
-      } finally { await tx.query('ROLLBACK'); tx.release() }
-    })
-
-    await t.test('confirmed missing closes an uncertain maintenance interval atomically with the fenced observation', async () => {
-      const id = await run({ state: 'paused', sandbox: 'vm-maintenance-missing' }), leaseId = randomUUID(), receipt = randomUUID()
-      const operationId = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [id])).rows[0].operationId
-      await pool.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '3 minutes' WHERE "runId"=$1`, [id,leaseId])
-      await recordThreadMaintenanceSession(pool,{ runId:id,ownerId:owner,workspaceId:workspace,sandboxId:'vm-maintenance-missing',operationId },leaseId,'running')
-      await pool.query(`UPDATE thread_machines SET state='error',"workerLeaseUntil"=now()-interval '1 second',
+    await t.test('confirmed missing closes an active interval atomically with the fenced observation', async () => {
+      const id = await run({ state: 'running', sandbox: 'vm-missing', start: new Date().toISOString() }), receipt = randomUUID()
+      await pool.query(`UPDATE thread_machines SET state='error',
         lifecycle=jsonb_build_object('reconcileId',$2::text) WHERE "runId"=$1`, [id,receipt])
-      assert.equal((await intervals(id))[0].endedAt,null,'error without provider evidence does not close the maintenance interval')
+      assert.equal((await intervals(id))[0].endedAt,null,'error without provider evidence does not close the active interval')
       const missing = (tx: Pick<Pool, 'query'>, claim: string) => tx.query(`UPDATE thread_machines SET state='error',"runningSince"=NULL,
         lifecycle=lifecycle||jsonb_build_object('providerMissingReceipt',$4::text)
         WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$3 AND lifecycle->>'reconcileId'=$4 AND state<>'ended'
-          AND "ownerId"=$5 AND "workspaceId"=$6`, [id,1,'vm-maintenance-missing',claim,owner,workspace])
+          AND "ownerId"=$5 AND "workspaceId"=$6`, [id,1,'vm-missing',claim,owner,workspace])
       assert.equal((await missing(pool,randomUUID())).rowCount,0)
       assert.equal((await intervals(id))[0].endedAt,null,'a stale reconcile claim cannot close the interval')
       const tx = await pool.connect()

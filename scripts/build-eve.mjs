@@ -22,4 +22,9 @@ export async function buildEve({ root = process.cwd(), env = process.env, execut
   await writeFile(join(output, 'mikka-eve-build.json'), `${JSON.stringify({ version: 1, eve, revision, preset, ...worldMeta })}\n`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await buildEve()
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const env = process.argv.includes('--device')
+    ? { ...process.env, WORKFLOW_TARGET_WORLD: 'local', EVE_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' }
+    : process.env
+  await buildEve({ env })
+}

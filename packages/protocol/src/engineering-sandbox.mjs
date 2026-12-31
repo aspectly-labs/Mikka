@@ -7,9 +7,11 @@ export const RECEIPT_MS = 7 * 24 * 60 * 60_000
 
 export const sourceSuites = {
   'factory-handoff': [
-    'scripts/dev-local/factory-handoff-acceptance.test.mjs',
-    'scripts/dev-local/factory-handoff-acceptance.mjs',
+    'scripts/dev-local/factory-device-acceptance.test.mjs',
+    'scripts/dev-local/factory-device-acceptance.mjs',
     'scripts/dev-local/daemon-fault.mjs',
+    'scripts/dev-local/model-scripts.mjs',
+    'scripts/dev-local/native-model-script.mjs',
   ],
   'startup-timing': [
     'scripts/acceptance/cloud-startup-report.test.mjs',

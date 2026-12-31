@@ -6,13 +6,15 @@ import {
   createMessageConnection,
   type DataCallback,
   type Disposable,
-  type Message,
-  type MessageConnection,
+  Message,
 } from "vscode-jsonrpc/node"
 
 import { onLines } from "./child"
 
 class JsonlReader extends AbstractMessageReader {
+  // vscode-jsonrpc gives onRequest just the params and a cancellation token.
+  // Codex's serverRequest/resolved identifies the original JSON-RPC envelope.
+  readonly requestIds = new WeakMap<object, number | string>()
   constructor(private readonly stream: NodeJS.ReadableStream) {
     super()
     stream.on("close", () => this.fireClose())
@@ -28,6 +30,8 @@ class JsonlReader extends AbstractMessageReader {
         this.fireError(error)
         return
       }
+      if (Message.isRequest(message) && message.id !== null && message.params && typeof message.params === 'object')
+        this.requestIds.set(message.params, message.id)
       callback(message)
     })
     return { dispose: () => undefined }
@@ -57,9 +61,7 @@ class JsonlWriter extends AbstractMessageWriter {
 export function jsonlConnection(
   input: NodeJS.ReadableStream,
   output: NodeJS.WritableStream
-): MessageConnection {
-  return createMessageConnection(
-    new JsonlReader(input),
-    new JsonlWriter(output)
-  )
+) {
+  const reader = new JsonlReader(input)
+  return { rpc: createMessageConnection(reader, new JsonlWriter(output)), requestIds: reader.requestIds }
 }

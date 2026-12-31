@@ -12,6 +12,13 @@ const base = {
   maxLatenessMinutes: 5,
 } as const
 
+test('an automation list can narrow to an explicit Factory or omit the filter at workspace Home', () => {
+  const input = { action: 'list', botId: '12340000-0000-4000-8000-000000000001', owner: 'me' }
+  assert.deepEqual(commandSchema.parse(input), input)
+  assert.deepEqual(commandSchema.parse({ action: 'list' }), { action: 'list' })
+  assert.throws(() => commandSchema.parse({ ...input, botId: 'home' }))
+})
+
 test('cron definitions require a bounded five-field-shaped expression', () => {
   assert.equal(definitionSchema.parse(base).timing.kind, 'cron')
   assert.throws(() => definitionSchema.parse({ ...base, timing: { kind: 'cron', expression: '* * * *' } }))
@@ -42,15 +49,34 @@ test('the automation event limit applies across GitHub, Linear and Slack togethe
   assert.deepEqual(overLimit.error.issues.map(({ code, path }) => ({ code, path })), [{ code: 'too_big', path: ['events'] }])
 })
 
-test('dispatch_task names a Bot or the Coordinator and keeps the task form’s own limits', () => {
+test('dispatch_task names a Bot or the Coordinator and enforces the task title and prompt limits', () => {
   const task = { kind: 'dispatch_task', botId: null, prompt: 'Check the open PRs and fix failing CI' } as const
   assert.equal(definitionSchema.parse({ ...base, task }).task.kind, 'dispatch_task')
-  const full = { ...task, botId: '12340000-0000-4000-8000-000000000001', title: 'Nightly CI', destination: { kind: 'cloud' }, profileId: 'default' }
-  assert.deepEqual(definitionSchema.parse({ ...base, task: full }).task, full)
+  const full = { ...task, botId: '12340000-0000-4000-8000-000000000001', title: 'Nightly CI' }
+  assert.deepEqual(definitionSchema.parse({ ...base, task: full, webhook: { batchMinutes: 0 } }).task, full)
   assert.throws(() => definitionSchema.parse({ ...base, task: { ...task, botId: 'not-a-bot' } }))
   assert.throws(() => definitionSchema.parse({ ...base, task: { ...task, prompt: ' ' } }))
   assert.throws(() => definitionSchema.parse({ ...base, task: { ...task, title: 'x'.repeat(61) } }), 'the New task title limit')
   assert.throws(() => definitionSchema.parse({ ...base, task: { ...task, allowedActions: ['web_search'] } }), 'no read scope or other kind’s keys')
+})
+
+test('manual, timed and mixed dispatches cannot configure a Worker at creation or update', () => {
+  const task = { kind: 'dispatch_task', botId: null, prompt: 'Check CI' }
+  const scheduleId = '12340000-0000-4000-8000-000000000002'
+  const inputs = [{ action: 'create', requestId: scheduleId }, { action: 'update', scheduleId, version: 1 }]
+  const webhook = { batchMinutes: 0 }
+  const events = [{ source: 'github', event: 'pull_request_opened', repositories: ['v2/github.com/example/repo'] }]
+  for (const triggers of [{}, { webhook }, { events }, { webhook, events }, { timing: { kind: 'manual' }, events }]) {
+    for (const input of inputs) {
+      const definition = { ...base, ...triggers, task }
+      assert.equal(commandSchema.safeParse({ ...input, definition }).success, true)
+      for (const field of [{ profileId: scheduleId }, { plannerId: scheduleId }, { destination: { kind: 'cloud' } },
+        { agent: 'codex' }, { outcome: 'pull_request' }])
+        assert.equal(commandSchema.safeParse({ ...input, definition: { ...definition, task: { ...task, ...field } } }).success, false)
+      for (const field of [{ model: { id: 'codex' } }, { machineSize: 'standard-4-16' }, { runs: { pin: true } }])
+        assert.equal(commandSchema.safeParse({ ...input, definition: { ...definition, ...field } }).success, false)
+    }
+  }
 })
 
 test('manual timing has no schedule of its own and run_now needs a request identity', async () => {
@@ -77,9 +103,8 @@ test('run settings belong to a dispatched task; an existing thread and its ID co
   const thread = '0f8a4a62-8f3f-4c2f-a1f8-5d6b2a0c9e11'
   assert.equal(definitionSchema.safeParse({ ...base, environmentId: thread }).success, false, 'a reminder has no Environment')
   assert.equal(definitionSchema.safeParse({ ...base, description: 'Says hello' }).success, true, 'any automation has a description')
-  assert.equal(definitionSchema.safeParse({ ...dispatch, environmentId: thread, model: { id: 'claude-haiku-5-5', effort: 'low' }, machineSize: 'standard-4-16', runs: { pin: true } }).success, true)
-  assert.equal(definitionSchema.safeParse({ ...dispatch, machineSize: 'huge' }).success, false)
-  assert.equal(definitionSchema.safeParse({ ...dispatch, model: { id: 'x', effort: 'extreme' } }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun:'same_task', maxConcurrent:2 }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun:'same_task', webhook: { batchMinutes: 0 } }).success, false)
   assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'existing_thread' }).success, false)
   assert.equal(definitionSchema.safeParse({ ...dispatch, singleThreadId: thread }).success, false)
   assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'existing_thread', singleThreadId: thread }).success, true)

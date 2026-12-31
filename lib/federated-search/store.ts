@@ -30,7 +30,7 @@ async function taskPage(userId: string, input: SearchInput): Promise<SearchPage>
   // Reuse Auth's full query on both reads, including its owner-visible policy.
   const params = parseSearchParams(new URLSearchParams({ q: input.q, limit: String(input.limit), workspaceId: input.workspaceId! }))
   params.cursor = input.cursor ? { updatedAt: input.cursor.time, id: input.cursor.id } : null
-  const page = await searchIssues(db, { userId, params, workspaceId: input.workspaceId! })
+  const page = await searchIssues(db, { userId, params, workspaceId: input.workspaceId!, botId: input.botId })
   await requireMembership(userId, input.workspaceId!)
   const key = page.nextCursor ? JSON.parse(Buffer.from(page.nextCursor, 'base64url').toString('utf8')) as { u: string; i: string } : null
   return { source: input.source, items: page.items.map(row => ({ type: 'task', id: row.id, title: row.title, timestamp: row.updatedAt, identifier: row.identifier, status: row.status, priority: row.priority })), nextCursor: key ? nextCursor(input, { time: key.u, id: key.i }) : null }

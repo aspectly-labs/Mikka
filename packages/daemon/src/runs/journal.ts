@@ -36,6 +36,8 @@ export interface JournalEntry {
   worktree: string | null
   /** The commit the worktree started from; checkpoints diff against it. */
   baseCommit?: string
+  /** Standalone worktree after setup and restore, before the first adapter start. */
+  turnBaseTree?: string
   deliverableCommit?: string
   /** Independent host reread, bound to the actual adapter session. */
   skillMount?: RunSkillMount

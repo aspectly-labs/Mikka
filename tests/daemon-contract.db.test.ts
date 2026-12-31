@@ -14,6 +14,7 @@ import { MIN_DAEMON_VERSION } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
+import { seedLocalRunKey } from './support/local-run-fixture'
 import { DAEMON_FIXTURE } from './support/daemon-fixture'
 
 type ReleasedLink = {
@@ -50,6 +51,7 @@ test(`daemon ${MIN_DAEMON_VERSION} as released, without a device session, is tol
   t.after(async () => {
     await pool.query('DELETE FROM coordinator_events WHERE "userId"=$1', [owner])
     for (const table of ['agent_runs', 'agents', 'device_repos']) await pool.query(`DELETE FROM ${table} WHERE "userId"=$1`, [owner])
+    await pool.query('DELETE FROM model_api_keys WHERE "ownerId"=$1', [owner])
     await pool.query('DELETE FROM device_tokens WHERE "userId"=$1', [owner])
     await pool.query('DELETE FROM devices WHERE "ownerId"=$1', [owner])
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
@@ -87,7 +89,8 @@ test(`daemon ${MIN_DAEMON_VERSION} as released, without a device session, is tol
   }) as typeof fetch
   const link = new HttpServerLink('http://127.0.0.1', serve, MIN_DAEMON_VERSION)
 
-  const { runId } = await queueRun(owner, { issueId, agentId, repo: remote, model: 'fixture-model',
+  const key = await seedLocalRunKey(pool, owner, 'anthropic', ['fixture-model'])
+  const { runId } = await queueRun(owner, { issueId, agentId, repo: remote, model: 'fixture-model', apiKeyId: key.id,
     modelDispatch: { mode: 'preference', routing: { version: 1, difficulty: 'hard', model: 'fixture-model', harness: 'claude_code', tier: 'standard', effort: 'high', reason: 'difficulty_fit' } } }, botId)
   await assert.rejects(link.registerDevice(token, { name: 'Laptop', platform: 'linux', arch: 'x64', daemonVersion: MIN_DAEMON_VERSION, protocolVersion: DAEMON_PROTOCOL_VERSION, harnesses }, deviceId))
   await assert.rejects(link.listRepos(deviceId))

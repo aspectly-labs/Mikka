@@ -8,7 +8,7 @@ import { desktopFeatures } from './features'
 function remoteFlags(t: TestContext) {
   clearFlagCache()
   t.after(clearFlagCache)
-  t.mock.property(process, 'env', { ...process.env, NODE_ENV: 'test', MIKKA_FLAG_OVERRIDES: '', POSTHOG_SECRET_KEY: '' })
+  t.mock.property(process, 'env', { ...process.env, NODE_ENV: 'test', MIKKA_EDITION: 'cloud', MIKKA_FLAG_OVERRIDES: '', POSTHOG_SECRET_KEY: '' })
   t.mock.property(posthogConfig, 'token', 'test-project')
   const requests: { userId: string; keys: string[] }[] = []
   const http = t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
@@ -102,4 +102,16 @@ test('the cloud-computer snapshot keeps the exact existing public environment pr
     assert.equal(JSON.stringify(features).includes('never returned'), false)
   }
   assert.equal((await desktopFeatures(undefined, { env: { MIKKA_PUBLIC_COMPUTER_MOCK: '1' } })).cloudComputer, true)
+})
+
+test('community never activates a configured remote project or reuses its cached flags', async t => {
+  const requests = remoteFlags(t)
+  await desktopFeatures('owner')
+  const count = requests.length
+  assert.ok(count > 0)
+  process.env.MIKKA_EDITION = 'community'
+  assert.equal(serverPostHog(), null)
+  await desktopFeatures('owner')
+  await desktopFeatures('another-owner')
+  assert.equal(requests.length, count)
 })

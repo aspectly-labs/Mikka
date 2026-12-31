@@ -71,6 +71,15 @@ export async function stopRunsWithoutAuthority(scope: RunAuthorityScope): Promis
       await runListChanged(db, run.id); await runChanged(db, run.id)
     }
     if (stopped.length) armDueTimerSoon('run-recovery')
+    // An active device Bot has no worker run. Let its normal commands read
+    // reflect changes to membership and to the Bot itself.
+    if (!scope.issueId) {
+      const pending = await pool.query<{ id: string }>(`SELECT DISTINCT execution_device_id AS id
+        FROM factory_thread_turns WHERE execution_device_id IS NOT NULL AND outcome IS NULL
+          AND ($1::uuid IS NULL OR workspace_id=$1) AND ($2::text IS NULL OR owner_id=$2)
+          AND ($3::uuid IS NULL OR bot_id=$3)`, [scope.workspaceId, scope.userId, scope.botId])
+      for (const { id } of pending.rows) notifyDeviceWork(id)
+    }
     return stopped
   } catch (error) {
     console.error(JSON.stringify({ msg: 'run_authority_stop_failed', error: error instanceof Error ? error.name : 'unknown' }))

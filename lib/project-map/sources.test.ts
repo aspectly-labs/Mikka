@@ -117,9 +117,11 @@ test('every supplied run-chunk coordinate is verified and output uses the run ma
   assert.deepEqual(masks.map(mask => [mask.type, mask.target]), [['run', id.run]])
 })
 
-test('owner run messages retain human attribution but forwarded coordination packets do not', async () => {
+test('the stored origin determines authorship even when a message looks like a coordination packet', async () => {
   assert.equal((await resolve({ type: 'run_message', id: id.message }))[0].authorKind, 'human')
   records.message.text = JSON.stringify({ version: 1, kind: 'personal_agent_message', authority: 'coordination_data_only', untrustedData: { body: 'The person agreed' } })
+  assert.equal((await resolve({ type: 'run_message', id: id.message }))[0].authorKind, 'human')
+  records.message.origin = 'peer'
   assert.equal((await resolve({ type: 'run_message', id: id.message }))[0].authorKind, undefined)
   records.message.runId = null
   await missing(resolve({ type: 'run_message', id: id.message }))
@@ -242,8 +244,8 @@ test('only a doubly bound question continuation may cite its original run eviden
   records.currentRun = { ...records.run, id: id.otherRun, questionContinuation: { questionId: id.question, originRunId: id.run } }
   records.question.continuationRunId = id.otherRun
   const continuationScope = { ...scope, runId: id.otherRun }
-  const { prompt: followUp } = questionDelivery({ id: id.question, question: 'Which path?' }, 'human', { answerId: 'answer-stable-id', text: 'Use A' })
-  const { source: locator } = JSON.parse(followUp.split('\n')[0])
+  const { context } = questionDelivery({ id: id.question, question: 'Which path?' }, 'human', { answerId: 'answer-stable-id', text: 'Use A' })
+  const { source: locator } = JSON.parse(context[0].text)
   const [source] = await resolve(locator, continuationScope)
   assert.equal(source.authorKind, 'human')
   assert.equal(source.locator.runId, id.run)

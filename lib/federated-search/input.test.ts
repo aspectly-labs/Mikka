@@ -19,3 +19,15 @@ test('cursor preserves microseconds and is bound to owner/source/workspace/query
   assert.throws(() => input({ source: 'history', q: 'needle', cursor }, 'other'))
   for (const cursor of ['', '%', 'x'.repeat(1025), Buffer.from('{}').toString('base64url')]) assert.throws(() => input({ source: 'history', cursor }))
 })
+test('a task search cursor belongs to the selected Factory and is never reused for Home or another Factory', () => {
+  const botId = '22222222-2222-4222-8222-222222222222'
+  const search = { source: 'tasks', workspaceId, q: 'login' }
+  const key = { time: '2020-01-01T00:00:00.123456Z', id: workspaceId }
+  const cursor = nextCursor(input({ ...search, botId }), key)
+  assert.deepEqual(input({ ...search, botId, cursor }).cursor, key)
+  assert.throws(() => input({ ...search, cursor }))
+  assert.throws(() => input({ ...search, botId: workspaceId, cursor }))
+  assert.throws(() => input({ ...search, botId: '' }))
+  assert.throws(() => input({ ...search, botId, source: 'groups' }))
+  assert.throws(() => input({ source: 'history', botId }))
+})

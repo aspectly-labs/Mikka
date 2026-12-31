@@ -3,15 +3,13 @@ import { sql } from 'drizzle-orm'
 import type { db } from './db'
 import { ActionFailureError } from './action-error'
 import { issueForUser } from './issue-access'
-import type { IssueReader } from './issue-visibility'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-/** Both explicit intents share a command namespace. Retain a tombstone when
- * the Task is deleted and a caller retries an already accepted write. */
-export async function withTaskCreationReceipt(tx: Transaction, reader: IssueReader, workspaceId: string,
-  requestId: string, payload: unknown, create: () => Promise<{ taskId: string; identifier: string }>, reconcile?: (taskId: string) => Promise<void>) {
-  const userId = typeof reader === 'string' ? reader : reader.id
+/** A retry recovers the original task. Deletion keeps a tombstone so a
+ * delayed retry cannot recreate the task. */
+export async function withTaskCreationReceipt(tx: Transaction, userId: string, workspaceId: string,
+  requestId: string, payload: unknown, create: () => Promise<{ taskId: string; identifier: string }>) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['task-create', userId, requestId])}, 0))`)
   const hashed = await tx.execute<{ fingerprint: string }>(
     sql`select encode(sha256(convert_to(${JSON.stringify(payload)}::jsonb::text, 'UTF8')), 'hex') as fingerprint`)
@@ -22,9 +20,8 @@ export async function withTaskCreationReceipt(tx: Transaction, reader: IssueRead
   const receipt = previous.rows[0]
   if (receipt) {
     if (receipt.workspaceId !== workspaceId || receipt.fingerprint !== fingerprint) throw new ActionFailureError('submissionConflict')
-    const issue = await issueForUser(reader, receipt.taskId, false, tx, { withoutBody: true })
+    const issue = await issueForUser(userId, receipt.taskId, false, tx, { withoutBody: true })
     if (!issue || issue.workspaceId !== workspaceId) throw new ActionFailureError('issueNotFound')
-    if (reconcile) await reconcile(receipt.taskId)
     return { taskId: receipt.taskId, identifier: receipt.identifier }
   }
   const created = await create()

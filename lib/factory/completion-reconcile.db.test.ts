@@ -1,7 +1,6 @@
-import { checkProfileUnderRunLock } from '../../tests/helpers/claim-profile';
 import { observePoolCommits } from '../db/commit-effects';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
-import { createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
+import { seedWorkerAssignments } from '../../tests/support/worker-routing';
 import { addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
 // BE-9: run completion drives Factory reconcile without a Coordinator turn.
 // Real migrations, store, dispatch and reconciler over a disposable *_e2e PG.
@@ -12,20 +11,16 @@ import { readFile, readdir } from "node:fs/promises";
 import { Pool, type PoolClient } from "pg";
 import { workspacePool } from "../workspace-db";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
-import { adoptProviderContinuation, createFactoryStore as createCurrentFactoryStore } from "./store";
-import { freezeWorkerDefinition, providerContinuationDefinition } from "../agent-kit/worker";
+import { createFactoryStore } from "./store";
+import { freezeWorkerDefinition } from "../agent-kit/worker";
 import { emptyRunReport, runReport } from '@mikka/protocol/run';
-import type { ExecutionIdentity } from "../execution-identity";
-import { providerContinuationLaunchMatches, providerContinuationMatches, recoverProviderFailure } from "../run-provider-fallback";
-import { providerContinuationPrompt } from "../run-retry";
-import { checkFactoryRepairBudget } from "./check-recovery-evidence";
-import { FactoryError, type FactoryEvidence, type FactoryOutcome } from "./contract";
+import type { FactoryEvidence, FactoryOutcome } from "./contract";
 import { buildFactoryExecutionEnvelope } from './execution-envelope';
 import { readFactoryFlowStates } from './public-flow';
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, type FactoryQueue } from "./dispatch";
 import { createFactoryHumanStore } from './human-store';
 import { handleFactory } from './http';
-import { factoryWatchdogDecision, sweepFactoryWatchdog } from './watchdog';
+import { sweepFactoryWatchdog } from './watchdog';
 import { currentFactoryRequest, factoryCheckAssignment, factoryCheckGates } from './checks';
 import { approvalEvidence } from './evidence';
 import { createFactoryApprovalGates, createFactoryApprovals } from './approval';
@@ -37,6 +32,7 @@ import { createFactoryQuestions } from "./questions/store";
 import { createFactoryReconciler, observeFactoryProfileDispatch } from "./reconcile";
 import { reconcileFactoryCheck } from './reconcile-check';
 import { AgentProfileError } from "./agent-profile-definition";
+import { readFactoryInput } from './worker-input';
 import { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction, registerFactoryProfile } from "./transaction";
 import { factoryCheckIndependent } from "./check-independence";
 import { reconcileFactoryAfterCompletion } from "../run-completion-effects";
@@ -82,7 +78,13 @@ test("run completion enters review without the Coordinator; replays do not advan
       await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued','Fixture')`, [runId, userId, input.issueId, input.agentId, deviceId, input.deviceRepoId, botId]);
       return { runId };
     };
-    const dispatch = createFactoryDispatch(pool, store, queue, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: "fixture", harness: "codex" })]); } });
+    const fixtureWorker = freezeWorkerDefinition({ harness: 'codex', instructions: 'Fixture', prompt: 'Fixture',
+      parent: null, executionId: null, credits: { model: 'fixture/model' } });
+    const dispatch = createFactoryDispatch(pool, store, queue, { configure: { execute: async () => {} },
+      freeze: async (tx, _task, id) => {
+        await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify(fixtureWorker)]);
+      },
+    });
     const questions = createFactoryQuestions(pool, store, dispatch);
     const sweep = createFactoryReconciler(pool, store, questions);
     const reconcileFor = () => (userId: string, runId: string) => sweep.run(userId, runId);
@@ -98,45 +100,8 @@ test("run completion enters review without the Coordinator; replays do not advan
       await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`, [run.runId]);
       return { task: r.task, runId: run.runId };
     };
-    // Host-owned model references only; no credential values or provider I/O.
-    const providerRepoId = randomUUID(), alternateAgentId = randomUUID(), providerWorkspaceId = workspaceId;
-    await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Provider fixture','claude_code',$2)`, [alternateAgentId, deviceId]);
-    await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/acme/provider-fixture','https://github.com/acme/provider-fixture.git')`, [providerRepoId, deviceId]);
-    const providerDefinition = (harness: 'codex' | 'claude_code', prompt: string, targetDevice = deviceId) => {
-      const keyId = randomUUID(), model = `fixture-${keyId.slice(0, 8)}`;
-      const definition = freezeWorkerDefinition({ harness, instructions: 'Fixture standing permissions', prompt, parent: null, executionId: null,
-        model, apiKey: { keyId, model }, readOnly: true,
-        modelDispatch: { mode: 'preference', location: 'local', entry: { id: keyId, harness, model, source: { kind: 'api_key', keyId } } } });
-      const identity: ExecutionIdentity = { version: 1, requester: 'owner', executionPrincipal: 'owner', outputOwner: 'owner',
-        botId: null, botOwner: null, workspaceId: providerWorkspaceId, personalResourcePolicy: 'requester_only',
-        resourceBindings: [{ kind: 'device', id: targetDevice, ownerId: 'owner', access: 'owner' }, { kind: 'api_key', id: keyId, ownerId: 'owner', access: 'owner' }],
-        billingAccount: { model: { kind: 'api_key', resourceId: keyId, ownerId: 'owner', amount: 'provider_unknown' },
-          runtime: { kind: 'local_device', resourceId: targetDevice, ownerId: 'owner', amount: 'not_applicable' } } };
-      return { ...definition, executionIdentity: identity };
-    };
-    const providerSource = async () => {
-      const created = await runningTask();
-      await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2,"agentDefinition"=$3 WHERE id=$1', [created.runId, providerRepoId, JSON.stringify(providerDefinition('codex', 'Fixture'))]);
-      return created;
-    };
-    const providerChild = async (query: Pick<Pool | PoolClient, 'query'>, sourceId: string,
-      target?: { agentId: string; deviceId: string; deviceRepoId: string }) => {
-      const prior = (await query.query('SELECT * FROM agent_runs WHERE id=$1', [sourceId])).rows[0];
-      const harness = prior.agentDefinition.harness === 'codex' ? 'claude_code' : 'codex';
-      const admitted = providerDefinition(harness, prior.prompt, target?.deviceId ?? prior.deviceId);
-      const prompt = providerContinuationPrompt(prior.prompt);
-      const definition = { ...providerContinuationDefinition(prior.agentDefinition, admitted, prompt), executionIdentity: admitted.executionIdentity };
-      const childId = randomUUID();
-      await query.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf",attempt)
-        SELECT $2,"userId","issueId",$3,$4,$5,"botId",kind,'queued',$7,"baseBranch",$6,id,attempt FROM agent_runs WHERE id=$1`,
-        [sourceId, childId, target?.agentId ?? (harness === 'codex' ? agentId : alternateAgentId), target?.deviceId ?? prior.deviceId, target?.deviceRepoId ?? prior.deviceRepoId, JSON.stringify(definition), prompt]);
-      const fallback = { state: 'switched', fallback: 'balance',
-        from: { harness: prior.agentDefinition.harness, model: prior.agentDefinition.model, source: 'api_key' },
-        to: { harness, model: definition.model, source: 'api_key' }, retryRunId: childId, nextDefinitionDigest: definition.definitionDigest };
-      await query.query(`UPDATE agent_runs SET status='failed',"stopReason"='provider_failure',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`,
-        [sourceId, JSON.stringify({ providerFailure: { kind: 'balance', retryable: false, code: 'insufficient_quota' }, modelFallback: fallback })]);
-      return childId;
-    };
+    const alternateAgentId = randomUUID();
+    await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Reviewer on producer device','claude_code',$2)`, [alternateAgentId, deviceId]);
     const succeed = async (runId: string) => {
       await addFactoryVisualEvidence(pool, runId);
       return pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"='s1',report=$2,"startedAt"=now()-interval '1 minute',"finishedAt"=clock_timestamp() WHERE id=$1`, [runId, JSON.stringify({ publish: { commit: "b".repeat(40) }, verify: { status: "passed" }, summary: "done" })]);
@@ -194,15 +159,40 @@ test("run completion enters review without the Coordinator; replays do not advan
     });
     process.env.MIKKA_FACTORY_ROUTING_ENABLED = "1"; process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = "1";
 
-    const outcomeStore = createCurrentFactoryStore(pool, authorize, null, { independent: factoryCheckIndependent });
-    const dispatchOutcome = createFactoryDispatch(pool, outcomeStore, queue);
+    await t.test('a different local reviewer blocks before queue, then a reviewer on the producer device can inspect the same request', async () => {
+      const tx = await pool.connect();
+      try {
+        await beginFactoryTransaction(tx);
+        const laptop = randomUUID(), reviewer = randomUUID(), issue = randomUUID(), source = randomUUID();
+        await tx.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,'owner','Second laptop','local')`, [laptop]);
+        await tx.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Review','claude_code',$2)`, [reviewer, laptop]);
+        await tx.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Review','{}','todo','normal',$2,'bound')`, [issue, workspaceId]);
+        await tx.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"Change the code"}')`, [source, source]);
+        const { task } = await store.route('owner', { issueId: issue, sourceEventId: source, eventId: randomUUID(), rationale: 'Change the code', outcome: 'pull_request' }, tx);
+        const request = { binding: factoryBinding(task), agentId, deviceRepoId: repoId };
+        const assign = (machine: string, agent: string) => seedWorkerAssignments(tx, { ownerId: 'owner', workspaceId }, {
+          place: 'device', deviceId: machine, agentId: agent, harness: 'claude_code', model: 'fixture', source: { kind: 'api_key', keyId: randomUUID() },
+        }, ['reviewer']);
+        await assign(laptop, reviewer);
+        let queued = 0;
+        const submit = createFactoryDispatch(pool, store, (...args) => { queued++; return queue(...args); });
+        await assert.rejects(submit('owner', request, tx), { code: 'executionReviewDeviceMismatch' });
+        assert.equal(queued, 0);
+        await assign(deviceId, alternateAgentId);
+        const accepted = await submit('owner', request, tx);
+        assert.equal(queued, 1);
+        assert.equal(accepted.binding.attemptId, task.attemptId);
+      } finally { await rollbackFactoryTransaction(tx); tx.release(); }
+    });
+
+    const dispatchOutcome = createFactoryDispatch(pool, store, queue);
     const startOutcome = async (outcome: FactoryOutcome, tx?: PoolClient) => {
       const db = tx ?? pool;
       const issue = randomUUID(), source = randomUUID(), session = randomUUID();
       const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'thread', requestedOutcome: outcome, hasRepository: true });
       await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Fixture','{}','todo','normal',$2,'bound')`, [issue, workspaceId]);
       await db.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,$3)`, [source, source, { text: 'Task requested', factoryExecution }]);
-      const routed = await outcomeStore.route('owner', { issueId: issue, sourceEventId: source, eventId: randomUUID(), rationale: 'Task requested', needsSpec: outcome === 'answer' }, tx);
+      const routed = await store.route('owner', { issueId: issue, sourceEventId: source, eventId: randomUUID(), rationale: 'Task requested', needsSpec: outcome === 'answer' }, tx);
       const { task, runId } = await dispatchOutcome('owner', { binding: factoryBinding(routed.task), agentId, deviceRepoId: repoId }, tx);
       await db.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [runId, session]);
       return { task, runId, session };
@@ -226,10 +216,11 @@ test("run completion enters review without the Coordinator; replays do not advan
       const { task, runId, session } = await startOutcome('answer');
       assert.equal(await advanceTaskForStartedRun(pool, { id: runId, userId: task.userId, workspaceId, issueId: task.issueId }), null);
       await submitAnswer(runId);
-      const result = await outcomeStore.read('owner', task.id);
+      const result = await store.read('owner', task.id);
       assert.equal(result.task.status, 'passed', result.task.reason);
       assert.equal(result.task.stage, 'execute');
-      assert.equal(result.task.route.flowVersion, 2);
+      assert.equal(result.task.route.outcome, 'answer');
+      assert.ok('readOnly' in result.task.route && result.task.route.readOnly === true);
       assert.equal(result.task.candidateId, null);
       assert.deepEqual(result.candidates, []);
       assert.equal(result.attempts.length, 1);
@@ -243,8 +234,8 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.deepEqual(await board(task.issueId), { status: 'done', revision: 2 });
       assert.deepEqual((await pool.query('SELECT status,actor_type FROM issue_versions WHERE "issueId"=$1', [task.issueId])).rows,
         [{ status: 'done', actor_type: 'system' }]);
-      await createFactoryReconciler(pool, outcomeStore).run('owner', runId);
-      assert.deepEqual(await outcomeStore.read('owner', task.id), result);
+      await createFactoryReconciler(pool, store).run('owner', runId);
+      assert.deepEqual(await store.read('owner', task.id), result);
       assert.deepEqual(await board(task.issueId), { status: 'done', revision: 2 });
     });
 
@@ -253,24 +244,24 @@ test("run completion enters review without the Coordinator; replays do not advan
       await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'factoryExecution',"sessionId"=NULL WHERE id=$1`, [runId]);
       assert.equal(await advanceTaskForStartedRun(pool, { id: runId, userId: task.userId, workspaceId, issueId: task.issueId }), null);
       await submitAnswer(runId);
-      assert.equal((await outcomeStore.read('owner', task.id)).task.status, 'blocked');
+      assert.equal((await store.read('owner', task.id)).task.status, 'blocked');
       assert.deepEqual(await board(task.issueId), { status: 'todo', revision: 1 });
     });
 
-    await t.test('neither a late answer nor its follow-up owns the original board task', async () => {
+    await t.test('a second request cannot replace a pending answer or close its board item early', async () => {
       const { task, runId } = await startOutcome('answer');
-      await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'factoryExecution' WHERE id=$1`, [runId]);
       const next = randomUUID();
       await pool.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
         VALUES ($1,'owner',$2,'user_message',$3,$4)`, [next, task.issueId, next, { text: 'Follow up', source: 'thread_continuation', previousRunId: runId }]);
-      const routed = await outcomeStore.route('owner', { issueId: task.issueId, sourceEventId: next, eventId: randomUUID(), rationale: 'Follow up' });
-      const current = await dispatchOutcome('owner', { binding: factoryBinding(routed.task), agentId, deviceRepoId: repoId });
+      await assert.rejects(store.route('owner', { issueId: task.issueId, sourceEventId: next, eventId: randomUUID(), rationale: 'Follow up' }),
+        { code: 'factoryRunStillActive' });
+      const active = await store.read('owner', task.id);
+      assert.equal(active.task.attemptId, task.attemptId);
+      assert.equal(active.attempts.length, 1);
+      assert.deepEqual(await board(task.issueId), { status: 'todo', revision: 1 });
       await submitAnswer(runId);
-      assert.deepEqual(await board(task.issueId), { status: 'todo', revision: 1 });
-      await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [current.runId, randomUUID()]);
-      await submitAnswer(current.runId);
-      assert.equal((await outcomeStore.read('owner', task.id)).task.status, 'passed');
-      assert.deepEqual(await board(task.issueId), { status: 'todo', revision: 1 });
+      assert.equal((await store.read('owner', task.id)).task.status, 'passed');
+      assert.deepEqual(await board(task.issueId), { status: 'done', revision: 2 });
     });
 
     await t.test('only a current answer may finish with its own submitted report in place of a candidate', async () => {
@@ -283,13 +274,13 @@ test("run completion enters review without the Coordinator; replays do not advan
             report=$2,"finishedAt"=clock_timestamp() WHERE id=$1 RETURNING "finishedAt"`, [runId, emptyRunReport('Submitted')]);
           const ref: FactoryEvidence = { artifact: `run-report:${runId}`, kind: 'report', runId, sessionId: session,
             candidateId: null, sha: null, environment: `device:${deviceId}`, recordedAt: run.finishedAt.toISOString() };
-          const finish = (evidence: FactoryEvidence[], owner = 'owner') => outcomeStore.apply(owner, factoryBinding(task), randomUUID(),
+          const finish = (evidence: FactoryEvidence[], owner = 'owner') => store.apply(owner, factoryBinding(task), randomUUID(),
             { action: 'finish', status: 'passed', reason: 'Submitted', evidence, output: { runId } }, tx);
           if (outcome !== 'answer') {
             await assert.rejects(finish([ref]), { code: 'factoryEvidenceRequired' }, outcome);
             continue;
           }
-          await assert.rejects(outcomeStore.apply('owner', factoryBinding(task), randomUUID(), { action: 'candidate', runId,
+          await assert.rejects(store.apply('owner', factoryBinding(task), randomUUID(), { action: 'candidate', runId,
             candidate: { sha: 'a'.repeat(40), repository: 'acme/fixture', environment: ref.environment, scope: `issue:${task.issueId}` } }, tx), { code: 'factoryTransition' });
           await assert.rejects(finish([ref], 'other'), { code: 'factoryNotFound' });
           const chunk = randomUUID();
@@ -329,7 +320,7 @@ test("run completion enters review without the Coordinator; replays do not advan
           }
           const next = randomUUID();
           await tx.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"New request"}')`, [next, next]);
-          await outcomeStore.route('owner', { issueId: task.issueId, sourceEventId: next, eventId: randomUUID(), rationale: 'New request' }, tx);
+          await store.route('owner', { issueId: task.issueId, sourceEventId: next, eventId: randomUUID(), rationale: 'New request' }, tx);
           assert.equal((await finish([ref])).task.status, 'passed');
           assert.deepEqual(await issue(), { status: 'todo', revision: 1 }, 'a newer task has not dispatched yet');
           await tx.query('ROLLBACK TO SAVEPOINT submitted_answer');
@@ -412,7 +403,7 @@ test("run completion enters review without the Coordinator; replays do not advan
     });
 
     await t.test('Profile Decision refusal preserves the submitted candidate, isolates Coordinator sweeps and retries only the unstarted check', async () => {
-      const currentStore = createCurrentFactoryStore(pool, authorize, null, { independent: factoryCheckIndependent,
+      const currentStore = createFactoryStore(pool, authorize, null, { independent: factoryCheckIndependent,
         gates: { ...factoryCheckGates, ...createFactoryApprovalGates() } });
       const execute = createFactoryDispatch(pool, currentStore, queue, { configure: { execute: async () => {} },
         freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: 'fixture', harness: 'codex' })]); } });
@@ -455,14 +446,14 @@ test("run completion enters review without the Coordinator; replays do not advan
         return async () => { starts++; };
       });
       const reconcile = createFactoryReconciler(pool, currentStore, undefined,
-        { review: reconcileFactoryCheck, verify: reconcileFactoryCheck }, null, next);
+        { review: reconcileFactoryCheck }, null, next);
       const failed = await completed(), healthy = await completed();
       const originalRun = (await pool.query('SELECT to_jsonb(r) AS value FROM agent_runs r WHERE id=$1', [failed.runId])).rows[0].value;
       refusals.set(failed.task.id, new AgentProfileError('agentProfileDecisionUnavailable'));
       await reconcile('owner');
       const blocked = await currentStore.read('owner', failed.task.id);
       assert.deepEqual({ stage: blocked.task.stage, status: blocked.task.status }, { stage: 'review', status: 'blocked' });
-      assert.equal(blocked.task.route.flowVersion, 2);
+      assert.equal(blocked.task.sourceEventId, failed.task.sourceEventId);
       assert.ok(blocked.task.candidateId);
       assert.deepEqual(blocked.attempts.map(a => ({ stage: a.stage, status: a.status, runId: a.runId })), [
         { stage: 'execute', status: 'passed', runId: failed.runId }, { stage: 'review', status: 'blocked', runId: null },
@@ -519,7 +510,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(decisions.get(failed.task.id), 3);
       assert.equal(resumed.attempts.filter(a => a.stage === 'execute').length, 1);
       assert.equal(resumed.attempts.filter(a => a.stage === 'review' && a.runId).length, 1);
-      assert.equal(resumed.attempts.filter(a => a.stage === 'verify').length, 0);
+      assert.deepEqual(resumed.attempts.filter(a => a.runId).map(a => a.stage), ['execute', 'review']);
       const resumedRun = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [resumed.attempts.at(-1)!.runId])).rows[0];
       assert.equal(resumedRun.kind, 'acceptance');
       assert.equal(resumedRun.sessionId, null);
@@ -603,6 +594,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(watchdogHistory.length, oldHistory.watchdog.length + 1, 'the real cron appends only its new Review attempt receipt');
       assert.equal(watchdogHistory.filter(receipt => receipt.request.attemptId === reviewer.id).length, 1);
       const assigned = await factoryCheckAssignment(pool, 'owner', reviewer.runId);
+      assert.deepEqual(assigned.factoryCheck, { stage: 'review', reportOnly: true, inferCommand: false });
       assert.equal(assigned.baseBranch, 'b'.repeat(40), 'the independent check uses the actual submitted delivery HEAD');
       const reviewSession = 'independent-recovered-review';
       await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [reviewer.runId, reviewSession]);
@@ -625,9 +617,14 @@ test("run completion enters review without the Coordinator; replays do not advan
       const ready = await currentStore.read('owner', old.task.id);
       assert.equal(ready.task.stage, 'approval');
       assert.equal(ready.task.status, 'pending');
-      assert.equal(ready.task.route.flowVersion, 2);
+      const receipt = (id: string) => ready.attempts.find(a => a.id === id)?.output.blueprint as {digest:string;transitionIds:string[]}
+      assert.deepEqual(receipt(after.task.attemptId).transitionIds, ['implement:3'])
+      assert.deepEqual(receipt(reviewer.id), { digest: receipt(after.task.attemptId).digest, transitionIds: [], resumedVia: 'implement:3' },
+        'the retry retains the original review authority without taking a second transition')
+      assert.deepEqual(receipt(ready.task.attemptId).transitionIds, ['review:1', 'work:2'])
+      assert.equal(ready.task.candidateId, after.task.candidateId);
       assert.equal(ready.attempts.find(attempt => attempt.id === reviewer.id)!.status, 'passed');
-      assert.equal(ready.attempts.filter(attempt => attempt.stage === 'verify').length, 0);
+      assert.deepEqual(ready.attempts.filter(attempt => attempt.runId).map(attempt => attempt.stage), ['execute', 'review']);
 
       const sessionId = randomUUID();
       await pool.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt")
@@ -662,6 +659,8 @@ test("run completion enters review without the Coordinator; replays do not advan
 
       const corruptions: [string, unknown[]][] = [
         [`UPDATE agent_runs SET status='failed' WHERE id=$1`, [exhausted.runId]],
+        [`UPDATE agent_runs SET report=report-'deliverableCommit' WHERE id=$1`, [exhausted.runId]],
+        [`UPDATE agent_runs SET report=report-'sourceCommit' WHERE id=$1`, [exhausted.runId]],
         [`UPDATE factory_events SET request=jsonb_set(request,'{sourceEventId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [old.task.id, ownerRequest.body.eventId, randomUUID()]],
         [`UPDATE factory_events SET result=jsonb_set(result,'{task,candidateId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [old.task.id, ownerRequest.body.eventId, randomUUID()]],
         [`UPDATE factory_events SET result=jsonb_set(result,'{task,status}','"failed"') WHERE "taskId"=$1 AND "eventId"=$2`, [old.task.id, ownerRequest.body.eventId]],
@@ -747,6 +746,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(runs[1].sessionId, null);
       assert.equal(runs[1].retryOf, null);
       const assignment = await factoryCheckAssignment(pool, 'owner', runs[1].id);
+      assert.deepEqual(assignment.factoryCheck, { stage: 'review', reportOnly: true, inferCommand: false });
       assert.equal(assignment.policy.readOnly, true, 'the actual claim assignment enforces the frozen independent read-only policy');
       const frozenCheck = (await store.read('owner', f.task.id)).attempts.find(a => a.id === current.attemptId)!.output.check as { candidateId: string; sha: string };
       assert.equal(frozenCheck.candidateId, current.candidateId);
@@ -762,8 +762,9 @@ test("run completion enters review without the Coordinator; replays do not advan
     });
 
     await t.test('completion recovery rejects stale/foreign/forged epoch authority and does not fall through to a producer retry', async () => {
-      for (const fault of ['owner', 'revision', 'epoch', 'receipt', 'candidate', 'publication']) {
+      for (const fault of ['owner', 'revision', 'epoch', 'missing epoch', 'receipt', 'candidate', 'publication']) {
         const f = await exhaustedCompletion();
+        if (fault === 'missing epoch') await pool.query(`UPDATE factory_attempts SET output=output-'requestEpoch' WHERE id=$1`, [f.task.attemptId]);
         if (fault === 'epoch') await pool.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`, [f.task.attemptId, randomUUID()]);
         if (fault === 'receipt') await pool.query(`DELETE FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='task_watchdog'`, [f.task.id]);
         if (fault === 'candidate') await pool.query(`UPDATE agent_runs SET report=jsonb_set(report,'{verify,status}','"failed"') WHERE id=$1`, [f.runId]);
@@ -777,6 +778,30 @@ test("run completion enters review without the Coordinator; replays do not advan
         assert.deepEqual(await history(f.task.id, f.runId, f.task.attemptId), before, fault);
         assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_candidates WHERE "taskId"=$1', [f.task.id])).rows[0].n, 0, fault);
         assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_attempts WHERE "taskId"=$1', [f.task.id])).rows[0].n, 1, fault);
+      }
+    });
+
+    await t.test('delivery completion and watchdog retry require both daemon commits before creating a candidate', async () => {
+      const repo = randomUUID();
+      await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath") VALUES($1,$2,'owner','/home/user/.mikka/bot-workspaces/incomplete')`, [repo, deviceId]);
+      const sourceCommit = 'a'.repeat(40), deliverableCommit = 'b'.repeat(40);
+      for (const report of [{ sourceCommit }, { deliverableCommit }, { sourceCommit, deliverableCommit: 'main' }, { sourceCommit: [sourceCommit], deliverableCommit }]) {
+        const current = await runningTask();
+        await succeed(current.runId);
+        await pool.query(`UPDATE agent_runs SET "deviceRepoId"=$2,report=$3 WHERE id=$1`, [current.runId, repo, report]);
+        await sweep.run('owner', current.runId);
+        const blocked = await store.read('owner', current.task.id);
+        assert.equal(blocked.task.status, 'blocked');
+        assert.equal(blocked.task.stage, 'execute');
+        assert.deepEqual(blocked.candidates, []);
+
+        const exhausted = await exhaustedCompletion();
+        await pool.query(`UPDATE agent_runs SET "deviceRepoId"=$2,report=$3 WHERE id=$1`, [exhausted.runId, repo, report]);
+        const before = await store.read('owner', exhausted.task.id);
+        assert.equal(before.completionRecovery, undefined);
+        const human = createFactoryHumanStore(pool, () => store, async () => assert.fail('incomplete delivery dispatched'));
+        assert.equal((await handleFactory(human, exhausted.request)).status, 409);
+        assert.deepEqual(await store.read('owner', exhausted.task.id), before);
       }
     });
 
@@ -817,7 +842,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.deepEqual(await history(f.task.id, f.runId, f.task.attemptId), before);
     });
 
-    await t.test('recovered completion carries the consumed Owner answer through real independent checks and approval without rewriting blocked history', async () => {
+    await t.test('recovered completion carries the consumed Owner answer through a single independent review and approval without rewriting blocked history', async () => {
       const f = await exhaustedCompletion();
       const originId = randomUUID(), originAttemptId = randomUUID(), questionId = randomUUID(), questionEventId = randomUUID();
       const deliverableRepo = randomUUID(), answerId = randomUUID();
@@ -831,9 +856,9 @@ test("run completion enters review without the Coordinator; replays do not advan
         SELECT $2,"userId","issueId","agentId","deviceId","deviceRepoId",'stopped','asked_human','s1',"agentDefinition",'Original owner task' FROM agent_runs WHERE id=$1`, [f.runId, originId]);
       await pool.query(`UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1`, [f.runId,
         JSON.stringify({ questionId, originRunId: originId, originSessionId: 's1', requireSessionResume: true })]);
-      await pool.query(`UPDATE factory_attempts SET position=2,ordinal=2,output=output-'requestEpoch' WHERE id=$1`, [f.task.attemptId]);
-      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","sessionId",reason)
-        VALUES($1,$2,'execute',1,1,'waiting',$3,'s1','Owner answer required')`, [originAttemptId, f.task.id, originId]);
+      await pool.query(`UPDATE factory_attempts SET position=2,ordinal=2 WHERE id=$1`, [f.task.attemptId]);
+      await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId","sessionId",reason,output)
+        VALUES($1,$2,'execute',1,1,'waiting',$3,'s1','Owner answer required',jsonb_build_object('requestEpoch',$4::text))`, [originAttemptId, f.task.id, originId, f.task.sourceEventId]);
       await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES($1::uuid,'owner','run_question',$1::text,'{}')`, [questionEventId]);
       const waiting = { taskId: f.task.id, issueId: f.task.issueId, attemptId: originAttemptId, candidateId: null, revision: 2 };
       const input = humanQuestionAnswerSchema.parse({ answerId, text: ownerText, reference: { questionId, questionRevision: 1, binding: waiting, originRunId: originId, originSessionId: 's1' } });
@@ -854,36 +879,59 @@ test("run completion enters review without the Coordinator; replays do not advan
         await checkDispatch('owner', { binding: factoryBinding(current), agentId, deviceRepoId: deliverableRepo }, tx);
         return undefined;
       });
-      assert.equal((await handleFactory(human, f.request)).status, 200);
-      const candidate = (await checkedStore.read('owner', f.task.id)).candidates[0];
-      for (const stage of ['review', 'verify'] as const) {
-        const current = (await checkedStore.read('owner', f.task.id)).task;
-        assert.equal(current.stage, stage);
-        const run = (await pool.query('SELECT r.* FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id WHERE a.id=$1', [current.attemptId])).rows[0];
-        assert.match(run.prompt, /Saved Owner answer already consumed by this candidate/);
-        assert.ok(run.prompt.includes(`exactly 85 bytes, SHA256 ${expectedHash}`));
-        assert.ok(run.prompt.includes(oldTarget), 'the conflicting original text remains historical, not rewritten');
-        assert.ok(run.prompt.indexOf('exactly 85 bytes') < run.prompt.indexOf(oldTarget));
-        assert.match(run.prompt, /supersedes conflicting original issue wording/);
-        assert.doesNotMatch(run.prompt, /fixture-private|UNRELATED PRIVATE RFI CONTEXT/);
-        const sessionId = `independent-${stage}`;
-        await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"=$2,"startedAt"=now()-interval '1 minute',"finishedAt"=clock_timestamp(),report=$3 WHERE id=$1`,
-          [run.id, sessionId, JSON.stringify({ check: { sha: 'b'.repeat(40), readOnly: true }, verify: { status: 'not_run' }, filesChanged: [], criteria: [{ text: 'Saved 85-byte owner target', passed: true, evidence: 'Synthetic isolated DB observation' }] })]);
-        const finished = (await pool.query('SELECT "finishedAt" FROM agent_runs WHERE id=$1', [run.id])).rows[0].finishedAt;
-        const passed = await checkedStore.apply('owner', factoryBinding(current), randomUUID(), { action: 'finish', status: 'passed', reason: 'Independent fixture check', output: {},
-          evidence: [{ artifact: `run-report:${run.id}`, kind: 'report', runId: run.id, sessionId, candidateId: candidate.id, sha: null, environment: candidate.environment, recordedAt: finished.toISOString() }] });
-        const next = await checkedStore.apply('owner', factoryBinding(passed.task), randomUUID(), { action: 'advance', stage: stage === 'review' ? 'verify' : 'approval', reason: 'Independent fixture evidence complete' });
-        if (stage === 'review') await checkDispatch('owner', { binding: factoryBinding(next.task), agentId, deviceRepoId: deliverableRepo });
-      }
-      const ready = (await checkedStore.read('owner', f.task.id)).task;
+      const response = await handleFactory(human, f.request);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      const pending = await checkedStore.read('owner', f.task.id);
+      const [candidate] = pending.candidates;
+      const current = pending.task;
+      assert.equal(current.stage, 'review');
+      assert.equal(current.candidateId, candidate.id);
+      assert.equal(candidate.runId, f.runId);
+      const run = (await pool.query('SELECT r.id,r.prompt,r."agentDefinition" FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id WHERE a.id=$1', [current.attemptId])).rows[0];
+      assert.equal(run.prompt, oldTarget, 'the original issue wording remains intact');
+      const review = await readFactoryInput(pool, current.id, run.agentDefinition.inputDigest);
+      assert.ok(review);
+      const answers = review.inputContext.filter(block => block.text.includes('exactly 85 bytes'));
+      assert.equal(answers.length, 1);
+      assert.equal(answers[0].kind, 'message');
+      assert.ok(answers[0].text.startsWith(`The answered target is exactly 85 bytes, SHA256 ${expectedHash}.`));
+      const sources = review.inputContext.filter(block => block.kind === 'evidence' && block.text.includes(answerId));
+      assert.equal(sources.length, 1);
+      assert.deepEqual(JSON.parse(sources[0].text), { questionId, answerId, runId: f.runId });
+      assert.ok(review.inputContext.some(block => block.kind === 'instructions' && block.text.includes('supersedes conflicting original issue wording')));
+      assert.doesNotMatch(JSON.stringify(review), /fixture-private|UNRELATED PRIVATE RFI CONTEXT/);
+      const assignment = await factoryCheckAssignment(pool, 'owner', run.id);
+      assert.deepEqual(assignment.factoryCheck, { stage: 'review', reportOnly: true, inferCommand: false });
+      assert.equal(assignment.baseBranch, 'b'.repeat(40));
+      assert.equal(assignment.policy.readOnly, true);
+      const sessionId = 'independent-review';
+      const report = runReport.parse({ summary: 'Saved Owner answer checked', check: { sha: assignment.baseBranch, readOnly: true },
+        verify: { status: 'not_run' }, filesChanged: [], openQuestions: [], nextStep: null,
+        criteria: [{ text: 'Saved 85-byte owner target', passed: true, evidence: 'Synthetic isolated DB observation' }] });
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"=$2,"startedAt"=now()-interval '1 minute',"finishedAt"=clock_timestamp(),report=$3 WHERE id=$1`,
+        [run.id, sessionId, JSON.stringify(report)]);
+      const reconcile = createFactoryReconciler(pool, checkedStore, undefined, { review: reconcileFactoryCheck });
+      await reconcile.run('owner', run.id);
+      const handoff = await checkedStore.read('owner', f.task.id);
+      const ready = handoff.task;
+      assert.equal(ready.stage, 'approval', ready.reason);
+      assert.equal(ready.status, 'pending');
+      assert.equal(ready.candidateId, candidate.id);
+      const flow = (await readFactoryFlowStates(pool, [ready])).get(ready.id);
+      assert.deepEqual([flow?.stage, flow?.workStatus, flow?.needsYou?.kind], ['handoff', 'needs_you', 'pr_review']);
+      assert.deepEqual(handoff.attempts.slice(-2).map(a => [a.stage, a.status, a.runId]),
+        [['review', 'passed', run.id], ['approval', 'pending', null]]);
+      await reconcile.run('owner', run.id);
+      assert.deepEqual(await checkedStore.read('owner', f.task.id), handoff, 'a completion replay creates no extra check or handoff');
       const tx = await pool.connect();
       try {
         const evidence = await approvalEvidence(tx, ready);
-        assert.deepEqual(evidence.manifest.artifacts.map(x => x.stage), ['execute', 'review', 'verify']);
-        assert.equal(evidence.manifest.artifacts[0].runId, f.runId);
+        assert.deepEqual(evidence.manifest.artifacts.map(x => [x.stage, x.kind, x.runId, x.sessionId, x.candidateId]), [
+          ['execute', 'report', f.runId, 's1', candidate.id], ['review', 'report', run.id, sessionId, candidate.id],
+        ]);
         assert.equal(evidence.manifest.artifacts[0].completionRecoveryEventId, f.request.body.eventId);
         assert.equal(evidence.manifest.artifacts[0].completionEventId, factoryEventId('run-completion', f.runId));
-        assert.equal(new Set(evidence.manifest.artifacts.map(x => x.sessionId)).size, 3);
+        assert.equal(new Set(evidence.manifest.artifacts.map(x => x.sessionId)).size, 2);
         assert.deepEqual(await history(f.task.id, f.runId, f.task.attemptId), before);
         assert.deepEqual((await pool.query('SELECT to_jsonb(q) AS value FROM factory_questions q WHERE id=$1', [questionId])).rows[0].value, originalQuestion);
         const corruptions: [string, unknown[]][] = [
@@ -892,7 +940,9 @@ test("run completion enters review without the Coordinator; replays do not advan
           [`UPDATE factory_events SET request=jsonb_set(request,'{sourceEventId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, f.request.body.eventId, randomUUID()]],
           [`UPDATE factory_events SET result=jsonb_set(result,'{task,candidateId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, f.request.body.eventId, randomUUID()]],
           [`UPDATE factory_events SET request=jsonb_set(request,'{change,status}','"failed"') WHERE "taskId"=$1 AND "eventId"=$2`, [f.task.id, factoryEventId('run-completion', f.runId)]],
-          [`UPDATE factory_attempts SET "sessionId"='s1' WHERE "taskId"=$1 AND stage='verify'`, [f.task.id]],
+          [`UPDATE factory_attempts SET "sessionId"='s1' WHERE id=$1`, [current.attemptId]],
+          [`UPDATE factory_attempts SET evidence=jsonb_set(evidence,'{0,candidateId}',to_jsonb($2::text)) WHERE id=$1`, [current.attemptId, randomUUID()]],
+          [`UPDATE agent_runs SET "sessionId"='other-review' WHERE id=$1`, [run.id]],
         ];
         for (const [sql, values] of corruptions) {
           await tx.query('BEGIN');
@@ -987,287 +1037,20 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(old.output?.reasonCode, "run_failed");
     });
 
-    await t.test('provider handoff binds the queued child before commit and replay never dispatches a second attempt', async () => {
-      const f = await providerSource();
-      const tx = await pool.connect();
-      let childId: string;
-      try {
-        await tx.query('BEGIN');
-        childId = await providerChild(tx, f.runId);
-        assert.equal(await adoptProviderContinuation(tx, 'owner', f.runId, childId, () => store), 1);
-        const bound = (await tx.query('SELECT a."runId",t.status FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t.id=$1', [f.task.id])).rows[0];
-        assert.deepEqual(bound, { runId: childId, status: 'running' });
-        assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE id=$1', [childId])).rowCount, 0, 'queue and Factory binding remain invisible until their single commit');
-        await tx.query('COMMIT');
-      } catch (error) { await tx.query('ROLLBACK'); throw error; } finally { tx.release(); }
-      const before = await store.read('owner', f.task.id);
-      assert.equal(before.attempts.find(a => a.runId === f.runId)!.output.recovery, 'provider_failure');
-      await Promise.all([sweep.run('owner', f.runId), sweep.run('owner', childId!)]);
-      const after = await store.read('owner', f.task.id);
-      assert.equal(after.task.attemptId, before.task.attemptId);
-      assert.equal(after.attempts.length, 2);
-    });
-
-    await t.test('provider review handoff keeps the exact candidate and independent check policy across harnesses and owned devices', async () => {
-      const f = await providerSource();
-      await succeed(f.runId);
-      await pool.query(`UPDATE agent_runs SET report=report || $2::jsonb WHERE id=$1`, [f.runId, JSON.stringify({ sourceCommit: 'b'.repeat(40) })]);
-      await sweep.run('owner', f.runId);
-      const pending = (await store.read('owner', f.task.id)).task;
-      assert.equal(pending.stage, 'review');
-      const reviewDispatch = createFactoryDispatch(pool, store, queue, defaultFactoryDispatchAdapters);
-      const review = await reviewDispatch('owner', { binding: factoryBinding(pending), agentId, deviceRepoId: providerRepoId });
-      const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [review.runId])).rows[0];
-      const profileApi = await import('./agent-profile');
-      const profileId = randomUUID();
-      const role = profileApi.parseAgentProfile({ name: 'Independent review', harness: 'auto', model: { mode: 'inherit' }, instructions: 'Keep the frozen independent review responsibility.' });
-      const beforeDefinition = providerDefinition('codex', original.prompt);
-      const selectedProfile = { profileId, version: 1, digest: profileApi.agentProfileDigest(role, []), name: role.name,
-        source: 'decision' as const, reason: 'Fixture role selection', scope: { ownerId: 'owner', workspaceId: providerWorkspaceId },
-        definition: role, skills: [], instructions: role.instructions, targetEntry: beforeDefinition.modelDispatch!.entry! };
-      const frozenDefinition = { ...beforeDefinition, instructions: `${beforeDefinition.instructions}\n\n${role.instructions}`, agentProfile: selectedProfile };
-      frozenDefinition.definitionDigest = (await import('../agent-kit/worker-digest')).workerDefinitionDigest(frozenDefinition);
-      await pool.query(`INSERT INTO factory_agent_profiles (id,"ownerId","workspaceId",version,definition,skills,digest) VALUES ($1,'owner',$2,1,$3,'[]',$4)`, [profileId, providerWorkspaceId, JSON.stringify(role), selectedProfile.digest]);
-      await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now(),"agentDefinition"=$2,"sessionId"='provider-check-original' WHERE id=$1`,
-        [review.runId, JSON.stringify(frozenDefinition)]);
-      // Editing or disabling a role affects future selections, not the role
-      // already frozen in the host-authorized provider recovery of this check.
-      const editedRole = { ...role, enabled: false, instructions: 'Changed after the original review started.' };
-      await pool.query('UPDATE factory_agent_profiles SET version=2,definition=$2,digest=$3 WHERE id=$1', [profileId, JSON.stringify(editedRole), profileApi.agentProfileDigest(editedRole, [])]);
-      const checkBefore = (await store.read('owner', f.task.id)).attempts.at(-1)!.output.check;
-      const nextDevice = randomUUID(), nextAgent = randomUUID(), nextRepo = randomUUID();
-      await pool.query(`INSERT INTO devices (id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Next provider device',now(),'[{"harness":"claude_code","installed":true}]',now())`, [nextDevice]);
-      await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Next provider agent','claude_code',$2)`, [nextAgent, nextDevice]);
-      await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/acme/provider-fixture','https://github.com/acme/provider-fixture.git')`, [nextRepo, nextDevice]);
-      const tx = await pool.connect();
-      let childId: string;
-      try {
-        await tx.query('BEGIN');
-        childId = await providerChild(tx, review.runId, { agentId: nextAgent, deviceId: nextDevice, deviceRepoId: nextRepo });
-        await adoptProviderContinuation(tx, 'owner', review.runId, childId, () => store);
-        const assignment = await factoryCheckAssignment(tx, 'owner', childId);
-        assert.equal(assignment.baseBranch, 'b'.repeat(40));
-        assert.equal(assignment.policy.readOnly, true);
-        await tx.query('COMMIT');
-      } catch (error) { await tx.query('ROLLBACK'); throw error; } finally { tx.release(); }
-      const after = await store.read('owner', f.task.id);
-      assert.equal(after.task.stage, 'review');
-      assert.equal(after.task.status, 'running');
-      assert.equal(after.task.candidateId, pending.candidateId);
-      assert.deepEqual(after.attempts.at(-1)!.output.check, { ...(checkBefore as Record<string, unknown>), deviceRepoId: nextRepo, environment: `device:${nextDevice}` });
-      assert.equal(after.attempts.at(-1)!.output.requestEpoch, after.task.sourceEventId);
-      const child = (await pool.query('SELECT "retryOf","sessionId",prompt FROM agent_runs WHERE id=$1', [childId!])).rows[0];
-      assert.deepEqual(child, { retryOf: null, sessionId: null, prompt: original.prompt });
-      assert.equal((await pool.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, factoryEventId('provider-check-continuation', review.runId)])).rows[0].result.runId, childId!);
-      const prior = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [review.runId])).rows[0];
-      const queued = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [childId!])).rows[0];
-      assert.equal(providerContinuationMatches(prior, queued), false, 'an independent check is deliberately not a native-session retry');
-      assert.equal(await providerContinuationLaunchMatches(pool, prior, queued), true, 'the current check and exact host receipt authorize its launch');
-      await checkProfileUnderRunLock(pool, childId!);
-      assert.equal(queued.agentDefinition.agentProfile.version, 1);
-      assert.equal(queued.agentDefinition.agentProfile.instructions, role.instructions);
-      assert.equal(await providerContinuationLaunchMatches(pool, prior, { ...queued, sessionId: prior.sessionId }), false, 'a check cannot inherit the failed native session');
-      assert.equal(await providerContinuationLaunchMatches(pool, { ...prior, report: { ...prior.report,
-        modelFallback: { ...prior.report.modelFallback, nextDefinitionDigest: 'changed' } } }, queued), false);
-      let recovered = 0, launched = 0;
-      const dependencies = {
-        runtime: () => ({ store, reconcile: { run: (userId: string, runId: string) => sweep.run(userId, runId) } }),
-        dispatch: async () => { throw new Error('A queued independent provider check cannot enter generic repair'); }, wake: async () => {},
-        recoverProvider: async (userId: string, sourceId: string) => {
-          assert.equal(userId, 'owner'); assert.equal(sourceId, review.runId);
-          const continuation = await recoverProviderFailure(pool, userId, sourceId);
-          assert.equal(continuation?.runId, childId!);
-          assert.equal(continuation?.previousRunId, review.runId);
-          recovered++;
-          return async () => { launched++; };
-        },
-      };
-      for (let replay = 0; replay < 2; replay++) {
-        const result = await sweepFactoryWatchdog(pool, dependencies, new Date(), Date.now() + 20_000, { userId: 'owner', runId: childId! });
-        assert.deepEqual({ recovered: result.recovered, blocked: result.blocked, failed: result.failed }, { recovered: 1, blocked: 0, failed: 0 });
-      }
-      assert.deepEqual({ recovered, launched }, { recovered: 2, launched: 2 });
-      const replayed = await store.read('owner', f.task.id);
-      assert.equal(replayed.task.attemptId, after.task.attemptId);
-      assert.equal(replayed.attempts.length, after.attempts.length);
-      assert.deepEqual((await pool.query('SELECT "retryOf","sessionId",prompt FROM agent_runs WHERE id=$1', [childId!])).rows[0], child,
-        'recovery preserves the independent check prompt and empty session binding');
-      assert.equal((await pool.query(`SELECT count(*)::int AS n FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='task_watchdog'`, [f.task.id])).rows[0].n, 0);
-
-      for (const fault of ['receipt', 'epoch', 'attempt'] as const) {
-        const guard = await pool.connect();
-        try {
-          await guard.query('BEGIN');
-          if (fault === 'receipt') await guard.query(`UPDATE factory_events SET result=jsonb_set(result,'{runId}',to_jsonb($3::text)) WHERE "taskId"=$1 AND "eventId"=$2`,
-            [f.task.id, factoryEventId('provider-check-continuation', review.runId), randomUUID()]);
-          if (fault === 'epoch') {
-            const nextEpoch = randomUUID();
-            await guard.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1::uuid,'owner','user_message',$1::text,'{"text":"Changed fixture request"}')`, [nextEpoch]);
-            await guard.query('UPDATE factory_tasks SET "sourceEventId"=$2 WHERE id=$1', [f.task.id, nextEpoch]);
-          }
-          if (fault === 'attempt') {
-            // A real independent check owns a fresh native session before it
-            // can finish, and its run must end before Factory permits retry.
-            await guard.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',"sessionId"=$2 WHERE id=$1`,
-              [childId!, `check-replacement-${randomUUID()}`]);
-            const current = await store.lockTask(guard, 'owner', f.task.id);
-            const failed = await store.apply('owner', factoryBinding(current), randomUUID(), { action: 'finish', status: 'failed', reason: 'Replace fixture check', evidence: [], output: {} }, guard);
-            const replacement = await store.apply('owner', factoryBinding(failed.task), randomUUID(), { action: 'retry', reason: 'New fixture check attempt' }, guard);
-            assert.notEqual(replacement.task.attemptId, after.task.attemptId);
-          }
-          assert.equal(await providerContinuationLaunchMatches(guard, prior, queued), false, fault);
-          await assert.rejects(checkProfileUnderRunLock(guard, childId!), { message: 'agentProfileUnavailable' }, `${fault} cannot authorize the stale frozen role`);
-        } finally { await guard.query('ROLLBACK'); guard.release(); }
-      }
-      assert.equal(await providerContinuationLaunchMatches(pool, prior, queued), true, 'guard mutations are rolled back');
-    });
-
-    await t.test('provider handoff rejects changed scope, permissions, repository, epoch or a retired monitor retry without orphaning the child', async () => {
-      const otherRepoId = randomUUID();
-      await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/acme/other-provider-fixture','https://github.com/acme/other-provider-fixture.git')`, [otherRepoId, deviceId]);
-      for (const fault of ['scope', 'permissions', 'repository', 'epoch', 'monitor']) {
-        const f = await providerSource();
-        if (fault === 'monitor') {
-          await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1", [f.task.id]);
-          await pool.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1", [f.task.attemptId]);
-        }
-        const tx = await pool.connect();
-        let childId: string | undefined;
-        try {
-          await tx.query('BEGIN');
-          childId = await providerChild(tx, f.runId);
-          if (fault === 'scope') {
-            await assert.rejects(tx.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,workspaceId}',to_jsonb($2::text)) WHERE id=$1`, [childId, randomUUID()]),
-              { code: '23514', message: 'taskWorkspaceMismatch' }, 'a frozen identity cannot move the child into another workspace');
-          }
-          if (fault === 'permissions') await tx.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'readOnly' WHERE id=$1`, [childId]);
-          if (fault === 'repository') await tx.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [childId, otherRepoId]);
-          if (fault === 'epoch') await tx.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`, [f.task.attemptId, randomUUID()]);
-          if (fault !== 'scope') {
-            const expected = fault === 'monitor' ? 'factoryTransition' : fault === 'epoch' ? 'factoryStale' : 'factoryRunMismatch';
-            await assert.rejects(adoptProviderContinuation(tx, 'owner', f.runId, childId, () => store),
-              error => error instanceof FactoryError && error.code === expected, fault);
-          }
-        } finally { await tx.query('ROLLBACK'); tx.release(); }
-        assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE id=$1', [childId])).rowCount, 0, fault);
-        const current = await store.read('owner', f.task.id);
-        assert.equal(current.task.attemptId, f.task.attemptId, fault);
-        assert.equal(current.attempts.length, 1, fault);
-      }
-    });
-
-    await t.test('provider continuations exceed the device retry cap without spending the code repair budget; forged output cannot bypass it', async () => {
-      const f = await providerSource();
-      let last = f.runId;
-      const failures: string[] = [];
-      const length = 5;
-      for (let index = 0; index < length; index++) { failures.push(last); last = await providerChild(pool, last); }
-      await sweep.run('owner', f.runId);
-      const continued = await store.read('owner', f.task.id);
-      assert.equal(continued.task.status, 'running');
-      assert.equal(continued.attempts.at(-1)!.runId, last);
-      assert.equal(continued.attempts.length, length + 1);
-      for (const runId of failures) assert.equal(continued.attempts.find(attempt => attempt.runId === runId)!.output.recovery, 'provider_failure');
-      await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',error='Code failure',"finishedAt"=clock_timestamp() WHERE id=$1`, [last]);
-      await sweep.run('owner', last);
-      const repaired = await store.read('owner', f.task.id);
-      assert.equal(repaired.task.status, 'pending', 'the first actual code failure still has its ordinary repair allowance');
-      assert.equal(repaired.attempts.at(-2)!.output.reasonCode, 'run_failed');
-      await pool.query(`UPDATE agent_runs SET "stopReason"='error' WHERE id=ANY($1::uuid[])`, [failures]);
-      const tx = await pool.connect();
-      try { await assert.rejects(checkFactoryRepairBudget(tx, repaired.task), error => error instanceof FactoryError && error.code === 'factoryRecoveryBudgetExceeded'); }
-      finally { tx.release(); }
-    });
-
-    for (const state of ['blocked', 'picked'] as const) for (const stage of ['spec', 'execute', 'review', 'verify', 'monitor'] as const)
-      await t.test(`${stage} provider ${state} blocks without entering a check consumer or repair loop`, async () => {
-        const f = await providerSource();
-        await pool.query('UPDATE factory_tasks SET stage=$2 WHERE id=$1', [f.task.id, stage]);
-        await pool.query('UPDATE factory_attempts SET stage=$2 WHERE id=$1', [f.task.attemptId, stage]);
-        const fallback = { state, fallback: 'balance', from: { harness: 'codex', model: 'fixture-model', source: 'api_key' } };
-        await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='provider_failure',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`, [f.runId, JSON.stringify({ modelFallback: fallback })]);
-        const forbidden = async () => { throw new Error('Provider failures cannot enter check or repair dispatch'); };
-        const guarded = createFactoryReconciler(pool, store, undefined, { review: forbidden, verify: forbidden, monitor: forbidden }, null, forbidden);
-        await guarded.run('owner', f.runId);
-        const snapshot = await store.read('owner', f.task.id);
-        assert.equal(snapshot.task.status, 'blocked');
-        assert.equal(snapshot.attempts.length, 1);
-        assert.equal(snapshot.attempts[0].output.recovery, 'provider_failure');
-        assert.equal(snapshot.attempts[0].output.reasonCode, state === 'picked' ? 'model_picked_unavailable' : 'model_unavailable');
-      });
-
-    await t.test('a stopped provider receipt cancels before an independent check can enter repair', async () => {
-      const f = await providerSource();
-      await pool.query("UPDATE factory_tasks SET stage='verify' WHERE id=$1", [f.task.id]);
-      await pool.query("UPDATE factory_attempts SET stage='verify' WHERE id=$1", [f.task.attemptId]);
-      const fallback = { state: 'stopped', fallback: 'balance', from: { harness: 'codex', model: 'fixture-model', source: 'api_key' } };
-      await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='provider_failure',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`, [f.runId, JSON.stringify({ modelFallback: fallback })]);
-      const forbidden = async () => { throw new Error('An ended request cannot enter a check or repair'); };
-      const guarded = createFactoryReconciler(pool, store, undefined, { review: forbidden, verify: forbidden, monitor: forbidden }, null, forbidden);
+    await t.test('model refusal blocks this attempt without starting review, repair or a new model', async () => {
+      const f = await runningTask();
+      const failure = { kind: 'balance', retryable: false, status: 402 };
+      await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='provider_failure',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`,
+        [f.runId, JSON.stringify({ providerFailure: failure })]);
+      const forbidden = async () => { throw new Error('A provider refusal cannot authorize another attempt'); };
+      const guarded = createFactoryReconciler(pool, store, undefined, { review: forbidden }, null, forbidden);
+      await guarded.run('owner', f.runId);
       await guarded.run('owner', f.runId);
       const snapshot = await store.read('owner', f.task.id);
-      assert.equal(snapshot.task.status, 'cancelled');
+      assert.equal(snapshot.task.status, 'blocked');
       assert.equal(snapshot.attempts.length, 1);
-    });
-
-    await t.test('a pending provider receipt survives completion replays and watchdog recovers, adopts, then launches outside locks', async () => {
-      const f = await providerSource();
-      const fallback = { state: 'pending', fallback: 'balance', from: { harness: 'codex', model: 'fixture-model', source: 'api_key' } };
-      await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='provider_failure',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`, [f.runId, JSON.stringify({ modelFallback: fallback })]);
-      await Promise.all([sweep.run('owner', f.runId), sweep.run('owner', f.runId)]);
-      const pending = await store.read('owner', f.task.id);
-      assert.equal(pending.task.status, 'running');
-      assert.equal(pending.attempts.length, 1);
-      assert.equal(factoryWatchdogDecision({ task: pending.task, runId: f.runId, runStatus: 'failed', providerPending: true, activeRun: false,
-        uncertainEffect: false, progressAt: new Date(0) }, new Date()), 'wait', 'a racing pending observation never consumes watchdog tries');
-      let recovered = 0, launched = 0, childId: string | undefined;
-      const result = await sweepFactoryWatchdog(pool, {
-        runtime: () => ({ store, reconcile: { run: (userId, runId) => sweep.run(userId, runId) } }),
-        dispatch: async () => { throw new Error('No generic repair dispatch'); }, wake: async () => {},
-        recoverProvider: async (userId, runId) => {
-          assert.equal(userId, 'owner'); assert.equal(runId, f.runId); recovered++;
-          const tx = await pool.connect();
-          try {
-            await tx.query('BEGIN'); childId = await providerChild(tx, runId);
-            await adoptProviderContinuation(tx, userId, runId, childId, () => store);
-            await tx.query('COMMIT');
-          } catch (error) { await tx.query('ROLLBACK'); throw error; } finally { tx.release(); }
-          return async () => { assert.equal((await store.read('owner', f.task.id)).attempts.at(-1)!.runId, childId); launched++; };
-        },
-      }, new Date(), Date.now() + 20_000, { userId: 'owner', runId: f.runId });
-      assert.deepEqual({ recovered, launched, blocked: result.blocked, failed: result.failed }, { recovered: 1, launched: 1, blocked: 0, failed: 0 });
-      assert.equal((await pool.query(`SELECT count(*)::int AS n FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='task_watchdog'`, [f.task.id])).rows[0].n, 0);
-    });
-
-    await t.test('watchdog relaunches the adopted queued provider child from its committed source receipt', async () => {
-      const f = await providerSource();
-      const tx = await pool.connect();
-      let childId: string;
-      try {
-        await tx.query('BEGIN'); childId = await providerChild(tx, f.runId);
-        await adoptProviderContinuation(tx, 'owner', f.runId, childId, () => store);
-        await tx.query('COMMIT');
-      } catch (error) { await tx.query('ROLLBACK'); throw error; } finally { tx.release(); }
-      let recovered = 0, launched = 0;
-      const dependencies = {
-        runtime: () => ({ store, reconcile: { run: (userId: string, runId: string) => sweep.run(userId, runId) } }),
-        dispatch: async () => { throw new Error('An adopted provider child cannot enter generic repair'); }, wake: async () => {},
-        recoverProvider: async (userId: string, sourceId: string) => {
-          assert.equal(userId, 'owner'); assert.equal(sourceId, f.runId); recovered++;
-          assert.equal((await store.read('owner', f.task.id)).attempts.at(-1)!.runId, childId);
-          return async () => { launched++; };
-        },
-      };
-      for (let replay = 0; replay < 2; replay++) {
-        const result = await sweepFactoryWatchdog(pool, dependencies, new Date(), Date.now() + 20_000, { userId: 'owner', runId: childId });
-        assert.deepEqual({ recovered: result.recovered, blocked: result.blocked, failed: result.failed }, { recovered: 1, blocked: 0, failed: 0 });
-      }
-      assert.deepEqual({ recovered, launched }, { recovered: 2, launched: 2 });
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "retryOf"=$1', [f.runId])).rows[0].n, 1);
-      assert.equal((await pool.query(`SELECT count(*)::int AS n FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='task_watchdog'`, [f.task.id])).rows[0].n, 0);
-      await pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '1 minute' WHERE id=$1`, [childId]);
-      await sweepFactoryWatchdog(pool, dependencies, new Date(), Date.now() + 20_000, { userId: 'owner', runId: childId });
-      assert.deepEqual({ recovered, launched }, { recovered: 2, launched: 2 }, 'a claimed child is not relaunched');
+      assert.equal(snapshot.attempts[0].output.providerFailure, 'balance');
+      assert.match(snapshot.attempts[0].reason ?? '', /balance/);
     });
 
     await t.test("G2: reconciling one finished run does not move another task whose run also finished", async () => {

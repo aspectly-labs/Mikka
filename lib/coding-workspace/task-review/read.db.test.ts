@@ -329,7 +329,7 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       const destination = options.destination ?? 'agent', state = options.state ?? 'accepted'
       const frozen = frozenReviewBatch.parse({ version: 1, sourceVersion: snapshot.revision.version, runId: f.runId, repoId: f.repoId,
         commentIds: comments.map(comment => comment.id), ...(destination === 'agent'
-          ? { agent: { text: 'Frozen task review', comments, note: '', failedCheckRefs: [] } }
+          ? { agent: { comments, note: '', failedCheckRefs: [] } }
           : { native: { githubAccountId: '12345', write: { kind: 'github_review', event: 'COMMENT', note: '', comments } } }) })
       await pool.query('INSERT INTO coding_workspace_review_batches(id,"boardId","snapshotId","userId",fingerprint,destination,state,input,receipt,"updatedAt") ' +
         'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
@@ -401,7 +401,7 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         const source = { kind: 'github_pull_request' as const, reference: nativeRef, diffBaseSha: f.baseSha, manifestComplete: true as const }
         const frozen = (destination: 'agent' | 'github', selected = comments, note = ''): NativeReviewBatch => ({
           version: 2, sourceVersion: revision.version, runId: f.runId, repoId: f.repoId, source, commentIds: selected.map(comment => comment.id),
-          ...(destination === 'agent' ? { agent: { text: 'Complete native feedback ' + note, comments: selected, note, failedCheckRefs: [] } }
+          ...(destination === 'agent' ? { agent: { comments: selected, note, failedCheckRefs: [] } }
             : { native: { githubAccountId: '12345', write: { kind: 'github_review' as const, event: 'COMMENT' as const, note, comments: selected } } }),
         })
         return { f, scope, nativeRef, sourceVersion: revision.version, comments, frozen,
@@ -729,7 +729,7 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       for (const who of [f.who, f.viewer]) {
         const value = await render<ReviewResources>(await readTaskReviewResources(input(f, {}, who)), who)
         assert.deepEqual(value, { taskId: f.taskId, workspace: { runId: f.runId, repoId: f.repoId, workspaceId: f.where.id },
-          run: { id: f.runId, threadId, status: 'running' }, previewUrl: null,
+          run: { id: f.runId, threadId, status: 'running' },
           interactiveTerminalAvailable: false, live: { workspaceId: f.where.id } })
       }
       await assert.rejects(() => readTaskReviewResources(input(f, { runId: randomUUID() })))
@@ -759,41 +759,6 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       const empty = await fixture()
       await pool.query('DELETE FROM agent_runs WHERE id=$1', [empty.runId])
       assert.equal((await readTaskReviewResources(input(empty, {}))).context, null)
-    })
-
-    await t.test('preview uses only this run current Factory candidate and newest verified successful receipt', async () => {
-      const f = await fixture(); await checkpoint(f); await stop(f)
-      const reviewRun = await factoryCheck(f, 'review', 10)
-      const { rows: [attempt] } = await pool.query<{ id: string; taskId: string }>('SELECT id,"taskId" FROM factory_attempts WHERE "runId"=$1', [reviewRun])
-      const candidateId = randomUUID()
-      await pool.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId",kind)
-        VALUES($1,$2,$3,'mikka-fixtures/task-review','preview','Resource preview fixture',$4,'repository')`, [candidateId, attempt!.taskId, f.baseSha, f.runId])
-      await pool.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [attempt!.taskId, candidateId])
-      async function publication(url: string, minute: number) {
-        const id = randomUUID(), approvalId = randomUUID(), target = 'resource-preview-' + minute
-        await pool.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,
-          action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}','deploy_preview',$9,'fixture','[]',1,$4,1,now()+interval '1 hour')`,
-        [approvalId, attempt!.taskId, candidateId, attempt!.id, owner.id, 'session:' + owner.sessionId, owner.sessionId, randomUUID(), target])
-        await pool.query(`INSERT INTO factory_publications(id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt")
-          VALUES($1,$2,$3,$4,'deploy_preview',$5,$6,'{}','succeeded',$7,clock_timestamp()+$8*interval '1 minute')`,
-        [id, approvalId, attempt!.taskId, candidateId, target, randomUUID(), { verifiedTarget: { reference: url } }, minute])
-        return id
-      }
-      const read = async () => render<ReviewResources>(await readTaskReviewResources(input(f, {})), f.who)
-      await publication('https://verified-preview.example.test/', 1)
-      assert.equal((await read()).previewUrl, 'https://verified-preview.example.test/')
-      const newer = await publication('http://unverified-preview.example.test/', 2)
-      assert.equal((await read()).previewUrl, null, 'never fall back to the older https receipt')
-      for (const url of ['https://user:secret@preview.example.test/', 'https://preview.example.test/?token=private']) {
-        await pool.query('UPDATE factory_publications SET receipt=$2 WHERE id=$1', [newer, { verifiedTarget: { reference: url } }])
-        assert.equal((await read()).previewUrl, null)
-      }
-      await pool.query('UPDATE factory_publications SET receipt=$2 WHERE id=$1', [newer, { verifiedTarget: { reference: 'https://verified-preview.example.test/' } }])
-      await pool.query('UPDATE factory_candidates SET repository=\'foreign/repository\' WHERE id=$1', [candidateId])
-      assert.equal((await read()).previewUrl, null, 'the candidate must match the retained repository identity')
-      await pool.query('UPDATE factory_candidates SET repository=\'mikka-fixtures/task-review\',"runId"=$2 WHERE id=$1', [candidateId, reviewRun])
-      assert.equal((await read()).previewUrl, null, 'another Factory run cannot provide the current Task run preview')
     })
 
     await t.test('frozen source remains readable after device/repo deletion, but fresh Team and membership gates still apply', async () => {

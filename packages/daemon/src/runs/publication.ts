@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { emptyRunReport, runStateForStop, type HandoffReport, type RunCompletion, type RunPublish, type RunState, type StopReason } from "@mikka/protocol"
 import { providerFailureSchema, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import type { RunSkillPrompt } from "@mikka/protocol/run"
 import { captureRunFailure, type RunFailure } from "@mikka/protocol/run-failure"
+import { sensitiveRunInput } from '../agents/run-input'
 import { profileSkillLoadReceiptSchema, PROFILE_SKILLS_DIR, PROFILE_SKILL_LOADS_DIR, skillPromptPlan, type ProfileSkillLoadReceipt, type ProfileSkillRef, type ProfileSkillRunReport } from "@mikka/protocol/skill"
 import type { AgentReport, AgentSession, ExitEvent } from "../adapters/types"
 import { decodeAgentReport } from "../agents/handoff"
@@ -17,7 +17,7 @@ import { pushDecision, runPolicy } from "../permissions"
 import type { DeviceRepo, RunAssignment } from "../server-link"
 import type { SpanHandle } from "../tracing"
 import type { WorktreeManager } from "../worktrees"
-import { fixedCheckSnapshot } from "./check"
+import { checkBenchmarkFixture, fixedCandidateSha, fixedCheckSnapshot } from "./check"
 import { quotaStopApplies } from "./quota-exhausted"
 import type { JournalEntry, RunJournal } from "./journal"
 
@@ -87,6 +87,7 @@ interface FinishContext {
   active?: RunStop & {
     span?: SpanHandle
     safePoint?: HandoffReport["safePoint"]
+    turnFiles?: string[]
     session: Pick<AgentSession, "runtimeModel"> | null
   }
   closeOutput(report: HandoffReport, planning: boolean): void
@@ -130,11 +131,8 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
   const agent = decodeAgentReport(event.report, assignment, adapterStop)
   let outcome: Awaited<ReturnType<typeof collectReport>>
   try {
-    if (assignment.benchmark && !active.cancelRequested) {
-      const fixed = await fixedCheckSnapshot(repo.path, worktree, assignment.benchmark.sourceCommit, signal)
-      if (createHash('sha256').update(fixed.sha).digest('hex') !== assignment.benchmark.fixtureDigest)
-        throw new Error("Benchmark fixture changed during model execution")
-    }
+    if (assignment.benchmark && !active.cancelRequested)
+      await checkBenchmarkFixture(assignment.benchmark, repo.path, worktree, signal)
     outcome = await collectReport(context, initialStopReason, error, agent)
   } catch (error) {
     if (!signal.aborted) throw error
@@ -194,13 +192,14 @@ export function finishRun(
   // checkout for continuation/history; explicit cancellation can discard it.
   if (entry && stopReason === "blocked" && report.repositorySelection)
     entry.assignment.preserveQuestionWorktree = true
-  const readOnlyTask = entry && (isReadOnlyTask(entry.assignment) || entry.assignment.factoryCheck?.reportOnly === true || entry.assignment.factoryExecuteKind === 'deliverable')
+  const readOnlyTask = entry && (isReadOnlyTask(entry.assignment) || entry.assignment.factoryCheck !== undefined || entry.assignment.factoryExecuteKind === 'deliverable')
   // Never copy trusted evidence from an adapter/model report.
   const { sourceCommit: _source, deliverableCommit: _delivery, skillMount: _mount, skillPrompt: _prompt,
     execution: _execution, runtime: _runtime, safePoint: _safePoint, providerFailure, providerCheckpoint, ...content } = report
   const skillPrompt = entry && skillPromptOf(entry.assignment)
   report = {
     ...content,
+    ...(entry?.assignment.issueId === null ? { filesChanged: active?.turnFiles?.slice(0, MAX_REPORTED_FILES) ?? [] } : {}),
     ...(stopReason === "provider_failure" && providerFailure ? { providerFailure } : {}),
     ...((stopReason === "provider_failure" || stopReason === "quota_exhausted") && providerCheckpoint ? { providerCheckpoint } : {}),
     ...(active?.safePoint ? { safePoint: active.safePoint } : {}),
@@ -251,7 +250,7 @@ export function finishRun(
   })
   const terminalFailure = state === "failed" && !stopped
     ? captureRunFailure(failureDetails ?? new Error(error ?? report.summary), {
-      runId, appVersion: DAEMON_VERSION, sensitiveText: [entry?.assignment.prompt ?? ""],
+      runId, appVersion: DAEMON_VERSION, sensitiveText: sensitiveRunInput(entry?.assignment),
     }) : undefined
   context.complete({ stopReason, report, ...(terminalFailure ? { failureDetails: terminalFailure } : {}) })
   return stopReason
@@ -272,7 +271,9 @@ async function collectReport(
 ): Promise<{ report: HandoffReport; verifyError?: string; tree?: string }> {
   const { deps, runId, worktree, repo, assignment, signal } = context
   const profileSkills = profileSkillReport(runId, assignment, deps.adapterStateDir)
-  const files = await deps.worktrees.changedFiles(worktree, deps.journal.get(runId)?.baseCommit).catch(() => [])
+  // Standalone files come from the terminal checkpoint, after capture drains.
+  const files = assignment.issueId === null ? []
+    : await deps.worktrees.changedFiles(worktree, deps.journal.get(runId)?.baseCommit).catch(() => [])
   const report: HandoffReport = {
     ...baseReport(error), ...agent, filesChanged: files.slice(0, MAX_REPORTED_FILES),
     ...(profileSkills ? { profileSkills } : {}),
@@ -290,6 +291,13 @@ async function collectReport(
     return { report }
   }
   context.assertLive()
+  if (assignment.factoryCheck) {
+    // Report the fixed candidate without running repository commands or
+    // passing a publishable tree to the handoff.
+    await snapshot()
+    context.assertLive()
+    return { report }
+  }
   if (assignment.factoryExecuteKind === 'deliverable') {
     const deliverableCommit = await retainDeliverable(repo.path, worktree, runId, signal, assignment.gitIdentity)
     context.assertLive()
@@ -297,8 +305,7 @@ async function collectReport(
     return { report }
   }
   if (assignment.issueId === null || assignment.kind === "plan" || isReadOnlyTask(assignment)) return { report }
-  const inferred = assignment.factoryCheck?.stage === 'verify' && assignment.factoryCheck.inferCommand && !assignment.factoryCheck.reportOnly ? report.verificationCommand : undefined
-  const command = assignment.verifyCommand ?? inferred?.command
+  const command = assignment.verifyCommand
   if (!command) {
     // Without verification only a fixed receipt or an approved draft push needs a tree.
     const policy = runPolicy(assignment.policy)
@@ -345,7 +352,7 @@ async function collectReport(
   return {
     report: {
       ...report,
-      verify: { status: "passed", command, output, ...(inferred ? { inferredFrom: inferred.basis } : {}), ...execution },
+      verify: { status: "passed", command, output, ...execution },
     },
     tree: before,
   }
@@ -457,8 +464,8 @@ export function baseReport(summary = ""): HandoffReport {
 
 /** Ordinary read-only work delivers a report without a repository build. */
 function isReadOnlyTask(assignment: RunAssignment): boolean {
-  // Investigations hand in a report. Acceptance checks and benchmarks still
-  // run their host-owned verification against the fixed candidate.
+  // Acceptance needs a fixed snapshot. Ordinary acceptance and benchmarks
+  // can also have a host-owned verification command.
   return runPolicy(assignment.policy).readOnly === true && assignment.kind !== "acceptance" && !assignment.benchmark
 }
 
@@ -478,13 +485,4 @@ function skillPromptOf(assignment: RunAssignment): RunSkillPrompt | undefined {
     inlined: plan.inlined.map(entry => entry.name),
     deferred: plan.degraded.map(entry => entry.name),
   }
-}
-
-/** A fixed acceptance run checks one immutable commit under a read-only policy. */
-export function fixedCandidateSha(assignment: RunAssignment): string | undefined {
-  const sha = assignment.baseBranch
-  if (assignment.kind !== "acceptance" || !sha || !/^[a-f0-9]{40}$/.test(sha)) return
-  if (runPolicy(assignment.policy).readOnly !== true)
-    throw new Error("Check assignment is missing its read-only policy")
-  return sha
 }

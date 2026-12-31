@@ -55,7 +55,6 @@ export async function renameConversation(target: ConversationTarget, title: stri
   const { renameThreadTitle } = await import('@/lib/thread-title-server')
   const saved = await renameThreadTitle(pool, resolved.id, ownerId, title, workspaceId)
   if (!saved) return { error: 'runNotFound' }
-  await (await import('@/lib/live/lists')).runListChanged(pool, resolved.id)
   return { title: saved }
 }
 
@@ -100,7 +99,6 @@ export async function regenerateConversationTitle(target: ConversationTarget): P
   try { title = await nameThread(pool, resolved.id, ownerId, 'regenerate', generateShortTitle) } catch (error) {
     console.error('Conversation title regenerate failed', error instanceof Error ? error.name : 'unknown')
   }
-  if (title) await (await import('@/lib/live/lists')).runListChanged(pool, resolved.id)
   const current = await read()
   if (!current) return { error: 'runNotFound' }
   return { title: current.title, regenerated: !!title }
@@ -199,17 +197,21 @@ export async function revokeThreadShare(runId: string): Promise<ActionResult<{ r
   return revoked === null ? { error: 'runNotFound' } : { revoked }
 }
 
-export async function updateThread(runId: string, input: { taskId?: string | null; tags?: string[]; folder?: string | null }): Promise<ActionResult<{ updated: true }, 'runNotFound' | 'taskNotFound' | 'validationGeneric'>> {
+const threadMetadataInput = z.strictObject({
+  tags: z.array(z.string().max(60)).optional(),
+  folder: z.string().max(60).nullable().optional(),
+})
+
+export async function updateThread(runId: string, input: z.input<typeof threadMetadataInput>): Promise<ActionResult<{ updated: true }, 'runNotFound' | 'validationGeneric'>> {
   const { reader, lifecycle } = await threadLifecycle()
-  const taskId = input?.taskId
-  const folder = input?.folder === undefined ? undefined : lifecycle.normalizeThreadFolder(input.folder)
-  if (!z.guid().safeParse(runId).success || (taskId != null && !z.guid().safeParse(taskId).success)
-    || (input?.tags !== undefined && !Array.isArray(input.tags)) || (input?.folder !== undefined && folder === undefined)
-    || (taskId === undefined && input?.tags === undefined && folder === undefined)) return { error: 'validationGeneric' }
+  const parsed = threadMetadataInput.safeParse(input)
+  if (!z.guid().safeParse(runId).success || !parsed.success) return { error: 'validationGeneric' }
+  const folder = parsed.data.folder === undefined ? undefined : lifecycle.normalizeThreadFolder(parsed.data.folder)
+  if (parsed.data.tags === undefined && folder === undefined) return { error: 'validationGeneric' }
   // Updating several fields filters tags individually. The dedicated tag editor normalizes the set.
-  const tags = input.tags?.filter(tag => typeof tag === 'string').map(tag => tag.trim()).filter(tag => tag && tag.length <= 60).slice(0, 20)
-  const result = await lifecycle.patchThread(reader, runId, { taskId, tags, folder })
-  return result === 'forbidden' ? { error: 'taskNotFound' } : result ? { updated: true } : { error: 'runNotFound' }
+  const tags = parsed.data.tags?.map(tag => tag.trim()).filter(Boolean).slice(0, 20)
+  const result = await lifecycle.patchThread(reader, runId, { tags, folder })
+  return result ? { updated: true } : { error: 'runNotFound' }
 }
 
 export async function threadTags(runId: string, tags?: string[]): Promise<ActionResult<{ threadId: string; tags: string[] }, 'runNotFound' | 'validationGeneric'>> {
@@ -231,28 +233,6 @@ export async function threadFolder(runId: string, folder?: string | null): Promi
 export async function listThreadFolders(): Promise<{ folders: string[] }> {
   const { reader, lifecycle } = await threadLifecycle()
   return { folders: await lifecycle.listWorkspaceThreadFolders(reader) }
-}
-
-export async function threadAutomationSeed(runId: string): Promise<ActionResult<{ singleThreadId: string; title: string; prompt: string }, 'runNotFound' | 'threadCannotContinue'>> {
-  const { reader, lifecycle } = await threadLifecycle()
-  const seed = await lifecycle.threadAutomationSeed(reader, runId)
-  return seed === 'noTask' ? { error: 'threadCannotContinue' } : seed ?? { error: 'runNotFound' }
-}
-
-type ForkError = 'runNotFound' | 'messageRequired' | 'validationGeneric' | 'threadCannotContinue' | 'threadReplaced' | 'threadModelUnavailable' | 'agentRepoMissing' | 'runInvalid'
-/**
- * Fork from a message (#2936, #4073, ⋯ 分叉 and the message's More menu): a new independent sibling thread that starts
- * from this thread up to the message, with the person's instruction (lib/thread-continue.ts forkThread). The source
- * thread is preserved running/active (`replacedThreadId: null`). Owner only.
- */
-export async function forkThreadFrom(input: { runId: string; itemId?: string | null; mode: 'full' | 'summary'; text: string; requestId: string }): Promise<ActionResult<{ runId: string; threadId: string; replacedThreadId: string | null }, ForkError | import('@/lib/action-result').ActionErrorCode>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  try {
-    return await (await import('@/lib/thread-continue')).forkThread(ownerId, workspaceId, input)
-  } catch (error) {
-    if (error instanceof ActionFailureError) return { error: error.code as import('@/lib/action-result').ActionErrorCode }
-    throw error
-  }
 }
 
 export async function readConversationOrganization(target: ConversationTarget) {

@@ -6,18 +6,22 @@ import { pathToFileURL } from "node:url"
 import { gzipSync } from 'node:zlib'
 import { RepositoryCache } from "../src/repositories"
 import { runPolicy } from "../src/permissions"
+import { readOnlyRunPolicy } from '@mikka/protocol/agent-policy'
+import { chatFileReference } from '@mikka/protocol/chat-attachments'
 import { runIdHash } from "../src/tracing"
 
 import { DAEMON_RPC_ERRORS, DEVICE_SESSION_LOCAL_GRACE_MS } from "@mikka/protocol"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { RunChunk } from "../src/chunks"
+import { ToolApprovalGate } from "../src/agents/tool-approval"
+import { createLogger } from "../src/log"
 import { Daemon } from "../src/main"
 import { RunJournal } from "../src/runs/journal"
 import { connectDaemonInDataDir } from "../src/rpc/client"
-import type { SetupRecipe } from "../src/server-link"
+import type { RunCommand, SetupRecipe } from "../src/server-link"
 import { MemoryServer } from "./memory-server"
-import { loseDeviceSession, makeRepo, tempDir, waitFor } from "./helpers"
+import { blueprintGrant, gatewayCredential, loseDeviceSession, makeRepo, tempDir, waitFor } from "./helpers"
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
@@ -65,7 +69,7 @@ async function setup(recipe?: SetupRecipe) {
 
 function queue(server: MemoryServer, fixture: string, repoId = "repo-1") {
   return server.queueRun(DEVICE, {
-    issueId: `issue-${fixture}`,
+    issueId: `issue-${fixture}`, threadId: crypto.randomUUID(), blueprint: blueprintGrant(),
     repoId,
     baseBranch: "main",
     harness: "mock",
@@ -101,6 +105,102 @@ function stages(chunks: RunChunk[]) {
 
 afterEach(async () => {
   for (const daemon of daemons.splice(0)) await daemon.stop()
+})
+
+describe('native questions', () => {
+  const stallMs = 60_000
+  async function start(harness: 'claude_code' | 'codex') {
+    const { server, dataDir } = await setup()
+    const link = server.link()
+    link.prepareRunToolApproval = async claim => new ToolApprovalGate(claim.runId, { isLive: () => true })
+    const pending: RunCommand[] = []
+    const fetch = link.fetchCommands.bind(link)
+    link.fetchCommands = async (...args) => {
+      const response = await fetch(...args)
+      response.commands.push(...pending.splice(0))
+      return response
+    }
+    const claude = harness === 'claude_code'
+    const daemon = await new Daemon({ dataDir, flavor: 'dev', link, credential: 'synthetic',
+      harnessBinaries: { [harness]: resolve(import.meta.dirname, 'fakes', claude ? 'fake-claude.mjs' : 'fake-codex-commands.mjs') },
+      stallMs, quotaSource: null, log: createLogger({ level: 'silent' }) }).start()
+    daemons.push(daemon)
+    const runId = server.queueRun(DEVICE, {
+      issueId: 'issue-plan', repoId: 'repo-1', baseBranch: 'main', harness,
+      modelCredential: gatewayCredential(claude ? 'anthropic' : 'openai'),
+      ...(claude ? { kind: 'plan' as const, blueprint: blueprintGrant('spec'), policy: readOnlyRunPolicy(runPolicy(undefined)), prompt: 'PLAN_QUESTION_TEST_HOLD' }
+        : { blueprint: blueprintGrant(), prompt: 'CONCURRENT_QUESTIONS' }),
+    })
+    await daemon.syncWithServer()
+    const { patches } = server.runs.get(runId)!
+    await waitFor(() => patches.find(p => p.inputRequest || p.stopReason))
+    const input = () => patches.filter(p => p.inputRequest || p.inputResolved)
+    expect(input().length, JSON.stringify(patches)).toBeGreaterThan(0)
+    return { daemon, server, dataDir, runId, input, pending }
+  }
+
+  const answer = { method: 'AskUserQuestion' as const, requestId: 'plan-question', answers: {
+    'Which target should the plan use?': 'Custom answer from owner', 'Which checks?': 'Unit, Build',
+  } }
+  it('preserves a live read-only planner past the stall deadline, then resumes the watchdog after one answer', async () => {
+    const { daemon, server, runId, dataDir, input, pending } = await start('claude_code')
+    const sessionId = input()[0]!.sessionId
+    expect(sessionId).toBeTruthy()
+    expect(input()).toMatchObject([{ state: 'waiting_input', inputRequest: { requestId: answer.requestId } }])
+    const now = Date.now.bind(Date)
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + stallMs * 2)
+    try {
+      daemon.supervisor.check()
+      pending.push({ kind: 'answer', runId, answer: { ...answer, requestId: 'expired' } },
+        { kind: 'answer', runId, answer }, { kind: 'answer', runId, answer })
+      server.pushWork(DEVICE)
+      await waitFor(() => JSON.stringify(server.chunksFor(runId)).includes('Received'))
+      expect(input()).toMatchObject([{ sessionId }, { state: 'running', sessionId, inputResolved: answer.requestId }])
+      expect(daemon.supervisor.answer(runId, answer)).toBe(false)
+      expect(readFileSync(join(dataDir, 'runs.json'), 'utf8')).not.toContain('Custom answer from owner')
+      daemon.supervisor.check()
+      expect(daemon.supervisor.get(runId).state).toBe('running')
+      daemon.supervisor.check(Date.now() + stallMs + 1)
+      await daemon.supervisor.idle()
+      expect(daemon.supervisor.get(runId).stopReason).toBe('timeout')
+    } finally { clock.mockRestore() }
+  })
+
+  it.each(['device_lost', 'cancelled'])('stops a waiting planner on %s and refuses late answers', async reason => {
+    const { daemon, server, runId, pending } = await start('claude_code')
+    if (reason === 'device_lost') loseDeviceSession(daemon.supervisor)
+    else {
+      pending.push({ kind: 'answer', runId, answer })
+      server.requestStop(runId)
+    }
+    await daemon.supervisor.idle()
+    expect(daemon.supervisor.get(runId).stopReason).toBe(reason)
+    expect(daemon.supervisor.answer(runId, answer)).toBe(false)
+    expect(JSON.stringify(server.chunksFor(runId))).not.toContain('Received')
+  })
+
+  it('streams during concurrent Codex questions, retires the resolved RPC and blocks only for blocking requests', async () => {
+    const { daemon, server, runId, input } = await start('codex')
+    const reply = (requestId: string, text: string) => daemon.supervisor.answer(runId, {
+      method: 'item/tool/requestUserInput', requestId, answers: { what: { answers: [text] } },
+    })
+    await waitFor(() => input().length === 2 && JSON.stringify(server.chunksFor(runId)).includes('Working while waiting'))
+    expect(daemon.supervisor.get(runId).state).toBe('running')
+    expect(reply('first', 'First answer')).toBe(true)
+    await waitFor(() => input().length === 6)
+    expect(reply('expired', 'Late answer')).toBe(false)
+    expect(reply('fourth', 'Fourth answer')).toBe(true)
+    await waitFor(() => input().length === 7)
+    expect(reply('third', 'Third answer')).toBe(true)
+    await daemon.supervisor.idle()
+    await waitFor(() => daemon.status().pendingUploads === 0)
+    expect(input().map(p => [p.state, p.inputRequest?.requestId ?? `resolved:${p.inputResolved}`])).toEqual([
+      ['running', 'first'], ['running', 'expired'], ['running', 'resolved:first'], ['running', 'resolved:expired'],
+      ['waiting_input', 'third'], ['waiting_input', 'fourth'], ['waiting_input', 'resolved:fourth'], ['running', 'resolved:third'],
+    ])
+    expect(new Set(input().map(p => p.sessionId))).toEqual(new Set(['codex-cmd-thread-1']))
+    expect(states(server.chunksFor(runId)).filter(state => state === 'waiting_input')).toHaveLength(1)
+  })
 })
 
 describe("mock runs", () => {
@@ -146,12 +246,17 @@ describe("mock runs", () => {
       report: { summary: 'Repository URL required; dispatch a new thread.' } })
   })
 
-  it.each(['review', 'verify'] as const)('checks a hosted delivery snapshot during %s without interactive computer authority', async stage => {
+  it.each([false, true])('reviews a hosted delivery snapshot without interactive computer authority (pinned origin: %s)', async pinOrigin => {
     const { server, dataDir, repo } = await setup()
     writeFileSync(join(repo, 'DELIVERY.txt'), 'hosted-file-check-marker\n')
     git(repo, 'add', 'DELIVERY.txt')
     git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'delivery snapshot')
     const snapshot = git(repo, 'rev-parse', 'HEAD')
+    const fixturesDir = tempDir()
+    writeFileSync(join(fixturesDir, 'review.jsonl'), JSON.stringify({ t: 0, submit: {
+      summary: 'Inspected the fixed delivery.', reviewVerdict: 'passed',
+      criteria: [{ text: 'DELIVERY.txt is present', passed: true, evidence: 'DELIVERY.txt' }],
+    } }) + '\n')
     const expectedRemote = 'https://github.com/fixture/delivery.git'
     git(repo, 'remote', 'add', 'origin', expectedRemote)
     const link = server.link()
@@ -160,28 +265,30 @@ describe("mock runs", () => {
     // A no-repository cloud workspace has no remote URL. MemoryServer normally
     // supplies a file URL for local fixtures; reproduce the actual claim instead.
     link.claimRun = async (...args) => ({ ...await claim(...args), remoteUrl: undefined,
-      ...(stage === 'verify' ? { expectedRepoRemote: expectedRemote } : {}) })
-    const daemon = await new Daemon({ dataDir, flavor: 'dev', agentSandbox: null, link, credential: 'cred-1',
+      ...(pinOrigin ? { expectedRepoRemote: expectedRemote } : {}) })
+    const daemon = await new Daemon({ dataDir, flavor: 'dev', agentSandbox: null, link, fixturesDir, credential: 'cred-1',
       hostedSubscriptions: true, harnesses: [{ harness: 'mock', installed: true, version: 'test' }],
       harnessBinaries: { claude_code: resolve(import.meta.dirname, 'fakes/fake-claude-subscription.mjs') },
       mockSpeed: Number.POSITIVE_INFINITY, quotaSource: null }).start()
     daemons.push(daemon)
     await daemon.syncWithServer()
     const runId = server.queueRun(DEVICE, { issueId: 'hosted-delivery', repoId: 'repo-1', baseBranch: snapshot,
-      harness: 'mock', prompt: 'Independently inspect DELIVERY.txt', kind: 'acceptance', fixture: 'check-pass',
-      factoryCheck: { stage, reportOnly: true, inferCommand: false },
-      policy: { ...runPolicy(undefined), readOnly: true, permissions: { ...runPolicy(undefined).permissions, computer_use: 'deny', git_push: 'deny' } } })
+      harness: 'mock', prompt: 'Independently inspect DELIVERY.txt', kind: 'acceptance', fixture: 'review',
+      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false },
+      policy: readOnlyRunPolicy(runPolicy(undefined)) })
     await daemon.syncWithServer()
     await waitFor(() => server.runs.get(runId)?.completion)
     expect(server.runs.get(runId)?.completion, 'File inspection must not require a remote URL or desktop grant').toMatchObject({
-      stopReason: 'submitted', report: { check: { sha: snapshot, readOnly: true }, verify: { status: 'not_run' } },
+      stopReason: 'submitted', report: { check: { sha: snapshot, readOnly: true }, verify: { status: 'not_run' }, reviewVerdict: 'passed' },
     })
     const run = daemon.supervisor.get(runId)
+    expect(server.runs.get(runId)?.completion?.report?.publish).toBeUndefined()
+    expect(server.chunksFor(runId).some(c => c.type === 'tool-input-available' && c.toolName === 'bash')).toBe(false)
     expect(new RunJournal(join(dataDir, 'runs.json')).get(runId)!.assignment.computer).toBeUndefined()
     expect(readFileSync(join(run.worktree!, 'DELIVERY.txt'), 'utf8')).toBe('hosted-file-check-marker\n')
     expect(git(run.worktree!, 'rev-parse', 'HEAD')).toBe(snapshot)
     // Omitting desktop authority must not bypass an approved-origin mismatch.
-    if (stage === 'verify') {
+    if (pinOrigin) {
       link.claimRun = async (...args) => ({ ...await claim(...args), remoteUrl: undefined,
         expectedRepoRemote: 'https://github.com/fixture/another.git' })
       const refused = server.queueRun(DEVICE, { ...server.runs.get(runId)!.assignment, runId: undefined })
@@ -204,8 +311,8 @@ describe("mock runs", () => {
     const daemon = await boot(server, dataDir, Number.POSITIVE_INFINITY, undefined, fixturesDir)
     const runId = server.queueRun(DEVICE, { issueId: 'unfinished-review', repoId: 'repo-1', baseBranch: snapshot,
       harness: 'mock', prompt: 'Independently review the fixed candidate', kind: 'acceptance', fixture: 'unfinished-review',
-      verifyCommand: "node -e 'process.exit(42)'", factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false },
-      policy: { ...runPolicy(undefined), readOnly: true } })
+      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false },
+      policy: readOnlyRunPolicy(runPolicy(undefined)) })
     const run = await runToEnd(daemon, server, runId)
     expect(run.state).toBe('stopped')
     expect(run.stopReason).toBe('turn_ended')
@@ -824,14 +931,19 @@ describe("follow-up runs", () => {
     ) as { messages: string[] }
   }
 
+  function lineage(server: MemoryServer, continuesRunId: string) {
+    const prior = server.runs.get(continuesRunId)?.assignment
+    return { threadId: prior?.threadId ?? crypto.randomUUID(), blueprint: { ...(prior?.blueprint ?? blueprintGrant()), attemptId: crypto.randomUUID() } }
+  }
+
   function queueFollowUp(
     server: MemoryServer,
     continuesRunId: string,
-    resumeSessionId: string,
+    resumeSessionId: string | undefined,
     requireSessionResume = false
   ) {
     return server.queueRun(DEVICE, {
-      issueId: "issue-success-edit",
+      issueId: "issue-success-edit", ...lineage(server, continuesRunId),
       repoId: "repo-1",
       baseBranch: "main",
       harness: "mock",
@@ -883,13 +995,13 @@ describe("follow-up runs", () => {
       { t: 1, submit: { summary: 'The answered delivery is ready.', deliverableCommit: 'f'.repeat(40) } },
     ].map(line => JSON.stringify(line)).join('\n') + '\n')
     const daemon = await boot(server, dataDir, Number.POSITIVE_INFINITY, undefined, fixturesDir)
-    const first = server.queueRun(DEVICE, { issueId: 'continued-delivery', repoId: 'repo-1', baseBranch: 'main', harness: 'mock',
+    const first = server.queueRun(DEVICE, { issueId: 'continued-delivery', threadId: crypto.randomUUID(), blueprint: blueprintGrant(), repoId: 'repo-1', baseBranch: 'main', harness: 'mock',
       prompt: 'Produce the delivery.', fixture: 'delivery-question', factoryExecuteKind: 'deliverable', preserveQuestionWorktree: true })
     const earlier = await runToEnd(daemon, server, first)
     expect(earlier.stopReason).toBe('blocked')
     const firstCompletion = structuredClone(server.runs.get(first)!.completion!)
     const baseline = firstCompletion.report!.sourceCommit!
-    const second = server.queueRun(DEVICE, { issueId: 'continued-delivery', repoId: 'repo-1', baseBranch: 'main', harness: 'mock',
+    const second = server.queueRun(DEVICE, { issueId: 'continued-delivery', ...lineage(server, first), repoId: 'repo-1', baseBranch: 'main', harness: 'mock',
       prompt: 'Continue the answered delivery.', followUp: 'Apply the owner answer.', fixture: 'delivery-answer',
       continuesRunId: first, resumeSessionId: earlier.sessionId!, factoryExecuteKind: 'deliverable', preserveQuestionWorktree: true })
     const run = await runToEnd(daemon, server, second)
@@ -955,41 +1067,58 @@ describe("follow-up runs", () => {
     expect(server.runs.get(second)?.completion?.report?.summary ?? '').toContain('original resumable session')
   })
 
-  it("starts a new session with the full brief in a fresh worktree", async () => {
+  it("never downloads historical files when a continued task succeeds or loses its session", async () => {
+    const { server, dataDir } = await setup()
+    const link = server.link()
+    const file = { id: crypto.randomUUID(), name: 'history.md', size: 12, mediaType: 'text/markdown', text: 'old text', expired: true as const }
+    const downloads: string[] = []
+    link.downloadChatFile = async (assignment, id) => {
+      downloads.push(assignment.runId)
+      if (id !== file.id) throw Error('Historical attachment unavailable')
+      return file
+    }
+    vi.spyOn(server, 'link').mockReturnValue(link)
+    const daemon = await boot(server, dataDir)
+    const first = queue(server, 'success-edit')
+    const earlier = await runToEnd(daemon, server, first)
+    const followUp = (continuesRunId: string, resumeSessionId: string) => server.queueRun(DEVICE, {
+      issueId: 'issue-success-edit', repoId: 'repo-1', baseBranch: 'main', harness: 'mock', fixture: 'success-edit', verifyCommand: VERIFY,
+      prompt: BRIEF, inputContext: [{ kind: 'message', text: chatFileReference(file) }], followUp: FOLLOW_UP,
+      ...lineage(server, continuesRunId), continuesRunId, resumeSessionId,
+    })
+    const resumed = followUp(first, earlier.sessionId!)
+    expect(await runToEnd(daemon, server, resumed)).toMatchObject({ state: 'succeeded', sessionId: earlier.sessionId })
+    expect(downloads).toEqual([])
+    expect(mockSession(dataDir, earlier.sessionId!).messages).toEqual(['do it', FOLLOW_UP])
+    expect(await runToEnd(daemon, server, followUp(resumed, 'mock-gone'))).toMatchObject({ state: 'failed' })
+    expect(downloads).toEqual([])
+    expect(mockSession(dataDir, earlier.sessionId!).messages).toEqual(['do it', FOLLOW_UP])
+  })
+
+  it.each(['worktree', 'session', 'worker', 'thread'])("stops for a missing or different %s without replaying a task", async mismatch => {
     const { server, dataDir } = await setup()
     const daemon = await boot(server, dataDir)
     const first = queue(server, "success-edit")
     const earlier = await runToEnd(daemon, server, first)
     const sessionId = earlier.sessionId as string
-
-    // The earlier worktree is unknown here: the run starts a fresh one.
-    const second = queueFollowUp(server, "run-unknown", sessionId)
-    const run = await runToEnd(daemon, server, second)
-    expect(run.state).toBe("succeeded")
-    expect(run.worktree).not.toBe(earlier.worktree)
-    expect(run.sessionId).not.toBe(sessionId)
-    expect(mockSession(dataDir, run.sessionId as string).messages).toEqual([
-      BRIEF,
-    ])
+    const second = queueFollowUp(server, mismatch === 'worktree' ? 'run-unknown' : first, mismatch === 'session' ? 'mock-unknown' : sessionId)
+    const assignment = server.runs.get(second)!.assignment
+    if (mismatch === 'worker') assignment.blueprint = blueprintGrant('review')
+    if (mismatch === 'thread') assignment.threadId = crypto.randomUUID()
+    expect(await runToEnd(daemon, server, second)).toMatchObject({ state: "failed" })
     expect(mockSession(dataDir, sessionId).messages).toEqual(["do it"])
   })
 
-  it("starts a new session when the earlier one is gone", async () => {
+  it("starts a new turn in the previous checkout when no session is requested", async () => {
     const { server, dataDir } = await setup()
     const daemon = await boot(server, dataDir)
     const first = queue(server, "success-edit")
     const earlier = await runToEnd(daemon, server, first)
-
-    const second = queueFollowUp(server, first, "mock-unknown")
+    const second = queueFollowUp(server, first, undefined)
     const run = await runToEnd(daemon, server, second)
-    expect(run).toMatchObject({
-      state: "succeeded",
-      worktree: earlier.worktree,
-    })
-    expect(run.sessionId).not.toBe("mock-unknown")
-    expect(mockSession(dataDir, run.sessionId as string).messages).toEqual([
-      BRIEF,
-    ])
+    expect(run).toMatchObject({ state: "succeeded", worktree: earlier.worktree })
+    expect(run.sessionId).not.toBe(earlier.sessionId)
+    expect(mockSession(dataDir, run.sessionId as string).messages).toEqual([BRIEF])
   })
 })
 

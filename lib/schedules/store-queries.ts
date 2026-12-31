@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { WebhookBatch } from './automation-view'
 import { issues } from '../db/schema'
@@ -11,6 +11,11 @@ import {
   type Schedule, type WorkspaceAccess,
 } from './store-types'
 
+export async function recordScheduleSource(tx: PoolClient, issueId: string, userId: string, workspaceId: string, scheduleId: string) {
+  await drizzle(tx).update(issues).set({ sourceScheduleId: scheduleId })
+    .where(and(eq(issues.id, issueId), eq(issues.userId, userId), eq(issues.workspaceId, workspaceId), isNull(issues.sourceScheduleId)))
+}
+
 export async function listSchedules(
   tx: PoolClient,
   actor: Actor,
@@ -19,22 +24,27 @@ export async function listSchedules(
 ) {
   const limit = cmd.limit ?? SCHEDULE_PAGE_MAX
   const [at, id] = cmd.cursor?.split('/') ?? []
-  // 我的自动化 (owner) and 定时 (trigger) narrow the same visible set; the counts below follow them too.
+  // The report chat (bot_id) may be the default even for an unassigned reminder.
+  // Match the explicit dispatch destination before counting and paginating.
   const visible = `workspace_id IS NOT DISTINCT FROM $1::uuid
       AND ((visibility = 'workspace' AND $1::uuid IS NOT NULL)
         OR (visibility = 'owner' AND owner_id = $2 AND bot_id IS NOT DISTINCT FROM $3::uuid))
       AND ($4::boolean IS FALSE OR owner_id = $2)
       AND ($5::boolean IS FALSE OR definition->'timing'->>'kind' <> 'manual')
-      AND (status_before_delete IS NOT NULL)=$6::boolean`
-  const scope = [actor.workspaceId, actor.ownerId, actor.botId, cmd.owner === 'me', cmd.trigger === 'schedule', cmd.deleted ?? false]
-  const { rows } = await tx.query<Schedule & { page_cursor: string }>(`
-    SELECT ${SCHEDULE_COLUMNS}, EXISTS(SELECT 1 FROM schedule_pins p WHERE p.schedule_id=user_schedules.id AND p.user_id=$2) AS pinned, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '/' || id AS page_cursor
+      AND (status_before_delete IS NOT NULL)=$6::boolean
+      AND ($7::uuid IS NULL OR (definition#>>'{task,kind}'='dispatch_task'
+        AND lower(definition#>>'{task,botId}')=$7::uuid::text))`
+  const scope = [actor.workspaceId, actor.ownerId, actor.botId, cmd.owner === 'me', cmd.trigger === 'schedule', cmd.deleted ?? false, cmd.botId ?? null]
+  const { rows } = await tx.query<Schedule & { page_cursor: string; last_run_at: Date | null }>(`
+    SELECT ${SCHEDULE_COLUMNS},
+      (SELECT max(o.started_at) FROM schedule_occurrences o WHERE o.schedule_id=user_schedules.id) AS last_run_at,
+      EXISTS(SELECT 1 FROM schedule_pins p WHERE p.schedule_id=user_schedules.id AND p.user_id=$2) AS pinned, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '/' || id AS page_cursor
     FROM user_schedules
     WHERE ${visible}
-      AND ($7::uuid IS NULL OR id = $7::uuid)
-      AND ($8::timestamptz IS NULL OR (created_at, id) < ($8::timestamptz, $9::uuid))
+      AND ($8::uuid IS NULL OR id = $8::uuid)
+      AND ($9::timestamptz IS NULL OR (created_at, id) < ($9::timestamptz, $10::uuid))
     ORDER BY created_at DESC, id DESC
-    LIMIT $10`, [...scope, cmd.scheduleId ?? null, at ?? null, id ?? null, limit + 1])
+    LIMIT $11`, [...scope, cmd.scheduleId ?? null, at ?? null, id ?? null, limit + 1])
   const page = rows.slice(0, limit)
   // 运行中 N / 已暂停 N: the whole filtered list's sizes, read with its first page (the rows arrive 100 at a time).
   const counts = cmd.cursor || cmd.scheduleId ? undefined : (await tx.query<{ active: number; paused: number }>(`
@@ -57,7 +67,7 @@ export async function scheduleHistory(
 ) {
   // Seeing that a workspace schedule ran is collaboration; reading what it returned is not. Only the
   // creator, and an owner/admin, get result, error and the operation identity; any other active member
-  // sees the run's status and timestamps with those fields blank. A member of a workspace that has no
+  // sees only their own thread links plus the run's status and timestamps. A member of a workspace that has no
   // roles runs as 'member'. Visibility is unchanged: an owner-only row is already 404 above.
   const privileged = row.owner_id === actor.ownerId || access.role !== 'member'
   if (cmd.batches) {
@@ -84,8 +94,13 @@ export async function scheduleHistory(
   // produced or read changes audience. Its stored Task snapshot follows
   // the current content ACL, including for the schedule creator/admin.
   const taskVisible = issueVisibilityPredicate(actor.ownerId, row.workspace_id ? [row.workspace_id] : [])
+  const ownThread = sql`o.result ? 'threadId' AND o.result->>'requestedBy'=${actor.ownerId} AND EXISTS (
+    SELECT 1 FROM threads t WHERE t.id=CASE WHEN pg_input_is_valid(o.result->>'threadId','uuid') THEN (o.result->>'threadId')::uuid END
+      AND t.owner_id=${actor.ownerId} AND t.workspace_id=${row.workspace_id} AND t.kind='work' AND t.archived_at IS NULL
+      AND (t.issue_id IS NULL OR EXISTS (SELECT 1 FROM ${issues} WHERE ${issues.id}=t.issue_id AND ${taskVisible})))`
   const result = sql`CASE
     WHEN o.definition#>>'{task,kind}' NOT IN ('dispatch_task','issue_snapshot') THEN o.result
+    WHEN ${ownThread} THEN o.result - 'turnRequestId'
     WHEN EXISTS (SELECT 1 FROM ${issues} WHERE ${issues.id}=CASE
       WHEN pg_input_is_valid(o.result->>'id','uuid') THEN (o.result->>'id')::uuid END
       AND ${taskVisible}) THEN o.result
@@ -99,7 +114,8 @@ export async function scheduleHistory(
     ))) ELSE o.trigger END`
   const details = privileged ? sql`operation_id,event_id,${result} AS result,error,${trigger} AS trigger,
     (${sql.raw(cancellableRun)} AND version=${row.version}) AS can_cancel`
-    : sql`NULL AS operation_id,NULL AS event_id,NULL AS result,NULL AS error,NULL AS trigger,false AS can_cancel`
+    : sql`NULL AS operation_id,NULL AS event_id,CASE WHEN ${ownThread} THEN o.result - 'turnRequestId' END AS result,
+      NULL AS error,NULL AS trigger,false AS can_cancel`
   const { rows } = await drizzle(tx).execute(sql`SELECT id,schedule_id,version,due_at,status,attempts,started_at,finished_at,reported_at,${details}
     FROM schedule_occurrences o WHERE schedule_id=${row.id} ORDER BY due_at DESC LIMIT 100`)
   return { occurrences: rows }
@@ -120,11 +136,16 @@ export async function scheduleUsage(
     count(*) FILTER (WHERE ${COUNTED})::int runs,count(*) FILTER (WHERE status='skipped')::int skipped,count(*) FILTER (WHERE result ? 'eventId')::int tasks
     FROM schedule_occurrences WHERE schedule_id=$1 AND created_at>=(date_trunc('day',now() AT TIME ZONE $2)-($3::int-1)*interval '1 day') AT TIME ZONE $2 GROUP BY 1 ORDER BY 1 DESC`, [row.id, zone, days])
   const privileged = row.owner_id === actor.ownerId || access.role !== 'member'
-  // Each task the automation made counts once, whether a run made it or added to it ('single'), on the day it spent.
+  // A private thread may contain unrelated interactive work. Attribute
+  // only the Worker that this specific Foreman turn actually delegated.
   const cost = privileged ? (await tx.query<{ day: string; cost: string }>(`SELECT to_char((u."createdAt" AT TIME ZONE $2)::date,'YYYY-MM-DD') AS day,COALESCE(sum(u."costMicroUsd"),0)::text cost
-    FROM (SELECT DISTINCT ${jsonbSafeUuidSql('result', 'id')} task FROM schedule_occurrences WHERE schedule_id=$1 AND definition#>>'{task,kind}'='dispatch_task' AND result ? 'id') t
-    JOIN agent_runs r ON r."issueId"=t.task JOIN hosted_usage u ON u."usageRunId"=r.id
-    WHERE COALESCE(u."billingSource",'credits')='credits'
+    FROM agent_runs r JOIN hosted_usage u ON u."usageRunId"=r.id
+    WHERE EXISTS (SELECT 1 FROM schedule_occurrences o WHERE o.schedule_id=$1 AND o.definition#>>'{task,kind}'='dispatch_task'
+      AND ((o.result ? 'eventId' AND r."issueId"=${jsonbSafeUuidSql('o.result', 'id')})
+        OR EXISTS (SELECT 1 FROM factory_thread_turns f WHERE f.request_id=${jsonbSafeUuidSql('o.result','turnRequestId')}
+          AND f.thread_id=${jsonbSafeUuidSql('o.result','threadId')} AND f.owner_id=o.result->>'requestedBy'
+          AND f.owner_id=r."userId" AND f.workspace_id=r."workspaceId" AND f.worker_run_id=r.id)))
+    AND COALESCE(u."billingSource",'credits')='credits'
     AND u."createdAt">=(date_trunc('day',now() AT TIME ZONE $2)-($3::int-1)*interval '1 day') AT TIME ZONE $2 GROUP BY 1`, [row.id, zone, days])).rows : []
   const spent = new Map(cost.map(item => [item.day, Number(item.cost)]))
   const byDay = new Map(runs.rows.map(item => [item.day, item]))

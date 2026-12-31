@@ -30,6 +30,7 @@ let definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', to
 let modelReads = 0, policyReads = 0, pluginReads = 0, sourceReads = 0, scheduleReads = 0
 let scheduled = false
 let planSource = false
+let selectedId: string | undefined
 let evaluation: { instructions: string } | null = null
 const instructionCalls: unknown[] = [], rpcCalls: unknown[] = [], modelCalls: unknown[] = []
 let principal: EveScope | null = null
@@ -48,7 +49,8 @@ mock.module(new URL('./product-principal.ts', import.meta.url).href, { namedExpo
   },
 } })
 mock.module(new URL('../../workflows/coordinator/agent-kit-steps.ts', import.meta.url).href, { namedExports: {
-  async botRuntime(ownerId: string, botId: string) {
+  async botRuntime(ownerId: string, botId: string, expectedId?: string) {
+    assert.equal(expectedId, selectedId)
     assert.equal(ownerId, scope.ownerId)
     assert.equal(botId, scope.botId)
     assert.deepEqual(principal, scope)
@@ -73,6 +75,11 @@ let planBlockedByGoal = false
 const settledGoals: unknown[] = []
 const pausedGoals: unknown[] = []
 mock.module(new URL('./goal-store.ts', import.meta.url).href, { namedExports: {
+  async eveGoalModelId(currentScope: EveScope, binding: { sessionId: string; turnId: string }) {
+    assert.deepEqual(currentScope, scope)
+    assert.deepEqual(binding, { sessionId: 'fixture-parent', turnId: 'goal-continuation' })
+    return serverId
+  },
   async eveGoalBlocksPlan(_db: unknown, currentScope: EveScope, sessionId: string) {
     assert.deepEqual(currentScope, scope)
     assert.equal(sessionId, 'fixture-session')
@@ -130,10 +137,10 @@ mock.module(new URL('../coordinator/workspace-instructions.ts', import.meta.url)
 mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { db: {}, pool: {
   async query(sql: string, values: unknown[]) {
     sourceReads++
-    if (sql.startsWith('SELECT source_event_id')) return { rows: [{ source_event_id: 'fixture-parent-source' }] }
+    if (sql.startsWith('SELECT source_event_id')) return { rows: values[1] === 'goal-continuation' ? [] : [{ source_event_id: 'fixture-parent-source' }] }
     if (sql.includes('FROM eve_turn_sources')) {
       const id = values[0] === 'fixture-child' ? 'fixture-parent-source' : 'fixture-source'
-      return { rows: [{ id, source_event_id: id, payload: planSource && values[1] === 'plan-turn' ? { planMode: true } : {} }] }
+      return { rows: [{ id, source_event_id: id, payload: planSource && values[1] === 'plan-turn' ? { planMode: true } : { expectedModelId: selectedId } }] }
     }
     assert.match(sql, /^INSERT INTO eve_turn_sources/)
     return { rows: [] }
@@ -147,7 +154,7 @@ mock.module(new URL('./scheduled-read.ts', import.meta.url).href, { namedExports
 } })
 mock.module(new URL('./projection.ts', import.meta.url).href, { namedExports: {
   async projectTurnState() {},
-  projectEveTurn: (_view: unknown, _session: string, _turn: string, _outcome: string, stoppedText?: string) => stoppedText ? [stoppedText] : [],
+  projectEveTurn: (await import('./projection')).projectEveTurn,
   stoppedTurnDisplay: async (reader: { id: string }, turnId: string, startIndex: number) => {
     assert.equal(reader.id, 'fixture-session')
     assert.equal(turnId, 'turn_1')
@@ -167,7 +174,7 @@ mock.module(new URL('../subscription-workflow-model.ts', import.meta.url).href, 
 } } })
 
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
-const { eveFactoryTurnStarted, modelForSession, instructionsForSession, turnModel, turnPolicy, turnRequest } = await import('./runtime')
+const { modelForSession, instructionsForSession, turnModel, turnPolicy, turnRequest } = await import('./runtime')
 const { eveGoalAuth } = await import('./goal-auth')
 const eveRequire = createRequire(new URL('../../apps/eve/package.json', import.meta.url))
 mock.module(eveRequire.resolve('eve/hooks'), { namedExports: { defineHook: (value: unknown) => value } })
@@ -180,11 +187,11 @@ const started = (productHook as unknown as { events: { 'turn.started': (event: {
 const readConnections = connections as unknown as (ctx: DynamicModelContext) => Promise<unknown>
 const readSkills = skills as unknown as (ctx: DynamicModelContext) => Promise<unknown>
 
-function context({ turnId = 'turn_1', parent = false, evaluated = false, surface = 'web' as EveScope['surface'] } = {}): DynamicModelContext {
-  const auth = parent ? scopeAuth({ ...scope, surface }) : eveEventAuth({ ...scope, surface }, 'fixture-source', turnId === 'plan-turn')
+function context({ turnId = 'turn_1', parent = false, parentTurnId = 'parent-turn', evaluated = false, surface = 'web' as EveScope['surface'] } = {}): DynamicModelContext {
+  const auth = parent ? scopeAuth({ ...scope, surface }) : eveEventAuth({ ...scope, surface }, 'fixture-source', turnId === 'plan-turn', selectedId)
   const current = evaluated ? { ...auth, attributes: { ...auth.attributes, evaluationBindingId: 'fixture-evaluation' } } : auth
   return {
-    session: { id: parent ? 'fixture-child' : 'fixture-session', auth: { current }, ...parent ? { parent: { sessionId: 'fixture-parent', turn: { id: 'parent-turn' } } } : {} },
+    session: { id: parent ? 'fixture-child' : 'fixture-session', auth: { current }, ...parent ? { parent: { sessionId: 'fixture-parent', turn: { id: parentTurnId } } } : {} },
     turn: { id: turnId }, position: { line: 7, index: 0 }, view: emptySessionView(),
   } as unknown as DynamicModelContext
 }
@@ -193,6 +200,7 @@ beforeEach(() => {
   modelReads = policyReads = pluginReads = sourceReads = scheduleReads = 0
   scheduled = false
   planSource = false
+  selectedId = undefined
   evaluation = null
   goalTurnPersisted = false
   goalExecutionClosed = false
@@ -203,25 +211,54 @@ beforeEach(() => {
   instructionCalls.length = rpcCalls.length = modelCalls.length = 0
 })
 
-test('a Factory plan cannot supply an unverified reasoning level', () => {
-  contextStorage.run(new ContextContainer(), () => {
-    const role = { model: 'fixture/model', effort: 'high' }
-    eveFactoryTurnStarted(role)
-    assert.deepEqual(turnModel.get(), { harness: 'ai_sdk', model: role.model })
+test('messages for different Bot accounts cannot share a turn or impersonate the admitted source', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    selectedId = serverId
+    const accepted = context()
+    const issuer = accepted.session.auth.current?.issuer
+    assert.ok(issuer && !issuer.includes(serverId))
+    assert.equal(context().session.auth.current?.issuer, issuer)
+    await started({ data: { turnId: 'turn_1' } }, accepted)
+    selectedId = '00000000-0000-4000-8000-000000000004'
+    assert.notEqual(context().session.auth.current?.issuer, issuer)
+    await assert.rejects(started({ data: { turnId: 'turn_1' } }, accepted), /notFound/)
+    assert.equal(modelReads, 1)
   })
 })
 
-test('the native settlement hook reads interrupted display text only for a cancelled root web turn', async () => {
+test('a private Factory session cannot fall through to a Bot model or its chat tools', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = context({ surface: 'factory' })
+    await assert.rejects(started({ data: { turnId: 'turn_1' } }, ctx), /authRequired/)
+    await assert.rejects(instructionsForSession(ctx), /authRequired/)
+    assert.equal(modelReads, 0)
+    assert.equal(policyReads, 0)
+    assert.equal(rpcCalls.length, 0)
+  })
+})
+
+const projectedAssistant = { role: 'assistant', content: [], mikkaStreamId: 'eve:fixture-session:turn_1' }
+
+test('the native settlement hook stores the root web reply with its admitted model and keeps interrupted text on Stop', async () => {
   const settled = productHook.events['turn.settled']!
   await contextStorage.run(new ContextContainer(), async () => {
     const ctx = context()
+    runtime = { ...runtime, modelSelection: selection }
     await started({ data: { turnId: 'turn_1' } }, ctx)
+    runtime = { harness: 'ai_sdk', model: 'different-default' }
     for (const outcome of ['completed', 'cancelled'] as const) {
-      await settled({data:{turnId:'turn_1',outcome}} as never, ctx as never)
+      const view = foldEvents(emptySessionView(), [{
+        type: 'content.completed', scope: { turnId: 'turn_1' }, data: { partId: 'p', kind: 'text', phase: 'reply', value: 'Answer.' },
+        meta: { position: { line: 8, index: 0 }, at: '2026-11-11T00:00:01Z', endOfLine: true },
+      }])
+      await settled({data:{turnId:'turn_1',outcome}} as never, { ...ctx, view } as never)
     }
     await settled({data:{turnId:'turn_1',outcome:'cancelled'}} as never, context({evaluated:true}) as never)
     assert.deepEqual(rpcCalls, ['completed','cancelled'].map(outcome=>({
-      scope, operation:{operation:'finish', sessionId:'fixture-session', turnId:'turn_1', outcome, messages:outcome==='cancelled'?['Interrupted words.']:[]},
+      scope, operation:{operation:'finish', sessionId:'fixture-session', turnId:'turn_1', outcome, messages:[{
+        ...projectedAssistant, content: [{ type: 'text', text: 'Answer.' }], mikkaModel: 'fixture-model',
+        ...(outcome==='cancelled'?{mikkaStopped:true,mikkaDisplay:{version:1,kind:'reply',text:'Interrupted words.'}}:{}),
+      }]},
     })))
   })
 })
@@ -238,7 +275,7 @@ test('a session-ending provider error is projected as a failed turn instead of a
     await started({ data: { turnId: 'turn_1' } }, ctx)
     await stopped({ data: { turnId: 'turn_1', outcome: 'cancelled' } } as never, ctx as never)
     assert.deepEqual(rpcCalls, [{ scope, operation: {
-      operation: 'finish', sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', messages: [],
+      operation: 'finish', sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', messages: [{ ...projectedAssistant, mikkaFailure: 'turn_failed' }],
     } }])
   })
 })
@@ -255,7 +292,7 @@ test('Goal settlement uses its persisted turn after native initialization fails 
     goalTurnPersisted = true
     await settled(event as never, ctx as never)
     assert.deepEqual(rpcCalls, [{ scope, operation: {
-      operation: 'finish', sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', messages: [],
+      operation: 'finish', sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', messages: [{ ...projectedAssistant, mikkaFailure: 'turn_failed' }],
     } }])
     assert.deepEqual(settledGoals, [{
       sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', resultCallId: undefined, allowContinuation: true,
@@ -388,6 +425,15 @@ test('a queued Plan pauses only the displaced Goal generation and executes no mo
   assert.equal(modelReads + policyReads + pluginReads, 0)
 })
 
+test('a child of an automatic Goal turn inherits the payer without claiming the original message', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    selectedId = serverId
+    await started({ data: { turnId: 'turn_1' } }, context({ parent: true, parentTurnId: 'goal-continuation' }))
+    assert.equal(modelReads, 1)
+    assert.equal(turnRequest.get().sourceEventId, undefined)
+  })
+})
+
 test('delegated scheduled work keeps its original read-only occurrence without repeated schedule reads', async () => {
   await contextStorage.run(new ContextContainer(), async () => {
     scheduled = true
@@ -395,7 +441,9 @@ test('delegated scheduled work keeps its original read-only occurrence without r
     await started({ data: { turnId: 'turn_1' } }, ctx)
     assert.equal(turnRequest.get().sourceEventId, 'fixture-parent-source')
     assert.equal(await readConnections(ctx), null)
-    assert.match(await instructionsForSession(ctx), /authorized scheduled read-only task/)
+    const policy = await instructionsForSession(ctx)
+    assert.match(policy, /authorized scheduled read-only task/)
+    assert.doesNotMatch(policy, /read only/, 'the prompt is not a system instruction')
     assert.equal(scheduleReads, 1)
     assert.equal(instructionCalls.length, 0)
   })

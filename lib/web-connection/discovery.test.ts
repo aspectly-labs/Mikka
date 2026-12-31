@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { probeWebServer } from './discovery'
 
-const document = { name: 'Self hosted', version: 'v1', edition: 'community', basePath: '/mikka', signIn: { email: true, google: false, github: false }, web: { enabled: true, protocol: { min: 1, max: 1 } } }
+const document = { name: 'Self hosted', version: 'v1', edition: 'community', basePath: '/mikka', signIn: { email: true, google: false, github: false }, web: { enabled: true, protocol: { min: 2, max: 2 } } }
 test('discovery uses one origin, no credentials or redirects and the declared base path', async () => {
   const calls: string[] = []
   const result = await probeWebServer('self.test', { fetch: async (input, init) => {
@@ -16,8 +16,8 @@ test('all documented discovery failures are distinct', async () => {
   const cases = [
     ['https://*.test', 'invalid_address', document], ['http://localhost:3000', 'https_required', document],
     ['https://self.test', 'not_mikka', {}], ['https://self.test', 'server_update_required', { ...document, web: undefined }],
-    ['https://self.test', 'server_update_required', { ...document, web: { enabled: true, protocol: { min: 0, max: 0 } } }],
-    ['https://self.test', 'app_update_required', { ...document, web: { enabled: true, protocol: { min: 2, max: 2 } } }],
+    ['https://self.test', 'server_update_required', { ...document, web: { enabled: true, protocol: { min: 1, max: 1 } } }],
+    ['https://self.test', 'app_update_required', { ...document, web: { enabled: true, protocol: { min: 3, max: 3 } } }],
     ['https://self.test', 'web_disabled', { ...document, web: { ...document.web, enabled: false } }],
   ] as const
   for (const [input, status, data] of cases) assert.equal((await probeWebServer(input, { fetch: async () => Response.json(data) })).status, status)

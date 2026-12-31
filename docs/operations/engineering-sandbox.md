@@ -13,7 +13,7 @@ gh workflow run engineering-sandbox.yml --repo "$CALLER_REPOSITORY" --ref main \
 
 | Workload | What executes on Cloudflare |
 | --- | --- |
-| `factory-handoff` | The factory handoff regression tests for owned device failover and recovery. |
+| `factory-handoff` | Unit tests for Worker selection and local lease expiry. Run [item 9](../local-runtime.md#local-device-faults) on Linux to exercise two real daemons. |
 | `startup-timing` | The startup timing report regression tests for aligning and filtering dispatch, runtime and native CLI timing evidence. |
 | `eve-host-build` | Compile the approved public Node 24 Eve host offline, retain the bundle in R2 and exercise the restored host in a fresh, isolated VM. |
 | `postgres-policy` | Node 24 and pnpm 10.34.3 start a fresh unprivileged PostgreSQL 17 cluster, apply the selected revision’s real CLI-policy migration and verify its triggers and transaction rollback. |

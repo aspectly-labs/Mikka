@@ -3,7 +3,9 @@ import { runtimeEnv } from '@/lib/env/runtime.mjs'
 /** Public-web trust is separate from Better Auth's cookie/OAuth origin list.
  * An administrator can disable this public client without disabling desktop. */
 export type WebConnectionEnvironment = Readonly<Record<string, string | undefined>>
-export const WEB_CONNECTION_PROTOCOL = 1
+// Version 1 navigated back to the renderer's host during sign-in. A direct
+// popup handoff requires support from both the selected server and the client.
+export const WEB_CONNECTION_PROTOCOL = 2
 export const OFFICIAL_WEB_URL = 'https://app.aspectlylabs.com/mikka'
 const host = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$|^\[[0-9a-f:.]+\]$/
 const path = /^(?:\/[A-Za-z0-9._~-]{1,100}){0,5}$/

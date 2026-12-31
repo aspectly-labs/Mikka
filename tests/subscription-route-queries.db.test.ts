@@ -9,7 +9,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import pg from 'pg'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { PROJECT_ENVIRONMENT_HEADER, REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER } from '@mikka/protocol/device'
+import { PROJECT_ENVIRONMENT_HEADER, REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER, RUN_INPUT_CONTEXT_HEADER } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER } from '@mikka/protocol/subscription'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
@@ -53,8 +53,9 @@ test('a cloud run\'s subscription context read stays within its statement budget
   const pool = new pg.Pool({ connectionString: dbUrl, max: 5 })
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
+  await (await import('./support/coordinator-wake')).isolateCoordinatorWakes(t)
   const { bindAgentToConnection } = await import('../lib/model-dispatch')
-  const { queueCloudRun } = await import('../lib/computer/queue-run')
+  const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const subscriptionRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/subscription/route')
   const { SubscriptionWorkerClient } = await import('../lib/subscription-worker-client')
@@ -74,7 +75,7 @@ test('a cloud run\'s subscription context read stays within its statement budget
     await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
     await pool.query('DELETE FROM byos_native_runs n USING agent_runs r WHERE r.id=n."runId" AND r."userId"=$1', [userId])
     for (const table of ['computer_run_bindings', 'thread_machines']) await pool.query(`DELETE FROM ${table} WHERE "ownerId"=$1`, [userId])
-    await pool.query('DELETE FROM agent_runs WHERE "userId"=$1', [userId])
+    for (const table of ['factory_tasks', 'coordinator_events', 'agent_runs']) await pool.query(`DELETE FROM ${table} WHERE "userId"=$1`, [userId])
     await pool.query('DELETE FROM user_e2b_keys WHERE "userId"=$1', [userId])
     for (const table of ['byos_bindings', 'byos_connections', 'bot_cloud_runtimes', 'bot_desktops', 'cloud_machines']) await pool.query(`DELETE FROM ${table} WHERE "ownerId"=$1`, [userId])
     for (const table of ['device_tokens', 'agents', 'device_repos']) await pool.query(`DELETE FROM ${table} WHERE "userId"=$1`, [userId])
@@ -101,7 +102,7 @@ test('a cloud run\'s subscription context read stays within its statement budget
   // Ordinary fresh tasks use the Bot's recorded executor identity; a parent Agent alone is not a grant.
   await pool.query('INSERT INTO bot_cloud_runtimes ("botId","workspaceId","ownerId",harness,"agentId","repoId") VALUES ($1,$2,$3,$4,$5,$6)', [botId, workspaceId, userId, 'claude_code', agentId, repoId])
   const bindingId = await bindAgentToConnection(pool, { ownerId: userId, workspaceId }, agentId, 'claude_code', connectionId, model)
-  const queued = await queueCloudRun(pool, { userId, workspaceId }, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Read', body: '', model, readOnly: true })
+  const queued = await queueFactoryCloudRun(pool, { userId, workspaceId }, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Read', body: '', model, readOnly: true })
   const worker = await threadMachines.start({ userId, workspaceId }, queued.runId)
   const later = await bindAgentToConnection(pool, { ownerId: userId, workspaceId }, agentId, 'claude_code', connectionId, 'fixture-later')
   assert.notEqual(later, bindingId, 'the Agent has a newer binding by the time the worker claims the run')
@@ -117,7 +118,7 @@ test('a cloud run\'s subscription context read stays within its statement budget
     if (method === 'nativeContext') return { accountId: 'fixture-account', expiresAt }
     throw new Error(`unexpected worker operation: ${method}`)
   })
-  const claim = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${worker.deviceId}/runs/${queued.runId}/claim`, { method: 'POST', headers: { ...headers, [REPO_ORIGIN_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RUN_CREDENTIALS_HEADER]: '1', [SUBSCRIPTION_GATEWAY_HEADER]: '1' } }), params)
+  const claim = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${worker.deviceId}/runs/${queued.runId}/claim`, { method: 'POST', headers: { ...headers, [REPO_ORIGIN_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RUN_CREDENTIALS_HEADER]: '1', [RUN_INPUT_CONTEXT_HEADER]: '1', [SUBSCRIPTION_GATEWAY_HEADER]: '1' } }), params)
   assert.equal(claim.status, 200, JSON.stringify(await claim.clone().json()))
   const assignment = await claim.json()
   assert.equal(assignment.harness, 'claude_code')

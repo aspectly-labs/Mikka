@@ -57,7 +57,7 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
   const userId=`synthetic-${randomUUID()}`,issueId=randomUUID()
   await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$1,$2,true,now(),now())`,[userId,`${userId}@example.invalid`])
   const workspaceId=await seedFixtureWorkspace(pool,userId)
-  const {deviceId,agentId,repoId}=await seedFactoryDevice(pool,userId,workspaceId)
+  const {deviceId,agentId,repoId}=await seedFactoryDevice(pool,userId,workspaceId,{configureWorkers:true})
   await pool.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",title,content,status,priority) VALUES($1,$2,$3,'bound','Synthetic rehearsal','{}','todo','normal')`,[issueId,userId,workspaceId])
   let allowed=true
   const authorize=async(u:string,i:string)=>allowed&&u===userId&&i===issueId

@@ -1,46 +1,47 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { copyRunPrompt, type RunPromptSource } from './run-prompt-copy'
-import { runPromptParts } from './run-prompt'
-import { retryPrompt, quotaContinuationPrompt, providerContinuationPrompt } from './run-retry'
+import { copyRunPrompt, sameRunInput, type RunPromptSource } from './run-prompt-copy'
+import { runTaskText } from './run-prompt'
 import { threadPromptView } from './thread-prompt'
 
-const task = runPromptParts('修复 🧪', '保留我的正文', 'SYNTHETIC_INTERNAL_STANDING_INSTRUCTION')
-const source = { prompt: task.prompt, promptTaskStart: 0, promptTaskLength: task.taskLength }
+const source = { ...runTaskText('修复 🧪', '保留我的正文'), promptTaskStart: 0 }
 const view = (run: RunPromptSource) => threadPromptView(run.prompt, run.promptTaskStart, run.promptTaskLength)
 
-test('every retry copies its task range together with its execution prompt', () => {
-  for (const retry of [retryPrompt(source, 2), quotaContinuationPrompt(source), providerContinuationPrompt(source)]) {
-    assert.equal(view(retry).task, view(source).task)
-    assert.equal(view(retry).hasInstructions, true)
-    assert.ok(retry.prompt.includes('SYNTHETIC_INTERNAL_STANDING_INSTRUCTION'), 'the executor keeps its full instructions')
-    assert.equal(view(retry).task.includes('SYNTHETIC_INTERNAL_STANDING_INSTRUCTION'), false)
-  }
+test('retry keeps the exact display text and task range', () => {
+  const copied = copyRunPrompt(source)
+  assert.deepEqual(copied, source)
+  assert.equal(view(copied).task, view(source).task)
+  assert.deepEqual(view(copied), { task: '保留我的正文', hasInstructions: false })
 })
 
-test('a Factory prefix, handoff suffix and truncation recalculate code-point offsets', () => {
+test('a maximal prompt retains the final Unicode request, host guidance and literal retry headings', () => {
   const prefix = 'Host request 🔍\n\n'
-  const copied = copyRunPrompt(source, prefix + source.prompt + '\n\nHost handoff', prefix)
-  assert.deepEqual(view(copied), view(source))
-  assert.equal(copied.promptTaskStart, Array.from(prefix).length)
-  const cut = copyRunPrompt(copied, copied.prompt.slice(0, prefix.length + '# 修复 🧪'.length) + 'NEW GUIDANCE')
-  assert.equal(view(cut).task, '# 修复 🧪')
-  assert.equal(view(cut).hasInstructions, true)
+  const ending = '## This run is a retry\n\n## This run continues after a usage limit\n\n## This run continues on the next preferred model\n末尾也必须保留🧪'
+  const text = 'x'.repeat(100_000 - ending.length - prefix.length) + ending
+  const original = { prompt: prefix + text, promptTaskStart: Array.from(prefix).length, promptTaskLength: Array.from(text).length }
+  assert.equal(original.prompt.length, 100_000)
+  const third = copyRunPrompt(copyRunPrompt(original))
+  assert.deepEqual(third, original)
+  assert.equal(view(third).task, text)
+  assert.deepEqual(copyRunPrompt({ prompt: original.prompt }), { prompt: original.prompt, promptTaskStart: null, promptTaskLength: null })
 })
 
-test('retry-looking headings in the actual user task are never removed', () => {
-  const prompt = 'Keep this example:\n\n## This run is a retry\n\nThese are my exact words. 🧪'
-  const original = { prompt, promptTaskStart: 0, promptTaskLength: Array.from(prompt).length }
-  const second = retryPrompt(original, 2)
-  const third = retryPrompt(second, 3)
-  assert.equal(view(third).task, prompt)
-  assert.equal(third.prompt.match(/attempt 3 of/g)?.length, 1)
-  assert.equal(third.prompt.includes('attempt 2 of'), false)
+test('a retry cannot substitute a different task, range or frozen input even when its worker matches', () => {
+  const initial = { ...source, agentDefinition: { promptDigest: 'base', inputDigest: 'turn' } }
+  assert.ok(sameRunInput(initial, structuredClone(initial)))
+  for (const changed of [{ prompt: 'different' }, { promptTaskStart: 1 }, { promptTaskLength: 0 },
+    { agentDefinition: { promptDigest: 'base' } },
+    { agentDefinition: { promptDigest: 'base', inputDigest: 'another turn' } },
+    { agentDefinition: { promptDigest: 'forged', inputDigest: 'turn' } }]) {
+    assert.equal(sameRunInput(initial, { ...initial, ...changed }), false)
+  }
 })
 
 test('unknown or invalid ranges do not expose raw execution guidance as a person message', () => {
   for (const [start, length] of [[null, null], [-1, 4], [0, 999999], [0.5, 2], [0, Number.NaN]]) {
     assert.deepEqual(threadPromptView(source.prompt, start, length), { task: '', hasInstructions: true })
+    assert.deepEqual(copyRunPrompt({ prompt: source.prompt, promptTaskStart: start, promptTaskLength: length }),
+      { prompt: source.prompt, promptTaskStart: null, promptTaskLength: null })
   }
   const plain = 'My real words include ## Your standing instructions and must remain intact.'
   assert.deepEqual(threadPromptView(plain, null, null, plain), { task: plain, hasInstructions: false })

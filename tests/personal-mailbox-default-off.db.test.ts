@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { seedCoordinator } from './support/coordinator-bot'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER } from '@mikka/protocol/device'
+import { REPO_ORIGIN_HEADER, RUN_INPUT_CONTEXT_HEADER } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { SKILL_ARTIFACT_HEADER } from '@mikka/protocol/skill'
 import { revokeSyntheticMailboxCredentials } from '../scripts/personal-mailbox-ci-cleanup.mjs'
@@ -28,15 +28,23 @@ test('default-off claim, MCP and Coordinator work on the tracked schema with the
   const { coordinatorTools } = await import('../workflows/coordinator/tools')
   const { mailboxCatalogue, personalMailbox } = await import('../workflows/coordinator/steps')
   const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
+  const { freezeExecutionIdentity } = await import('../lib/execution-identity')
+  const { builtinAgentProfileSelection } = await import('../lib/factory/agent-profile-definition')
+  const { factoryBinding } = await import('../lib/factory/contract')
+  const { persistFactoryHandoff } = await import('../lib/factory/handoff')
+  const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+  const { freezeFactoryInput } = await import('../lib/factory/worker-input')
   const owner = `mailbox-off-ci-${process.env.GITHUB_RUN_ID}-${randomUUID()}`
   const deviceId = randomUUID(), agentId = randomUUID(), repoId = randomUUID(), issueId = randomUUID(), runId = randomUUID(), deviceTokenId = randomUUID()
   const repository = normalizeRepository(`https://github.com/mikka-fixtures/repo-${runId}.git`)
   const deviceToken = `mkd_${randomBytes(32).toString('base64url')}`
+  const model = 'gpt-5.4'
+  const localCliOffer = { localCli: true, modelSlots: [{ slot: 'default', model, name: model }] }
   let runToken: string | undefined
   let deviceTokenCreated = false
   const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex')
   const request = (path: string, token?: string, body: unknown = {}, capabilityHeaders: Record<string, string> = {}) => new Request(`http://127.0.0.1:3100/mikka${path}`, { method: 'POST', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token ? { authorization: `Bearer ${token}` } : {}), ...capabilityHeaders }, body: JSON.stringify(body) })
-  const claimRequest = () => request(`/v1/devices/${deviceId}/runs/${runId}/claim`, deviceToken, {}, { [REPO_ORIGIN_HEADER]: '1', [SKILL_ARTIFACT_HEADER]: '1' })
+  const claimRequest = () => request(`/v1/devices/${deviceId}/runs/${runId}/claim`, deviceToken, {}, { [REPO_ORIGIN_HEADER]: '1', [SKILL_ARTIFACT_HEADER]: '1', [RUN_INPUT_CONTEXT_HEADER]: '1' })
   try {
     await assertDatabaseIdentity(pool, environment)
     assert.equal((await pool.query('show server_version_num')).rows[0].server_version_num.slice(0, 2), '17')
@@ -51,15 +59,28 @@ test('default-off claim, MCP and Coordinator work on the tracked schema with the
     // Nonce-owned synthetic fixture rows. The only generated credential
     // is a CI-only device token hash; claim issues its normal short-lived run token.
     await pool.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values($1,$1,$2,false,now(),now())', [owner, `${owner}@example.invalid`])
-    await pool.query('insert into devices(id,"ownerId",name,kind,enabled,"protocolVersion",harnesses,"sessionOpenedAt") values($1,$2,$3,\'local\',true,$4,$5::jsonb,now())', [deviceId, owner, 'Mailbox default-off CI', DAEMON_PROTOCOL_VERSION, JSON.stringify([{ harness: 'codex', installed: true }])])
+    await pool.query('insert into devices(id,"ownerId",name,kind,enabled,"protocolVersion",harnesses,"sessionOpenedAt") values($1,$2,$3,\'local\',true,$4,$5::jsonb,now())', [deviceId, owner, 'Mailbox default-off CI', DAEMON_PROTOCOL_VERSION, JSON.stringify([{ harness: 'codex', installed: true, ...localCliOffer }])])
     await pool.query('insert into agents(id,"userId",harness,name,"deviceId") values($1,$2,\'codex\',$3,$4)', [agentId, owner, 'Mailbox default-off CI', deviceId])
     await pool.query('insert into device_repos(id,"deviceId","userId","repoPath","remoteUrl") values($1,$2,$3,$4,$5)', [repoId, deviceId, owner, repository.key, repository.remoteUrl])
     const coordinatorFixture = await seedCoordinator(owner)
     const workspaceId = coordinatorFixture.workspaceId
     await pool.query('insert into issues(id,"userId",title,content,status,priority,scope,"workspaceId") values($1,$2,$3,\'{"type":"doc","content":[]}\',\'todo\',\'normal\',\'personal\',$4)', [issueId, owner, 'Mailbox default-off CI', workspaceId])
-    const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'No model runs in this test', prompt: 'Fixture', parent: null, executionId: null })
+    const entry = { id: agentId, harness: 'codex' as const, model, source: { kind: 'local_cli' as const } }
+    const definition = freezeWorkerDefinition({
+      harness: 'codex', model, instructions: 'No model runs in this test', prompt: 'Fixture', parent: null, executionId: null,
+      pinnedDeviceId: deviceId, modelDispatch: { mode: 'picked', location: 'local', entry },
+      agentProfile: builtinAgentProfileSelection({ ownerId: owner, workspaceId }, entry),
+    })
+    definition.executionIdentity = await freezeExecutionIdentity(pool, { userId: owner, botId: null, deviceId, agentDefinition: definition }, pool, workspaceId)
+    const sourceEventId = randomUUID()
+    await pool.query(`insert into coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload) values($1::uuid,$2,$3,'user_message',$1::text,'{"text":"Fixture"}')`, [sourceEventId, owner, issueId])
+    const factoryStore = factoryRuntimeForBot(null).store
+    const { task } = await factoryStore.route(owner, { issueId, sourceEventId, eventId: randomUUID(), needsSpec: false, rationale: 'Mailbox default-off CI fixture' })
     await seedWorkRun(pool, { id: runId, userId: owner, workspaceId, issueId, agentId, deviceId,
       deviceRepoId: repoId, status: 'queued', agentDefinition: definition })
+    const bound = (await factoryStore.apply(owner, factoryBinding(task), randomUUID(), { action: 'bind_run', runId })).task
+    const handoff = await persistFactoryHandoff(pool, bound)
+    await freezeFactoryInput(pool, bound, { id: runId, workspaceId, agentDefinition: definition }, handoff)
     await pool.query('insert into device_tokens(id,"userId",name,"tokenHash","lastUsedAt","expiresAt") values($1,$2,$3,$4,now(),now()+interval \'5 minutes\')', [deviceTokenId, owner, 'Mailbox default-off CI', tokenHash(deviceToken)])
     deviceTokenCreated = true
     await t.test('a current daemon without repository-origin transport cannot claim or receive a run token', async () => {
@@ -79,7 +100,7 @@ test('default-off claim, MCP and Coordinator work on the tracked schema with the
     // This is a newly created synthetic current-protocol device fixture, not
     // evidence that the CI host has a usable sandbox. Runtime capability is
     // verified separately by the real launcher acceptance gate.
-    await pool.query('update devices set harnesses=$2::jsonb where id=$1 and "ownerId"=$3',[deviceId,JSON.stringify([{harness:'codex',installed:true,version:'0.163.0',toolApproval:true}]),owner])
+    await pool.query('update devices set harnesses=$2::jsonb where id=$1 and "ownerId"=$3',[deviceId,JSON.stringify([{harness:'codex',installed:true,version:'0.163.0',toolApproval:true,...localCliOffer}]),owner])
     await t.test('actual device-authenticated claim keeps ordinary MCP and omits mailbox capability', async () => {
       const response = await claim(claimRequest(), { params: Promise.resolve({ deviceId, runId }) })
       assert.equal(response.status, 200, response.status === 200 ? undefined : await response.text())

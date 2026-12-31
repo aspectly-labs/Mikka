@@ -122,15 +122,18 @@ dbTest('registry writes typed PR defaults and review configuration, including fa
   as(owner)
   const saved = await workspace.PATCH(request(`workspace/${workspaceId}`, 'PATCH', patch({
     prTitlePrefix: '[team]', prBranchPrefix: 'team/review/', prAutoMerge: true, prDraft: true,
-    codeReviewModel: 'fixture-review-model', codeReviewSeverity: 'high', codeReviewIgnoredPaths: ['vendor/**', 'vendor/**'], codeReviewOutput: 'summary',
+    codeReviewSeverity: 'high', codeReviewIgnoredPaths: ['vendor/**', 'vendor/**'], codeReviewOutput: 'summary',
   })), context())
   assert.equal(saved.status, 200)
   const view = await saved.json()
   assert.deepEqual(view.values.prBranchPrefix, { value: 'team/review', source: 'workspace' })
+  assert.equal('codeReviewModel' in view.values, false)
+  const override = await workspace.PATCH(request(`workspace/${workspaceId}`, 'PATCH', patch({ codeReviewModel: 'gpt-5' })), context())
+  assert.equal(override.status, 400)
   assert.deepEqual(view.values.codeReviewIgnoredPaths, { value: ['vendor/**'], source: 'workspace' })
   const { publicationDefaults, codeReviewConfiguration } = await import('./settings-storage')
   assert.deepEqual(await publicationDefaults({ userId: member, workspaceId }), { titlePrefix: '[team]', branchPrefix: 'team/review', autoMerge: true, draft: true })
-  assert.deepEqual(await codeReviewConfiguration(workspaceId), { model: 'fixture-review-model', severity: 'high', ignoredPaths: ['vendor/**'], output: 'summary' })
+  assert.deepEqual(await codeReviewConfiguration(workspaceId), { severity: 'high', ignoredPaths: ['vendor/**'], output: 'summary' })
   as(member)
   const own = await personal.PATCH(request(`personal?workspaceId=${workspaceId}`, 'PATCH', patch({ prTitlePrefix: '', prAutoMerge: false, prDraft: false })))
   assert.equal(own.status, 200)
@@ -175,7 +178,7 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
     task: schedule.definition.task, source: 'github', event: describeGitHubEvent(occurrence.trigger.event) }
   const { configuredReviewDispatch } = await import('./automation')
   const configured = await configuredReviewDispatch(input, async value => value)
-  assert.equal(configured.run?.model?.id, 'fixture-review-model')
+  assert.equal(configured.codeReview, true)
   assert.match(configured.task.prompt, /severity high or higher/)
   assert.match(configured.task.prompt, /vendor\/\*\*/)
   assert.match(configured.task.prompt, /No GitHub write is authorized by summary mode/)
@@ -185,7 +188,8 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
   assert.ok(outcome.result.eventId)
   const event = (await pool.query('SELECT payload,"botId","issueId" FROM coordinator_events WHERE id=$1', [outcome.result.eventId])).rows[0]
   assert.equal(event.payload.schedule.codeReview, true)
-  assert.equal(event.payload.taskCommand.run.model.id, 'fixture-review-model')
+  assert.deepEqual(event.payload.taskCommand, { version: 1, intent: 'create_and_dispatch', description: configured.task.prompt })
+  assert.equal(event.payload.threadRunSettings, undefined)
   const { requestedCodeReviewReadOnly } = await import('./request-authority')
   assert.equal(await requestedCodeReviewReadOnly(owner, outcome.result.eventId), true)
   // Continuations and explicit retries recover their real host request. An

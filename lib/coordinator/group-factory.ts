@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import { groupListChanged } from '@/lib/live/lists'
 import { groupChatChanged } from '@/lib/live/groups'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
+import { isFactoryStage } from '@/lib/factory/contract'
+import { factoryCandidateEvidence, factoryStagesSql } from '@/lib/factory/public-flow'
 import { factoryEventId } from '@/lib/factory/event-id'
 import type { GroupRuntime, GroupReply } from './group-turns'
 import type { GroupTaskReference } from './group-routing'
@@ -18,7 +20,6 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns } from '@/lib/db/schema'
 import { groupCopy, readGroupLocale, type GroupLocale } from './group-copy'
 import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
-import type { RunModel } from '@/lib/computer/run-model'
 import { buildFactoryExecutionEnvelope, type FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 
 const dialect = new PgDialect()
@@ -30,26 +31,17 @@ type TaskState = { taskId:string|null; issueId:string; status:string; stage:stri
 // A no-repository deliverable is terminal at approval/passed. Only the actual
 // acceptance ledger for the current candidate and epoch proves completion;
 // ordinary approval/passed or a model-authored output field is insufficient.
-const acceptedDeliverableSql=`(t.stage='approval' AND t.status='passed' AND EXISTS (
-  SELECT 1 FROM factory_deliverable_acceptances accepted
-  JOIN factory_candidates candidate ON candidate.id=accepted."candidateId" AND candidate."taskId"=accepted."taskId"
-  JOIN factory_attempts approved ON approved.id=t."attemptId" AND approved."taskId"=t.id
-  WHERE accepted."taskId"=t.id AND accepted."candidateId"=t."candidateId" AND accepted."userId"=t."userId"
-    AND candidate.kind IN ('report','deliverable')
-    AND approved.output->>'deliverableAcceptanceId'=accepted.id::text
-    AND approved.output->>'requestEpoch'=t."sourceEventId"::text))`
-const mergedCandidateSql=`(t.stage='publish' AND t.status='passed' AND EXISTS (
-  SELECT 1 FROM factory_merges merged
-  JOIN factory_candidates candidate ON candidate.id=merged."candidateId" AND candidate."taskId"=merged."taskId"
-  JOIN factory_attempts published ON published.id=t."attemptId" AND published."taskId"=t.id
-  WHERE merged."taskId"=t.id AND merged."candidateId"=t."candidateId" AND merged."userId"=t."userId"
-    AND merged.status='merged' AND candidate.kind='repository'
-    AND published.output->>'mergeId'=merged.id::text
-    AND published.output->>'requestEpoch'=t."sourceEventId"::text))`
+const taskEvidenceSql=`LEFT JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
+  ${factoryCandidateEvidence}`
+const acceptedDeliverableSql=`(t.stage='approval' AND t.status='passed' AND proof.accepted
+  AND a.output->>'deliverableAcceptanceId'=acceptance.id::text
+  AND a.output->>'requestEpoch'=t."sourceEventId"::text)`
+const mergedCandidateSql=`(t.stage='publish' AND t.status='passed' AND proof.merged
+  AND a.output->>'mergeId'=m.id::text AND a.output->>'requestEpoch'=t."sourceEventId"::text)`
 // Unified Warp Factory answer-outcome completion: terminates directly after `execute/passed`
 // without requiring review/approval/PR/merge stages. Uses `to_jsonb(t)` so minimal schema fixtures remain safe.
 const answeredOutcomeSql=`(t.stage='execute' AND t.status='passed' AND to_jsonb(t)->'route'->>'outcome'='answer')`
-const taskSucceeded=(task:TaskState)=>task.status==='passed' && (task.stage==='monitor' || task.acceptedDeliverable===true || task.mergedCandidate===true || task.answeredOutcome===true)
+const taskSucceeded=(task:TaskState)=>task.status==='passed' && (task.acceptedDeliverable===true || task.mergedCandidate===true || task.answeredOutcome===true)
 
 /** Only tasks previously bound by this authenticated participant enter the model's allowlist. */
 export async function groupTaskReferences(client: Query, scope: { userId: string; conversationId: string; workspaceId: string }): Promise<GroupTaskReference[]> {
@@ -76,7 +68,7 @@ export function groupExecutionRemedy(reason:string,locale:GroupLocale='zh-CN'):s
   if (['repositoryRequired','agentRepoMissing','repositoryNotFound'].includes(reason)) return copy.repositoryRemedy
   if (['noDevice','machineUnavailable','deviceOffline','agentNoDevice','cloudComputerUnavailable','cloudNotConfigured','cloudTemporarilyUnavailable'].includes(reason)) return copy.runtimeRemedy
   if (reason==='task_tool_disabled') return copy.toolRemedy
-  if (reason==='agentRequired') return copy.agentRemedy
+  if (['agentRequired','workerSetupRequired','agentProfileModelUnavailable','agentHarnessMissing'].includes(reason)) return copy.agentRemedy
   return copy.authorizationRemedy
 }
 
@@ -84,9 +76,8 @@ export type GroupFactoryAdapters = {
   authorize(scope:Scope):Promise<void>
   executionBot(scope:Scope):Promise<{botId:string;reporterOwnerId:string;repository:string|null}>
   create(userId:string,eventId:string,title:string):Promise<string>
-  dispatch(userId:string,input:{issueId:string;repo?:string;note:string;requestKey:string;sourceEventId:string;agent?:'claude_code'|'codex'},botId:string):Promise<{runId?:string;thread?:string;status?:string;error?:string}>
+  dispatch(userId:string,input:{issueId:string;repo?:string;note:string;requestKey:string;sourceEventId:string},botId:string):Promise<{runId?:string;thread?:string;status?:string;error?:string}>
   latest(userId:string,issueId:string):Promise<{id:string;remoteUrl?:string|null}|null>
-  continuation(userId:string,runId:string,text:string,eventId:string):Promise<unknown>
   stop(userId:string,task:TaskState,botId:string,eventId:string):Promise<void>
 }
 
@@ -148,7 +139,12 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     originMessageId=binding.sourceMessageId
   }
   if (!issueId) throw Error('group_task_missing')
-  let task=await readTask(client,scope.userId,issueId,botId)
+  const currentTask=async()=>{
+    const row=await readTask(client,scope.userId,issueId,botId)
+    if (!row) throw Error('group_task_missing')
+    return row
+  }
+  let task=await currentTask()
   const reported=async()=>{await client.query(`UPDATE group_task_bindings SET "lastReportedRevision"=GREATEST("lastReportedRevision",$3) WHERE "conversationId"=$1 AND "issueId"=$2`,[scope.conversationId,issueId,task.revision])}
   if (operation==='status') {await reported();return finish(groupTaskReport(task,undefined,locale))}
   if (operation==='stop') {
@@ -156,7 +152,7 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     // the task state. Recover that confirmed result if the group receipt was
     // interrupted; applying another cancel to a terminal task is invalid.
     if (task.taskId && !['cancelled','revoked'].includes(task.status)) await runtime.stop(scope.userId,task,botId,eventId)
-    task=await readTask(client,scope.userId,issueId,botId)
+    task=await currentTask()
     await reported()
     const confirmed=Boolean(task.taskId && ['cancelled','revoked'].includes(task.status))
     return finish({...groupTaskReport(task,confirmed?copy.stopRequested:copy.nothingToStop,locale),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:confirmed?'stopped':'blocked',reportTiming:'now'}})
@@ -166,20 +162,19 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
   if (!(task.requestEpoch===eventId && task.runId)) {
     const previous=operation==='continue' ? await runtime.latest(scope.userId,issueId) : null
     const continueRepository = operation === 'continue'
-      ? (previous?.remoteUrl ?? (await runtime.executionBot(scope)).repository ?? null)
+      ? (previous ? previous.remoteUrl : (await runtime.executionBot(scope)).repository)
       : repository
     const delegationEnvelope=buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: 'delegate', hasRepository: Boolean(continueRepository) })
     await sourceEvent(client,{id:eventId,userId:scope.userId,botId,issueId,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,factoryExecution:delegationEnvelope,...(previous?{previousRunId:previous.id}:{})})
     await runtime.authorize(scope)
-    const agent=groupMessageAgent(scope.text)
-    const result=await runtime.dispatch(scope.userId,{issueId,...(repository?{repo:repository}:{}),note:scope.text,requestKey:`group:${scope.messageId}`,sourceEventId:eventId,...(agent?{agent}:{})},botId)
-    if (result.error) {
-      task=await readTask(client,scope.userId,issueId,botId);await reported()
-      return finish({...groupTaskReport(task,copy.newRunNotStarted.replace('{remedy}',groupExecutionRemedy(result.error,locale)),locale),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:'blocked',reportTiming:'now'}})
+    const result=await runtime.dispatch(scope.userId,{issueId,...(continueRepository?{repo:continueRepository}:{}),note:scope.text,requestKey:`group:${scope.messageId}`,sourceEventId:eventId},botId)
+    if (result.error || result.thread==='working') {
+      task=await currentTask()
+      const message=result.error ? copy.newRunNotStarted.replace('{remedy}',groupExecutionRemedy(result.error,locale)) : copy.alreadyWorking
+      return finish({...groupTaskReport(task,message,locale),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:'blocked',reportTiming:'now'}})
     }
     if (!result.runId) throw Error('group_task_dispatch_unconfirmed')
-    if (result.thread==='message' && result.status==='messageSent') await runtime.continuation(scope.userId,result.runId,scope.text,eventId)
-    task=await readTask(client,scope.userId,issueId,botId)
+    task=await currentTask()
     if (!task.taskId) throw Error('group_task_dispatch_unconfirmed')
     task={...task,runId:task.runId ?? result.runId}
   }
@@ -205,14 +200,15 @@ async function sourceEvent(client:Query,input:{id:string;userId:string;botId:str
   await client.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,tier,"deliveredAt") VALUES($1,$2,$3,$4,'user_message',$5,$6,'background',now()) ON CONFLICT DO NOTHING`,[input.id,input.userId,input.botId,input.issueId,`group-task:${input.id}`,JSON.stringify({text:input.text,source:input.previousRunId?'thread_continuation':'group_delegation',conversationId:input.conversationId,messageId:input.messageId,postedToChat:true,...(input.factoryExecution?{factoryExecution:input.factoryExecution}:{}),...(input.previousRunId?{previousRunId:input.previousRunId}:{})})])
 }
 
-async function readTask(client:Query,userId:string,issueId:string,botId:string):Promise<TaskState> {
+async function readTask(client:Query,userId:string,issueId:string,botId:string):Promise<TaskState | null> {
   const stmt = dialect.sqlToQuery(sql`SELECT t.id AS "taskId",t."issueId",t.status,t.stage,t.revision,
-    COALESCE(a."runId",(SELECT produced."runId" FROM factory_candidates produced WHERE produced.id=t."candidateId" AND produced."taskId"=t.id)) AS "runId",
+    COALESCE(a."runId",candidate."runId") AS "runId",
     t."sourceEventId" AS "requestEpoch",${sql.raw(acceptedDeliverableSql)} AS "acceptedDeliverable",${sql.raw(mergedCandidateSql)} AS "mergedCandidate",${sql.raw(answeredOutcomeSql)} AS "answeredOutcome",
     ARRAY(SELECT DISTINCT fa."runId" FROM factory_attempts fa JOIN ${agentRuns} r ON r.id=fa."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
-      WHERE fa."taskId"=t.id AND fa.output->>'requestEpoch'=t."sourceEventId"::text) AS "artifactRunIds"
-    FROM factory_tasks t LEFT JOIN factory_attempts a ON a.id=t."attemptId" WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId"=${botId} ORDER BY t."createdAt" DESC LIMIT 1`)
+      WHERE fa."taskId"=t.id AND fa.stage IN (${sql.raw(factoryStagesSql)}) AND fa.output->>'requestEpoch'=t."sourceEventId"::text) AS "artifactRunIds"
+    FROM factory_tasks t ${sql.raw(taskEvidenceSql)} WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId"=${botId} ORDER BY t."createdAt" DESC LIMIT 1`)
   const {rows:[row]}=await client.query<TaskState & {artifactRunIds:string[]}>(stmt.sql, stmt.params)
+  if (row && !isFactoryStage(row.stage)) return null
   if (!row) return {taskId:null,issueId,status:'pending',stage:'execute',revision:0,runId:null,requestEpoch:null}
   const {artifactRunIds,...task}=row
   const artifacts=await runArtifactSubmissions(client,userId,artifactRunIds)
@@ -246,14 +242,12 @@ async function productionAdapters():Promise<GroupFactoryAdapters> {
     },
     async create(userId,sourceEventId,title) { return (await (await import('./issue-create')).createIssueFromRequest(userId,{sourceEventId,title})).issueId },
     async dispatch(userId,input,botId) {
-      const {latestTaskRun}=await import('@/lib/thread-dispatch')
-      const previous=await latestTaskRun(pool,userId,input.issueId)
-      const {agent,...request}=input
-      if (input.repo || previous?.remoteUrl) return (await import('@/workflows/coordinator/steps')).dispatchRun(userId,{...request,repo:input.repo ?? previous!.remoteUrl!,...(agent && !previous?{model:{harness:agent}}:{})},undefined,botId)
-      return dispatchStandaloneTask(userId,input,botId)
+      if (input.repo) return (await import('@/workflows/coordinator/steps')).dispatchRun(userId,input,undefined,botId)
+      return (await import('@/workflows/coordinator/steps')).dispatchComputerThread(userId,
+        {botId,issueId:input.issueId,note:input.note,sourceEventId:input.sourceEventId},
+        `group:${input.sourceEventId}`)
     },
     async latest(userId,issueId) { return (await import('@/lib/thread-dispatch')).latestTaskRun(pool,userId,issueId) },
-    async continuation(userId,runId,text,eventId) { return (await import('@/lib/factory/request-epoch')).continueActiveFactoryRequest(pool,userId,runId,text,eventId) },
     async stop(userId,task,botId,eventId) {
       const {factoryRuntimeForBot}=await import('@/lib/factory/runtime')
       const {factoryBinding}=await import('@/lib/factory/dispatch')
@@ -268,48 +262,11 @@ async function productionAdapters():Promise<GroupFactoryAdapters> {
   }
 }
 
-/** A standalone report/file still follows Factory, but does not invent a Git
- * repository. Reuse the existing Bot computer and Task thread admission. */
-async function dispatchStandaloneTask(userId:string,input:Parameters<GroupFactoryAdapters['dispatch']>[1],botId:string) {
-  const {pool}=await import('@/lib/db')
-  const {dispatchToTask}=await import('@/lib/thread-dispatch')
-  return dispatchToTask(userId,input.issueId,{note:input.note,sourceEventId:input.sourceEventId,start:async(previous,note)=>{
-    const {executionWorkspace}=await import('@/lib/execution-settings')
-    const workspaceId=await executionWorkspace(userId,botId)
-    const {bindAgentToConnection}=await import('@/lib/model-dispatch')
-    const {resolveAgentProfileDispatch}=await import('@/lib/factory/agent-profile')
-    const {ensureBotCloudRuntime}=await import('@/lib/computer/auto-runtime')
-    const kept=previous?.runModel
-    if (previous && !kept) return {error:'threadModelUnavailable' as const}
-    // A new thread runs on the Agent the message names; nothing picks one (decision 2026-11-17-1800).
-    if (!previous && !input.agent) return {error:'agentRequired' as const}
-    const choice=previous ? null : await resolveAgentProfileDispatch(pool,{ownerId:userId,workspaceId,botId},{issueId:input.issueId,stage:'execute',note,location:'cloud',cloudPurpose:'desktop',asked:{harness:input.agent!}})
-    const target=choice?.target
-    if (target && target.kind!=='cloud') return {error:'machineUnavailable' as const}
-    const harness=previous?.harness ?? (target?.kind==='cloud' ? target.harness : null)
-    if (harness!=='codex' && harness!=='claude_code') return {error:'machineUnavailable' as const}
-    const runtime=await ensureBotCloudRuntime(pool,{userId,workspaceId},botId,{harness})
-    if (!runtime) return {error:'cloudComputerUnavailable' as const}
-    const source=target?.kind==='cloud' ? target.entry.source : null
-    const subscriptionBindingId=source?.kind==='subscription' && target?.kind==='cloud' ? await bindAgentToConnection(pool,{ownerId:userId,workspaceId},runtime.agentId,harness,source.connectionId,target.model) : undefined
-    const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
-    const selection:RunModel|null=kept ?? (target?.kind==='cloud' ? {model:target.model,agentProfile:choice?.agentProfile,modelDispatch:workerModelDispatchFromTarget(target,{mode:choice?.selectionMode ?? 'preference',location:'cloud'}),...(subscriptionBindingId?{subscriptionBindingId}:{}),...(source?.kind==='api_key'?{apiKeyId:source.keyId}:{})} : null)
-    if (!selection) return {error:'threadModelUnavailable' as const}
-    const {dispatchComputerTask}=await import('@/workflows/coordinator/steps')
-    return dispatchComputerTask(userId,{botId,issueId:input.issueId,harness,note,...selection,sourceEventId:input.sourceEventId,factoryBotId:botId,...(previous?{threadRunId:previous.id}:{}),...(previous?.readOnly?{readOnly:true}:{})},`group:${input.sourceEventId}`)
-  }})
-}
-
-/** The Agent a group message names: exactly one of Claude Code and Codex, else none (the dispatch asks for one). */
-export function groupMessageAgent(text:string):'claude_code'|'codex'|undefined {
-  const claude=/claude/i.test(text), codex=/codex/i.test(text)
-  return claude===codex ? undefined : claude ? 'claude_code' : 'codex'
-}
-
 /** Bound tasks with a reportable revision their group has not been told (b: group_task_bindings, t: factory_tasks). */
 export const pendingTaskReportsSql=`FROM group_task_bindings b
     JOIN factory_tasks t ON t."issueId"=b."issueId" AND t."userId"=b."userId" AND t."botId"=b."executionBotId" AND t."sourceEventId"=b."sourceEventId"
-    WHERE t.revision>b."lastReportedRevision" AND (t.status IN ('failed','blocked','waiting','cancelled','revoked') OR (t.stage='approval' AND t.status='pending') OR (t.status='passed' AND t.stage='monitor') OR ${acceptedDeliverableSql} OR ${mergedCandidateSql} OR ${answeredOutcomeSql})`
+    ${taskEvidenceSql}
+    WHERE t.revision>b."lastReportedRevision" AND t.stage IN (${factoryStagesSql}) AND (t.status IN ('failed','blocked','waiting','cancelled','revoked') OR (t.stage='approval' AND t.status='pending') OR ${acceptedDeliverableSql} OR ${mergedCandidateSql} OR ${answeredOutcomeSql})`
 
 /** The existing minute worker and group reads publish confirmed lifecycle
  * milestones directly. No extra model is allowed to suppress a real result. */
@@ -326,7 +283,7 @@ export async function reconcileGroupTaskReports(conversationId:string, dependenc
     const {rows:bindings}=await client.query(`SELECT b.*,c."workspaceId" FROM group_task_bindings b JOIN conversations c ON c.id=b."conversationId" WHERE b."conversationId"=$1`,[conversationId])
     for (const binding of bindings) {
       const task=await readTask(client,binding.userId,binding.issueId,binding.executionBotId)
-      if (!task.taskId || task.requestEpoch!==binding.sourceEventId || task.revision<=binding.lastReportedRevision || !(['failed','blocked','waiting','cancelled','revoked'].includes(task.status) || task.stage==='approval' && task.status==='pending' || taskSucceeded(task))) continue
+      if (!task?.taskId || task.requestEpoch!==binding.sourceEventId || task.revision<=binding.lastReportedRevision || !(['failed','blocked','waiting','cancelled','revoked'].includes(task.status) || task.stage==='approval' && task.status==='pending' || taskSucceeded(task))) continue
       try { await authorize({userId:binding.userId,workspaceId:binding.workspaceId,conversationId,messageId:binding.sourceMessageId,reporter:{id:binding.reporterId,name:'',description:'',memberType:'bot'},text:'',delegation:{operation:'status',issueId:binding.issueId}}) }
       catch { continue }
       await client.query('BEGIN')

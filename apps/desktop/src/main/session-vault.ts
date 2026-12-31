@@ -12,7 +12,7 @@ export interface EncryptedStorage {
 
 /** `server` is the account's own server (#1557); absent means the vault's own, built-in server. */
 export interface StoredSession { token: string; identity: BundledSession; workspace?: string; sessionCache?: string; server?: string }
-export interface StoredAccounts { activeUserId: string | null; accounts: StoredSession[] }
+export interface StoredAccounts { activeUserId: string | null; activeServer?: string | null; accounts: StoredSession[] }
 export const MAX_STORED_ACCOUNTS = 5
 
 export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -121,19 +121,25 @@ export function storedSession(value: unknown): StoredSession | null {
  * token under another person's public identity. */
 export function storedAccounts(value: unknown): StoredAccounts | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const candidate = value as { activeUserId?: unknown; accounts?: unknown }
+  const candidate = value as { activeUserId?: unknown; activeServer?: unknown; accounts?: unknown }
   if (candidate.activeUserId !== null && (typeof candidate.activeUserId !== 'string' || !candidate.activeUserId || candidate.activeUserId.length > 200)) return null
   if (!Array.isArray(candidate.accounts) || candidate.accounts.length > MAX_STORED_ACCOUNTS) return null
   const accounts: StoredSession[] = []
   const ids = new Set<string>()
   for (const raw of candidate.accounts) {
     const account = storedSession(raw)
-    if (!account || ids.has(account.identity.user.id)) return null
-    ids.add(account.identity.user.id)
+    if (!account) return null
+    const key = JSON.stringify([account.server ?? null, account.identity.user.id])
+    if (ids.has(key)) return null
+    ids.add(key)
     accounts.push(account)
   }
-  if (candidate.activeUserId !== null && !ids.has(candidate.activeUserId)) return null
-  return { activeUserId: candidate.activeUserId, accounts }
+  const { activeUserId, activeServer } = candidate
+  if (activeServer !== undefined && activeServer !== null && typeof activeServer !== 'string') return null
+  // Older vaults only stored the user id. Only restore an unambiguous match.
+  const matches = accounts.filter(account => account.identity.user.id === activeUserId && (activeServer === undefined || (account.server ?? null) === activeServer))
+  if (activeUserId !== null && matches.length !== 1) return null
+  return { activeUserId, ...(activeServer !== undefined ? { activeServer } : {}), accounts }
 }
 
 /** The file contains only OS-keychain ciphertext and is scoped to the app's

@@ -30,8 +30,6 @@ const enter = async (reader: Reader, args: unknown[]) => {
 const forbidden = () => { throw new Error('No database, provider or tool effects in prompt concurrency fixture') }
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 
-const readHistory = mock.fn(forbidden)
-stub('../eve/history.ts', { priorHistory: readHistory })
 stub('./prompt-context.ts', { loadProductPromptContext: async () => ({ memory, personalInstructions: personal, memoryEnabled: true }) })
 stub('../profile/memory.ts', { memoryForBotPrompt: async (...args: unknown[]) => { await enter('memory', args); return '' } })
 stub('./workspace-instructions.ts', { readScopedPromptInstructionsForBot: async (userId: string, botId: string) => {
@@ -57,7 +55,6 @@ const unexpectedAuth = () => { throw new Error('Unexpected authentication or OAu
 stub('../auth.ts', { auth: new Proxy({}, { get: unexpectedAuth }), authBaseURL: 'https://auth-fixture.example.invalid' })
 stub('../device-link.ts', { DEVICE_ONLINE_WINDOW_MS: 60000, WORKSPACE_ID: 'synthetic-unused', issueDeviceToken: unexpectedAuth })
 stub('../composio.ts', { runComposioAction: forbidden })
-stub('../github/user-access.ts', { readAuthorizedIssue: forbidden })
 stub('../pending-action-store.ts', { writeAccountAction: forbidden })
 stub('../issue-access.ts', { issueForUser: forbidden, requireUser: forbidden })
 stub('../telegram/client.ts', { postTelegramText: forbidden })
@@ -119,12 +116,11 @@ test('an instruction read refusal is propagated unchanged without retry or a par
   assert.equal(calls.filter(call => call.reader === 'personal').length, 1)
 })
 
-test('Eve instructions keep frozen discovery grants and leave history to eve', async () => {
+test('Eve instructions keep frozen discovery grants', async () => {
   const selected = { ...snapshot, effectiveTools: [] }
   const instructions = await composeEveInstructions(owner, bot, selected)
   assert.deepEqual(calls.find(call => call.reader === 'github')?.args, [owner, { hosted: true, readOnly: false, effectiveTools: [] }, undefined, undefined, bot])
   assert.equal(typeof instructions, 'string')
-  assert.equal(readHistory.mock.callCount(), 0)
 })
 
 test('workspace instructions are reread each turn before personal instructions without changing platform policy', async () => {

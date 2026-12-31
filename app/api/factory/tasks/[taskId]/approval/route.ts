@@ -33,7 +33,7 @@ async function respond(
         request.method === "POST"
           ? await request.json().catch(() => null)
           : undefined,
-      // Acceptance merges as this person, with their own GitHub user token; never an app token.
+      // Only the explicit merge and its status check need this person's GitHub authorization.
       githubToken: async () => {
         try {
           return (await githubUserToken(request.headers)).token;

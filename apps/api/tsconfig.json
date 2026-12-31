@@ -10,6 +10,6 @@
       "mikka-real-react": ["../../node_modules/@types/react/index.d.ts"]
     }
   },
-  "include": ["./**/*.ts"],
+  "include": ["./**/*.ts", "../../types/js-yaml.d.ts"],
   "exclude": ["../../node_modules", "./**/*.test.ts"]
 }

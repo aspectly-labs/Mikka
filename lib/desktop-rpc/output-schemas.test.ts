@@ -29,6 +29,16 @@ test('thread commands reject execution aliases and require a stop precondition',
   assert.equal(schema('agents.stopThread').safeParse({ stoppedRunIds: [run, capture] }).success, false)
 })
 
+test('thread metadata permits tags and folders without changing the task', () => {
+  const patch = desktopActionSchemas['task-runs.updateThread']
+  assert.ok(patch.safeParse([run, { tags: ['Review'], folder: null }]).success)
+  for (const taskId of [issue, null]) {
+    assert.equal(patch.safeParse([run, { taskId }]).success, false)
+    assert.equal(patch.safeParse([run, { taskId, tags: ['Review'] }]).success, false)
+  }
+  assert.equal(schema('task-runs.updateThread').safeParse({ error: 'taskNotFound' }).success, false)
+})
+
 test('thread lifecycle receipts reject extra data, wrong outcomes and invalid share links', () => {
   assert.equal(schema('task-runs.restoreThread').safeParse({ restored: true, deletedAt: null }).success, false)
   assert.equal(schema('task-runs.updateThread').safeParse({ updated: false }).success, false)
@@ -39,10 +49,14 @@ test('thread lifecycle receipts reject extra data, wrong outcomes and invalid sh
 
 test('startThread binds a workspace and replay key and returns only a durable Thread receipt', () => {
   const args = desktopActionSchemas['agents.startThread']
-  const input = { expectedOwnerId: owner, expectedWorkspaceId: workspace, message: 'Investigate', requestId: capture }
+  const input = { expectedOwnerId: owner, expectedWorkspaceId: workspace, botId: bot, message: 'Investigate', requestId: capture }
   assert.ok(args.safeParse([input]).success)
-  assert.ok(args.safeParse([{ ...input, botId: null, environmentId: null, machine: { kind: 'device', deviceId: run } }]).success)
-  for (const invalid of [{ issueId: issue }, { requestId: undefined }, { message: ' ' }, { expectedWorkspaceId: undefined }])
+  assert.ok(args.safeParse([{ ...input, environmentId: null }]).success)
+  assert.ok(args.safeParse([{ ...input, foremanModel: { id: 'hosted' }, expectedUnavailableDeviceId: run }]).success)
+  for (const invalid of [{ issueId: issue }, { requestId: undefined }, { message: ' ' }, { expectedWorkspaceId: undefined },
+    { botId: null }, { botId: undefined }, { model: { id: 'hosted' } }, { expectedUnavailableDeviceId: run },
+    { machine: { kind: 'device', deviceId: run } }, { deviceId: run }, { agentId: artifact },
+    { surface: 'bot', foremanModel: { id: 'device:local:model' }, expectedUnavailableDeviceId: run }])
     assert.equal(args.safeParse([{ ...input, ...invalid }]).success, false)
   const result = schema('agents.startThread')
   for (const duplicate of [false, true]) assert.ok(result.safeParse({ threadId: artifact, duplicate }).success)
@@ -85,7 +99,6 @@ test('initial frozen output fixtures pass their producer schemas', () => {
   assert.equal(schema('desktop.session').safeParse({ user, session: { id: 'session_1' } }).success, true)
   assert.equal(schema('desktop.session').safeParse(null).success, true)
   assert.equal(schema('desktop.accounts').safeParse([{ id: 'account_1', providerId: 'github' }]).success, true)
-  assert.equal(schema('issues.getDispatchedTaskReceipt').safeParse({ version: 1, taskId: owner, identifier: 'MIK-1', dispatch: { sourceEventId: run, botId: bot } }).success, true)
   assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: [run] }).success, true)
   assert.equal(schema('artifacts.getArtifactText').safeParse('# Report').success, true)
   assert.equal(schema('artifacts.getArtifactText').safeParse(null).success, true)
@@ -95,59 +108,42 @@ test('initial frozen output schemas reject additive and malformed fields before 
   const user = { id: 'user_1', name: 'User', email: 'user@example.com', image: null, emailVerified: true }
   assert.equal(schema('desktop.session').safeParse({ user, session: { id: 'session_1' }, extra: true }).success, false)
   assert.equal(schema('desktop.accounts').safeParse([{ id: 'account_1', providerId: 'github', extra: true }]).success, false)
-  assert.equal(schema('issues.getDispatchedTaskReceipt').safeParse({ version: 1, taskId: owner, identifier: 'MIK-1', dispatch: { sourceEventId: run, botId: bot }, extra: true }).success, false)
   assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: [run], extra: true }).success, false)
   assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: ['not-a-uuid'] }).success, false)
 })
 
-test('create task output fixtures pass frozen success and typed refusal schemas', () => {
-  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: issue, identifier: 'MIK-1', dispatch: null }).success, true)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'submissionConflict', params: { requestId: run } }).success, true)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'issueMetadataInvalid' }).success, true)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: run }).success, true)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'accessChangeConfirmationRequired', confirmable: true }).success, true)
-})
-
-test('create task output schemas reject additive fields and unknown error taxonomy', () => {
-  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: issue, identifier: 'MIK-1', dispatch: null, extra: true }).success, false)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: 'not-a-uuid', identifier: 'MIK-1', dispatch: null }).success, false)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'unknownFailure' }).success, false)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'submissionConflict', extra: true }).success, false)
-  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: 'not-a-uuid' }).success, false)
-})
-
 test('thread reply output fixtures pass frozen success and typed refusal schemas', () => {
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true }).success, true)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({
+  assert.equal(schema('agents.replyToThread').safeParse({ sent: true, runId: run, continued: true }).success, true)
+  assert.equal(schema('agents.replyToThread').safeParse({
     sent: true,
     runId: run,
     continued: false,
     blocked: { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact', 'review'], reason: 'terminal_only' },
   }).success, true)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: undefined }).success, true)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadSubmissionOutcomeUnconfirmed' }).success, true)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'agentHarnessMissing' }).success, true)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'agentNoDevice' }).success, true)
+  assert.equal(schema('agents.replyToThread').safeParse({ error: 'threadCannotContinue', params: undefined }).success, true)
+  assert.equal(schema('agents.replyToThread').safeParse({ error: 'threadSubmissionOutcomeUnconfirmed' }).success, true)
+  assert.equal(schema('agents.replyToThread').safeParse({ error: 'agentHarnessMissing' }).success, true)
+  assert.equal(schema('agents.replyToThread').safeParse({ error: 'agentNoDevice' }).success, true)
 })
 
 test('thread reply output schemas reject additive fields, malformed commands and unknown errors', () => {
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true, extra: true }).success, false)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: 'not-a-uuid', continued: true }).success, false)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({
+  assert.equal(schema('agents.replyToThread').safeParse({ sent: true, runId: run, continued: true, extra: true }).success, false)
+  assert.equal(schema('agents.replyToThread').safeParse({ sent: true, runId: 'not-a-uuid', continued: true }).success, false)
+  assert.equal(schema('agents.replyToThread').safeParse({
     sent: true,
     runId: run,
     continued: false,
     blocked: { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact'], reason: 'terminal_only', extra: true },
   }).success, false)
   const blocked = { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact'], reason: 'terminal_only' }
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true, blocked }).success, false)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false }).success, true)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false, blocked: { ...blocked, validCommands: Array.from({ length: 500 }, (_, index) => `c${index}`) } }).success, true)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false, blocked: { ...blocked, validCommands: Array.from({ length: 501 }, (_, index) => `c${index}`) } }).success, false)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'unknownFailure' }).success, false)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', requestId: run }).success, false)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: { reason: 'x' } }).success, false)
-  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
+  assert.equal(schema('agents.replyToThread').safeParse({ sent: true, runId: run, continued: true, blocked }).success, false)
+  assert.equal(schema('agents.replyToThread').safeParse({ sent: true, runId: run, continued: false }).success, true)
+  assert.equal(schema('agents.replyToThread').safeParse({ sent: true, runId: run, continued: false, blocked: { ...blocked, validCommands: Array.from({ length: 500 }, (_, index) => `c${index}`) } }).success, true)
+  assert.equal(schema('agents.replyToThread').safeParse({ sent: true, runId: run, continued: false, blocked: { ...blocked, validCommands: Array.from({ length: 501 }, (_, index) => `c${index}`) } }).success, false)
+  assert.equal(schema('agents.replyToThread').safeParse({ error: 'unknownFailure' }).success, false)
+  assert.equal(schema('agents.replyToThread').safeParse({ error: 'threadCannotContinue', requestId: run }).success, false)
+  assert.equal(schema('agents.replyToThread').safeParse({ error: 'threadCannotContinue', params: { reason: 'x' } }).success, false)
+  assert.equal(schema('agents.replyToThread').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
 })
 
 
@@ -199,14 +195,13 @@ test('thread commands output fixtures pass frozen catalog schema', () => {
     mikkaHostCommands({ threadSurface: 'coding', canStop: false, hasTask: true }).length,
     mikkaHostCommands({ threadSurface: 'coding', canStop: true, hasTask: true }).length,
   )
-  assert.equal(hostMax, 9, 'the output cap remains the runtime 500 plus the current fixed coding host catalogue')
   const command = { name: 'compact', description: 'Compact the thread', input: { hint: '[instructions]' }, _meta: { source: 'claude-code', aliases: ['compactify'], server: 'local' } }
   const valid = { harness: 'claude_code', commands: [command], discovering: false, terminalSlashCommands: ['terminal'] }
   assert.equal(schema('agents.getThreadCommands').safeParse(valid).success, true)
   assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, harness: 'codex', commands: [], discovering: true, terminalSlashCommands: [] }).success, true)
-  const commands = Array.from({ length: 509 }, (_, index) => ({ name: `c${index}`, description: '', _meta: { source: 'mikka' } }))
+  const commands = Array.from({ length: 500 + hostMax }, (_, index) => ({ name: `c${index}`, description: '', _meta: { source: 'mikka' } }))
   assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, commands }).success, true)
-  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, commands: [...commands, { name: 'c509', description: '', _meta: { source: 'mikka' } }] }).success, false)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, commands: [...commands, { name: 'overflow', description: '', _meta: { source: 'mikka' } }] }).success, false)
   assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, terminalSlashCommands: Array.from({ length: 200 }, (_, index) => `t${index}`) }).success, true)
   assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, terminalSlashCommands: Array.from({ length: 201 }, (_, index) => `t${index}`) }).success, false)
 })
@@ -772,10 +767,15 @@ test('wave 4 Bot read-only output fixtures pass frozen schemas and reject invari
     crewTarget: { kind: 'device', deviceId: owner, agentId: artifact },
     defaultAgent: 'codex',
     defaultProfileId: issue,
+    defaultPlannerId: artifact,
     runsOn: { kind: 'cloud', provider: 'cloudflare' },
     instructions: 'Always run contract checks.',
     effort: 'high',
   }
+  const update = desktopActionSchemas['bots.updateBot']
+  assert.ok(update.safeParse([{ botId: bot, defaultPlannerId: artifact, defaultProfileId: issue }, workspace]).success)
+  assert.ok(update.safeParse([{ botId: bot, defaultPlannerId: null }, workspace]).success)
+  assert.equal(update.safeParse([{ botId: bot, defaultPlannerId: 'planner' }, workspace]).success, false)
   assert.equal(schema('bots.getBotSettings').safeParse(validBotSettings).success, true)
   assert.equal(schema('bots.getBotSettings').safeParse({
     alias: null,
@@ -783,6 +783,7 @@ test('wave 4 Bot read-only output fixtures pass frozen schemas and reject invari
     crewTarget: null,
     defaultAgent: null,
     defaultProfileId: null,
+    defaultPlannerId: null,
     runsOn: null,
     effort: null,
   }).success, true)
@@ -793,6 +794,7 @@ test('wave 4 Bot read-only output fixtures pass frozen schemas and reject invari
     { ...validBotSettings, alias: 'ReleaseBot' },
     { ...validBotSettings, alias: ' release_bot ' },
     { ...validBotSettings, defaultAgent: 'cursor' },
+    { ...validBotSettings, defaultPlannerId: 'planner' },
     { ...validBotSettings, effort: 'ultra' },
     { ...validBotSettings, instructions: 'x'.repeat(2001) },
     { ...validBotSettings, runsOn: { kind: 'device', deviceId: owner, checkout: 'worktree', extra: true } },

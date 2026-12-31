@@ -2,7 +2,7 @@ import { withDeviceRoute } from '@/lib/device-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
-import { RUN_CHECKPOINT_MAX_BYTES, runCheckpointReceiptSchema, runCheckpointSchema } from '@mikka/protocol/device'
+import { RUN_CHECKPOINT_MAX_BODY_BYTES, RUN_CHECKPOINT_MAX_BYTES, runCheckpointReceiptSchema, runCheckpointSchema } from '@mikka/protocol/device'
 import { db, pool } from '@/lib/db'
 import { agentRuns, devices } from '@/lib/db/schema'
 import { admitsRunDeviceTokenSql, authenticateDevice } from '@/lib/device-link'
@@ -17,6 +17,7 @@ import { resolveRunWorktree } from '@/lib/coding-workspace/identity'
 import { withReviewTransaction, type ReviewActor } from '@/lib/coding-workspace/diff/authority'
 import { prepareCheckpointReview, retainCheckpointReview } from '@/lib/coding-workspace/diff/checkpoint'
 import { observeCommitEffects } from '@/lib/db/commit-effects'
+import { prepareTurnPatch } from '@/lib/thread-turn-patch'
 import { runChanged } from '@/lib/live/panels'
 
 export const maxDuration = 30
@@ -31,7 +32,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { runId } = await params
   const [run] = await db
-    .select({ id: agentRuns.id, userId: agentRuns.userId, deviceId: agentRuns.deviceId, repoId: agentRuns.deviceRepoId,
+    .select({ id: agentRuns.id, userId: agentRuns.userId, issueId: agentRuns.issueId, threadId: agentRuns.threadId, deviceId: agentRuns.deviceId, repoId: agentRuns.deviceRepoId,
       tokenId: agentRuns.deviceTokenId, worktreePath: agentRuns.worktreePath })
     .from(agentRuns)
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId))
@@ -48,7 +49,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   // An ended run (or one taken over elsewhere) keeps the checkpoint it had.
   if (!run) return RouteResponse.json({ error: 'Run is not running on this device.' }, { status: 409 })
   let body: unknown
-  try { body = await workspaceJSON(request, 20 * 1024 * 1024) }
+  try { body = await workspaceJSON(request, RUN_CHECKPOINT_MAX_BODY_BYTES) }
   catch (error) {
     if (!(error instanceof CodingWorkspaceError)) throw error
     return RouteResponse.json({ error: error.code === 'workspace_limit_exceeded' ? 'Checkpoint too large.' : 'Invalid checkpoint.' },
@@ -67,19 +68,23 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   }
   // Keep the authority row locked through the write. A STOP, takeover or
   // expired lease during masking cannot overwrite the last admitted snapshot.
-  const save = (client: PoolClient, protectedPatch: ReturnType<typeof maskCheckpoint<number>>) => client.query<{ runId: string; takenAt: Date }>(`WITH admitted AS (
+  const save = (client: PoolClient, protectedPatch: ReturnType<typeof maskCheckpoint<number>>, freshMask: typeof mask) => {
+    const turn = prepareTurnPatch(!run.issueId && run.threadId ? parsed.data.turn : undefined, freshMask)
+    return client.query<{ runId: string; takenAt: Date }>(`WITH admitted AS (
     SELECT r.id,r."userId" FROM agent_runs r JOIN devices d ON d.id=r."deviceId"
     WHERE r.id=$1 AND r."userId"=$2 AND d."ownerId"=$2
       AND ${admitsRunDeviceTokenSql('r', '$9')}
       AND ($3::uuid IS NULL OR r."deviceId"=$3) AND r.status=ANY($4::text[])
       AND r."leaseExpiresAt">clock_timestamp() AND r."stopRequestedAt" IS NULL
     FOR SHARE OF r,d
-  ) INSERT INTO run_checkpoints ("runId","userId","baseCommit",patch,files,"takenAt","updatedAt","unavailableReason")
-    SELECT id,"userId",$5,$6,$7,clock_timestamp(),clock_timestamp(),$8 FROM admitted
+  ) INSERT INTO run_checkpoints ("runId","userId","baseCommit",patch,files,"takenAt","updatedAt","unavailableReason","turnPatch","turnSummary")
+    SELECT id,"userId",$5,$6,$7,clock_timestamp(),clock_timestamp(),$8,$10,$11 FROM admitted
     ON CONFLICT ("runId") DO UPDATE SET "baseCommit"=EXCLUDED."baseCommit",patch=EXCLUDED.patch,
+      "turnPatch"=EXCLUDED."turnPatch","turnSummary"=EXCLUDED."turnSummary",
       files=EXCLUDED.files,"takenAt"=EXCLUDED."takenAt","updatedAt"=EXCLUDED."updatedAt","unavailableReason"=EXCLUDED."unavailableReason"
     RETURNING "runId","takenAt"`, [run.id, caller.userId, caller.scopeDeviceId ?? null, [...LEASED_RUN_STATUSES], parsed.data.baseCommit,
-    protectedPatch.patch, protectedPatch.files, parsed.data.unavailableReason ?? null, caller.tokenId])
+    protectedPatch.patch, protectedPatch.files, parsed.data.unavailableReason ?? null, caller.tokenId, turn.patch, turn.summary])
+  }
   try {
     const workspaceId = run.tokenId && run.repoId && run.worktreePath ? await runWorkspaceId(runId) : null
     let live: Awaited<ReturnType<typeof resolveRunWorktree>> | null = null
@@ -94,7 +99,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
       saved = await withReviewTransaction(pool, workspacePool, actor, runId, run.repoId, async (client, scope) => {
         const freshMask = await secretMaskerFor({ workspaceId: scope.identity.workspaceId, ownerId: scope.identity.ownerId })
         const current = freshMask.sourcePolicy === mask.sourcePolicy ? masked : maskCheckpoint({ patch, files: parsed.data.files }, freshMask)
-        const { rows: [receipt] } = await save(client, current)
+        const { rows: [receipt] } = await save(client, current, freshMask)
         if (!receipt) throw new CodingWorkspaceError('workspace_machine_unavailable')
         await retainCheckpointReview(client, scope, prepared, receipt.takenAt, freshMask)
         await runChanged(client, runId)
@@ -108,7 +113,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
         await client.query('BEGIN')
         const freshMask = await runSecretMasker(runId)
         const current = freshMask.sourcePolicy === mask.sourcePolicy ? masked : maskCheckpoint({ patch, files: parsed.data.files }, freshMask)
-        saved = (await save(client, current)).rows[0]
+        saved = (await save(client, current, freshMask)).rows[0]
         if (saved) {
           await client.query(`UPDATE coding_workspace_checkpoint_reviews SET "snapshotId"=NULL,"baseSha"=$3,"headSha"=NULL,"treeSha"=NULL,
             reason=$4,"capturedAt"=$5 WHERE "runId"=$1 AND "ownerId"=$2`,

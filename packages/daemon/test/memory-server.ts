@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 
 import {
-  isTerminalRunState, runEventBatchSchema, SESSION_LEASE_MS, type DeviceReport,
+  isTerminalRunState, runEventBatchSchema, SESSION_LEASE_MS, type DeviceForemanCommand, type DeviceReport,
   type RunCheckpoint, type RunCompletion, type RunState,
 } from '@mikka/protocol'
 
@@ -23,6 +23,7 @@ interface RecordedRun {
 /** One test device. Record the daemon's reports, patches and receipts for assertions. */
 export class MemoryServer {
   online = true
+  foreman?: DeviceForemanCommand | null
   registration?: { credential: string; info: DeviceInfo }
   readonly reports: DeviceReport[] = []
   readonly repos = new Map<string, DeviceRepo[]>()
@@ -141,7 +142,7 @@ export class MemoryServer {
         for (const [messageId, { runId, text, deliveredAt }] of this.inputs) {
           if (!deliveredAt && active(runId) && !this.stops.has(runId)) commands.push({ kind: 'input', runId, messageId, text })
         }
-        return { commands }
+        return { commands, foreman: this.foreman }
       },
       ackCommands: async (_, delivered) => {
         this.check()

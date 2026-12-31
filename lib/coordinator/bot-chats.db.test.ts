@@ -1,5 +1,4 @@
 import { DECISION_MODEL } from './decision'
-import { priorHistory } from '../eve/history'
 import type { DecisionExecution } from './decide'
 import assert from 'node:assert/strict'
 import { decisionTimeoutMs } from './decision-timeout'
@@ -27,7 +26,7 @@ if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=
 const dbTest = databaseUrl ? test : test.skip
 if (databaseUrl) await ownLiveRuntime(test)
 
-dbTest('trusted host notices and legacy receipts keep masked display projection in chatView', async t => {
+dbTest('trusted event lines and legacy receipts keep masked display projection in chatView', async t => {
   const [{ createRequestDatabaseScope, db }, schema, store, { recordPersonalSubmission }, { eq, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('./store'), import('../coordinator-submission'), import('drizzle-orm'),
   ])
@@ -38,15 +37,15 @@ dbTest('trusted host notices and legacy receipts keep masked display projection 
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await fixtureWorkspace(owner), name: 'Display fixture' })
     const noticeId = randomUUID()
     const notice = {
-      role: 'user', content: '[Event] quota switched',
+      role: 'user', content: '[Event] internal status',
       mikkaDisplay: { version: 1, kind: 'event', line: { kind: 'other', title: null, status: null, issueId: null, runId: null } },
-      mikkaEvent: { packet: '{}', eventKind: 'quota_switch', observedState: null, notice: { kind: 'quotaSwitch', subscription: 'codex', plan: null, keyProvider: 'example', keyName: null } },
+      mikkaEvent: { packet: '{}', eventKind: 'status', observedState: null, notice: { keyName: 'private' } },
     }
     await db.insert(schema.coordinatorMessages).values({ id: noticeId, userId: owner, botId, position: 1, message: notice })
     const view = await store.chatView(owner, 200, botId)
-    assert.deepEqual([view.items[0].from, view.items[0].text, view.items[0].notice?.kind], ['event', '', 'quotaSwitch'])
-    assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }),
-      [{ id: noticeId, role: 'user', text: notice.content }], 'the importer leaves presentation metadata in storage')
+    assert.deepEqual([view.items[0].from, view.items[0].text, view.items[0].line], ['event', '', notice.mikkaDisplay.line])
+    assert.ok(!Object.hasOwn(view.items[0], 'notice'))
+
 
     const token = 'ghu_' + 'T'.repeat(36), text = `[Welcome] Please explain this literal protocol example ${token}`
     const masked = text.replace(token, '[secret:github-token]')
@@ -117,8 +116,7 @@ dbTest('failed wake state stays with its owner and bot, and active leases/replie
     assert.deepEqual(finishing.persistedStreamIds, [streamId])
     assert.equal(finishing.streamRunId, 'wrun_recovered-turn')
     assert.deepEqual([finishing.working, finishing.error], [false, null], 'its stored reply ends the working state')
-    const imported = await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' })
-    assert.deepEqual(imported.at(-1), { id: replyId, role: 'assistant', text: 'Recovered reply' }, 'stream markers stay in storage')
+    assert.equal(finishing.items.at(-1)?.text, 'Recovered reply')
 
     await db.update(schema.coordinatorSessions).set({ leaseUntil: new Date(Date.now() - 1) }).where(and(eq(schema.coordinatorSessions.userId, owner), eq(schema.coordinatorSessions.botId, botId)))
     assert.equal((await store.chatView(owner, 200, botId)).streamRunId, undefined, 'expired leases cannot attach')
@@ -256,7 +254,7 @@ dbTest('durable attempts advance past one inbox batch and persist only a matchin
   })
 })
 
-dbTest('重新发送 retries a failed message in place: marked once, left out of the chat and the model history, others ignored', async t => {
+dbTest('重新发送 retries a failed message in place: marked once, left out of the chat, others ignored', async t => {
   const [{ createRequestDatabaseScope, db }, schema, store, { recordPersonalSubmission }, { and, eq, isNull, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('./store'), import('../coordinator-submission'), import('drizzle-orm'),
   ])
@@ -306,9 +304,6 @@ dbTest('重新发送 retries a failed message in place: marked once, left out of
     ])
     const view = await store.chatView(owner, 200, botId)
     assert.deepEqual(view.items.map(item => [item.from, item.text, item.failure ?? null]), [['person', '帮我看看 CI 为什么红了', null], ['coordinator', '看过了。', null]])
-    assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }), [
-      { id: replacement, role: 'user', text: '帮我看看 CI 为什么红了' }, { id: reply, role: 'assistant', text: '看过了。' },
-    ])
     assert.ok((await store.chatView(other, 200, otherBot)).items[0].failure)
   })
 })
@@ -380,8 +375,6 @@ dbTest('structured failures survive a fresh chat read and stay out of model/list
   await reloaded.run(async () => {
     const chat = await store.chatView(owner, 200, botId)
     assert.deepEqual(chat.failureDetails, storedFailure, 'a new request/database scope reads the persisted record')
-    assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }),
-      [{ id: failedId, role: 'user', text: 'A private synthetic request for the bot.' }], 'failure details stay in storage')
     const bots = await listOwnerBots(owner, await fixtureWorkspace(owner))
     assert.deepEqual(bots.map(bot => bot.id), [botId])
     assert.doesNotMatch(JSON.stringify(bots), /providerMessage|The provider does not support|private synthetic request/)

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { taskDestinationSchema, type TaskDestination } from './task-destination'
+import { taskDestinationSchema } from './task-destination'
 import { MODEL_ROUTING_EFFORTS } from './model-routing'
 
 /** Slack `@Mikka bot=<alias>`: lowercase so the workspace index is case-insensitive. */
@@ -27,6 +27,7 @@ export const botSettingsSchema = z.object({
   crewTarget: taskDestinationSchema.nullable().optional(),
   defaultAgent: z.enum(BOT_DEFAULT_AGENTS).nullable().optional(),
   defaultProfileId: z.uuid().nullable().optional(),
+  defaultPlannerId: z.uuid().nullable().optional(),
   runsOn: botRunsOnSchema.nullable().optional(),
   instructions: botInstructionsSchema.optional(),
 }).strict()
@@ -34,44 +35,6 @@ export type BotSettingsInput = z.input<typeof botSettingsSchema>
 export type BotSettings = z.infer<typeof botSettingsSchema>
 
 export const botEffortSchema = z.enum(MODEL_ROUTING_EFFORTS)
-
-/** A Bot's dispatch defaults, as stored. */
-export interface BotDispatchDefaults {
-  crewTarget: TaskDestination | null
-  defaultAgent: BotDefaultAgent | null
-  defaultProfileId: string | null
-  /** The first repository of the Bot's Environment (lib/bot-environment.ts botRepository). */
-  repository?: string | null
-}
-
-type Harness = BotDefaultAgent
-type Place = 'cloud' | { deviceId: string }
-
-/** What a new thread's dispatch already has: from the task (form, schedule, message) or the Bot model's tool call. */
-interface NewThreadRequest {
-  place?: Place
-  model?: { harness: Harness; model?: string }
-  profileId?: string
-  agentId?: string
-}
-
-/**
- * Precedence for a new thread: the task's own choice, then the Bot's default,
- * then nothing, which leaves the person's own defaults (优先使用的模型, 运行位置)
- * to the dispatcher. Each field falls back on its own. A thread's next run
- * never takes these: it keeps its own place, Agent and profile.
- */
-export function withBotDispatchDefaults(request: NewThreadRequest, bot: BotDispatchDefaults | null): NewThreadRequest & { sponsored?: true } {
-  if (!bot) return request
-  const crew = request.place === undefined ? bot.crewTarget ?? undefined : undefined
-  const place: Place | undefined = request.place ?? (crew ? (crew.kind === 'cloud' ? 'cloud' : { deviceId: crew.deviceId }) : undefined)
-  const agentId = request.agentId ?? (crew?.kind === 'device' ? crew.agentId : undefined)
-  // A named Agent fixes the harness itself; the Bot's default Agent only fills an open choice.
-  const model = request.model ?? (agentId || !bot.defaultAgent ? undefined : { harness: bot.defaultAgent })
-  const profileId = request.profileId ?? bot.defaultProfileId ?? undefined
-  return { ...(place ? { place } : {}), ...(model ? { model } : {}), ...(profileId ? { profileId } : {}), ...(agentId ? { agentId } : {}),
-    ...(crew?.kind === 'cloud' && crew.provider === 'cloudflare' ? { sponsored: true as const } : {}) }
-}
 
 /** The `bot=<alias>` token in a Slack message, if any. Slack mention markup (`<@U…>`) is ignored. */
 export function slackBotAlias(text: string | null | undefined): string | null {

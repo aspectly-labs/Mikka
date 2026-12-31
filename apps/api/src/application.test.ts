@@ -154,6 +154,15 @@ test('preview sign-in routes are absent while test environment attestation remai
   }
 })
 
+test('thread routes accept side questions and omit fork and move', async () => {
+  const app = createApiHandler(routes)
+  const path = 'threads/3ccc811f-6185-4640-b08a-26a18e20d36f/'
+  assert.equal((await app.fetch(request(path + 'side-threads', { method: 'OPTIONS' }))).status, 204)
+  for (const removed of ['fork', 'move']) {
+    assert.equal((await app.fetch(request(path + removed, { method: 'POST', body: '{}' }))).status, 404)
+  }
+})
+
 test('API slash redirects preserve POST replay and never execute a handler or decode an encoded route', async () => {
   let called = 0
   const app = createApiHandler([fixture('write', { POST: async (input: Request) => {

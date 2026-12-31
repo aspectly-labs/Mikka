@@ -1,14 +1,18 @@
-// A person's own E2B key is enough for cloud runs: with 运行位置 云端 (decision 2026-11-02-1400), a bot with
-// no cloud runtime gets one when a run is dispatched, once. No key: never the cloud. MIKKA_CLOUD_COMPUTER_TASKS=0 turns it off. Real PostgreSQL;
-// only the task machines' E2B transport and the start of the lifecycle workflow are replaced.
+// A saved cloud Worker and authorized compute are required before the Bot
+// may register a runtime. Only sandbox transport and lifecycle launch are
+// replaced. The actual admission transaction and owner checks run unchanged.
 // Coordinator wakes are observed without running a separate inbox consumer.
+import { factoryEventId } from '../lib/factory/event-id'
+import { seedWorkerAssignments } from './support/worker-routing'
 import { checkProfileUnderRunLock } from './helpers/claim-profile'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
+import { runInputContextSchema } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedPersonalWorkspace } from './support/workspace-admin-db'
 import { connectGitHub, githubAppStub, recordPushGrant } from './support/github-app-stub'
+import { gatewayCatalog } from './support/gateway-catalog'
 import { cleanAllowedModels } from './support/allowed-model'
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
@@ -28,10 +32,18 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   })
   delete process.env.MIKKA_CLOUD_COMPUTER_TASKS
   process.env.MIKKA_BYOS_ENABLED = '1'
+  // The Foreman freezes subscription identity through the real repository.
+  // The mocked model never opens an upstream connection.
+  Object.assign(process.env, {
+    MIKKA_BYOS_INFISICAL_ORIGIN: 'http://127.0.0.1:1', MIKKA_BYOS_INFISICAL_PROJECT: 'synthetic-threads',
+    MIKKA_BYOS_INFISICAL_ENVIRONMENT: 'test', MIKKA_BYOS_INFISICAL_PATH: '/synthetic-custody',
+    MIKKA_BYOS_ACCESS_INFISICAL_PATH: '/synthetic-access', MIKKA_BYOS_INFISICAL_TOKEN: 'synthetic-custody-token',
+    MIKKA_BYOS_ACCESS_INFISICAL_TOKEN: 'synthetic-distinct-access-token', MIKKA_BYOS_SHARED_CUSTODY_IDENTITY: '0',
+  })
   const coordinator = await isolateCoordinatorWakes(t)
   // Every cloud thread runs on its own thread machine; its lifecycle workflow is not started here.
   let lifecycleStarts = 0
-  const stageHandoffs: [{userId:string;workspaceId:string},string|null,string][] = []
+  const stageHandoffs: Parameters<typeof import('../workflows/factory-stage/workflow').factoryCloudStageHandoff>[] = []
   const start = mock.fn(async (workflow: { name: string }, args: unknown[]) => {
     lifecycleStarts++
     if (workflow.name === 'factoryCloudStageHandoff') stageHandoffs.push(args as typeof stageHandoffs[number])
@@ -41,11 +53,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   // No Decision call selects a Profile any more (decision 2026-11-15-1630);
   // an unexpected one fails loudly instead of reaching a real provider.
   mock.module(new URL('../lib/coordinator/decide.ts', import.meta.url).href, { namedExports: {
-    invokeDecision: async (purpose: string, input: { text: string }) => {
-      if (purpose === 'thread-switch' && input.text.includes('Restart this desktop thread.'))
-        return { answers: new Map([['new_thread', { type: 'predicate', name: 'new_thread', probability: 1 }]]), execution: {} }
-      assert.fail(`unexpected Decision call: ${purpose}`)
-    },
+    invokeDecision: async (purpose: string) => assert.fail(`unexpected Decision call: ${purpose}`),
   } })
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
@@ -110,12 +118,16 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const connection = randomUUID()
     await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog") VALUES ($1,$2,$3,'codex','connected',1,$5,$4,'synthetic-subject',$6)`, [connection, id, ws.id, 'a'.repeat(64), `synthetic-${connection}`, JSON.stringify({ revision: '1', models: ['gpt-5'] })])
     await pool.query('UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1', [connection, JSON.stringify({ vendor: 'codex', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] })])
-    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5')`, [randomUUID(), id, ws.id, connection])
+    const binding = randomUUID()
+    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5')`, [binding, id, ws.id, connection])
     if (e2bKey) await pool.query(`INSERT INTO workspace_e2b_keys ("workspaceId",ciphertext,iv,"keyVersion",last4,"createdBy","updatedBy") VALUES ($1,'x','x',1,'abcd',$2,$2)`, [ws.id, id])
     await order.changeOrder(pool, { ownerId: id, workspaceId: ws.id }, { kind: 'location', location: 'cloud' })
-    return { id, workspaceId: ws.id, issueId, botId, connection }
+    await seedWorkerAssignments(pool, { ownerId: id, workspaceId: ws.id }, {
+      place: 'cloud', harness: 'codex', model: 'gpt-5', source: { kind: 'subscription', connectionId: connection },
+    })
+    return { id, workspaceId: ws.id, issueId, botId, connection, binding }
   }
-  const dispatch = (userId: string, issueId: string, botId: string) => steps.dispatchRun(userId, { model: { harness: 'codex' as const }, issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, botId)
+  const dispatch = (userId: string, issueId: string, botId: string) => steps.dispatchRun(userId, { issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, botId)
   const count = async (sql: string, values: unknown[]) => (await pool.query(sql, values)).rows[0].n as number
   const desktops = (botId: string) => count('SELECT count(*)::int AS n FROM bot_desktops WHERE "botId"=$1', [botId])
   // The fixture has no native process. Record the daemon's terminal exit
@@ -125,6 +137,12 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       WHERE id=$1 AND status IN ('succeeded','failed','stopped','cancelled')`, [runId,
       JSON.stringify({ safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } })])
     assert.equal(result.rowCount, 1)
+  }
+  const { readFactoryInput } = await import('../lib/factory/worker-input')
+  const nativeTurn = async (taskId: string, definition: { inputDigest?: string }) => {
+    const input = await readFactoryInput(pool, taskId, definition.inputDigest)
+    assert.ok(input, 'the queued run must have a verifiable input bound to this Factory task')
+    return { prompt: input.prompt, inputContext: runInputContextSchema.parse(input.inputContext) }
   }
   const machinePlacement = async (runId: string) => (await pool.query(`SELECT repo."remoteUrl",m."sandboxId",m."deviceId"
     FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId"
@@ -159,10 +177,222 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(await count('SELECT count(*)::int AS n FROM cloud_machines WHERE "ownerId"=$1', [a.id]), 1)
   })
 
-  for (const [index, mode] of ['writable', 'readOnly', 'mcp'].entries()) await t.test(`the ${mode} cloud thread composer starts its next task machine and lifecycle on the same repository and model`, async () => {
+  await t.test('a stopped cloud watchdog retry is claimable on the original Worker and account', async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION } = await import('@mikka/protocol/device')
+    const { PATCH } = await import('../app/v1/runs/[runId]/route')
+    const { claimCloudRun } = await import('../lib/computer/claim')
+    const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+    const { sweepFactoryWatchdog } = await import('../lib/factory/watchdog')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id: userId, workspaceId, botId, issueId, connection } = await person('cloud-watchdog')
+    const actor = { userId, workspaceId }
+    const runtime = factoryRuntimeForBot(botId)
+    let token: string | undefined
+    threadMachines.beforeNextRegistrationAck(async worker => { token = worker.token })
+    const initial = await dispatch(userId, issueId, botId)
+    assert.ok('runId' in initial && initial.runId, JSON.stringify(initial))
+    const runId = initial.runId
+    const runs = async () => (await pool.query(`SELECT r.id,r.thread_id,r.status,r.attempt,r."retryOf",r."continuesRunId",
+        r."agentId",r."deviceId",r."deviceRepoId",r."agentDefinition" AS worker,m."sandboxId",repo."repoPath"
+      FROM agent_runs r LEFT JOIN thread_machines m ON m."runId"=r.id JOIN device_repos repo ON repo.id=r."deviceRepoId"
+      WHERE r."userId"=$1 AND r."issueId"=$2 ORDER BY r.attempt`, [userId, issueId])).rows
+    const [first] = await runs()
+    assert.ok(token && first.sandboxId && first.worker.agentProfile)
+    assert.deepEqual(first.worker.modelDispatch.entry.source, { kind: 'subscription', connectionId: connection })
+    const claim = (id: string) => withProjectResourceLease(userId, workspaceId, () =>
+      claimCloudRun(pool, actor, id, first.deviceId, new Date(Date.now() + 60_000), first.worker.subscription.bindingId,
+        async tx => { await runtime.claim(tx, userId, first.deviceId, id) }, undefined, false))
+    assert.equal((await claim(runId))?.ownerId, userId)
+    const started = await PATCH(new Request('https://mikka.test/v1/runs/' + runId, {
+      method: 'PATCH', headers: { authorization: 'Bearer ' + token, [DEVICE_SESSION_HEADER]: String(DEVICE_SESSION_VERSION) },
+      body: JSON.stringify({ state: 'running', sessionId: randomUUID(), worktree: first.repoPath }),
+    }), { params: Promise.resolve({ runId }) })
+    assert.equal(started.status, 204)
+
+    // Advance only the watchdog clock. The daemon can finish its turn as
+    // the stop request arrives. Its actual exit receipt authorizes recovery.
+    const sweep = (minutes: number) => sweepFactoryWatchdog(pool, undefined,
+      new Date(Date.now() + minutes * 60_000), Date.now() + 20_000, { userId, runId })
+    assert.equal((await sweep(46)).blocked, 1)
+    assert.equal((await runs()).length, 1)
+    await persistRunCompletion(userId, runId, { stopReason: 'turn_ended', report: {
+      ...emptyRunReport('The native turn ended.'),
+      safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() },
+    } }, first.deviceId)
+    await sweep(49)
+    const attempts = await runs()
+    assert.equal(attempts.length, 2)
+    const [stopped, retry] = attempts
+    assert.equal(stopped.status, 'stopped')
+    assert.equal(retry.retryOf, runId)
+    assert.equal(retry.continuesRunId, runId)
+    assert.equal(retry.attempt, first.attempt + 1)
+    for (const key of ['thread_id', 'agentId', 'deviceId', 'deviceRepoId', 'sandboxId']) assert.equal(retry[key], first[key], key)
+    for (const key of ['harness', 'model', 'modelDispatch', 'subscription', 'agentProfile', 'executionIdentity'])
+      assert.deepEqual(retry.worker[key], first.worker[key], key)
+    assert.equal((await claim(retry.id))?.ownerId, userId)
+  })
+
+  for (const stop of [false, true]) await t.test(stop
+    ? 'stopping an answered cloud thread prevents its queued handoff and any replay'
+    : 'an owner answer resumes the original cloud workspace and native session once, retaining evidence for review', async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION } = await import('@mikka/protocol/device')
+    const { PATCH } = await import('../app/v1/runs/[runId]/route')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+    const { claimCloudRun } = await import('../lib/computer/claim')
+    const { sendThreadMessage } = await import('../lib/thread-continue')
+    const { claimQuestionWake, finishQuestionWake } = await import('../lib/factory/questions/wake')
+    const { id, workspaceId, botId, issueId, connection } = await person('cloud-question', true, 38)
+    const actor = { userId: id, workspaceId }
+    const runtime = factoryRuntimeForBot(botId)
+    let token: string
+    const registered = async (worker: { token: string }) => { token = worker.token }
+    threadMachines.beforeNextRegistrationAck(registered)
+    const first = stop ? await dispatch(id, issueId, botId)
+      : await steps.dispatchComputerThread(id, { botId, issueId }, randomUUID())
+    assert.ok('runId' in first && first.runId, JSON.stringify(first))
+    const originId = first.runId
+    const placement = async (runId: string) => (await pool.query(`SELECT r.thread_id,r."botId",r."agentId",r."deviceId",r."deviceRepoId",
+        r."baseBranch",r."agentDefinition"->>'definitionDigest' AS digest,r."agentDefinition"->'subscription' AS subscription,
+        b."connectionId",repo."repoPath",m."sandboxId"
+      FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id JOIN device_repos repo ON repo.id=r."deviceRepoId"
+      JOIN byos_bindings b ON b.id=(r."agentDefinition"#>>'{subscription,bindingId}')::uuid WHERE r.id=$1`, [runId])).rows[0]
+    const original = await placement(originId)
+    assert.ok(original.sandboxId && original.repoPath && original.digest)
+    assert.partialDeepStrictEqual(original, { botId, connectionId: connection })
+    const nativeSession = randomUUID()
+    // The fake sandbox reports native progress through the authenticated device route.
+    const startWorker = async (runId: string) => {
+      let assignment: Record<string, unknown> = {}
+      const claimed = await withProjectResourceLease(id, workspaceId, () =>
+        claimCloudRun(pool, actor, runId, original.deviceId, new Date(Date.now() + 60_000), original.subscription.bindingId,
+          async tx => { assignment = await runtime.claim(tx, id, original.deviceId, runId) }, undefined, false))
+      assert.equal(claimed?.ownerId, id)
+      assert.equal(assignment.preserveQuestionWorktree, true)
+      const response = await PATCH(new Request(`https://mikka.test/v1/runs/${runId}`, {
+        method: 'PATCH', headers: { authorization: `Bearer ${token}`, [DEVICE_SESSION_HEADER]: String(DEVICE_SESSION_VERSION) },
+        body: JSON.stringify({ state: 'running', sessionId: runId === originId ? nativeSession : assignment.resumeSessionId, worktree: original.repoPath }),
+      }), { params: Promise.resolve({ runId }) })
+      assert.equal(response.status, 204)
+      return assignment
+    }
+    await startWorker(originId)
+    const { persistRunEventBatch } = await import('../lib/secrets/run-events')
+    const { identityMasker } = await import('../lib/secrets/mask')
+    await persistRunEventBatch(originId, 1, [
+      { type: 'tool-input-available', toolName: 'shell', toolCallId: 'check', input: { command: 'wc -c REPORT.md' } },
+      { type: 'tool-output-available', toolCallId: 'check', output: { exitCode: 0, output: '52 REPORT.md' } },
+    ], identityMasker)
+    const questionId = randomUUID()
+    await persistRunCompletion(id, originId, { stopReason: 'asked_human', report: {
+      ...emptyRunReport('The report needs a format.'), question: { questionId, kind: 'decision', question: 'Which format?', options: [] },
+      safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() },
+    } }, original.deviceId)
+    await threadMachines.park(actor, originId)
+    const question = await runtime.questions.read(id, questionId)
+    await runtime.questions.escalate(id, { reference: question.reference, eventId: randomUUID(), reason: 'The owner chooses the format.' })
+    const sessionId = randomUUID(), requestId = randomUUID(), text = 'Use Markdown.'
+    await pool.query(`INSERT INTO "session" (id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, randomUUID(), id])
+    const human = { source: 'human' as const, sessionId }
+    const answer = () => sendThreadMessage(id, originId, text, human, requestId)
+    const before = stageHandoffs.length
+    const other = await seedUser(pool, 'other-cloud-owner')
+    users.push(other)
+    for (const source of ['user', 'peer', { source: 'orchestrator' }] as const)
+      await assert.rejects(sendThreadMessage(id, originId, text, source), { code: 'runNotFound' })
+    await assert.rejects(sendThreadMessage(other, originId, text, human, requestId), { code: 'runNotFound' })
+    await assert.rejects(sendThreadMessage(id, originId, text, { source: 'human', sessionId: randomUUID() }), { code: 'factoryHumanRequired' })
+    assert.equal((await runtime.questions.read(id, questionId)).status, 'waiting_user')
+    const [accepted, replay] = await Promise.all([answer(), answer()])
+    assert.deepEqual(accepted, { runId: originId, continued: false })
+    assert.deepEqual(replay, accepted)
+    await assert.rejects(sendThreadMessage(id, originId, 'Use PDF.', human, requestId), { code: 'submissionConflict' })
+    const answered = await runtime.questions.read(id, questionId)
+    const next = answered.continuationRunId
+    assert.ok(next && answered.answerId)
+    assert.partialDeepStrictEqual(answered, { status: 'resuming', answerSource: 'human', originSessionId: nativeSession })
+    assert.equal(stageHandoffs.length, before + 1)
+    const [owner, previous, queued, wake] = stageHandoffs[before]
+    assert.deepEqual([owner, previous, queued], [actor, null, next])
+    assert.ok(wake)
+    assert.deepEqual(await placement(next), original)
+    if (stop) {
+      const { requestRunStop } = await import('../lib/agent-runs')
+      assert.deepEqual(await requestRunStop(id, next, 'exact'), { stoppedRunIds: [next] })
+    }
+    assert.equal(await claimQuestionWake(pool, owner, queued, wake, 'synthetic-workflow'), !stop)
+    if (!stop) {
+      const { ensureThreadMachine, threadMachineProvider } = await import('../lib/cloud-computer/thread-machines')
+      threadMachines.beforeNextRegistrationAck(registered)
+      await ensureThreadMachine(pool, owner, queued, { ...threadMachineProvider, state: async () => 'paused' })
+      await finishQuestionWake(pool, owner, queued, wake, 'synthetic-workflow', false)
+      assert.deepEqual(await placement(next), original)
+      const resumed = await startWorker(next)
+      assert.partialDeepStrictEqual(resumed, { questionId, continuesRunId: originId, resumeSessionId: nativeSession, requireSessionResume: true })
+      assert.ok(String(resumed.followUp).includes(text))
+      const head = 'b'.repeat(40)
+      await addFactoryVisualEvidence(pool, next)
+      await persistRunCompletion(id, next, { stopReason: 'submitted', report: {
+        ...emptyRunReport('Saved REPORT.md'), sourceCommit: 'a'.repeat(40), deliverableCommit: head,
+      } }, original.deviceId)
+      assert.equal((await runtime.questions.read(id, questionId)).status, 'resolved')
+      const { task } = await runtime.store.read(id, question.taskId)
+      assert.equal(task.stage, 'review')
+      assert.ok(task.candidateId)
+      const { producerCommandObservations } = await import('../lib/factory/checks')
+      const candidate = { id: task.candidateId, executionSha: head, producerExecution: { runId: next, sessionId: nativeSession } }
+      const observations = JSON.parse((await producerCommandObservations(pool, task, candidate)).text)
+      assert.deepEqual(observations.records, [])
+      assert.equal(observations.inheritedRecords.length, 1)
+      assert.partialDeepStrictEqual(observations.inheritedRecords[0], { sourceRunId: originId, sourceSessionId: nativeSession,
+        sourceStatus: 'stopped', questionId, answerId: answered.answerId, recoveryEventId: factoryEventId('question-resume', answered.answerId),
+        candidateSha: head, output: { exitCode: 0, output: '52 REPORT.md' } })
+      assert.deepEqual((await producerCommandObservations(pool, { ...task, userId: other }, candidate)).sources, [])
+      assert.deepEqual((await producerCommandObservations(pool, task, { ...candidate, executionSha: 'c'.repeat(40) })).sources, [])
+    }
+    assert.deepEqual(await answer(), accepted)
+    assert.equal(stageHandoffs.length, before + 1)
+    assert.equal(await count(`SELECT count(*)::int AS n FROM agent_runs WHERE "questionContinuation"->>'originRunId'=$1`, [originId]), 1)
+    assert.deepEqual((await pool.query('SELECT id,text FROM run_messages WHERE "userId"=$1', [id])).rows, [{ id: answered.answerId, text }])
+  })
+
+  await t.test('asking about one cloud message leaves the running worker and its machine alone', async () => {
+    // Keep the branch distinct from cloud-grant's CLOU-7 in the same repository.
+    const a = await person('cloud-question', true, 54872)
+    const initial = await dispatch(a.id, a.issueId, a.botId)
+    assert.ok('runId' in initial && initial.runId)
+    const { runId } = initial
+    const placement = await machinePlacement(runId)
+    assert.ok(placement?.sandboxId)
+    const messageId = randomUUID()
+    await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES
+      ($1,$2,$3,'First deployment'),($4,$2,$3,'Unrelated deployment')`, [messageId,runId,a.id,randomUUID()])
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const { askSideQuestion } = await import('../lib/thread-lifecycle')
+    const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
+    const device = { ownerId: a.id, deviceId: randomUUID(), tokenId: randomUUID() }
+    await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled,"sessionOpenedAt") VALUES ($1,$2,'Foreman','local',true,now())`, [device.deviceId, a.id])
+    await relayForeman(device, { action: 'configure', model: 'local' })
+    const before = threadMachines.publications
+    const question = 'What happened with this deployment?'
+    const turn = await askSideQuestion({ id: a.id, [tokenWorkspace]: a.workspaceId }, runId, { messageId, question })
+    const job = await readDeviceForemanCommand(device)
+    assert.ok(job)
+    assert.deepEqual([job.threadId, job.message, job.quote], [turn?.threadId, question, 'First deployment'])
+    assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: job.attemptId,
+      result: { kind: 'answer', text: 'It succeeded.' } }), { accepted: true })
+    assert.equal(threadMachines.publications, before)
+    assert.deepEqual(await machinePlacement(runId), placement)
+    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [a.id]), 1)
+  })
+
+  for (const [index, mode] of ['writable', 'readOnly', 'mcp'].entries()) await t.test(`the ${mode} cloud thread composer starts its next task machine and lifecycle on the same repository and model`, async t => {
     const a = await person(`cloud-composer-${mode}`)
     const issueId = await anotherTask(a.id, 34 + index)
-    const first = await steps.dispatchRun(a.id, { model: { harness: 'codex' as const }, issueId, repo: 'octo/repo', ...(mode === 'readOnly' ? { readOnly: true } : {}), requestKey: `dispatch:${randomUUID()}` }, undefined, a.botId) as unknown as { runId: string }
+    const first = await steps.dispatchRun(a.id, { issueId, repo: 'octo/repo', ...(mode === 'readOnly' ? { readOnly: true } : {}), requestKey: `dispatch:${randomUUID()}` }, undefined, a.botId) as unknown as { runId: string }
     if (mode === 'mcp') {
       await pool.query('UPDATE agent_runs SET "botId"=NULL,source=\'mcp\' WHERE id=$1', [first.runId])
       await pool.query('UPDATE coordinator_events SET "botId"=NULL WHERE id IN (SELECT t."sourceEventId" FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1)', [first.runId])
@@ -183,9 +413,14 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const originalTokens = (await pool.query('SELECT id FROM device_tokens WHERE "boundDeviceId"=$1 AND "revokedAt" IS NULL', [originalMachine.deviceId])).rows.map(row => row.id)
     const before = lifecycleStarts
     const { sendThreadMessage } = await import('../lib/thread-continue')
-    const next = await sendThreadMessage(a.id, first.runId, 'Continue with the missing edge case.')
+    const text = 'Continue with the missing edge case.'
+    const next = mode === 'mcp' ? await sendThreadMessage(a.id, first.runId, text)
+      : await (await import('./support/hosted-thread')).resumeHostedWorker(t, pool, {
+        ownerId: a.id, workspaceId: a.workspaceId, botId: a.botId, runId: first.runId, text, modelId: a.binding,
+      }, mode === 'readOnly' ? 'research' : 'execution')
     assert.equal(next.continued, true)
-    const run = (await pool.query(`SELECT r.*,repo."remoteUrl",m.state AS machine FROM agent_runs r
+    const run = (await pool.query(`SELECT r.*,a."taskId",repo."remoteUrl",m.state AS machine FROM agent_runs r
+      JOIN factory_attempts a ON a."runId"=r.id
       JOIN device_repos repo ON repo.id=r."deviceRepoId" JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [next.runId])).rows[0]
     assert.deepEqual([run.status, run.continuesRunId, run.botId, run.remoteUrl, run.machine], ['queued', first.runId, mode === 'mcp' ? null : a.botId, 'https://github.com/octo/repo.git', 'running'])
     assert.deepEqual(run.agentDefinition.subscription, original.agentDefinition.subscription)
@@ -199,7 +434,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.deepEqual((await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [first.runId])).rows[0].agentDefinition, original.agentDefinition,
         'host handoff does not rewrite the original frozen definition')
     }
-    assert.match(run.prompt, /Continue with the missing edge case/)
+    assert.equal((await nativeTurn(run.taskId, run.agentDefinition)).prompt, text)
     assert.equal(lifecycleStarts, before + 1)
     assert.deepEqual((await pool.query('SELECT "sandboxId","deviceId" FROM thread_machines WHERE "runId"=$1', [next.runId])).rows[0], originalMachine,
       'an immediate owner continuation reuses the still-running task VM before its idle timer')
@@ -207,86 +442,148 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       'the previous worker credential cannot operate after handoff')
   })
 
-  await t.test('the public computer API rejects incomplete Eve selections before delivery and keeps its repository after parent device replacement', async () => {
-    const a = await person('public-composer');
-    const issueId = await anotherTask(a.id,39);
-    const first = await steps.dispatchRun(a.id,{ model: { harness: 'codex' as const },issueId,repo:'octo/repo',readOnly:true,requestKey:`dispatch:${randomUUID()}`},undefined,a.botId) as unknown as {runId:string};
-    const {POST} = await import('../app/api/bots/[botId]/computer/runs/route');
-    const post = (input: object) => POST(new Request(`https://mikka.example/mikka/api/bots/${a.botId}/computer/runs`, {
-      method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify({ issueId, ...input }),
-    }), { params: Promise.resolve({ botId: a.botId }) })
-    const rejectMissingModel = async () => {
-      const note = `Rejected continuation ${randomUUID()}`
-      const state = async () => (await pool.query(`SELECT t."attemptId",t."sourceEventId",
-        (SELECT count(*) FROM coordinator_events WHERE "userId"=$2 AND "issueId"=$3 AND payload->>'text'=$4) AS events,
-        (SELECT count(*) FROM run_messages WHERE "runId"=$1 AND "userId"=$2 AND text=$4) AS messages
-        FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [first.runId, a.id, issueId, note])).rows[0]
-      const before = await state()
-      assert.ok(before)
-      const refused = await post({ provider: 'openrouter', note })
-      assert.equal(refused.status, 409)
-      assert.deepEqual(await refused.json(), { error: 'eveFactoryProviderUnavailable' })
-      assert.deepEqual(await state(), before)
+  await t.test('a computer task continues only with its own desktop, account and non-PR route', async t => {
+    const { submitHostedWorker } = await import('./support/hosted-thread')
+    for (const [reason, change, code] of [
+      ['missing binding', `UPDATE agent_runs SET "agentDefinition"="agentDefinition"#-'{projectExecution,repositoryKey}' WHERE id=$1`, 'threadCannotContinue'],
+      ['PR route', `UPDATE factory_tasks SET route=route||'{"outcome":"pull_request"}' WHERE id=(SELECT "taskId" FROM factory_attempts WHERE "runId"=$1)`, 'threadCannotContinue'],
+      ['invalid outcome', `UPDATE factory_tasks SET route=route||'{"outcome":"unknown"}' WHERE id=(SELECT "taskId" FROM factory_attempts WHERE "runId"=$1)`, 'threadCannotContinue'],
+      ['lost sandbox', `UPDATE thread_machines SET "sandboxId"=NULL WHERE "runId"=$1`, 'executionPlaceInvalid'],
+      ['different workspace', `UPDATE device_repos SET "repoPath"='/unrelated' WHERE id=(SELECT "deviceRepoId" FROM agent_runs WHERE id=$1)`, 'executionPlaceInvalid'],
+      ['different payer', `UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,billingAccount,model,resourceId}','"other"') WHERE id=$1`, 'executionAccountUnavailable'],
+    ] as const) await t.test(reason, async t => {
+      const { id, workspaceId, botId, issueId, binding } = await person('desktop-composer')
+      const first = await steps.dispatchComputerThread(id, { botId, issueId }, randomUUID())
+      assert.ok('runId' in first, JSON.stringify(first))
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [first.runId])
+      await recordNativeExit(first.runId)
+      assert.equal((await pool.query(change, [first.runId])).rowCount, 1)
+      const turn = await submitHostedWorker(t, pool, { ownerId: id, workspaceId, botId, runId: first.runId,
+        text: 'Update the document on this desktop.', modelId: binding })
+      assert.partialDeepStrictEqual(turn, { outcome: 'failed', failure_code: code, worker_run_id: null })
+      assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 1)
+      assert.equal(await count('SELECT count(*)::int AS n FROM run_publications WHERE "issueId"=$1', [issueId]), 0)
+    })
+  })
+
+  for (const repository of [true, false]) await t.test(`a submitted answer keeps its verified Worker and read-only authority across further inspections (repository: ${repository})`, async t => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
+    const { resumeHostedWorker } = await import('./support/hosted-thread')
+    const a = await person('cloud-answered-' + repository)
+    const { runId } = (repository
+      ? await steps.dispatchRun(a.id, {
+        issueId: a.issueId, repo: 'octo/repo',
+        readOnly: true, requestKey: `dispatch:${randomUUID()}`,
+      }, undefined, a.botId)
+      : await steps.dispatchComputerThread(a.id, {
+        botId: a.botId, issueId: a.issueId, readOnly: true,
+      }, `call-${randomUUID()}`, undefined, undefined, a.botId)) as unknown as { runId: string }
+    const runtime = factoryRuntimeForBot(a.botId)
+    const state = async (id:string) => (await pool.query(`SELECT r."agentDefinition" AS worker,r."continuesRunId",r.thread_id,t.id,
+        t.status,t.stage,t.route,t."candidateId",att.output->'blueprint' AS path,m.state AS machine,i.status AS board
+      FROM agent_runs r JOIN factory_attempts att ON att."runId"=r.id
+      JOIN factory_tasks t ON t.id=att."taskId" JOIN issues i ON i.id=t."issueId"
+      JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1 AND r."userId"=$2`, [id,a.id])).rows[0]
+    const original = await state(runId)
+    const complete = async (previous:string) => {
+      await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=clock_timestamp()-interval '1 second' WHERE id=$1`,
+        [previous, 'read-' + previous])
+      await persistRunCompletion(a.id, previous, { stopReason:'submitted', report: emptyRunReport('I traced the call.') })
+      await runtime.reconcile.run(a.id, previous)
+      await recordNativeExit(previous)
+      const done = await state(previous)
+      assert.deepEqual([done.status, done.stage, done.route.outcome, done.candidateId], ['passed','execute','answer',null])
+      assert.equal(done.board, 'done')
+      return done
     }
-    httpOwner = a.id;
-    try {
-      await rejectMissingModel()
-      const { rows: [original] } = await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1 RETURNING "agentId"`, [first.runId])
-      await recordNativeExit(first.runId);
-      await rejectMissingModel()
-      // Registration moves this same Agent and its workspace to the replacement computer.
-      const replacement = randomUUID()
-      await pool.query(`WITH device AS (INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'Replacement','cloud') RETURNING id)
-        UPDATE cloud_machines SET "deviceId"=device.id FROM device WHERE "ownerId"=$2`, [replacement, a.id])
-      const response = await post({ harness: 'codex', note: 'Check the next edge case.' })
-      const result = await response.json();assert.equal(response.status,202,JSON.stringify(result));
-      const { rows: [run] } = await pool.query(`SELECT r."agentId",r."continuesRunId",r."agentDefinition",repo."remoteUrl",m.state
-        FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [result.runId])
-      assert.deepEqual([run.agentId, run.continuesRunId, run.remoteUrl, run.agentDefinition.readOnly, run.state],
-        [original.agentId, first.runId, 'https://github.com/octo/repo.git', true, 'running'])
-      assert.equal(await count('SELECT count(*)::int AS n FROM device_repos WHERE "deviceId"=$1 AND "remoteUrl"=$2', [replacement, run.remoteUrl]), 1)
-
-      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [result.runId])
-      await recordNativeExit(result.runId)
-      // A task's own VM repository cannot stand in for the parent workspace.
-      const { rows: [wrong] } = await pool.query(`UPDATE bot_cloud_runtimes b SET "repoId"=r."deviceRepoId" FROM agent_runs r
-        WHERE r.id=$1 AND b."agentId"=r."agentId" RETURNING b."repoId"`, [result.runId])
-      const refused = async () => {
-        const response = await post({ harness: 'codex', note: 'Retry on the same repository.' })
-        assert.equal(response.status, 409)
-        assert.deepEqual(await response.json(), { error: 'Bot computer task is unavailable' })
-        assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 2)
+    let previous = runId
+    for (const text of ['Check the other call site.', 'Inspect the desktop caller too.']) await t.test(text, async step => {
+      const done = await complete(previous)
+      if (previous === runId && repository) {
+        const { threadForemanHost } = await import('../lib/threads/foreman-intake')
+        const { deviceModelMenu } = await import('../lib/threads/device-models')
+        const { relayForeman } = await import('../lib/threads/device-relay')
+        const actor = {ownerId:a.id,workspaceId:a.workspaceId,deviceId:randomUUID(),tokenId:randomUUID()}
+        await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,"sessionOpenedAt") VALUES($1,$2,'Local','local',now())`,[actor.deviceId,a.id])
+        await relayForeman(actor,{action:'configure',model:'device-eve'})
+        step.after(async()=>{await relayForeman(actor,{action:'configure',model:null})})
+        const host = await threadForemanHost(actor,a.botId,done.thread_id)
+        assert.equal(await deviceModelMenu(actor,a.botId,{host}),null,
+          'unrelated registrations cannot replace or block a first hosted choice')
       }
-      await refused()
-      assert.deepEqual((await pool.query('DELETE FROM bot_cloud_runtimes WHERE "agentId"=$1 RETURNING "repoId"', [run.agentId])).rows, [wrong])
-      await refused()
-      assert.equal(await count(`SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1 AND harness='codex'`, [a.botId]), 0)
-    } finally { httpOwner=null; }
-  });
+      const next = await resumeHostedWorker(step, pool, {
+        ownerId: a.id, workspaceId: a.workspaceId, botId: a.botId, runId: previous, text, modelId: a.binding,
+      }, 'research')
+      const started = await state(next.runId)
+      assert.deepEqual([started.machine,started.board], ['running','todo'])
+      assert.deepEqual([started.id, started.thread_id, started.continuesRunId], [original.id, original.thread_id, previous])
+      assert.deepEqual([started.route.outcome, started.worker.readOnly, started.worker.subscription], ['answer', true, original.worker.subscription])
+      assert.deepEqual((await state(previous)).path, done.path, 'the completed path is immutable')
+      previous = next.runId
+    })
+    await complete(previous)
+    const { rows: versions } = await pool.query(`SELECT status,actor_type FROM issue_versions WHERE "issueId"=$1 AND revision>1 ORDER BY revision`,[a.issueId])
+    assert.deepEqual(versions.map(v=>[v.status,v.actor_type]),[
+      ['done','system'],['todo','user'],['done','system'],['todo','user'],['done','system'],
+    ])
+    // The owner touched the board after the automated close. A stale request
+    // has no right to overwrite the newer revision or to allocate a machine.
+    const status = repository ? 'canceled' : 'done'
+    await pool.query(`UPDATE issues SET status=$2,revision=revision+1 WHERE id=$1`, [a.issueId,status])
+    const { submitHostedWorker } = await import('./support/hosted-thread')
+    const refused = await submitHostedWorker(t,pool,{
+      ownerId:a.id,workspaceId:a.workspaceId,botId:a.botId,runId:previous,text:'Check it again.',modelId:a.binding,
+    },{kind:'research',text:'Check it again.'})
+    assert.partialDeepStrictEqual(refused,{outcome:'failed',failure_code:'threadCannotContinue',worker_run_id:null})
+    assert.equal((await state(previous)).board,status)
+    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE thread_id=$1',[original.thread_id]),3)
+  })
 
-  await t.test('the public computer API names an Agent with no usable model as agentNoModel, linking to 模型与订阅', async () => {
-    // Only a Codex subscription is connected: Claude Code has nothing in 优先使用的模型 and no subscription or key.
-    const a = await person('agent-no-model');
-    const {POST} = await import('../app/api/bots/[botId]/computer/runs/route');
-    httpOwner = a.id;
-    try {
-      const response = await POST(new Request(`https://mikka.example/mikka/api/bots/${a.botId}/computer/runs`,{method:'POST',headers:{origin:'https://mikka.example','content-type':'application/json'},body:JSON.stringify({issueId:a.issueId,harness:'claude_code'})}),{params:Promise.resolve({botId:a.botId})});
-      assert.equal(response.status,409);
-      assert.deepEqual(await response.json(),{error:'agentNoModel',message:'agentNoModel',href:'/settings?section=models'});
-    } finally { httpOwner=null; }
-    assert.equal(await desktops(a.botId), 0, 'no runtime is registered for an Agent with no model')
-    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1',[a.id]),0);
-  });
+  await t.test('Bot computer tool honors a saved Worker without a caller-supplied Agent', async () => {
+    const { id, connection, workspaceId, botId } = await person('worker-computer')
+    const { writeTransaction } = await import('../lib/operations/write-transaction')
+    const { saveWorkerRoute } = await import('../lib/factory/worker-route')
+    const efforts = (levels: string[]) => pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog"||$2::jsonb WHERE id=$1`,
+      [connection, { effortSupport: { 'gpt-5': levels } }])
+    await efforts(['high'])
+    await writeTransaction(pool, tx => saveWorkerRoute(tx, { ownerId: id, workspaceId }, 'implementer',
+      { harness: 'codex', model: 'gpt-5', effort: 'high', place: 'cloud', provider: null, source: { kind: 'subscription', connectionId: connection } }))
+    const tool = await steps.dispatchComputerThread(id, { botId, issueId: await anotherTask(id, 43) }, randomUUID())
+    assert.ok('runId' in tool, JSON.stringify(tool))
+    const { rows } = await pool.query(`SELECT a.stage,r."agentDefinition" AS definition FROM agent_runs r
+      JOIN factory_attempts a ON a."runId"=r.id WHERE r.id=$1`, [tool.runId])
+    assert.equal(rows.length, 1)
+    assert.partialDeepStrictEqual(rows[0],
+      { stage: 'execute', definition: { harness: 'codex', model: 'gpt-5', modelDispatch: { effort: 'high' } } })
+  })
 
   const profiles = new AgentProfileStore(pool)
   const role = { name: 'Editor', description: 'Edit reports', instructions: 'Private editing instructions', skills: [] }
   const toolCall = () => ({ toolCallId: randomUUID(), messages: [], context: {} })
-  const repository = { repo: 'octo/repo', model: { harness: 'codex' as const } }
-  for (const mode of ['cloud', 'omitted', 'automatic', 'desktop'] as const) await t.test(`a personal message retains its Profile and ${mode} placement`, async () => {
-    const { id, workspaceId, botId, issueId: existing } = await person(`source-${mode}`)
+  const repository = { repo: 'octo/repo' }
+  await t.test('Bot computer and repository dispatches apply the bot default implementer', async () => {
+    const who = await person('assigned-implementer')
+    const { id, workspaceId, botId } = who
     const scope = { ownerId: id, workspaceId }
-    const profile = await profiles.create(scope, role)
-    const pinned = mode === 'cloud' || mode === 'omitted'
+    const other = await profiles.create(scope, { ...role, name: 'Other' }, undefined, undefined,
+      { harness: 'codex', model: 'gpt-5', effort: null, place: 'cloud', provider: null, source: { kind: 'subscription', connectionId: who.connection } })
+    await pool.query('UPDATE bots SET "defaultProfileId"=$2 WHERE id=$1', [botId, other.id])
+    const tool = await steps.dispatchComputerThread(id, { botId, issueId: await anotherTask(id, 52) }, randomUUID())
+    assert.ok('runId' in tool, JSON.stringify(tool))
+    const repositoryRun = await steps.dispatchRun(id, { issueId: await anotherTask(id, 53), repo: 'octo/repo' }, undefined, botId)
+    assert.ok('runId' in repositoryRun, JSON.stringify(repositoryRun))
+    const selected = await pool.query(`SELECT "agentDefinition"#>>'{agentProfile,profileId}' AS profile FROM agent_runs
+      WHERE "userId"=$1 AND id=ANY($2::uuid[])`, [id, [tool.runId, repositoryRun.runId]])
+    assert.deepEqual(selected.rows.map(row => row.profile), [other.id, other.id])
+  })
+  for (const mode of ['cloud', 'worker-only', 'desktop'] as const) await t.test(`a personal message retains its Profile and ${mode} placement`, async () => {
+    const { id, workspaceId, botId, connection, issueId: existing } = await person(`source-${mode}`)
+    const scope = { ownerId: id, workspaceId }
+    const profile = await profiles.create(scope, role, undefined, undefined,
+      { harness: 'codex', model: 'gpt-5', effort: null, place: 'cloud', provider: null, source: { kind: 'subscription', connectionId: connection } })
+    const pinned = mode === 'cloud'
     const title = 'Edit the report.'
     const { eventId } = await recordPersonalSubmission(db, id, title, { botId, submissionId: randomUUID(),
       profileId: profile.id, ...(pinned ? { taskDestination: { kind: 'cloud' } } : {}) })
@@ -294,18 +591,16 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await markEventAccepted({ ownerId: id, workspaceId, botId, surface: 'web' }, eventId)
     if (pinned) await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
     const tools = coordinatorTools(id, botId, undefined, { sourceEventId: eventId, computerEnabled: true })
-    // Decision 2026-11-17-1800 supersedes following the chat's own model. A new thread must name its Agent.
-    if (mode === 'automatic') {
+    // A chat model and the assigned Worker are independent choices.
+    if (mode === 'worker-only') {
       await pool.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","creditsModel") VALUES ($1,$2,$3,'openai/gpt')`, [id, workspaceId, botId])
-      assert.deepEqual(await tools.dispatch_run!.execute!({ issueId, repo: repository.repo }, toolCall()), { error: 'agentRequired', issueId })
-      assert.deepEqual(await tools.dispatch_bot_computer!.execute!({ issueId }, toolCall()), { error: 'agentRequired', issueId })
-      assert.deepEqual(await tools.dispatch_bot_computer!.execute!({ issueId, botId: randomUUID(), harness: 'codex' }, toolCall()), { error: 'botMismatch' })
+      assert.deepEqual(await tools.dispatch_bot_computer!.execute!({ issueId, botId: randomUUID() }, toolCall()), { error: 'botMismatch' })
       assert.equal(await desktops(botId), 0)
     }
     const starts = lifecycleStarts
     const result = mode === 'desktop'
-      ? await tools.dispatch_bot_computer!.execute!({ issueId, harness: 'codex' }, toolCall())
-      : await tools.dispatch_run!.execute!({ ...repository, issueId, target: mode === 'cloud' ? 'cloud' : undefined }, toolCall())
+      ? await tools.dispatch_bot_computer!.execute!({ issueId }, toolCall())
+      : await tools.dispatch_run!.execute!({ issueId, repo: repository.repo }, toolCall())
     const { rows } = await pool.query(`SELECT r.id,r.thread_id,r."agentDefinition",t."sourceEventId",t."botId",m.state
       FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id JOIN factory_tasks t ON t.id=a."taskId"
       JOIN thread_machines m ON m."runId"=r.id WHERE r."issueId"=$1`, [issueId])
@@ -314,9 +609,9 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const [run] = rows
     assert.partialDeepStrictEqual(result, { runId: run.id, threadId: run.thread_id, thread: 'new' })
     assert.deepEqual([run.botId, run.sourceEventId, run.state, lifecycleStarts], [botId, eventId, 'running', starts + 1])
-    const { model, modelDispatch, agentProfile, allowLocalRecovery } = run.agentDefinition
+    const { model, modelDispatch, agentProfile } = run.agentDefinition
     assert.deepEqual([model, modelDispatch.followed, agentProfile.profileId], ['gpt-5', undefined, profile.id])
-    assert.deepEqual([modelDispatch.location, allowLocalRecovery], mode === 'automatic' ? [undefined, true] : ['cloud', undefined])
+    assert.equal(modelDispatch.location, 'cloud')
   })
 
   await t.test('both tools reject an invalid or foreign task destination before preparation', async () => {
@@ -327,8 +622,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const reject = async (issueId: string, sourceEventId = eventId, userId = id, bot = botId) => {
       const tools = coordinatorTools(userId, bot, undefined, { sourceEventId, computerEnabled: true })
       const mismatch = { error: 'runInvalid', reason: 'taskDestinationMismatch' }
-      assert.partialDeepStrictEqual(await tools.dispatch_run!.execute!({ ...repository, issueId, target: 'cloud' }, toolCall()), mismatch)
-      assert.partialDeepStrictEqual(await tools.dispatch_bot_computer!.execute!({ issueId, harness: 'codex' }, toolCall()), mismatch)
+      assert.partialDeepStrictEqual(await tools.dispatch_run!.execute!({ ...repository, issueId }, toolCall()), mismatch)
+      assert.partialDeepStrictEqual(await tools.dispatch_bot_computer!.execute!({ issueId }, toolCall()), mismatch)
     }
     await reject(other, randomUUID())
     const { issueId } = await createIssueFromRequest(id, { sourceEventId: eventId, title })
@@ -338,103 +633,86 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await reject(issueId, eventId, id, await seedBoundBot(pool, workspaceId, id))
     const foreign = await person('foreign-source')
     await reject(foreign.issueId, eventId, foreign.id, foreign.botId)
-    await pool.query('UPDATE coordinator_events SET "issueId"=NULL WHERE id=$1', [eventId])
-    await reject(issueId)
-    await pool.query(`UPDATE coordinator_events SET "issueId"=$2,kind='run_finished' WHERE id=$1`, [eventId, issueId])
-    await reject(issueId)
-    for (const taskDestination of [null, { ...cloud, deviceId: randomUUID() }, { kind: 'device', deviceId: randomUUID() }]) {
-      await pool.query(`UPDATE coordinator_events SET kind='user_message',payload=$2 WHERE id=$1`, [eventId, { text: title, taskDestination }])
-      await reject(issueId)
-    }
     assert.equal(await count('SELECT count(*)::int AS n FROM bot_desktops WHERE "ownerId"=ANY($1)', [[id, foreign.id]]), 0)
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=ANY($1)', [[id, foreign.id]]), 0)
     assert.equal(await count('SELECT count(*)::int AS n FROM byos_bindings WHERE "ownerId"=$1 AND "consumerId"<>\'catalogue\'', [id]), 0)
   })
 
-  for (const [route, name, defaultAgent, agent, harness] of [
-    ['desktop', 'missing', null, undefined, 'codex'],
-    ['repository', 'missing', null, undefined, 'codex'],
-    ['desktop', 'inherited', 'codex', undefined, 'claude_code'],
-    ['repository', 'inherited', 'codex', undefined, 'claude_code'],
-    ['desktop', 'inherited with no tool harness', 'codex', undefined, undefined],
-    ['desktop', 'explicit', 'claude_code', 'codex', 'claude_code'],
-  ] as const) await t.test(`${route} dispatch honors a task command with its Agent ${name}`, async () => {
-    const { id, workspaceId, botId, connection, issueId: otherIssueId } = await person(`${route}-command-${name}`)
-    await pool.query('UPDATE bots SET "defaultAgent"=$2 WHERE id=$1', [botId, defaultAgent])
+  for (const route of ['desktop', 'repository']) await t.test(`${route} automation dispatch uses its assigned Worker and replays across both tools`, async () => {
+    const { id, workspaceId, botId, connection, issueId: otherIssueId } = await person(`${route}-command`)
     const { entries: [entry] } = await order.readOrder(pool, { ownerId: id, workspaceId })
     await pool.query('UPDATE byos_connections SET "modelCatalog"=$2::jsonb WHERE id=$1', [connection,
       JSON.stringify({ revision: '1', models: [entry.model], effortSupport: { [entry.model]: ['high'] } })])
+    await seedWorkerAssignments(pool, { ownerId: id, workspaceId },
+      { place: 'cloud', harness: 'codex', model: entry.model, effort:'high', source: { kind: 'subscription', connectionId: connection } })
     const description = 'Prepare the release notes.'
     const { eventId } = await recordPersonalSubmission(db, id, description, { botId, submissionId: randomUUID(),
-      taskDestination: { kind: 'cloud' },
-      taskCommand: { version: 1, intent: 'create_and_dispatch', description, agent, run: { model: { id: entry.model, effort: 'high' } } } })
+      schedule: { scheduleId: randomUUID(), occurrenceId: randomUUID(), event: true, evidence: 'Release notes requested.' },
+      taskCommand: { version: 1, intent: 'create_and_dispatch', description } })
     const { issueId } = await createIssueFromRequest(id, { sourceEventId: eventId, title: description })
     await markEventAccepted({ ownerId: id, workspaceId, botId, surface: 'web' }, eventId)
     const tools = coordinatorTools(id, botId, undefined, { taskEventId: eventId, computerEnabled: true })
     const call = toolCall()
-    const proposed = 'fx-not-offered'
     const dispatch = (issueId: string) => route === 'desktop'
-      ? tools.dispatch_bot_computer!.execute!({ issueId, harness, model: proposed }, call)
-      : tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo', model: { harness, model: proposed } }, call)
-    assert.partialDeepStrictEqual(await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo', target: { deviceId: randomUUID() } }, call),
-      { error: 'runInvalid', reason: 'taskDestinationMismatch' })
+      ? tools.dispatch_bot_computer!.execute!({ issueId }, call)
+      : tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo' }, call)
     assert.equal(await desktops(botId), 0)
     const result = await dispatch(issueId)
     const { rows } = await pool.query('SELECT id,thread_id,"agentDefinition" FROM agent_runs WHERE "issueId"=$1', [issueId])
-    if (!defaultAgent && !agent) {
-      assert.deepEqual(result, { error: 'agentRequired', issueId })
-      assert.equal(rows.length, 0)
-      return
-    }
     assert.equal(rows.length, 1, JSON.stringify(result))
     const { model, modelDispatch } = rows[0].agentDefinition
     assert.deepEqual([model, modelDispatch.mode, modelDispatch.effort, modelDispatch.entry.harness, modelDispatch.entry.source],
       [entry.model, 'picked', 'high', 'codex', { kind: 'subscription', connectionId: connection }])
-    await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=now(),"finishedAt"=now() WHERE id=$1`, [rows[0].id])
     assert.deepEqual(await dispatch(otherIssueId), { error: 'issueNotFound' })
-    await pool.query('UPDATE bots SET "defaultAgent"=NULL WHERE id=$1', [botId])
     const duplicate = { thread: 'existing', runId: rows[0].id, threadId: rows[0].thread_id }
     const starts = lifecycleStarts
     assert.partialDeepStrictEqual(await dispatch(issueId), duplicate)
     const retry = { ...call, toolCallId: randomUUID() }
     assert.partialDeepStrictEqual(await (route === 'desktop'
       ? tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo' }, retry)
-      : tools.dispatch_bot_computer!.execute!({ issueId, harness: 'codex' }, retry)), duplicate)
+      : tools.dispatch_bot_computer!.execute!({ issueId }, retry)), duplicate)
     assert.equal(lifecycleStarts, starts)
   })
 
   await t.test('a device-pinned task rejects both cloud tools before preparation and keeps its own Agent', async () => {
-    const { id, workspaceId, botId } = await person('device-command')
+    const { id, workspaceId, botId, connection } = await person('device-command')
     const description = 'Build on the laptop.'
     const deviceId = randomUUID(), agentId = randomUUID()
     const { eventId } = await recordPersonalSubmission(db, id, description, { botId, submissionId: randomUUID(),
       taskDestination: { kind: 'device', deviceId, agentId },
-      taskCommand: { version: 1, intent: 'create_and_dispatch', description, agent: 'codex', run: { model: { id: 'gpt-5' } } } })
+      taskCommand: { version: 1, intent: 'create_and_dispatch', description } })
     const { issueId } = await createIssueFromRequest(id, { sourceEventId: eventId, title: description })
     await markEventAccepted({ ownerId: id, workspaceId, botId, surface: 'web' }, eventId)
     const tools = coordinatorTools(id, botId, undefined, { taskEventId: eventId, computerEnabled: true })
     const call = toolCall()
     const mismatch = { error: 'runInvalid', reason: 'taskDestinationMismatch' }
-    assert.partialDeepStrictEqual(await tools.dispatch_bot_computer!.execute!({ issueId, harness: 'codex' }, call), mismatch)
-    for (const target of ['cloud', { deviceId: randomUUID() }])
-      assert.partialDeepStrictEqual(await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo', target, model: { harness: 'codex' } }, call), mismatch)
+    assert.partialDeepStrictEqual(await tools.dispatch_bot_computer!.execute!({ issueId }, call), mismatch)
+    assert.partialDeepStrictEqual(await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo' }, call), { error: 'agentProfilePinConflict' })
     assert.equal(await desktops(botId), 0)
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 0)
     const other = await seedBoundBot(pool, workspaceId, id)
     const foreign = await person('another-owner')
     for (const actor of [{ id, botId: other, issueId }, foreign])
       assert.partialDeepStrictEqual(await steps.dispatchComputerThread(actor.id,
-        { botId: actor.botId, issueId: actor.issueId, harness: 'codex', sourceEventId: eventId }, call.toolCallId), mismatch)
+        { botId: actor.botId, issueId: actor.issueId, sourceEventId: eventId }, call.toolCallId), mismatch)
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"sessionOpenedAt")
       VALUES ($1,$2,'Laptop','local','laptop',true,now(),$3,now())`, [deviceId, id, JSON.stringify([
       { harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'gpt-5', model: 'gpt-5', name: 'gpt-5' }] },
     ])])
     await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex','Laptop Codex')`, [agentId, id, deviceId])
-    const result = await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo', model: { harness: 'claude_code', model: 'ignored' } }, call)
+    await seedWorkerAssignments(pool, { ownerId: id, workspaceId },
+      { place: 'device', deviceId, agentId, harness: 'codex', model: 'gpt-5', source: { kind: 'subscription', connectionId: connection } })
+    const result = await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo' }, call)
     const { rows: [run] } = await pool.query(`SELECT id,"deviceId","agentId","agentDefinition"->>'model' AS model FROM agent_runs WHERE "issueId"=$1`, [issueId])
     assert.ok(run, JSON.stringify(result))
     assert.partialDeepStrictEqual(run, { deviceId, agentId, model: 'gpt-5' })
-    assert.partialDeepStrictEqual(await tools.dispatch_bot_computer!.execute!({ issueId, harness: 'codex' }, call), mismatch)
+    assert.partialDeepStrictEqual(await tools.dispatch_bot_computer!.execute!({ issueId }, call), mismatch)
+    const follow = (botId: string) => steps.dispatchComputerThread(id, { botId, issueId, note: 'Continue this task.' }, randomUUID())
+    const wrongThread = { error: 'threadProfileMismatch', issueId }
+    assert.deepEqual(await follow(other), wrongThread)
+    await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [run.id])
+    assert.deepEqual(await follow(botId), wrongThread)
+    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 1)
     assert.equal(await count('SELECT count(*)::int AS n FROM bot_desktops WHERE "ownerId"=ANY($1)', [[id, foreign.id]]), 0)
   })
 
@@ -500,13 +778,15 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   for (const phase of ['selection', 'admission']) await t.test(`a Profile edit during ${phase} returns safe guidance and starts no worker`, async () => {
     const { id, workspaceId, botId, issueId, connection } = await person('desktop-profile')
     const scope = { ownerId: id, workspaceId }
-    const profile = await profiles.create(scope, role)
-    const tools = coordinatorTools(id, botId, undefined, { computerEnabled: true })
+    const profile = await profiles.create(scope, role, undefined, undefined,
+      { harness: 'codex', model: 'gpt-5', effort: null, place: 'cloud', provider: null, source: { kind: 'subscription', connectionId: connection } })
+    const { eventId } = await recordPersonalSubmission(db, id, 'Run on this Worker.', { botId, submissionId: randomUUID(), profileId: profile.id })
+    const tools = coordinatorTools(id, botId, undefined, { computerEnabled: true, sourceEventId: eventId })
     const starts = lifecycleStarts
     const result = await duringLock(
       phase === 'selection' ? 'SELECT id FROM byos_connections WHERE id=$1 FOR UPDATE' : registrationLock,
       phase === 'selection' ? connection : `bot-runtime:${botId}`,
-      async () => tools.dispatch_bot_computer!.execute!({ issueId, harness: 'codex', profileId: profile.id }, toolCall()),
+      async () => tools.dispatch_bot_computer!.execute!({ issueId }, toolCall()),
       () => profiles.update(scope, profile.id, profile.version, { ...role, instructions: 'Private revision' }))
     assert.deepEqual(result, phase === 'selection'
       ? { error: 'agentProfileVersionConflict', detail: 'No run was dispatched. The selected Factory profile is unavailable or no eligible profile fits this request.' }
@@ -525,7 +805,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query('DELETE FROM bot_desktops WHERE "botId"=$1', [botId])
     if (race === 'quota reset') {
       await addKey(id)
-      await pool.query('UPDATE "user" SET "apiKeyAfterQuota"=true WHERE id=$1', [id])
       await pool.query(`UPDATE byos_connections SET quota=jsonb_set(quota,'{windows,0,used}','1') WHERE id=$1`, [connection])
     }
     const result = await duringLock(registrationLock, `bot-runtime:${botId}`, () => steps.dispatchComputerTask(id, input, randomUUID()), async () => {
@@ -557,6 +836,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   for (const harness of ['codex', 'claude_code'] as const) for (const source of ['subscription', 'api_key'])
     await t.test(`desktop registration keeps the selected ${harness} ${source} when preferences change`, async t => {
       const { templateModelsFixture } = await import('./support/template-models')
+      if (source === 'api_key') gatewayCatalog(t)
       const model = harness === 'codex' ? 'gpt-5' : 'claude-haiku-5-5'
       const templates = templateModelsFixture([model, 'another-model'])
       t.after(() => templates.restore())
@@ -570,8 +850,10 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const provider = harness === 'codex' ? 'openai' : 'anthropic'
       const keyId = source === 'api_key' ? await addKey(id, provider, model) : undefined
       if (keyId) await order.changeOrder(pool, scope, { kind: 'add', at: 0, entries: [{ harness, model, source: { kind: 'api_key', keyId } }] })
+      await seedWorkerAssignments(pool, scope, { place: 'cloud', harness, model, source: keyId
+        ? { kind: 'api_key', keyId } : { kind: 'subscription', connectionId: connection } })
       const result = await duringLock(registrationLock, `bot-runtime:${botId}`, () =>
-        steps.dispatchComputerThread(id, { issueId, botId, harness }, randomUUID()), async () => {
+        steps.dispatchComputerThread(id, { issueId, botId }, randomUUID()), async () => {
         const replacement = await addKey(id, provider, 'another-model')
         await order.changeOrder(pool, scope, { kind: 'add', at: 0, entries: [{ harness, model: 'another-model', source: { kind: 'api_key', keyId: replacement } }] })
       })
@@ -585,20 +867,21 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(Boolean(binding), source === 'subscription')
     })
 
-  for (const allowed of [false, true]) await t.test(`only host placement grants recovery (host grant ${allowed})`, async () => {
+  await t.test('desktop placement and the original dispatch event survive an idempotent replay', async () => {
     const who = await person('desktop-recovery')
-    const input = { ...await prepareDesktop(who), allowLocalRecovery: true }
+    const input = await prepareDesktop(who)
     await pool.query('DELETE FROM bot_desktops WHERE "botId"=$1', [who.botId])
     const key = randomUUID()
-    const request = () => steps.dispatchComputerTask(who.id, input, key, undefined, undefined, allowed ? true : undefined)
+    const request = () => steps.dispatchComputerTask(who.id, input, key)
     const first = await request()
     assert.ok('runId' in first, JSON.stringify(first))
     assert.partialDeepStrictEqual(await request(), { runId: first.runId })
     assert.equal(await desktops(who.botId), 1)
-    const { rows } = await pool.query(`SELECT r.id,r."agentDefinition"->'allowLocalRecovery' AS recovery,
+    const { rows } = await pool.query(`SELECT r.id,
       e.payload->>'source' AS source,e."dedupeKey" FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
       JOIN factory_tasks t ON t.id=a."taskId" JOIN coordinator_events e ON e.id=t."sourceEventId" WHERE r."issueId"=$1`, [who.issueId])
-    assert.deepEqual(rows, [{ id: first.runId, recovery: allowed ? true : null, source: 'host_dispatch', dedupeKey: `factory-dispatch:coordinator:${key}` }])
+    const source = factoryEventId('dispatch-source', `${who.id}:coordinator:${key}`)
+    assert.deepEqual(rows, [{ id: first.runId, source: 'host_dispatch', dedupeKey: `factory-dispatch:${source}` }])
   })
 
   for (const failure of ['create', 'lifecycle', 'competing lease']) await t.test(`desktop startup failure at ${failure} respects current worker ownership`, async () => {
@@ -618,38 +901,9 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const [run] = rows
     assert.deepEqual([run.model, run.binding, run.stopRequestedAt], ['gpt-5', input.subscriptionBindingId, null])
     const lost = failure === 'competing lease'
-    assert.deepEqual(result, { error: 'cloudComputerUnavailable', ...(lost ? { recoveryBlocked: true } : { failedRunId: run.id }) })
+    assert.deepEqual(result, lost ? { runId: run.id, replayed: true } : { error: 'cloudComputerUnavailable', failedRunId: run.id })
     assert.deepEqual([run.status, run.stopReason], lost ? ['queued', null] : ['failed', 'device_lost'])
     assert.deepEqual([threadMachines.publications - workers, start.mock.callCount() - starts], failure === 'lifecycle' ? [1, 1] : [0, 0])
-  })
-
-  for (const desktop of [false, true]) await t.test(`legacy ${desktop ? 'desktop' : 'repository'} continuation reuses its physical parent`, async () => {
-    const { id, botId, issueId } = await person('cloud-continuation', true, desktop ? 54870 : 54871)
-    const { db } = await import('../lib/db')
-    const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
-    const input = { issueId, botId, harness: 'codex' as const }
-    const parent = await (desktop ? steps.dispatchComputerThread(id, input, randomUUID()) : dispatch(id, issueId, botId))
-    assert.ok('runId' in parent && 'threadId' in parent, JSON.stringify(parent))
-    await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [parent.runId])
-    await recordNativeExit(parent.runId)
-    const { eventId: sourceEventId } = await recordPersonalSubmission(db, id, 'Check the document.', { botId, submissionId: randomUUID() })
-    const key = desktop ? randomUUID() : `dispatch:${randomUUID()}`
-    const request = { issueId, sourceEventId, note: 'Check the tests.' }
-    const deliver = () => desktop ? steps.dispatchComputerThread(id, { ...input, ...request }, key)
-      : steps.dispatchRun(id, { ...request, model: { harness: 'codex' }, requestKey: key }, undefined, botId)
-    const next = await deliver()
-    assert.ok('runId' in next && 'continuesRunId' in next && next.continuesRunId === parent.runId, JSON.stringify(next))
-    const receipt = await pool.query(`UPDATE factory_events SET request=request-'command'
-      WHERE request->>'key'=$1 AND result->>'runId'=$2`, [`coordinator:thread:${parent.runId}:${key}`, next.runId])
-    assert.equal(receipt.rowCount, 1)
-    const expected = { thread: 'existing', runId: next.runId, threadId: parent.threadId }
-    const starts = lifecycleStarts
-    assert.partialDeepStrictEqual(await deliver(), expected)
-    assert.equal(await count('SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1', [next.runId]), 0)
-    await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [next.runId])
-    assert.partialDeepStrictEqual(await deliver(), expected)
-    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 2)
-    assert.equal(lifecycleStarts, starts)
   })
 
   const startingSuggestion = async (t: test.TestContext, id: string, workspaceId: string) => {
@@ -662,102 +916,36 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     return suggestionId
   }
 
-  for (const legacy of [true, false]) await t.test(legacy ? 'duplicate delivery finishes a committed desktop queue once after a lost startup'
-    : 'a suggestion keeps its committed desktop even when the tool call ID changes', async t => {
+  await t.test('a suggestion keeps its committed desktop even when the tool call ID changes', async t => {
     const { id, workspaceId, botId, issueId } = await person('queued-before-start')
-    const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
     const { eventId: sourceEventId } = await recordPersonalSubmission(db, id, 'Check the document.', { botId, submissionId: randomUUID() })
     const suggestionId = await startingSuggestion(t, id, workspaceId)
     const retry = (note?: string, event = sourceEventId) => steps.dispatchComputerThread(id, {
-      issueId, botId, harness: 'codex', sourceEventId: event, suggestionId, note,
+      issueId, botId, sourceEventId: event, suggestionId, note,
     }, randomUUID())
-    if (!legacy) {
-      const result = await retry()
-      assert.ok('runId' in result && 'threadId' in result, JSON.stringify(result))
-      const starts = lifecycleStarts
-      assert.partialDeepStrictEqual(await retry(), { thread: 'existing', runId: result.runId, threadId: result.threadId })
-      const different = await recordPersonalSubmission(db, id, 'Review a different document.', { botId, submissionId: randomUUID() })
-      assert.partialDeepStrictEqual(await retry('A different request'), { error: 'factoryReplayMismatch' })
-      assert.partialDeepStrictEqual(await retry(undefined, different.eventId), { error: 'factoryReplayMismatch' })
-      assert.equal(lifecycleStarts, starts)
-      return
-    }
-    await dispatch(id, await anotherTask(id, 9), botId)
-    const { rows: [runtime] } = await pool.query(`SELECT r."agentId",r."repoId",b.id AS binding FROM bot_cloud_runtimes r
-      JOIN byos_bindings b ON b."consumerId"=r."agentId"::text WHERE r."botId"=$1`, [botId])
-    // Queue and commit, exactly as the host did before losing its process.
-    const { runId } = await queueFactoryCloudRun(appPool, { userId: id, workspaceId }, { issueId, botId, sourceEventId, suggestionId,
-      agentId: runtime.agentId, deviceRepoId: runtime.repoId, title: 'Task', body: '', model: 'gpt-5',
-      subscriptionBindingId: runtime.binding, idempotencyKey: `suggestion:${suggestionId}` })
-    const attachment = async () => (await pool.query('SELECT "botId","runId",status FROM suggestion_executions WHERE "suggestionId"=$1', [suggestionId])).rows[0]
-    assert.deepEqual(await attachment(), { botId, runId, status: 'running' })
-    // Pre-fix hosts could commit this physical key separately from its suggestion.
-    await pool.query(`UPDATE suggestion_executions SET "botId"=NULL,"runId"=NULL,status='starting' WHERE "suggestionId"=$1`, [suggestionId])
-    const starts = lifecycleStarts, workers = threadMachines.publications
-    await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()+interval '1 minute' WHERE id=$1`, [runId])
-    assert.partialDeepStrictEqual(await retry(), { thread: 'existing', runId })
-    assert.equal((await machinePlacement(runId)).sandboxId, null)
-    await pool.query('UPDATE agent_runs SET "leaseExpiresAt"=NULL WHERE id=$1', [runId])
-    for (const result of await Promise.all([retry(), retry()])) assert.partialDeepStrictEqual(result, { thread: 'existing', runId })
-    assert.ok((await machinePlacement(runId)).sandboxId)
-    assert.partialDeepStrictEqual(await retry(), { thread: 'existing', runId })
-    assert.equal(lifecycleStarts, starts + 1)
-    assert.equal(threadMachines.publications, workers + 1)
-    assert.deepEqual(await attachment(), { botId, runId, status: 'running' })
+    const result = await retry()
+    assert.ok('runId' in result && 'threadId' in result, JSON.stringify(result))
+    const starts = lifecycleStarts
+    assert.partialDeepStrictEqual(await retry(), { thread: 'existing', runId: result.runId, threadId: result.threadId })
+    const different = await recordPersonalSubmission(db, id, 'Review a different document.', { botId, submissionId: randomUUID() })
+    assert.partialDeepStrictEqual(await retry('A different request'), { error: 'factoryReplayMismatch' })
+    assert.partialDeepStrictEqual(await retry(undefined, different.eventId), { error: 'factoryReplayMismatch' })
+    assert.equal(lifecycleStarts, starts)
   })
 
-  await t.test('a web subagent claiming a suggestion during desktop replacement leaves the current thread running', async t => {
-    const { id, workspaceId, botId, issueId } = await person('desktop-suggestion')
-    const chatBotId = await seedBoundBot(pool, workspaceId, id)
-    const input = { issueId, botId, harness: 'codex' as const }
-    const first = await steps.dispatchComputerThread(id, input, randomUUID(), undefined, undefined, chatBotId)
-    assert.ok('runId' in first, JSON.stringify(first))
-    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [first.runId])
-    const { eventId } = await recordPersonalSubmission(db, id, 'Restart this desktop thread.', { botId: chatBotId, submissionId: randomUUID() })
-    const replace = (suggestionId: string) => steps.dispatchComputerThread(id,
-      { ...input, sourceEventId: eventId, newThread: true, suggestionId }, randomUUID(), undefined, undefined, chatBotId)
-    const web = await startingSuggestion(t, id, workspaceId)
-    const starts = lifecycleStarts, workers = threadMachines.publications
-    const refused = await duringLock(registrationLock, JSON.stringify(['factory-host-dispatch', id, issueId]), () => replace(web), async () => {
-      const claim = await steps.startWebSubagent(id, { botId, task: 'Check the document.', suggestionId: web }, randomUUID())
-      assert.ok('subagentId' in claim)
-    })
-    assert.deepEqual(refused, { error: 'suggestionUnavailable' })
-    assert.deepEqual((await pool.query('SELECT id,status,"stopRequestedAt" FROM agent_runs WHERE "issueId"=$1', [issueId])).rows,
-      [{ id: first.runId, status: 'running', stopRequestedAt: null }])
-    assert.equal(await count(`SELECT count(*)::int AS n FROM factory_events WHERE request->>'key'=$1`, [`suggestion:${web}`]), 0)
-    assert.deepEqual([lifecycleStarts, threadMachines.publications], [starts + 1, workers], 'only the web subagent started')
-    const valid = await startingSuggestion(t, id, workspaceId)
-    await pool.query('UPDATE suggestion_executions SET "botId"=$2 WHERE "suggestionId"=$1', [valid, botId])
-    assert.deepEqual(await replace(valid), { error: 'threadStopping' })
-    assert.ok((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [first.runId])).rows[0].stopRequestedAt)
-  })
-
-  await t.test('desktop replacement waits for the worker, links its new root once and replays without another lifecycle', async () => {
-    const { id, workspaceId, botId, issueId } = await person('desktop-replace')
+  await t.test('a repeated desktop dispatch keeps the active machine and leaves the owner message channel untouched', async () => {
+    const { id, botId, issueId } = await person('active-desktop')
     const input = { issueId, botId, harness: 'codex' as const }
     const first = await steps.dispatchComputerThread(id, input, randomUUID())
     assert.ok('runId' in first && 'threadId' in first, JSON.stringify(first))
-    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [first.runId])
-    const { eventId } = await recordPersonalSubmission(db, id, 'Restart this desktop thread.', { botId, submissionId: randomUUID() })
-    const key = randomUUID()
-    const replace = (brief?: string) => steps.dispatchComputerThread(id, { ...input, sourceEventId: eventId, newThread: true, brief }, key)
-    const starts = lifecycleStarts
-    assert.deepEqual(await replace(), { error: 'threadStopping' })
-    assert.equal(lifecycleStarts, starts)
-    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [id]), 1)
-    await pool.query(`UPDATE agent_runs SET status='stopped',"finishedAt"=now() WHERE id=$1 AND "stopRequestedAt" IS NOT NULL`, [first.runId])
-    await recordNativeExit(first.runId)
-    assert.deepEqual(await replace(), { error: 'threadStopping' }, 'the old machine is still running')
-    const { parkThreadMachine } = await import('../lib/cloud-computer/thread-machines')
-    await parkThreadMachine(appPool, { userId: id, workspaceId }, first.runId, async () => {})
-    const next = await replace()
-    assert.ok('runId' in next && 'replacedThreadId' in next, JSON.stringify(next))
-    assert.equal(next.replacedThreadId, first.threadId)
-    assert.partialDeepStrictEqual(await replace('Regenerated brief'), { thread: 'existing', runId: next.runId })
-    assert.equal(lifecycleStarts, starts + 1)
-    assert.deepEqual((await pool.query('SELECT "threadReplacedBy",brief FROM agent_runs WHERE "issueId"=$1 ORDER BY "createdAt"', [issueId])).rows,
-      [{ threadReplacedBy: next.runId, brief: null }, { threadReplacedBy: null, brief: null }])
+    const starts = lifecycleStarts, machines = threadMachines.publications
+    const result = await steps.dispatchComputerThread(id, { ...input, note: 'Start over', brief: 'Another task' }, randomUUID())
+    assert.partialDeepStrictEqual(result, { thread: 'working', status: 'alreadyWorking', threadId: first.threadId, runId: first.runId })
+    assert.deepEqual([lifecycleStarts, threadMachines.publications], [starts, machines])
+    const { rows } = await pool.query(`SELECT id,"stopRequestedAt",brief,
+      (SELECT count(*)::int FROM run_messages WHERE "runId"=r.id) AS messages
+      FROM agent_runs r WHERE "issueId"=$1`, [issueId])
+    assert.deepEqual(rows, [{ id: first.runId, stopRequestedAt: null, brief: null, messages: 0 }])
   })
 
   await t.test('ordinary tasks use existing metadata without waking a sleeping or disconnected parent', async () => {
@@ -786,13 +974,14 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   await t.test('concurrent dispatches of one task create only one thread', async () => {
     const a = await person('concurrent-runtime')
     const results = await Promise.all([dispatch(a.id, a.issueId, a.botId), dispatch(a.id, a.issueId, a.botId)]) as unknown as { runId: string; thread: string }[]
-    assert.deepEqual(results.map(result => result.thread).sort(), ['message', 'new'])
+    assert.deepEqual(results.map(result => result.thread).sort(), ['new', 'working'])
     assert.equal(results[0].runId, results[1].runId)
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [a.issueId]), 1)
   })
 
   await t.test('a cloud run gets its task branch like a local run, with no grant; a read-only run gets none', async () => {
-    const g = await person('cloud-grant')
+    // octo/repo is shared by the fixtures. A different issue already owns task 7’s publication branch.
+    const g = await person('cloud-grant', true, 8713)
     // No push grant is recorded or read (decision 2026-11-02-1600).
     await pool.query('DELETE FROM github_repository_installations WHERE "userId"=$1', [g.id])
     const queued = await dispatch(g.id, g.issueId, g.botId) as unknown as { runId: string; status: string }
@@ -801,9 +990,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       LEFT JOIN run_publications p ON p."runId"=r.id WHERE r.id=$1`, [queued.runId])).rows[0]
     assert.equal(admitted.agentDefinition.repositoryAdmission.authority, 'owner_credential')
     assert.equal(admitted.agentDefinition.repositoryAdmission.targetBranch, admitted.branch)
-    await pool.query('UPDATE agent_runs SET status=\'succeeded\',"finishedAt"=now() WHERE id=$1', [queued.runId])
 
-    const readOnly = await steps.dispatchRun(g.id, { model: { harness: 'codex' as const }, issueId: await anotherTask(g.id, 9), repo: 'octo/repo', readOnly: true, requestKey: `dispatch:${randomUUID()}` }, undefined, g.botId) as unknown as { runId: string; status: string }
+    const readOnly = await steps.dispatchRun(g.id, { issueId: await anotherTask(g.id, 9), repo: 'octo/repo', readOnly: true, requestKey: `dispatch:${randomUUID()}` }, undefined, g.botId) as unknown as { runId: string; status: string }
     assert.equal(readOnly.status, 'queued')
     const definition = (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [readOnly.runId])).rows[0].agentDefinition
     assert.equal(definition.readOnly, true)
@@ -822,7 +1010,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal((await definitionOf(writable.runId)).agentDefinition.repositoryAdmission?.authority, 'owner_credential', 'the thread starts writable')
     await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [writable.runId])
     await recordNativeExit(writable.runId)
-    const look = await steps.dispatchRun(r.id, { model: { harness: 'codex' as const }, issueId: work, repo: 'octo/repo', readOnly: true, requestKey: `dispatch:${randomUUID()}` }, undefined, r.botId) as unknown as Continued
+    const look = await steps.dispatchRun(r.id, { issueId: work, repo: 'octo/repo', readOnly: true, requestKey: `dispatch:${randomUUID()}` }, undefined, r.botId) as unknown as Continued
     assert.deepEqual([look.thread, look.threadId], ['continued', (await definitionOf(writable.runId)).thread_id])
     const looked = await definitionOf(look.runId)
     assert.deepEqual([looked.kind, looked.agentDefinition.readOnly, looked.agentDefinition.repositoryAdmission, looked.publications], ['cloud', true, undefined, 0])
@@ -835,7 +1023,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
 
     // dispatch_bot_computer: a read-only first run, and its continuation, stay read-only.
     const task = await anotherTask(r.id, 32)
-    const first = await steps.dispatchComputerThread(r.id, { botId: r.botId, issueId: task, harness: 'codex', readOnly: true }, `call-${randomUUID()}`, undefined, undefined, r.botId) as unknown as Continued
+    const first = await steps.dispatchComputerThread(r.id, { botId: r.botId, issueId: task, readOnly: true }, `call-${randomUUID()}`, undefined, undefined, r.botId) as unknown as Continued
     assert.equal(first.thread, 'new', JSON.stringify(first))
     const { agentDefinition: original, thread_id: threadId } = await definitionOf(first.runId)
     assert.equal(first.threadId, threadId)
@@ -847,8 +1035,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [again.runId])
     const tools = coordinatorTools(r.id, r.botId, undefined, { computerEnabled: true })
     const working = await tools.dispatch_bot_computer!.execute!({ issueId: work, note: 'Additional context.' }, toolCall())
-    assert.partialDeepStrictEqual(working, { thread: 'message', threadId: again.threadId, runId: again.runId, status: 'messageSent' })
-    assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [again.runId])).rows, [{ text: 'Additional context.' }])
+    assert.partialDeepStrictEqual(working, { thread: 'working', threadId: again.threadId, runId: again.runId, status: 'alreadyWorking' })
+    assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [again.runId])).rows, [])
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [work]), 3)
     assert.equal(await desktops(r.botId), 0)
 
@@ -857,8 +1045,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const { rows: [desktop] } = await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1 RETURNING "deviceRepoId"`, [first.runId])
       const starts = lifecycleStarts
       const followUp = await tools.dispatch_bot_computer!.execute!({ issueId: task, note: 'Include a summary.' }, toolCall())
-      assert.partialDeepStrictEqual(followUp, { thread: 'message', threadId, runId: first.runId, status: 'messageSent' })
-      assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows, [{ text: 'Include a summary.' }])
+      assert.partialDeepStrictEqual(followUp, { thread: 'working', threadId, runId: first.runId, status: 'alreadyWorking' })
+      assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows, [])
       assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [task]), 1)
       assert.equal(lifecycleStarts, starts)
       assert.equal(await desktops(r.botId), 0)
@@ -875,7 +1063,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           WHERE id=(SELECT "deviceRepoId" FROM agent_runs WHERE id=$1) AND "remoteUrl" IS NOT NULL`, [again.runId])
         assert.equal(removed.rowCount, 1)
         await assert.rejects(sendOwnedRunMessageInTransaction(tx, r.id, { ...message, runId: again.runId }), { code: 'runInvalid' })
-        assert.equal((await client.query('SELECT id FROM run_messages WHERE "runId"=$1', [again.runId])).rowCount, 1)
+        assert.equal((await client.query('SELECT id FROM run_messages WHERE "runId"=$1', [again.runId])).rowCount, 0)
         for (const [change, values] of [
           ['UPDATE computer_run_bindings SET "botId"=$2 WHERE "runId"=$1', [first.runId, otherBot]],
           ['UPDATE thread_machines SET "issueId"=$2 WHERE "runId"=$1', [first.runId, work]],
@@ -893,7 +1081,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           await client.query('SAVEPOINT allocation')
           assert.equal((await client.query(change, [...values])).rowCount, 1)
           await assert.rejects(sendOwnedRunMessageInTransaction(tx, r.id, message), { code: 'runInvalid' }, change)
-          assert.equal((await client.query('SELECT id FROM run_messages WHERE "runId"=$1', [first.runId])).rowCount, 1)
+          assert.equal((await client.query('SELECT id FROM run_messages WHERE "runId"=$1', [first.runId])).rowCount, 0)
           await client.query('ROLLBACK TO SAVEPOINT allocation')
         }
         // A runtime Bot can own the machine for a Run without its own Bot.
@@ -914,7 +1102,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query('INSERT INTO bot_desktops ("botId","workspaceId","ownerId",display) VALUES ($1,$2,$3,999)', [lastBot, r.workspaceId, r.id])
     const starts = lifecycleStarts, workers = threadMachines.publications
     const key = randomUUID()
-    const send = () => steps.dispatchComputerThread(r.id, { botId: r.botId, issueId: task, harness: 'codex', note: 'Look further.' }, key)
+    const send = () => steps.dispatchComputerThread(r.id, { botId: r.botId, issueId: task, note: 'Look further.' }, key)
     assert.deepEqual(await send(), { error: 'cloudComputerUnavailable' })
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [task]), 1)
     assert.equal(await desktops(r.botId), 0)
@@ -947,7 +1135,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     // The thread stops to ask the person; the Coordinator continues it.
     await pool.query('UPDATE agent_runs SET status=\'stopped\',"finishedAt"=now() WHERE id=$1', [first.runId])
     await recordNativeExit(first.runId!)
-    const next = await steps.dispatchRun(m.id, { model: { harness: 'codex' as const }, issueId: work, note: 'The person answered: use the mobile layout.', requestKey: `dispatch:${randomUUID()}` }, undefined, m.botId) as unknown as Result
+    const next = await steps.dispatchRun(m.id, { issueId: work, note: 'The person answered: use the mobile layout.', requestKey: `dispatch:${randomUUID()}` }, undefined, m.botId) as unknown as Result
     assert.deepEqual([next.thread, next.threadId], ['continued', originalThread], JSON.stringify(next))
     const nextDefinition = await frozen(next.runId!)
     assert.equal(nextDefinition.model, 'gpt-5', 'the continuation keeps the thread\'s model')
@@ -955,19 +1143,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(nextDefinition.subscription.bindingId, firstDefinition.subscription.bindingId, 'and its subscription')
     assert.equal(nextDefinition.subscription.modelId, nextDefinition.model, 'the hosted runner starts it: its model is the subscription context\'s')
 
-    // A thread whose runs were all frozen without a model (before the fix): told, not filled in, nothing queued.
-    await pool.query('UPDATE agent_runs SET status=\'succeeded\',"finishedAt"=now(),"agentDefinition"="agentDefinition"-\'model\' WHERE "issueId"=$1 AND "userId"=$2', [work, m.id])
-    await recordNativeExit(next.runId!)
-    const runs = async () => Number((await pool.query('SELECT count(*) FROM agent_runs WHERE "userId"=$1', [m.id])).rows[0].count)
-    const before = await runs()
-    const refused = await steps.dispatchRun(m.id, { model: { harness: 'codex' as const }, issueId: work, note: 'Continue.', requestKey: `dispatch:${randomUUID()}` }, undefined, m.botId) as unknown as Result
-    assert.equal(refused.error, 'threadModelUnavailable', JSON.stringify(refused))
-    assert.equal(refused.threadRunId, next.runId)
-    assert.equal(await runs(), before, 'no run is queued with another model')
-    // The person names the model again: the thread continues on it.
-    const named = await steps.dispatchRun(m.id, { issueId: work, note: 'Continue.', model: { harness: 'codex', model: 'gpt-5' }, requestKey: `dispatch:${randomUUID()}` }, undefined, m.botId) as unknown as Result
-    assert.equal(named.thread, 'continued', JSON.stringify(named))
-    assert.equal((await frozen(named.runId!)).model, 'gpt-5')
+
   })
   for (const entryPoint of ['coordinator', 'desktop'] as const) await t.test(`a default thread may explicitly select another authorized model through ${entryPoint} without claiming the old native Profile origin`, async () => {
     const who = await person(`default-explicit-model-${entryPoint}`, true, entryPoint === 'coordinator' ? 801 : 802)
@@ -977,10 +1153,11 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       await pool.query('UPDATE byos_connections SET "modelCatalog"=$2::jsonb WHERE id=$1', [who.connection, JSON.stringify({ revision: '1', models: ['gpt-5', 'gpt-5-next'], effortSupport: { 'gpt-5': ['high'] } })])
       await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5-next')`, [randomUUID(), who.id, who.workspaceId, who.connection])
       await order.changeOrder(pool, { ownerId: who.id, workspaceId: who.workspaceId }, { kind: 'add', entries: [{ harness: 'codex', model: 'gpt-5-next', source: { kind: 'subscription', connectionId: who.connection } }] })
+      await seedWorkerAssignments(pool, { ownerId: who.id, workspaceId: who.workspaceId },
+        { place: 'cloud', harness: 'codex', model: 'gpt-5', effort: 'high', source: { kind: 'subscription', connectionId: who.connection } })
       const { eventId } = await recordPersonalSubmission(db, who.id, 'Work on this task.', { botId: who.botId, submissionId: randomUUID(),
         threadRunSettings: { model: { id: 'gpt-5', effort: 'high' } } })
-      const first = await steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', model: { harness: 'codex', model: entryPoint === 'coordinator' ? 'fx-not-offered' : 'gpt-5-next' },
-        sourceEventId: eventId }, undefined, who.botId)
+      const first = await steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', sourceEventId: eventId }, undefined, who.botId)
       assert.ok('runId' in first, JSON.stringify(first))
       const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [first.runId])).rows[0]
       const originalMachine = await machinePlacement(first.runId)
@@ -992,9 +1169,12 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(original.agentDefinition.subscription.modelId, 'gpt-5')
       await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=now(),"finishedAt"=now(),"sessionId"='native-default-original' WHERE id=$1`, [first.runId])
       await recordNativeExit(first.runId)
+      const { eventId: sourceEventId } = await recordPersonalSubmission(db, who.id, 'Continue with the explicitly chosen model.', {
+        botId: who.botId, submissionId: randomUUID(), threadRunSettings: { model: { id: 'gpt-5-next' } },
+      })
       const next = await (entryPoint === 'coordinator'
-        ? steps.dispatchRun(who.id, { issueId: who.issueId, model: { harness: 'codex', model: 'gpt-5-next' }, note: 'Continue with the explicitly chosen model.', requestKey: `default-model:${randomUUID()}` }, undefined, who.botId)
-        : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, harness: 'codex', model: 'gpt-5-next', note: 'Continue with the explicitly chosen model.' }, `default-model:${randomUUID()}`, undefined, undefined, who.botId)) as unknown as { runId?: string; thread?: string; error?: string }
+        ? steps.dispatchRun(who.id, { issueId: who.issueId, sourceEventId, note: 'Continue with the explicitly chosen model.', requestKey: `default-model:${randomUUID()}` }, undefined, who.botId)
+        : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, sourceEventId, note: 'Continue with the explicitly chosen model.' }, `default-model:${randomUUID()}`, undefined, undefined, who.botId)) as unknown as { runId?: string; thread?: string; error?: string }
       assert.ok(next.runId, JSON.stringify(next)); assert.equal(next.thread, 'continued')
       assert.deepEqual(await machinePlacement(next.runId), originalMachine, 'changing the selected model keeps this task\'s repository and VM')
       const run = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [next.runId])).rows[0]
@@ -1008,37 +1188,28 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     } finally { models.restore() }
   })
 
-  for (const [index, entryPoint, askedModel] of [[0, 'coordinator', 'gpt-5'], [1, 'desktop', 'gpt-5'], [2, 'desktop', 'gpt-5-next']] as const) await t.test(`a historical thread ${entryPoint} selection of ${askedModel} preserves native compatibility only for the exact old target`, async () => {
-    const who = await person(`legacy-model-${entryPoint}-${index}`, true, 901 + index)
-    const { templateModelsFixture } = await import('./support/template-models')
-    const models = templateModelsFixture(['gpt-5', 'gpt-5-next'])
-    try {
-      await pool.query('UPDATE byos_connections SET "modelCatalog"=$2::jsonb WHERE id=$1', [who.connection, JSON.stringify({ revision: '2', models: ['gpt-5', 'gpt-5-next'] })])
-      await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5-next')`, [randomUUID(), who.id, who.workspaceId, who.connection])
-      await order.changeOrder(pool, { ownerId: who.id, workspaceId: who.workspaceId }, { kind: 'add', entries: [{ harness: 'codex', model: 'gpt-5-next', source: { kind: 'subscription', connectionId: who.connection } }] })
-      const first = await dispatch(who.id, who.issueId, who.botId) as { runId: string }
-      const originalMachine = await machinePlacement(first.runId)
-      assert.equal(originalMachine.remoteUrl, 'https://github.com/octo/repo.git')
-      const legacy = (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [first.runId])).rows[0].agentDefinition
-      delete legacy.agentProfile; delete legacy.profileOriginRunId
-      legacy.definitionDigest = (await import('../lib/agent-kit/worker-digest')).workerDefinitionDigest(legacy)
-      await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=now(),"finishedAt"=now(),"sessionId"='pre-profile-native-session',"agentDefinition"=$2 WHERE id=$1`, [first.runId, JSON.stringify(legacy)])
-      await recordNativeExit(first.runId)
-      const next = await (entryPoint === 'coordinator'
-        ? steps.dispatchRun(who.id, { issueId: who.issueId, model: { harness: 'codex', model: askedModel }, note: 'Continue with the named model.', requestKey: `legacy:${randomUUID()}` }, undefined, who.botId)
-        : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, harness: 'codex', model: askedModel, note: 'Continue with the named model.' }, `legacy:${randomUUID()}`, undefined, undefined, who.botId)) as unknown as { runId?: string; error?: string }
-      assert.ok(next.runId, JSON.stringify(next))
-      assert.deepEqual(await machinePlacement(next.runId), originalMachine, 'either continuation entry preserves the historical thread\'s repository and VM')
-      const run = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [next.runId])).rows[0]
-      assert.equal(run.agentDefinition.model, askedModel)
-      const same = askedModel === legacy.model
-      assert.equal((await import('../lib/factory/profile-native-session')).profileNativeSessionMatches(legacy, run.agentDefinition), same)
-      if (same) {
-        assert.equal(run.agentDefinition.agentProfile, undefined, 'exact historical continuation retains absent metadata')
-        assert.equal(run.agentDefinition.subscription.bindingId, legacy.subscription.bindingId)
-      } else assert.equal(run.agentDefinition.agentProfile?.source, 'default', 'a new target gets its own current default receipt')
-      assert.equal(run.agentDefinition.profileOriginRunId, undefined)
-    } finally { models.restore() }
+  for (const entryPoint of ['coordinator', 'desktop'] as const) await t.test(`a repeated model choice through ${entryPoint} retains the admitted Worker and session`, async () => {
+    const who = await person(`same-model-${entryPoint}`, true, entryPoint === 'coordinator' ? 901 : 902)
+    const first = await dispatch(who.id, who.issueId, who.botId) as { runId: string }
+    const original = (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [first.runId])).rows[0].agentDefinition
+    assert.equal(original.agentProfile.source, 'default')
+    assert.equal(original.model, 'gpt-5')
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=now(),"finishedAt"=now(),"sessionId"='native-original' WHERE id=$1`, [first.runId])
+    await recordNativeExit(first.runId)
+    const { eventId: sourceEventId } = await recordPersonalSubmission(db, who.id, 'Continue on the same model.', {
+      botId: who.botId, submissionId: randomUUID(), threadRunSettings: { model: { id: original.model } },
+    })
+    const next = await (entryPoint === 'coordinator'
+      ? steps.dispatchRun(who.id, { issueId: who.issueId, sourceEventId, note: 'Continue on the same model.', requestKey: randomUUID() }, undefined, who.botId)
+      : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, sourceEventId, note: 'Continue on the same model.' }, randomUUID(), undefined, undefined, who.botId)) as unknown as { runId?: string; thread?: string }
+    assert.ok(next.runId, JSON.stringify(next))
+    assert.equal(next.thread, 'continued')
+    const run = (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [next.runId])).rows[0].agentDefinition
+    assert.deepEqual(run.agentProfile, original.agentProfile)
+    assert.equal(run.subscription.bindingId, original.subscription.bindingId)
+    assert.equal(run.profileOriginRunId, first.runId)
+    assert.equal((await import('../lib/factory/profile-native-session')).profileNativeSessionMatches(original, run), true)
+    await checkProfileUnderRunLock(pool, next.runId)
   })
 
   const addServer = async (id: string) => {
@@ -1052,22 +1223,28 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     return server
   }
 
-  await t.test('no E2B key of their own: no cloud runtime; with no computer the card offers one or a key, and 云端 then runs on the person\'s own server', async () => {
+  await t.test('without an E2B key the assigned cloud Worker cannot silently run on a local server', async () => {
     const n = await person('no-key', false)
     const result = await dispatch(n.id, n.issueId, n.botId) as unknown as { error: string; reason: string; card: { title: string; options: { action: string }[] } }
     assert.equal(result.error, 'machineUnavailable')
-    assert.deepEqual([result.reason, result.card.title, result.card.options.map(option => option.action)], ['noDevice', '没有能跑这个任务的模型', ['connectServer', 'e2bKey', 'modelSettings']])
+    assert.deepEqual([result.reason, result.card.title, result.card.options.map(option => option.action)], ['cloudNotConfigured', '没有能跑这个任务的模型', ['e2bKey', 'modelSettings']])
     assert.equal(await desktops(n.botId), 0)
     assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [n.botId]), 0)
-    // 运行位置 云端 (the default) with no key, and their own server online (参与调度 on), its Codex reporting gpt-5: it takes the run.
     const server = await addServer(n.id)
+    const refused = await dispatch(n.id, n.issueId, n.botId) as unknown as { error: string; reason: string }
+    assert.deepEqual([refused.error, refused.reason], ['machineUnavailable', 'cloudNotConfigured'])
+    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1',[n.id]),0)
+    const { rows: [agent] } = await pool.query('SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2', [n.id, server])
+    await seedWorkerAssignments(pool, { ownerId: n.id, workspaceId: n.workspaceId },
+      { place: 'device', deviceId: server, agentId: agent.id, harness: 'codex', model: 'gpt-5',
+        source: { kind: 'subscription', connectionId: n.connection } })
     const queued = await dispatch(n.id, n.issueId, n.botId) as unknown as { runId: string; status: string }
     assert.equal(queued.status, 'queued')
     assert.equal((await pool.query('SELECT "deviceId" FROM agent_runs WHERE id=$1', [queued.runId])).rows[0].deviceId, server)
     assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [n.botId]), 0)
   })
 
-  await t.test('a repository dispatch can select Cloudflare without an E2B key and preserves the billing refusal', async t => {
+  await t.test('Cloudflare without metering reports platform unavailability and never blames the balance', async t => {
     const fixture = await person('cloudflare-without-e2b', false)
     const keys = ['NODE_ENV', 'MIKKA_FLAG_OVERRIDES', 'MIKKA_TASK_MACHINE_BRIDGE_TOKEN'] as const
     const previous = keys.map(key => process.env[key])
@@ -1079,14 +1256,14 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     Object.assign(process.env, { NODE_ENV: 'test', MIKKA_TASK_MACHINE_BRIDGE_TOKEN: 'synthetic-coordinator-fixture',
       MIKKA_FLAG_OVERRIDES: JSON.stringify({ 'mikka-task-provider': 'cloudflare' }) })
     const result = await dispatch(fixture.id, fixture.issueId, fixture.botId) as { error?: string; failedRunId?: string }
-    assert.equal(result.error, 'points_exhausted', JSON.stringify(result))
+    assert.equal(result.error, 'platform_paused', JSON.stringify(result))
     assert.ok(result.failedRunId)
     const { rows: [run] } = await pool.query(`SELECT status,error,"agentDefinition"->'taskCompute'->>'provider' AS provider
       FROM agent_runs WHERE id=$1 AND "userId"=$2`, [result.failedRunId, fixture.id])
-    assert.deepEqual(run, { status: 'failed', error: 'points_exhausted', provider: 'cloudflare' })
+    assert.deepEqual(run, { status: 'failed', error: 'platform_paused', provider: 'cloudflare' })
   })
 
-  await t.test('legacy Cloudflare billing refusal honors an admitted local recovery grant', async t => {
+  await t.test('a cloud billing refusal cannot send a task to a local server', async t => {
     const keys = ['MIKKA_FLAG_OVERRIDES', 'MIKKA_CLOUDFLARE_TASK_WORKSPACES', 'MIKKA_TASK_MACHINE_BRIDGE_TOKEN'] as const
     const previous = keys.map(key => process.env[key])
     t.after(() => keys.forEach((key, index) => {
@@ -1103,34 +1280,35 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         VALUES ($1,$2,$3,$4,'user_message',$1::uuid::text,'{"text":"Run this repository task."}',now())`,
       [event, fixture.id, fixture.botId, fixture.issueId])
       let server: string | undefined
-      let previousRunId: string | undefined
       if (withServer) {
         delete process.env.MIKKA_CLOUDFLARE_TASK_WORKSPACES
-        const previous = await steps.dispatchRun(fixture.id, { model: { harness: 'codex', model: 'gpt-5' }, issueId: fixture.issueId,
+        const previous = await steps.dispatchRun(fixture.id, { issueId: fixture.issueId,
           repo: 'octo/repo', sourceEventId: event, readOnly: true }, undefined, fixture.botId) as { runId?: string }
         assert.ok(previous.runId, JSON.stringify(previous))
-        previousRunId = previous.runId
+        const previousRunId = previous.runId
         await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [previousRunId])
         await pool.query('DELETE FROM thread_machines WHERE "runId"=$1', [previousRunId])
         server = await addServer(fixture.id)
       }
       process.env.MIKKA_CLOUDFLARE_TASK_WORKSPACES = fixture.workspaceId
       const requestKey = randomUUID()
-      const recover = () => steps.dispatchRun(fixture.id, { model: { harness: 'codex' }, issueId: fixture.issueId,
+      const recover = () => steps.dispatchRun(fixture.id, { issueId: fixture.issueId,
         repo: 'octo/repo', sourceEventId: event, requestKey }, undefined, fixture.botId)
       const result = await recover() as { error?: string; failedRunId?: string; runId?: string; fallback?: string }
-      const { rows: [failed] } = await pool.query(`SELECT id,error,"agentDefinition"->>'allowLocalRecovery' AS eligible
-        FROM agent_runs WHERE "userId"=$1 AND status='failed' AND id IS DISTINCT FROM $2::uuid`, [fixture.id, previousRunId ?? null])
-      assert.equal(failed?.eligible, 'true', JSON.stringify(result))
-      assert.equal(failed?.error, 'points_exhausted')
-      if (withServer) {
-        assert.equal(result.fallback, 'cloudUnavailable', JSON.stringify(result))
-        const { rows: [local] } = await pool.query(`SELECT "deviceId", "agentDefinition"->>'model' AS model, "agentDefinition"->>'readOnly' AS "readOnly" FROM agent_runs WHERE id=$1`, [result.runId])
-        assert.deepEqual(local, { deviceId: server, model: 'gpt-5', readOnly: 'true' })
+      const { rows } = await pool.query(`SELECT r.id,r.error,d.kind,r."agentDefinition"->>'readOnly' AS "readOnly",
+        r."agentDefinition"#>>'{taskCompute,provider}' AS provider
+        FROM agent_runs r JOIN devices d ON d.id=r."deviceId" WHERE r."userId"=$1 AND r."issueId"=$2`, [fixture.id,fixture.issueId])
+      assert.ok(rows.every(row => row.kind === 'cloud'), JSON.stringify(result))
+      if (server) {
+        // A rollout cannot turn the previous E2B request into a sponsored task.
+        assert.equal(rows.length, 2, JSON.stringify(result))
+        assert.ok(rows.every(row=>row.provider==='e2b' && row.readOnly==='true'))
+        assert.ok(result.runId)
         assert.partialDeepStrictEqual(await recover(), { thread: 'existing', runId: result.runId })
       } else {
-        assert.equal(result.error, 'points_exhausted', JSON.stringify(result))
-        assert.equal(result.failedRunId, failed.id)
+        assert.equal(rows.length,1)
+        assert.equal(result.error, 'platform_paused', JSON.stringify(result))
+        assert.equal(result.failedRunId,rows[0].id)
       }
     }
   })
@@ -1143,7 +1321,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
     // Dispatched from the web in c's workspace: that workspace's Coordinator.
     const coordinator = (await coordinatorBot(c.id, c.workspaceId)).botId
-    const dispatchAsCoordinator = (issueId = c.issueId) => steps.dispatchRun(c.id, { model: { harness: 'codex' as const }, issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, coordinator)
+    const dispatchAsCoordinator = (issueId = c.issueId) => steps.dispatchRun(c.id, { issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, coordinator)
     const first = await dispatchAsCoordinator() as unknown as { runId: string; status: string }
     assert.equal(first.status, 'queued', JSON.stringify(first))
     assert.equal(coordinator, c.botId, 'a later Bot named Coordinator cannot change the default')
@@ -1190,17 +1368,17 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       return coordinatorTools(id, botId, undefined, { sourceEventId: eventId, computerEnabled: true }).dispatch_run!
     }
     const first = await refusedTurn('Review this repository in the cloud.')
-    assert.partialDeepStrictEqual(await first.execute!({ ...repository, issueId, readOnly: true, target: 'cloud' }, toolCall()), { error: 'machineUnavailable' })
+    assert.partialDeepStrictEqual(await first.execute!({ ...repository, issueId, readOnly: true }, toolCall()), { error: 'machineUnavailable' })
     const next = await refusedTurn('Please continue.')
     const call = toolCall()
-    const deliver = () => next.execute!({ issueId, model: repository.model, note: 'Please continue.' }, call)
+    const deliver = () => next.execute!({ issueId, note: 'Please continue.' }, call)
     const result = await deliver()
     const replay = await deliver()
-    const { rows } = await pool.query(`SELECT r.id,r."continuesRunId",r.status,r."stopReason",d.kind,r."agentDefinition"->'allowLocalRecovery' AS grant
+    const { rows } = await pool.query(`SELECT r.id,r."continuesRunId",r.status,r."stopReason",d.kind
       FROM agent_runs r JOIN devices d ON d.id=r."deviceId" WHERE r."issueId"=$1 ORDER BY r."createdAt"`, [issueId])
     assert.equal(rows.length, 2, JSON.stringify({ result, replay, rows }))
-    assert.partialDeepStrictEqual(rows[1], { continuesRunId: rows[0].id, status: 'failed', stopReason: 'device_lost', kind: 'cloud', grant: null })
-    assert.partialDeepStrictEqual(result, { error: 'cloudComputerUnavailable', recoveryBlocked: true })
+    assert.partialDeepStrictEqual(rows[1], { continuesRunId: rows[0].id, status: 'failed', stopReason: 'device_lost', kind: 'cloud' })
+    assert.partialDeepStrictEqual(result, { error: 'cloudComputerUnavailable', failedRunId: rows[1].id })
     assert.partialDeepStrictEqual(replay, { thread: 'existing', runId: rows[1].id })
   })
 
@@ -1233,7 +1411,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const personState = await person('factory-stage-admission')
     await dispatch(personState.id, personState.issueId, personState.botId)
     const issueId = await seedIssue(pool, personState.id)
-    const producer = await steps.dispatchComputerThread(personState.id, { botId: personState.botId, issueId, harness: 'codex' }, `admission:${randomUUID()}`) as { runId: string }
+    const producer = await steps.dispatchComputerThread(personState.id, { botId: personState.botId, issueId }, `admission:${randomUUID()}`) as { runId: string }
     const [{ factoryRuntimeForBot }, { factoryBinding }, { queueCloudRun }, { configureFactoryCheck }] = await Promise.all([
       import('../lib/factory/runtime'), import('../lib/factory/dispatch'), import('../lib/computer/queue-run'), import('../lib/factory/checks'),
     ])
@@ -1303,13 +1481,13 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     })
   })
 
-  for (const parentState of ['running', 'sleeping'] as const) await t.test(`a no-repository desktop deliverable gets independent checks and human acceptance with its parent ${parentState}`, async () => {
+  for (const parentState of ['running', 'sleeping'] as const) await t.test(`a no-repository desktop deliverable gets independent checks and human acceptance with its parent ${parentState}`, async t => {
     const personState = await person(`factory-desktop-${parentState}`)
     await dispatch(personState.id, personState.issueId, personState.botId)
     const issueId = await seedIssue(pool, personState.id)
     await pool.query('UPDATE cloud_machines SET state=$3 WHERE "workspaceId"=$1 AND "ownerId"=$2', [personState.workspaceId,personState.id,parentState])
     const executeParentBefore = (await pool.query('SELECT row_to_json(m) AS value FROM cloud_machines m WHERE "workspaceId"=$1 AND "ownerId"=$2', [personState.workspaceId,personState.id])).rows[0].value
-    const result = await steps.dispatchComputerThread(personState.id, { botId: personState.botId, issueId, harness: 'codex' }, `desktop:${randomUUID()}`) as { runId?: string; error?: string }
+    const result = await steps.dispatchComputerThread(personState.id, { botId: personState.botId, issueId }, `desktop:${randomUUID()}`) as { runId?: string; error?: string }
     assert.ok(result.runId, JSON.stringify(result))
     assert.deepEqual((await pool.query('SELECT row_to_json(m) AS value FROM cloud_machines m WHERE "workspaceId"=$1 AND "ownerId"=$2', [personState.workspaceId,personState.id])).rows[0].value,executeParentBefore,'execute leaves the parent unchanged')
     const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
@@ -1371,6 +1549,12 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
 
     assert.equal(review.stage, 'review', JSON.stringify(review))
     assert.equal(review.status, 'running')
+    const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+    const chain = await readOwnedThread(pool, { ownerId: personState.id, workspaceId: personState.workspaceId, runId: review.runId })
+    assert.partialDeepStrictEqual(chain, { rootRunId: result.runId, latestRunId: review.runId,
+      attempts: [{ runId: result.runId, stage: 'execute' }, { runId: review.runId, stage: 'review' }] })
+    const { rows: [check] } = await pool.query('SELECT "sessionId","continuesRunId","retryOf" FROM agent_runs WHERE id=$1', [review.runId])
+    assert.deepEqual(check, { sessionId: null, continuesRunId: null, retryOf: null })
     assert.equal(review.candidateKind, 'deliverable')
     assert.equal(review.sha, null, 'no invented Git commit')
     await completeFromDevice(review.runId, true, true, false)
@@ -1392,18 +1576,130 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal((await handleFactory(humanStore, request)).status, 200)
     assert.equal((await handleFactory(humanStore, {...request,userId:'another-owner'})).status, 404)
     assert.equal((await handleFactory(factoryRuntimeForBot(null).store, request)).status, 404, 'runtime scope stays fixed; only human APIs resolve the persisted Bot')
+    await recordNativeExit(review.runId)
+    const { submitHostedWorker, resumeHostedWorker } = await import('./support/hosted-thread')
+    const { conversationDirectory } = await import('../lib/conversation-directory')
+    const { conversationOrganization } = await import('../lib/conversation-organization')
+    const { inbox } = await import('../lib/inbox/runtime')
+    const { listNeedsYou } = await import('../lib/needs-you')
+    const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
+    const { id: ownerId, workspaceId, botId, binding: modelId } = personState
+    const { threadId } = chain!
+    const directory = async () => (await conversationDirectory(pool, ownerId, workspaceId, { botId })).items
+      .filter(row => row.threadId === threadId)
+    const needs = async () => (await listNeedsYou({ id: ownerId })).filter(row => row.threadId === threadId)
+    const pendingItems = async () => (await inbox().list(ownerId, workspaceId, 'pending', 50, undefined, botId)).items
+      .filter(row => row.threadId === threadId)
+    const graph = () => readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })
+    const target = { ownerId, workspaceId, botId, runId: review.runId, modelId }
+    await t.test('explaining a pending delivery preserves the human decision', async step => {
+      const answer = await submitHostedWorker(step, pool, { ...target, text: 'What does this delivery contain?' },
+        { kind: 'answer', text: 'It contains the desktop setup guide.' })
+      assert.equal(answer.outcome, 'answer')
+      assert.deepEqual((await directory()).map(row => [row.state, row.attentionKind]), [['waiting', 'pr_review']])
+      assert.deepEqual((await needs()).map(row => row.detail), ['pr_review'])
+      assert.deepEqual((await pendingItems()).map(row => [row.factoryTaskId, row.factoryRevision, row.attentionKind]),
+        [[pending.id, pending.revision, 'pr_review']])
+      assert.deepEqual((await graph()).recentRuns.filter(row => row.threadId === threadId).map(row => [row.id, row.workStatus]),
+        [[pending.id, 'needs_you']])
+    })
     const merges = createFactoryMerges(pool, async () => true, humanStore, { pullRequest: noGitHub, mergeMethods: noGitHub, merge: noGitHub })
     const accepted = await withFactoryBackgroundWorkspace(pool, personState.id, { kind: 'task', id: pending.id }, () =>
-      merges.accept({ userId: personState.id, sessionId }, { binding: factoryBinding(pending), eventId: randomUUID() }, null))
+      merges.accept({ userId: personState.id, sessionId }, { binding: factoryBinding(pending), eventId: randomUUID() }))
     assert.equal(accepted.status, 'accepted')
     assert.deepEqual([(await current()).stage, (await current()).status], ['approval', 'passed'])
+    await t.test('clarifying an accepted delivery asks for attention on its original thread', async step => {
+      // A continuation still follows its root even when their clocks differ.
+      if (parentState === 'running') await pool.query(`UPDATE agent_runs review
+        SET "createdAt"=producer."createdAt"-interval '1 second' FROM agent_runs producer
+        WHERE review.id=$1 AND producer.id=$2`, [review.runId, result.runId])
+      const [done] = await directory()
+      assert.equal(done.workStatus, 'done')
+      const question = await submitHostedWorker(step, pool, { ...target, text: 'Explain the desktop delivery.' },
+        { kind: 'question', text: 'Which section?' })
+      assert.equal(question.outcome, 'question')
+      const waiting = await directory()
+      assert.deepEqual(waiting.map(row => [row.id, row.issueId, row.state, row.workStatus, row.attentionKind]),
+        [[result.runId, issueId, 'waiting', 'needs_you', 'question']])
+      assert.ok(waiting[0].at > done.at)
+      assert.deepEqual((await needs()).map(row => [row.issueId, row.kind, row.detail]), [[issueId, 'question', 'question']])
+      assert.deepEqual((await pendingItems()).map(row => [row.id, row.source, row.reason, row.canReply]),
+        [[question.attempt_id, 'foreman', 'needsReply', true]])
+      const view = await graph()
+      assert.deepEqual(view.recentRuns.filter(row => row.threadId === threadId).map(row => [row.issueId, row.stage, row.workStatus]),
+        [[issueId, 'triage', 'needs_you']])
+      assert.equal(view.needsYouCount, 1)
+      const visibility = (hidden: boolean) => parentState === 'running'
+        ? conversationOrganization(pool, ownerId, workspaceId, review.runId, { field: 'archived', value: hidden })
+        : pool.query("UPDATE resource_access_policies SET visibility=$2 WHERE kind='task' AND id=$1", [issueId, hidden ? 'quarantined' : 'private'])
+      await visibility(true)
+      try {
+        assert.deepEqual(await directory(), [])
+        assert.deepEqual(await needs(), [])
+        assert.deepEqual(await pendingItems(), [])
+        assert.equal((await graph()).needsYouCount, 0)
+      } finally { await visibility(false) }
+      assert.equal((await needs()).length, 1)
+    })
+    if (parentState === 'sleeping') {
+      const original = await current()
+      const placement = await machinePlacement(review.runId)
+      const text = 'Update the desktop delivery with another section.'
+      const next = await resumeHostedWorker(t, pool, { ...target, text })
+      const { rows: [fresh] } = await pool.query(`SELECT n.thread_id,n."issueId",n."continuesRunId",n."sessionId",n."retryOf",n."agentDefinition",
+        t.id AS "taskId",t.stage,t.route,t."candidateId",t."sourceEventId",e.payload,b."connectionId"
+        FROM agent_runs n JOIN factory_attempts a ON a."runId"=n.id
+        JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
+        JOIN coordinator_events e ON e.id=t."sourceEventId"
+        JOIN byos_bindings b ON b.id=(n."agentDefinition"#>>'{subscription,bindingId}')::uuid
+        WHERE n.id=$1 AND n."userId"=$2 AND n."workspaceId"=$3 AND n."botId"=$4`, [next.runId, ownerId, workspaceId, botId])
+      assert.ok(fresh)
+      assert.notEqual(fresh.thread_id, threadId)
+      assert.ok(fresh.issueId && fresh.issueId !== issueId)
+      assert.notEqual(fresh.taskId, original.id)
+      assert.notEqual(fresh.sourceEventId, original.sourceEventId)
+      assert.equal(fresh.payload.text, text)
+      assert.equal(fresh.payload.previousRunId, undefined)
+      assert.partialDeepStrictEqual(fresh.payload.acceptedWork, {
+        issueId, runId: result.runId, summary: 'Inspected the desktop delivery and its evidence.',
+      })
+      const input = await nativeTurn(fresh.taskId, fresh.agentDefinition)
+      assert.equal(input.prompt, text)
+      const acceptedRunId = result.runId
+      const reference = input.inputContext.filter(block => block.kind==='evidence' && block.text.includes(acceptedRunId))
+      assert.equal(reference.length,1)
+      assert.ok(reference[0].text.includes(fresh.payload.acceptedWork.summary))
+      assert.equal(fresh.connectionId, personState.connection)
+      assert.deepEqual([fresh.stage, fresh.route.outcome], ['execute', 'deliverable'])
+      assert.deepEqual([fresh.continuesRunId, fresh.retryOf, fresh.sessionId, fresh.candidateId], [null, null, null, null])
+      const machine = await machinePlacement(next.runId)
+      assert.equal(machine.remoteUrl, null)
+      assert.ok(machine.sandboxId && machine.sandboxId !== placement.sandboxId)
+      assert.deepEqual(await current(), original, 'a new request cannot reopen or replace an accepted delivery')
+      assert.equal((await directory())[0].workStatus, 'done')
+    } else {
+      const answer = await submitHostedWorker(t, pool, { ...target, text: 'The introduction.' },
+        { kind: 'answer', text: 'It describes the desktop setup.' })
+      assert.equal(answer.outcome, 'answer')
+      assert.equal((await directory())[0].workStatus, 'done')
+      assert.deepEqual((await graph()).recentRuns.filter(row => row.threadId === threadId).map(row => [row.id, row.workStatus]),
+        [[pending.id, 'done']])
+    }
+    assert.deepEqual(await needs(), [])
+    assert.deepEqual(await pendingItems(), [])
+    assert.deepEqual((await directory()).map(row => row.attentionKind), [null])
+    const view = await graph()
+    assert.equal(view.needsYouCount, 0)
+    assert.equal(view.recentRuns.filter(row => row.threadId === threadId).length, 1)
   })
 
   // These regressions drive the ordinary cloud entry points. The real PG
   // lifecycle is exercised with explicit synthetic native completions; they
   // do not claim that a provider executed a plan or a browser signed in.
   type SpecPerson = Awaited<ReturnType<typeof person>>
-  const ownerSpecRequest = async (who: SpecPerson, text = 'Plan this small repository change and wait for human approval.') => {
+  const specRequest = 'Plan this small repository change and wait for human approval.'
+  const specSummary = 'APPROVED_SPEC_CONTEXT_1276: use the two-section document plan. Synthetic native specification result in an isolated PG regression.'
+  const ownerSpecRequest = async (who: SpecPerson, text = specRequest) => {
     return (await recordPersonalSubmission(db, who.id, text, { botId: who.botId, submissionId: randomUUID() })).eventId
   }
   const specState = async (who: SpecPerson) => {
@@ -1424,9 +1720,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   const completeSpec = async (who: SpecPerson, runId: string) => {
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
-    await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=clock_timestamp()-interval '1 second' WHERE id=$1`, [runId, `isolated-planner-${runId}`])
     await persistRunCompletion(who.id, runId, { stopReason: 'submitted', report: {
-      summary: 'APPROVED_SPEC_CONTEXT_1276: use the two-section document plan. Synthetic native specification result in an isolated PG regression.', filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null,
+      summary: specSummary, filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null,
     } })
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [runId])).rows[0].status, 'succeeded')
     await factoryRuntimeForBot(who.botId).reconcile.run(who.id, runId)
@@ -1434,7 +1729,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.deepEqual([ready.task.stage, ready.task.status, ready.counts.executions, ready.counts.publications, ready.counts.approvals], ['spec', 'passed', 0, 0, 0])
     return ready
   }
-  for (const [index, entry] of ['coordinator', 'desktop', 'http', 'expiry'].entries()) await t.test(entry === 'expiry'
+  for (const [index, entry] of ['coordinator', 'desktop', 'expiry'].entries()) await t.test(entry === 'expiry'
     ? 'the watchdog ends an expired approved queue without a worker'
     : `normal ${entry} cloud needsSpec starts a genuine plan without publication authority`, async () => {
     // The writable executor must receive its own branch; changing document
@@ -1445,41 +1740,30 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     // With custom Profiles present, nothing chooses one: both stages run with none.
     await profiles.create({ ownerId: who.id, workspaceId: who.workspaceId }, { name: 'spec', description: 'An unchosen role', instructions: 'FIXTURE_ROLE_spec', skills: [] })
     try {
-      let result: { runId?: string; error?: string }
-      let sourceEventId: string | undefined
-      if (entry === 'http') {
-        const { POST } = await import('../app/api/bots/[botId]/computer/runs/route')
-        httpOwner = who.id
-        try {
-          const response = await POST(new Request(`https://mikka.example/mikka/api/bots/${who.botId}/computer/runs`, {
-            method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' },
-            body: JSON.stringify({ issueId: who.issueId, needsSpec: true, harness: 'codex', note: 'Plan before implementation; wait for the human spec approval.' }),
-          }), { params: Promise.resolve({ botId: who.botId }) })
-          result = await response.json(); assert.equal(response.status, 202, JSON.stringify(result))
-        } finally { httpOwner = null }
-      } else {
-        sourceEventId = await ownerSpecRequest(who)
-        result = await (entry !== 'desktop'
-          ? steps.dispatchRun(who.id, { model: { harness: 'codex' as const }, issueId: who.issueId, repo: 'octo/repo', needsSpec: true, sourceEventId, requestKey: `spec:${randomUUID()}` }, undefined, who.botId)
-          : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, harness: 'codex', needsSpec: true, sourceEventId }, `spec:${randomUUID()}`, undefined, undefined, who.botId)) as typeof result
-      }
+      const sourceEventId = await ownerSpecRequest(who)
+      const result = await (entry !== 'desktop'
+        ? steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', needsSpec: true, sourceEventId, requestKey: `spec:${randomUUID()}` }, undefined, who.botId)
+        : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, needsSpec: true, sourceEventId }, `spec:${randomUUID()}`, undefined, undefined, who.botId)) as { runId?: string; error?: string }
       assert.ok(result.runId, JSON.stringify(result))
       const planned = await specState(who)
-      assert.deepEqual([planned.task.stage, planned.task.status, planned.task.route.flowVersion, planned.task.route.needsSpec], ['spec', 'running', 2, true])
+      assert.deepEqual([planned.task.stage, planned.task.status, planned.task.route.needsSpec], ['spec', 'running', true])
       if (sourceEventId) assert.equal(planned.task.sourceEventId, sourceEventId)
       assert.deepEqual(planned.counts, { tasks: 1, attempts: 1, executions: 0, runs: 1, publications: 0, approvals: 0 })
       assert.deepEqual([planned.run.id, planned.run.kind, planned.run.deviceKind, planned.run.machineState], [result.runId, 'plan', 'cloud', 'running'])
       assert.equal(planned.run.agentDefinition.readOnly, true)
       assert.equal(planned.run.agentDefinition.repositoryAdmission, undefined, 'a spec cannot acquire implementation publication authority')
       assert.equal(planned.run.agentDefinition.agentProfile.profileId, 'default', 'no Profile is chosen automatically')
-      assert.doesNotMatch(planned.run.prompt, /FIXTURE_ROLE_/)
+      const planner = await nativeTurn(planned.task.id, planned.run.agentDefinition)
+      if (sourceEventId) assert.equal(planner.prompt, specRequest)
+      assert.doesNotMatch(planner.prompt, /FIXTURE_ROLE_/)
+      assert.ok(planner.inputContext.every(block => block.kind !== 'plan' && !block.text.includes('FIXTURE_ROLE_')))
       assert.equal(planned.run.agentDefinition.model, 'gpt-5')
       assert.equal(planned.run.agentDefinition.apiKey, undefined)
       assert.equal(planned.run.agentDefinition.subscription.route, 'codex_cli')
       assert.equal(planned.run.agentDefinition.executionIdentity.requester, who.id)
       assert.equal(planned.run.agentDefinition.executionIdentity.billingAccount.model.kind, 'subscription')
       assert.equal(planned.run.agentDefinition.executionIdentity.billingAccount.model.ownerId, who.id)
-      if (entry === 'desktop' || entry === 'http') return
+      if (entry === 'desktop') return
 
       const { rows: [plannerMachine] } = await pool.query(`SELECT m."sandboxId",m."deviceId",m."repoId",token.id AS "tokenId"
         FROM thread_machines m JOIN device_tokens token ON token."boundDeviceId"=m."deviceId" AND token."revokedAt" IS NULL
@@ -1487,15 +1771,20 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.ok(plannerMachine?.sandboxId && plannerMachine.tokenId)
       const { sendThreadMessage } = await import('../lib/thread-continue')
       const clarification = 'OWNER_PLAN_CONTEXT_1276: keep the original acceptance criteria and the exact final newline in the plan.'
-      const ownerNote = await sendThreadMessage(who.id, result.runId!, clarification)
+      // The running Codex planner accepts an explicit steer. Ordinary owner
+      // replies wait in the thread queue and cannot alter this specification.
+      await pool.query(`UPDATE devices SET harnesses='[{"harness":"codex","installed":true,"activeTurnSteer":true}]'
+        WHERE id=$1 AND "ownerId"=$2`, [plannerMachine.deviceId, who.id])
+      await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=clock_timestamp()-interval '1 second' WHERE id=$1`,
+        [result.runId, `isolated-planner-${result.runId}`])
+      const ownerNote = await sendThreadMessage(who.id, result.runId!, clarification, 'user', randomUUID(), 'steer')
       assert.deepEqual(ownerNote, { runId: result.runId, continued: false })
       const messages = (await pool.query('SELECT id,origin,"deliveredAt" FROM run_messages WHERE "runId"=$1 AND "userId"=$2 AND text=$3', [result.runId, who.id, clarification])).rows
       assert.equal(messages.length, 1)
       assert.equal(messages[0].origin, 'owner')
-      assert.equal(messages[0].deliveredAt, null, 'a newly queued clarification must remain deliverable to the running planner')
-      // The fixture now acknowledges native consumption before its synthetic
-      // completion, as the real worker does when it reads a queued message.
-      await pool.query('UPDATE run_messages SET "deliveredAt"=clock_timestamp() WHERE id=$1', [messages[0].id])
+      assert.equal(messages[0].deliveredAt, null, 'the planner must acknowledge the steer')
+      const { ackCommands } = await import('../lib/device-link')
+      await ackCommands(plannerMachine.deviceId, [messages[0].id])
       const afterNote = await specState(who)
       assert.deepEqual([afterNote.task.id, afterNote.task.attemptId, afterNote.task.sourceEventId, afterNote.task.stage], [planned.task.id, planned.task.attemptId, planned.task.sourceEventId, 'spec'])
       assert.equal(afterNote.counts.executions, 0)
@@ -1506,10 +1795,11 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const { factoryBinding } = await import('../lib/factory/dispatch')
       const runtime = factoryRuntimeForBot(who.botId)
       await assert.rejects(runtime.store.apply(who.id, factoryBinding(ready.task), randomUUID(), { action: 'advance', stage: 'execute', reason: 'A model may not approve the plan' }), { code: 'factory_spec_approval_required' })
-      const bypass = await steps.dispatchRun(who.id, { model: { harness: 'codex' as const }, issueId: who.issueId, repo: 'octo/repo', sourceEventId, needsSpec: false, note: 'Continue without clicking spec approval.', requestKey: `bypass:${randomUUID()}` }, undefined, who.botId) as { error?: string; runId?: string }
+      const bypass = await steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', sourceEventId, needsSpec: false, note: 'Continue without clicking spec approval.', requestKey: `bypass:${randomUUID()}` }, undefined, who.botId) as { error?: string; runId?: string }
       assert.ok(bypass.error, JSON.stringify(bypass))
       assert.equal(bypass.runId, undefined)
-      await assert.rejects(sendThreadMessage(who.id, result.runId!, 'Begin implementation now.'), { code: 'runInvalid' })
+      await assert.rejects(sendThreadMessage(who.id, result.runId!, 'Begin implementation now.', 'user', randomUUID()),
+        { code: 'threadReplaced' }, 'a completed plan requires its Foreman and explicit human approval')
       const stillWaiting = await specState(who)
       assert.deepEqual([stillWaiting.task.id, stillWaiting.task.attemptId, stillWaiting.task.sourceEventId, stillWaiting.task.stage, stillWaiting.task.status], [ready.task.id, ready.task.attemptId, ready.task.sourceEventId, 'spec', 'passed'])
       assert.deepEqual(stillWaiting.counts, ready.counts, 'a generic retry or Owner follow-up cannot manufacture approval or an executor')
@@ -1519,7 +1809,9 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const approve = createFactorySpecApproval(appPool, runtime.store, automaticFactoryDispatch(appPool))
       const sessionId = randomUUID()
       await pool.query(`INSERT INTO "session" (id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, randomUUID(), who.id])
-      const approval = { binding: { taskId: ready.task.id, revision: ready.task.revision }, eventId: randomUUID() }
+      const { previewDigest } = await import('./helpers/plan-approval')
+      const specificationDigest = await withFactoryBackgroundWorkspace(pool,who.id,{kind:'task',id:ready.task.id},()=>previewDigest(appPool,ready.task))
+      const approval = { binding: { taskId: ready.task.id, revision: ready.task.revision }, eventId: randomUUID(), specificationDigest }
       const beforeHandoffs = stageHandoffs.length, previousEnqueue = factoryAutomaticRuntime.enqueue
       factoryAutomaticRuntime.enqueue = threadMachines.enqueueDurable
       let replies: Awaited<ReturnType<typeof approve>>[]
@@ -1552,7 +1844,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(waiting.retryAt, until.getTime())
       assert.equal((await specState(who)).run.status, 'queued')
       await pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1', [previousRunId])
-      assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId, false, waiting.planner), true, 'the normal host handoff starts the fresh executor after approval commits')
+      assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId, waiting.planner), true, 'the normal host handoff starts the fresh executor after approval commits')
       const implementation = await specState(who)
       assert.equal(implementation.task.id, ready.task.id)
       assert.equal(implementation.task.sourceEventId, ready.task.sourceEventId)
@@ -1587,9 +1879,15 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(implementation.run.agentDefinition.repositoryAdmission.targetBranch, publication.branch)
       assert.equal((await pool.query('SELECT "issuedIdentifier" FROM issues WHERE id=$1', [who.issueId])).rows[0].issuedIdentifier, taskIdentity.issuedIdentifier,
         'planning, human approval and execution preserve the issued Task identifier')
-      assert.match(implementation.run.prompt, /Factory implementation owns validation/)
-      assert.match(implementation.run.prompt, /APPROVED_SPEC_CONTEXT_1276/, 'the fresh executor receives the actual approved plan content')
-      assert.match(implementation.run.prompt, /OWNER_PLAN_CONTEXT_1276/, 'the fresh executor retains the Owner clarification consumed during planning')
+      const executor = await nativeTurn(implementation.task.id, implementation.run.agentDefinition)
+      assert.equal(executor.prompt, specRequest, 'the unmodified owner request remains the final prompt')
+      assert.ok(executor.inputContext.some(block => block.kind === 'instructions' && block.text.includes('Factory implementation owns validation')))
+      const evidence = executor.inputContext.filter(block => block.kind === 'plan' || block.kind === 'message')
+      assert.deepEqual(evidence.map(block => block.kind), ['plan'])
+      assert.ok(evidence[0].text.includes(specSummary), 'the approved plan must reach the implementer in full')
+      assert.ok(!JSON.stringify(executor).includes(clarification), 'planning turns are not replayed as instructions after approval')
+      const { assertApprovedThread } = await import('./helpers/factory-stage-thread')
+      await assertApprovedThread(pool, { ownerId: who.id, workspaceId: who.workspaceId }, planned.run, implementation.run)
     } finally { /* nothing to restore */ }
   })
 
@@ -1599,11 +1897,12 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const sourceEventId = await ownerSpecRequest(who)
     const runtime = factoryRuntimeForBot(who.botId)
     const routed = await runtime.store.route(who.id, { issueId: who.issueId, sourceEventId, eventId: randomUUID(), rationale: 'An intake requested a real specification.', needsSpec: true })
+    assert.equal(await desktops(who.botId), 0)
     const otherSource = await ownerSpecRequest(who, 'A distinct Owner request is not the existing spec source.')
     // The existing task, rather than the caller's omitted flag, owns its stage.
     const key = `existing-spec:${randomUUID()}`
     const send = (source = sourceEventId, requestKey = key) => route === 'desktop'
-      ? steps.dispatchComputerThread(who.id, { issueId: who.issueId, botId: who.botId, harness: 'codex', sourceEventId: source }, requestKey)
+      ? steps.dispatchComputerThread(who.id, { issueId: who.issueId, botId: who.botId, sourceEventId: source }, requestKey)
       : steps.dispatchRun(who.id, { ...repository, issueId: who.issueId, sourceEventId: source, requestKey }, undefined, who.botId)
     const refused = await send(otherSource, `wrong-source:${randomUUID()}`) as { error?: string; runId?: string }
     assert.ok(refused.error, JSON.stringify(refused))

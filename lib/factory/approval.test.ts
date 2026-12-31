@@ -1,6 +1,5 @@
 import { observePoolCommits } from '../db/commit-effects';
 import { addFactoryVisualEvidence, addFactoryPublicationEvidence } from '../../tests/helpers/factory-visual-evidence';
-import { createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
 import assert from "node:assert/strict";
@@ -22,7 +21,7 @@ import { exerciseSkillApproval } from "../../tests/helpers/skill-approval";
 import { createFactoryApprovals, createFactoryApprovalGates } from "./approval";
 import { handleFactoryApproval } from "./approval-http";
 import { approvalRequest } from "./approval-contract";
-import { type FactoryTask } from "./store";
+import { createFactoryStore, type FactoryTask } from "./store";
 import { redactArtifact } from "./evidence";
 import { factoryBrowserSession } from "./browser-human";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
@@ -102,7 +101,6 @@ test(
     // independent review/verification evidence or a completion claim.
     const store = createFactoryStore(pool, authorize, {
       review: async () => true,
-      verify: async () => true,
       approval: approvalGate,
       publish: publishGate,
     });
@@ -167,7 +165,7 @@ test(
           rationale: "Contract fixture",
         });
         const sha = randomUUID().replaceAll("-", "").padEnd(40, "0");
-        for (const stage of ["execute", "review", "verify"] as const) {
+        for (const stage of ["execute", "review"] as const) {
           if (stopStage === stage) return s;
           const runId = randomUUID(),
             sessionId = `fixture-${stage}-${randomUUID()}`;
@@ -196,11 +194,7 @@ test(
               runId,
               JSON.stringify({
                 summary: `Fixture ${stage} result`,
-                verify: {
-                  status: "passed",
-                  command: "fixture-only",
-                  output: "Contract fixture; no Harness invocation",
-                },
+                verify: { status: "not_run" },
                 publish: { commit: sha },
               }),
             ],
@@ -234,12 +228,7 @@ test(
           });
           s = await store.apply(actor.userId, binding(s.task), randomUUID(), {
             action: "advance",
-            stage:
-              stage === "execute"
-                ? "review"
-                : stage === "review"
-                  ? "verify"
-                  : "approval",
+            stage: stage === "execute" ? "review" : "approval",
             reason: "Contract fixture",
           });
         }
@@ -247,7 +236,7 @@ test(
       }
 
       await t.test(
-        "missing review/verify and absent gates stay closed",
+        "missing review and absent gates stay closed",
         async () => {
           const s = await prepare("review");
           await rejects(
@@ -442,16 +431,14 @@ test(
             const read = await fetch(endpoint, { headers });
             assert.equal(read.status, 200);
             const e = await read.json();
-            const input = approvalRequest.parse({
+            const input = {
               binding: e.binding,
               eventId: randomUUID(),
               candidate: e.manifest.candidate,
-              evidenceDigest: e.evidenceDigest,
               action: "deploy_preview",
               target: "local-isolated-filesystem",
               targetEnvironment: "local-contract",
-              expiresAt: new Date(Date.now() + 600000).toISOString(),
-            });
+            };
             assert.equal(
               (
                 await fetch(endpoint, {
@@ -467,8 +454,8 @@ test(
               headers,
               body: JSON.stringify({ operation: "approve", input }),
             });
-            assert.equal(unsupported.status, 409);
-            assert.deepEqual(await unsupported.json(), { error: "factoryPublicationUnavailable" });
+            assert.equal(unsupported.status, 422);
+            assert.deepEqual(await unsupported.json(), { error: "factoryInvalid" });
             const ledger = await service.ledger(actor, s.task.id);
             assert.deepEqual(ledger.approvals, []);
             assert.deepEqual(ledger.publications, []);

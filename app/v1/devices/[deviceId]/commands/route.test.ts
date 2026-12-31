@@ -28,9 +28,9 @@ const authenticateDevice = mock.fn(async () => ({ userId: 'owner', tokenId: 'tok
 const ownsDevice = mock.fn(async () => ({ id: 'device-1', enabled: true }) as object | null)
 const tokenActsAsDevice = mock.fn(async (_caller: { userId: string; tokenId: string }, _deviceId: string) => true)
 type Work = { commands: unknown[]; queuedRuns: string[] }
-type Check = { work: boolean; deviceCommand: { id: string; kind: 'redetect' | 'restart' | 'update' | 'uninstall' } | null }
+type Check = { work: boolean; foreman?: boolean; deviceCommand: { id: string; kind: 'redetect' | 'restart' | 'update' | 'uninstall' } | null }
 const deviceMayHaveWork = mock.fn(async (_deviceId: string, _skip: readonly string[], _options?: { mailboxNotices?: boolean; queued?: boolean; skipDeviceCommands?: readonly string[] }): Promise<Check> => ({ work: true, deviceCommand: null }))
-const deviceWork = mock.fn(async (_deviceId: string, _skip: readonly string[], _options?: { mailboxNotices?: boolean; queued?: boolean }): Promise<Work> => ({ commands: [], queuedRuns: [] }))
+const deviceWork = mock.fn(async (_deviceId: string, _skip: readonly string[], _options?: { mailboxNotices?: boolean; queued?: boolean; inputTokenId?: string }): Promise<Work> => ({ commands: [], queuedRuns: [] }))
 type Versions = { min: string; latest?: string }
 let releases: Versions | undefined
 const daemonVersions = mock.fn(async (): Promise<Versions> => releases ?? { min: '0.0.299' })
@@ -89,10 +89,10 @@ const params = { params: Promise.resolve({ deviceId: 'device-1' }) }
 test('work and an empty queue are answered at once and logged separately', async () => {
   const commands = [{ kind: 'stop', runId: 'run-1' }]
   deviceWork.mock.mockImplementation(async () => ({ commands, queuedRuns: [] }))
-  assert.deepEqual(await (await GET(request(), params)).json(), { commands })
+  assert.deepEqual(await (await GET(request(), params)).json(), { commands, foreman: null })
   assert.equal(logs[0].outcome, 'work')
   deviceWork.mock.mockImplementation(async () => ({ commands: [], queuedRuns: [] }))
-  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [] })
+  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [], foreman: null })
   assert.equal(logs[1].outcome, 'empty')
   assert.ok(logs.every(entry => entry.route === '/v1/devices/[deviceId]/commands'))
   assert.ok(!JSON.stringify(logs).includes('device-1'))
@@ -112,7 +112,7 @@ test('STDIO check configuration goes only to an authenticated capable owner devi
   const command: McpDeviceCheckCommand = { id: '6f1c2b8e-2a8e-4c39-9d1a-3b5d7c9e1f20', expiresAt: new Date(Date.now() + 60_000).toISOString(),
     server: { name: 'mcp_fixture', transport: 'stdio', command: 'node', args: [], env: { SERVICE_TOKEN: 'synthetic-mcp-owner-key' } } }
   pendingMcpChecks.mock.mockImplementation(async () => [command])
-  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [] })
+  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [], foreman: null })
   assert.equal(pendingMcpChecks.mock.callCount(), 0)
   const capable = () => { const value = request(); value.headers.set(MCP_CHECK_HEADER, '1'); return value }
   authenticateDevice.mock.mockImplementation(async () => null)
@@ -123,17 +123,17 @@ test('STDIO check configuration goes only to an authenticated capable owner devi
   assert.equal(pendingMcpChecks.mock.callCount(), 0)
   ownsDevice.mock.mockImplementation(async () => ({ id: 'device-1', enabled: false }))
   tokenActsAsDevice.mock.mockImplementationOnce(async () => false)
-  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [] })
+  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
   assert.equal(pendingMcpChecks.mock.callCount(), 0)
   assert.deepEqual(tokenActsAsDevice.mock.calls[0].arguments, [{ userId: 'owner', tokenId: 'token' }, 'device-1'])
-  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], mcpChecks: [command] })
+  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null, mcpChecks: [command] })
   assert.deepEqual(pendingMcpChecks.mock.calls[0].arguments, ['owner', 'device-1'])
   assert.ok(!JSON.stringify(logs).includes('synthetic-mcp-owner-key'))
 })
 
 test('a device with scheduling off is never offered queued runs', async () => {
   ownsDevice.mock.mockImplementation(async () => ({ id: 'device-1', enabled: false }))
-  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [] })
+  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [], foreman: null })
   assert.equal(deviceWork.mock.calls[0].arguments[2]?.queued, false)
 })
 
@@ -155,7 +155,7 @@ test('Files requests wake a capable daemon even when its ordinary inbox is empty
   pendingWorkspaceReads.mock.mockImplementation(async () => [command])
   const ordinary = request()
   const capable = new Request(ordinary, { headers: { ...Object.fromEntries(ordinary.headers), [WORKSPACE_REQUEST_HEADER]: '1' } })
-  assert.deepEqual(await (await GET(capable, params)).json(), { commands: [], workspaceRequests: [command] })
+  assert.deepEqual(await (await GET(capable, params)).json(), { commands: [], foreman: null, workspaceRequests: [command] })
   assert.equal(pendingWorkspaceReads.mock.callCount(), 1)
   assert.deepEqual(pendingWorkspaceReads.mock.calls[0].arguments.slice(2), [{ userId: 'owner', tokenId: 'token' }, 'device-1', [], { diff: false, git: false }])
   assert.equal(deviceWork.mock.callCount(), 0)
@@ -177,7 +177,7 @@ test('an old Files daemon receives Stop while pending Diff stays outside its cap
   })
   const ordinary = request()
   const capable = new Request(ordinary, { headers: { ...Object.fromEntries(ordinary.headers), [WORKSPACE_REQUEST_HEADER]: '1' } })
-  assert.deepEqual(await (await GET(capable, params)).json(), { commands })
+  assert.deepEqual(await (await GET(capable, params)).json(), { commands, foreman: null })
   assert.equal(pendingWorkspaceReads.mock.callCount(), 1)
   assert.equal(deviceWork.mock.callCount(), 1)
   assert.equal(logs[0].outcome, 'work')
@@ -199,7 +199,7 @@ test('Diff capability is passed independently and does not replace Stop delivery
   const ordinary = request()
   const capable = new Request(ordinary, { headers: { ...Object.fromEntries(ordinary.headers),
     [WORKSPACE_REQUEST_HEADER]: '1', [WORKSPACE_DIFF_REQUEST_HEADER]: '1' } })
-  assert.deepEqual(await (await GET(capable, params)).json(), { commands, workspaceRequests: [diff] })
+  assert.deepEqual(await (await GET(capable, params)).json(), { commands, foreman: null, workspaceRequests: [diff] })
   assert.equal(pendingWorkspaceReads.mock.callCount(), 1)
 })
 
@@ -219,7 +219,7 @@ test('Git capability reaches the request read without enabling Diff', async () =
   const ordinary = request()
   const capable = new Request(ordinary, { headers: { ...Object.fromEntries(ordinary.headers),
     [WORKSPACE_REQUEST_HEADER]: '1', [WORKSPACE_GIT_REQUEST_HEADER]: '1' } })
-  assert.deepEqual(await (await GET(capable, params)).json(), { commands, workspaceRequests: [git] })
+  assert.deepEqual(await (await GET(capable, params)).json(), { commands, foreman: null, workspaceRequests: [git] })
   assert.equal(pendingWorkspaceReads.mock.callCount(), 1)
 })
 
@@ -228,7 +228,7 @@ test('a Diff header alone cannot enable the Files command transport', async () =
   deviceWork.mock.mockImplementation(async () => ({ commands, queuedRuns: [] }))
   const ordinary = request()
   const unsupported = new Request(ordinary, { headers: { ...Object.fromEntries(ordinary.headers), [WORKSPACE_DIFF_REQUEST_HEADER]: '1' } })
-  assert.deepEqual(await (await GET(unsupported, params)).json(), { commands })
+  assert.deepEqual(await (await GET(unsupported, params)).json(), { commands, foreman: null })
   assert.equal(pendingWorkspaceReads.mock.callCount(), 0)
 })
 
@@ -238,7 +238,7 @@ test('unknown Diff header versions do not enable Diff on a Files daemon', async 
     const ordinary = request()
     const unsupported = new Request(ordinary, { headers: { ...Object.fromEntries(ordinary.headers),
       [WORKSPACE_REQUEST_HEADER]: '1', [WORKSPACE_DIFF_REQUEST_HEADER]: value } })
-    assert.deepEqual(await (await GET(unsupported, params)).json(), { commands: [] })
+    assert.deepEqual(await (await GET(unsupported, params)).json(), { commands: [], foreman: null })
     assert.deepEqual(pendingWorkspaceReads.mock.calls.at(-1)?.arguments[5], { diff: false, git: false })
   }
   assert.equal(pendingWorkspaceReads.mock.callCount(), 4)
@@ -251,7 +251,7 @@ test('Files request skip IDs are UUID-filtered and never disable normal stop del
   deviceWork.mock.mockImplementation(async () => ({ commands, queuedRuns: [] }))
   const ordinary = request(undefined, '', false, `&skipWorkspaceRequests=invalid,${id}`)
   const capable = new Request(ordinary, { headers: { ...Object.fromEntries(ordinary.headers), [WORKSPACE_REQUEST_HEADER]: '1' } })
-  assert.deepEqual(await (await GET(capable, params)).json(), { commands })
+  assert.deepEqual(await (await GET(capable, params)).json(), { commands, foreman: null })
   assert.deepEqual(pendingWorkspaceReads.mock.calls[0].arguments[4], [id])
   assert.equal(logs[0].outcome, 'work')
 })
@@ -261,7 +261,7 @@ test('answers at once and never waits, whatever wait the daemon asks for', async
   deviceMayHaveWork.mock.mockImplementation(async () => ({ work: false, deviceCommand: null }))
   const started = Date.now()
   const response = await GET(new Request('https://preview.example.test/mikka/v1/devices/device-1/commands?wait=25', { headers: { 'x-mikka-client-version': '0.0.456' } }), params)
-  assert.deepEqual(await response.json(), { commands: [] })
+  assert.deepEqual(await response.json(), { commands: [], foreman: null })
   assert.ok(Date.now() - started < 1_000)
   assert.equal(deviceMayHaveWork.mock.callCount(), 1, 'one cheap check, no idle loop')
   assert.equal(deviceWork.mock.callCount(), 0, 'nothing pending: the full read is skipped')
@@ -270,8 +270,8 @@ test('answers at once and never waits, whatever wait the daemon asks for', async
 
 test('one read finds both commands and queued runs, outside the runs the daemon already holds', async () => {
   deviceWork.mock.mockImplementation(async () => ({ commands: [], queuedRuns: ['run-new'] }))
-  assert.deepEqual(await (await GET(request(undefined, 'run-old'), params)).json(), { commands: [], queuedRuns: ['run-new'] })
-  assert.deepEqual(deviceWork.mock.calls[0].arguments, ['device-1', ['run-old'], { mailboxNotices: false, queued: true }])
+  assert.deepEqual(await (await GET(request(undefined, 'run-old'), params)).json(), { commands: [], foreman: null, queuedRuns: ['run-new'] })
+  assert.deepEqual(deviceWork.mock.calls[0].arguments, ['device-1', ['run-old'], { mailboxNotices: false, inputTokenId: 'token', queued: true }])
   assert.equal(logs[0].outcome, 'work')
 })
 
@@ -282,7 +282,7 @@ test('a daemon that sends daemonLatest gets the releases and its oldest pending 
   deviceMayHaveWork.mock.mockImplementation(async () => ({ work: false, deviceCommand: COMMAND }))
   const held = '0b9d4f6e-7a1c-4e2b-8f3d-5c6a7b8c9d0e'
   assert.deepEqual(await (await GET(request(undefined, '', false, `&daemonLatest=0.0.400&skipDeviceCommands=${held},not-a-uuid`), params)).json(),
-    { commands: [], deviceCommands: [COMMAND], daemonVersions: releases })
+    { commands: [], foreman: null, deviceCommands: [COMMAND], daemonVersions: releases })
   assert.deepEqual(deviceMayHaveWork.mock.calls[0].arguments[2]?.skipDeviceCommands, [held, 'not-a-uuid'], 'commands the daemon holds are left out')
   assert.equal(deviceWork.mock.callCount(), 0, 'no run work: the full read is skipped')
   assert.equal(daemonVersions.mock.callCount(), 1)
@@ -292,7 +292,7 @@ test('a daemon that sends daemonLatest gets the releases and its oldest pending 
 test('without daemonLatest, no releases or device commands are read', async () => {
   releases = { min: '0.0.299', latest: '0.0.401' }
   deviceMayHaveWork.mock.mockImplementation(async () => ({ work: false, deviceCommand: null }))
-  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [] })
+  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [], foreman: null })
   assert.equal(deviceMayHaveWork.mock.calls[0].arguments[2]?.skipDeviceCommands, undefined)
   assert.equal(daemonVersions.mock.callCount(), 0)
 })

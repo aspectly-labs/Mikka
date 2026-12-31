@@ -284,6 +284,9 @@ function isLineSuppressed(allowedByLine, line, ruleName) {
 }
 
 function isExcludedRelPath(relPath) {
+  // The daemon keeps mkdtemp build and package-test artifacts alongside
+  // its source, including the bundled service and its copied dependencies.
+  if (/^packages\/daemon\/\.retained-(?:build|package-test)-[a-zA-Z0-9]{6}(?:\/|$)/.test(relPath)) return true
   for (const prefix of EXCLUDED_REL_PREFIXES) {
     if (relPath === prefix || relPath.startsWith(`${prefix}/`)) return true
   }

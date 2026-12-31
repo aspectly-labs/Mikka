@@ -1,5 +1,6 @@
 // Recovery only for the documented pre-dispatch CLI interruption in run
 // 42418118236/job128547182838. No VM, task, shared credential or Bot is deleted.
+import { workerPath } from './workers.mjs'
 import { createHash } from 'node:crypto'
 import { auditTarget } from './auth-audit-production.mjs'
 import { createSessionClient, smokeAcceptanceAccount } from './cloud-startup.mjs'
@@ -24,12 +25,12 @@ export function interruptedFixtures({ profiles, bots, sessions, identity, worksp
   const found = profiles.filter(p => /^测试1505 [a-f0-9]{8} (claude_code|codex)$/.test(p.name ?? '') && within(p.createdAt))
   check(found.length <= 2, 'fixture_ambiguous')
   const prefixes = new Set(found.map(p => p.name.split(' ')[1]))
-  check(prefixes.size <= 1 && new Set(found.map(p => p.harness)).size === found.length, 'fixture_ambiguous')
+  check(prefixes.size <= 1 && new Set(found.map(p => p.routing?.harness)).size === found.length, 'fixture_ambiguous')
   for (const p of found) check(uuid(p.id) && p.version === 1 && !p.archivedAt && within(p.updatedAt)
     && p.description === 'Temporary startup measurement' && p.enabled === true
-    && p.name.endsWith(' ' + p.harness) && ['claude_code', 'codex'].includes(p.harness)
-    && p.model?.mode === 'fixed' && p.model.harness === p.harness && p.model.source?.kind === 'subscription'
-    && p.model.model === (p.harness === 'codex' ? 'gpt-6-luna' : 'claude-haiku-5-5'), 'fixture_changed')
+    && p.kind === 'custom' && p.routing?.place === 'cloud' && p.name.endsWith(' ' + p.routing.harness) && ['claude_code', 'codex'].includes(p.routing.harness)
+    && p.routing.source?.kind === 'subscription' && uuid(p.routing.source.connectionId)
+    && p.routing.model === (p.routing.harness === 'codex' ? 'gpt-6-luna' : 'claude-haiku-5-5'), 'fixture_changed')
   const matchingBots = found.length ? bots.items.filter(b => b.name === '测试1505 ' + [...prefixes][0] && !b.coordinator) : []
   check(!found.length || matchingBots.length === 1 && uuid(matchingBots[0].id), 'fixture_ambiguous')
   const oldSessions = sessions.filter(s => within(s.createdAt))
@@ -63,17 +64,17 @@ export async function recoverInterruptedLeaseAudit(env, { makeClient = createSes
       json: (path, body) => client.json(path.slice('/mikka'.length),
       body ? { ...post(body), headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1' } } : undefined) })
     check(uuid(workspaceId) && selected.teamWorkspaceConfirmed === true, 'scope_refused')
-    const listing = await client.json('/api/factory/agent-profiles?workspaceId=' + workspaceId)
+    const listing = await client.json(workerPath(workspaceId))
     const bots = await client.rpc('bots.pollBots', [])
     const sessions = await client.json('/api/auth/list-sessions')
-    const own = interruptedFixtures({ profiles: listing.profiles, bots, sessions, identity, workspaceId })
+    const own = interruptedFixtures({ profiles: listing.workers.filter(worker => worker.kind === 'custom'), bots, sessions, identity, workspaceId })
     botId = own.botId
     for (const p of own.profiles) {
-      const archived = await client.json('/api/factory/agent-profiles/' + p.id,
-        { ...post({ workspaceId, version: p.version }), method: 'DELETE' })
-      check(archived.profile?.id === p.id && archived.profile.archivedAt, 'archive_failed')
-      const reread = await client.json('/api/factory/agent-profiles/' + p.id + '?workspaceId=' + workspaceId)
-      check(reread.profile?.id === p.id && reread.profile.archivedAt && reread.profile.enabled === false, 'archive_failed')
+      const archived = await client.json(workerPath(workspaceId, p.id),
+        { ...post({ version: p.version }), method: 'DELETE' })
+      check(archived.worker?.id === p.id && archived.worker.archivedAt, 'archive_failed')
+      const reread = await client.json(workerPath(workspaceId, p.id))
+      check(reread.worker?.id === p.id && reread.worker.archivedAt && reread.worker.enabled === false, 'archive_failed')
       report.profilesArchived++
     }
     for (const s of own.sessions) {

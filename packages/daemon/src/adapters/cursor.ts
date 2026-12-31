@@ -4,7 +4,8 @@
 // isolated `CURSOR_CONFIG_DIR` (its login stays in the Keychain).
 // Chats live in the run's `CURSOR_DATA_DIR`, so a follow-up run copies the
 // earlier run's chats into its own before `session/load`.
-import { join } from "node:path"
+import { statSync } from "node:fs"
+import { delimiter, isAbsolute, join } from "node:path"
 
 import { claimRunDir, endedSession, spawnCli } from "../agents/child"
 import { carryHistory, prepareCursorHome } from "../agents/harness-home"
@@ -25,13 +26,34 @@ import {
 interface CursorAdapterOptions {
   /** The daemon's adapter state dir (per-run dirs and homes live under it). */
   stateDir: string
-  /** `agent` (or `cursor-agent` / `grok`) on PATH by default. */
+  /** `cursor-agent` (or `agent` / `grok`) on PATH by default. */
   binary?: string
   computerProvider?: ComputerSpecProvider
 }
 
 /** What a follow-up run copies from the earlier run's `CURSOR_DATA_DIR`. */
 const CURSOR_HISTORY = ["chats", "projects"]
+
+const CURSOR_CLI_NAMES = ["cursor-agent", "agent", "grok"] as const
+
+/** Locate an installed local Cursor / Grok Build CLI binary on PATH (or explicit override). */
+export function installedCursorBinary(override?: string): string | undefined {
+  const candidates = override
+    ? [override]
+    : (process.env.PATH ?? "")
+        .split(delimiter)
+        .filter(isAbsolute)
+        .flatMap((dir) =>
+          CURSOR_CLI_NAMES.map((name) =>
+            join(dir, process.platform === "win32" ? `${name}.exe` : name)
+          )
+        )
+  return candidates.find((file) => {
+    if (!isAbsolute(file)) return false
+    const info = statSync(file, { throwIfNoEntry: false })
+    return info?.isFile() && (process.platform === "win32" || Boolean(info.mode & 0o111))
+  })
+}
 
 /**
  * Builds the ACP launch argv for Grok Build (formerly Cursor).
@@ -103,13 +125,16 @@ export class CursorAdapter implements AgentAdapter {
       if (handoff) return endedSession(options.restartId, handoff)
     }
     ctx.clearHandoff()
-    const computerMcp = this.options.computerProvider?.(
-      options.runId,
-      options.policy
-    )
-    const argv = cursorAcpArgv(this.options.binary ?? "agent", options.model)
+    const computerMcp = options.localTurns ? options.localTurns.computer?.spec
+      : this.options.computerProvider?.(options.runId, options.policy)
+    const binary = options.localCli
+      ? installedCursorBinary(this.options.binary)
+      : this.options.binary ?? installedCursorBinary() ?? "agent"
+    if (!binary) throw new Error("The selected local Cursor CLI is no longer installed")
+    const argv = cursorAcpArgv(binary, options.model)
     ctx.assertLaunchInputs()
-    const servers = acpMcpServers(ctx, options.apps, computerMcp)
+    const local = options.localTurns?.bind(ctx)
+    const servers = acpMcpServers(local ? { mcpServer: () => local } : ctx, options.apps, computerMcp)
     const child = await spawnCli(argv, {
       cwd: ctx.worktree,
       env: {

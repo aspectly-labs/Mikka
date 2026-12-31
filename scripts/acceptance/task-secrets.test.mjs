@@ -174,13 +174,13 @@ async function normalCloudCase(changeDetail = () => {}, releaseAttestation, prod
       if (path === '/api/integrations/github') return { viewerId: ownerId, connected: true, repositories: [{ fullName: config.repository }] }
       if (path.startsWith('/api/issues/search?')) return { items: [], truncated: false, nextCursor: null }
       if (path === `/api/bots/${botId}`) return bot
-      if (path === '/api/factory/agent-profiles') {
+      if (path === '/api/factory/workers?workspaceId=' + workspaceId) {
         if (production) { sequence++; profileId = uuid(300 + sequence); issueId = uuid(400 + sequence); actualRunId = uuid(500 + sequence); machineEnded = false }
-        profile = { ...JSON.parse(init.body).profile, id: profileId, version: 1, digest }
+        profile = { ...JSON.parse(init.body), kind: 'custom', capabilityRole: 'implementer', id: profileId, version: 1, digest }
         createdProfileIds.add(profileId)
-        return { profile }
+        return { worker: profile }
       }
-      if (path.startsWith('/api/factory/agent-profiles/') && createdProfileIds.has(path.split('/').at(-1))) { assert.equal(init.method, 'DELETE'); return {} }
+      if (path.startsWith('/api/factory/workers/') && createdProfileIds.has(path.split('/').at(-1).split('?')[0])) { assert.equal(init.method, 'DELETE'); return {} }
       if (path === '/api/secrets/delivery?scope=personal') return { scope: 'personal', secrets: privateSecret ? [structuredClone(privateSecret)] : [] }
       if (path === '/api/secrets/delivery') {
         const command = JSON.parse(init.body); assert.equal(command.id, privateSecretId)
@@ -206,7 +206,7 @@ async function normalCloudCase(changeDetail = () => {}, releaseAttestation, prod
     async rpc(name, args) {
       calls.push(name)
       if (['task-runs.pollThreads', 'task-runs.pollTaskRuns'].includes(name)) return { items: [] }
-      if (name === 'model-api-keys.getApiKeys') { assert.deepEqual(args, [workspaceId]); return { apiKeyAfterQuota: false } }
+      if (name === 'model-api-keys.getApiKeys') { assert.deepEqual(args, [workspaceId]); return { quotaRecovery: 'owner_choice' } }
       if (name === 'model-order.getModelOrder') return { candidates: [{ harness: 'codex', model, source, credentialOwnerId: ownerId }] }
       if (name === 'bots.createBot') { bot = { ...args[0], id: botId }; return bot }
       const selected = { id: connectionId, provider: 'codex', modelId: model, route: { source: 'subscription', connectionId } }
@@ -706,7 +706,7 @@ test('workflow retains ordinary automatic mode and enables production canary onl
 })
 
 test('failures remain closed codes even when an exception carries a credential in message or cause', () => {
-  assert.equal(safeFailure(Error('task_secrets_paid_fallback_enabled')), 'task_secrets_paid_fallback_enabled')
+  assert.equal(safeFailure(Error('task_secrets_quota_recovery_unverified')), 'task_secrets_quota_recovery_unverified')
   assert.doesNotMatch(JSON.stringify(safeFailure(Error('PRIVATE_URL?token=PRIVATE_VALUE', { cause: Error('PRIVATE_CREDENTIAL') }))), /PRIVATE/)
 })
 
@@ -1315,10 +1315,11 @@ test('recovery requires the actual owner and exact workspace/task before retirin
       json: async (path, init) => {
         if (path === '/api/auth/get-session') return { user: { id: mismatch === 'owner' ? 'foreign' : f.ownerId, email } }
         if (path === `/api/bots/${botId}`) return { id: botId, name: f.report.resources.botName }
-        if (path === `/api/factory/agent-profiles/${profileId}?workspaceId=${f.workspaceId}`)
-          return { profile: { id: profileId, name: f.record.profileName, harness: 'codex', version: 1 } }
-        assert.equal(path, `/api/factory/agent-profiles/${profileId}`); assert.equal(init.method, 'DELETE')
-        calls.push('profile_archive'); return { profile: { id: profileId, archivedAt: new Date().toISOString(), enabled: false } }
+        assert.equal(path, '/api/factory/workers/' + profileId + '?workspaceId=' + f.workspaceId)
+        if (!init?.method) return { worker: { id: profileId, kind: 'custom', name: f.record.profileName, routing: { harness: 'codex' }, version: 1 } }
+        assert.equal(init.method, 'DELETE')
+        assert.deepEqual(JSON.parse(init.body), { version: 1 })
+        calls.push('profile_archive'); return { worker: { id: profileId, archivedAt: new Date().toISOString(), enabled: false } }
       },
       rpc: async (name, args) => {
         calls.push(name)

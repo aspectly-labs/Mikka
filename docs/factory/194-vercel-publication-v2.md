@@ -1,6 +1,6 @@
 # Vercel publication receipt V2
 
-Factory code candidates are accepted through the person's GitHub merge (#528). The production approval service [activates Skills](494-approve-and-publish.md). The [Factory ledger](1276-flow-v2.md#historical-monitor-attempts) retains historical Vercel publication receipts.
+Factory code candidates are accepted through the person's GitHub merge (#528). The production approval service [activates Skills](494-approve-and-publish.md). The [Factory ledger](flow.md#historical-monitor-attempts) retains historical Vercel publication receipts.
 
 This document records the historical publication format and its authorization conditions.
 

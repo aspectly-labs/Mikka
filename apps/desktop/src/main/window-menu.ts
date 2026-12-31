@@ -20,7 +20,6 @@ function menuCopy(locale: string) {
       newWindow: '新建窗口',
       newThread: '新建线程',
       newTab: '新建标签页',
-      duplicateTab: '复制标签页',
       copyUrl: '复制链接',
       reopenClosedTab: '重新打开已关闭的标签页',
       closeTab: '关闭标签页',
@@ -48,7 +47,6 @@ function menuCopy(locale: string) {
       newWindow: 'New Window',
       newThread: 'New Thread',
       newTab: 'New Tab',
-      duplicateTab: 'Duplicate Tab',
       copyUrl: 'Copy URL',
       reopenClosedTab: 'Reopen closed tab',
       closeTab: 'Close Tab',
@@ -97,6 +95,8 @@ export interface ApplicationMenuOptions {
   appName: string
   /** Packaged builds check for updates; development builds also get DevTools. */
   packaged: boolean
+  factory?: MenuItemConstructorOptions
+  disableUpdates?: boolean
   /** Sends a command to the focused Mikka window (IPC.appMenuCommand). */
   command(command: DesktopMenuCommand): void
   /** ⌘W: closes the main window's tab, or a child window. */
@@ -118,7 +118,7 @@ export function applicationMenu(options: ApplicationMenuOptions): MenuItemConstr
   const alias = (item: MenuItemConstructorOptions, accelerator: string): MenuItemConstructorOptions =>
     ({ ...item, id: item.id ? `${item.id}-alias` : undefined, accelerator, visible: false, acceleratorWorksWhenHidden: true })
   const settings: MenuItemConstructorOptions = { id: 'mikka-settings', label: copy.settings, accelerator: MENU_ACCELERATORS.settings, click: send({ type: 'settings.open' }) }
-  const updates: MenuItemConstructorOptions[] = options.packaged ? [{ id: 'mikka-check-for-updates', label: copy.checkForUpdates, click: options.checkForUpdates }] : []
+  const updates: MenuItemConstructorOptions[] = options.packaged && !options.disableUpdates ? [{ id: 'mikka-check-for-updates', label: copy.checkForUpdates, click: options.checkForUpdates }] : []
   const copyUrl: MenuItemConstructorOptions = { id: 'mikka-copy-url', label: copy.copyUrl, accelerator: MENU_ACCELERATORS.copyUrl, click: send({ type: 'tab.copyUrl' }) }
   const nextTab: MenuItemConstructorOptions = { id: 'mikka-next-tab', label: copy.nextTab, accelerator: MENU_ACCELERATORS.nextTab, click: send({ type: 'tab.next' }) }
   const previousTab: MenuItemConstructorOptions = { id: 'mikka-previous-tab', label: copy.previousTab, accelerator: MENU_ACCELERATORS.previousTab, click: send({ type: 'tab.previous' }) }
@@ -149,11 +149,11 @@ export function applicationMenu(options: ApplicationMenuOptions): MenuItemConstr
       label: copy.file,
       submenu: [
         { id: 'mikka-new-thread', label: copy.newThread, accelerator: MENU_ACCELERATORS.newThread, click: send({ type: 'thread.new' }) },
+        ...(options.factory ? [options.factory] : []),
         { id: 'mikka-add-computer', label: copy.addComputer, click: send({ type: 'computer.add' }) },
         { type: 'separator' },
         { id: 'mikka-new-window', label: copy.newWindow, accelerator: MENU_ACCELERATORS.newWindow, click: options.newWindow },
         { id: 'mikka-new-tab', label: copy.newTab, accelerator: MENU_ACCELERATORS.newTab, click: send({ type: 'tab.new' }) },
-        { id: 'mikka-duplicate-tab', label: copy.duplicateTab, click: send({ type: 'tab.duplicate' }) },
         copyUrl,
         alias(copyUrl, MENU_ACCELERATORS.copyUrlAlias),
         { type: 'separator' },

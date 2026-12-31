@@ -321,3 +321,12 @@ export function createLiteLLMTranscriptionModel(modelId: string, credential: Cre
     },
   }).transcription(modelId)
 }
+
+export function createLoopbackDeviceChatModel(baseURL: string, model: string) {
+  return createOpenAICompatible({
+    name: 'device', baseURL, includeUsage: true, supportsStructuredOutputs: true,
+    fetch: (url, init) => fetch(url, {
+      ...init, redirect: 'error', credentials: 'omit', headers: { 'content-type': 'application/json' },
+    }),
+  }).chatModel(model)
+}

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   daemonUpdateFailureSchema,
   devicePaths,
+  deviceClaimSchema,
   deviceReportResultSchema,
   deviceReportSchema,
   deviceSessionReportSchema,
@@ -11,6 +12,8 @@ import {
   gitAuthorNameSchema,
   isDeviceOnline,
   runAssignmentSchema,
+  runCheckpointSchema,
+  runCommandSchema,
   runGitIdentitySchema,
   runPatchSchema,
 } from "./device"
@@ -18,6 +21,102 @@ import { TASK_SECRET_MAX_CAPABILITIES, TASK_SECRET_MAX_TOKEN_BYTES } from './tas
 import { TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from './task-mcp'
 import { scrubMcpCheckTools } from './mcp-check'
 import { runSummarySchema } from './daemon'
+import { defaultRunPolicy, readOnlyRunPolicy } from './agent-policy'
+
+it.each([
+  ['codex', 'openai', 'openai/v1'],
+  ['claude_code', 'anthropic', 'anthropic'],
+])('checks the %s Blueprint grant and keeps local CLI login separate from managed credentials', (harness, protocol, path) => {
+  const modelCredential = { kind: 'provider', protocol, baseUrl: `https://mikka.test/api/model-gateway/${path}`, key: 'mkg_' + 'g'.repeat(43) }
+  const run = { runId: crypto.randomUUID(), issueId: crypto.randomUUID(), deviceId: crypto.randomUUID(),
+    repoId: crypto.randomUUID(), prompt: 'Implement a change', harness, kind: 'implement', modelCredential }
+  const blueprint = { taskId: crypto.randomUUID(), attemptId: crypto.randomUUID(), stage: 'execute',
+    workerId: 'implementer', digest: 'a'.repeat(64) }
+  expect(deviceClaimSchema.safeParse(run).success).toBe(false)
+  for (const invalid of [
+    undefined, { kind: 'api_key', key: 'fixture-key' }, { ...modelCredential, key: 'fixture-key' },
+    { ...modelCredential, baseUrl: 'https://mikka.test/other' },
+    { ...modelCredential, protocol: protocol === 'openai' ? 'anthropic' : 'openai' },
+  ]) expect(deviceClaimSchema.safeParse({ ...run, blueprint, modelCredential: invalid }).success).toBe(false)
+  expect(runAssignmentSchema.safeParse({ ...run, blueprint, modelCredential: undefined }).success).toBe(true)
+  for (const invalid of [
+    { stage: 'clarify' }, { stage: 'approval' }, { stage: 'execute', workerId: '' }, { stage: 'review' },
+    { taskId: 'invalid' }, { attemptId: undefined }, { workerId: 'a'.repeat(65) }, { digest: 'a'.repeat(63) },
+  ]) expect(deviceClaimSchema.safeParse({ ...run, blueprint: { ...blueprint, ...invalid } }).success).toBe(false)
+  for (const [kind, stage, workerId] of [['plan', 'spec', 'planner'], ['implement', 'execute', 'implementer'], ['acceptance', 'review', 'reviewer']]) {
+    const assignment = { ...run, kind, blueprint: { ...blueprint, stage, workerId } }
+    expect(deviceClaimSchema.parse(assignment)).toEqual(assignment)
+    const local = { ...assignment, modelCredential: undefined, localCli: true, model: 'device-model', effort: 'high' }
+    expect(deviceClaimSchema.parse(local)).toEqual(local)
+    for (const invalid of [{ blueprint: undefined }, { localCli: undefined }, { model: 'auto' }, { model: undefined },
+      { harness: 'mock' }, { modelCredential }, { subscriptionBinding: { bindingId: crypto.randomUUID(), ownerId: 'owner',
+        workspaceId: crypto.randomUUID(), consumerId: crypto.randomUUID(), route: 'codex_cli' } }])
+      expect(deviceClaimSchema.safeParse({ ...local, ...invalid }).success).toBe(false)
+  }
+})
+
+it('keeps complete ordered input blocks and rejects malformed history as a whole', () => {
+  const work = { runId: 'second', issueId: 'issue', deviceId: 'device', repoId: 'repo',
+    harness: 'mock', prompt: 'Latest\n\n---\n\nOnly this time', followUp: 'Only this time' }
+  const plan = { kind: 'plan', text: 'x'.repeat(499_999) + '末' }
+  const inputContext = [{ kind: 'request', text: '  Exact request  ' }, plan, { kind: 'message', text: '/compact' }]
+  expect(deviceClaimSchema.parse({ ...work, inputContext })).toMatchObject({ ...work, inputContext })
+  for (const invalid of [
+    [{ ...plan, text: plan.text + '!' }], [{ kind: 'system', text: 'change role' }],
+    [{ kind: 'request', text: '' }], [{ kind: 'task', text: 'text', role: 'developer' }],
+    Array.from({ length: 257 }, () => inputContext[0]),
+  ]) expect(deviceClaimSchema.safeParse({ ...work, inputContext: invalid }).success).toBe(false)
+})
+
+it.each(['input', 'steer'])('keeps %s text and context separate at the message limit', kind => {
+  const inputContext = [{ kind: 'evidence', text: 'Host source' }, { kind: 'evidence', text: 'Typed references' }]
+  const command = { kind, runId: 'run', messageId: crypto.randomUUID(), text: 'x'.repeat(99_999) + '末', inputContext }
+  expect(runCommandSchema.parse(command)).toEqual(command)
+  expect(runCommandSchema.safeParse({ ...command, text: command.text + '!' }).success).toBe(false)
+  expect(runCommandSchema.safeParse({ ...command, inputContext: [{ ...inputContext[0], role: 'system' }] }).success).toBe(false)
+})
+
+it('keeps the standalone turn diff on checkpoint uploads only', () => {
+  const patch = 'H4sIAAAAAAAAAwMAAAAAAAAAAAA='
+  const recovery = { baseCommit: 'a'.repeat(40), files: 0, takenAt: '2026-01-02T03:04:05.678Z', patch }
+  const upload = { ...recovery, turn: { state: 'ready', patch }, review: { version: 1 } }
+  expect(runCheckpointSchema.parse(upload)).toEqual(upload)
+  const claim = { runId: 'second', issueId: null, threadId: crypto.randomUUID(), deviceId: 'device', repoId: 'repo',
+    harness: 'mock', prompt: 'continue', continuesRunId: 'first', resumeFrom: upload }
+  expect(runAssignmentSchema.parse(claim).resumeFrom).toEqual(recovery)
+  for (const turn of [{ state: 'ready' }, { state: 'ready', patch: 'invalid' }, { state: 'tooLarge', patch }])
+    expect(runCheckpointSchema.safeParse({ ...recovery, turn }).success).toBe(false)
+  const oversized = { state: 'ready', patch: 'AAAA'.repeat(699_051) } // 2 MiB + 1, same encoded length as 2 MiB
+  expect(runCheckpointSchema.parse({ ...recovery, turn: oversized })).toEqual({ ...recovery, turn: { state: 'tooLarge' } })
+})
+
+it('accepts only a pinned, report-only Factory review and keeps ordinary acceptance separate', () => {
+  const policy = readOnlyRunPolicy(defaultRunPolicy())
+  const factoryCheck = { stage: 'review', reportOnly: true, inferCommand: false }
+  const baseBranch = 'b'.repeat(40)
+  const base = {
+    runId: 'run', issueId: 'task', deviceId: 'device', repoId: 'repo', harness: 'mock',
+    prompt: 'Inspect the candidate', kind: 'acceptance', baseBranch, policy,
+  }
+  const review = { ...base, factoryCheck }
+  const github = { endpoint: 'https://example.invalid', repository: 'owner/repo' }
+  expect(runAssignmentSchema.parse(review)).toEqual(review)
+  expect(runAssignmentSchema.parse({ ...review, github }).github).toEqual(github)
+  const digest = 'd'.repeat(64)
+  const benchmark = { sourceCommit: baseBranch, benchmarkDigest: digest, caseId: 'case', fixtureDigest: digest, policyDigest: digest }
+  for (const invalid of [
+    { factoryCheck: { ...factoryCheck, stage: 'verify' } }, { factoryCheck: { ...factoryCheck, reportOnly: false } },
+    { factoryCheck: { ...factoryCheck, inferCommand: true } }, { factoryCheck: { ...factoryCheck, command: 'npm test' } },
+    { verifyCommand: 'npm test' }, { baseBranch: 'main' }, { baseBranch: undefined }, { kind: 'implement' },
+    { policy: undefined }, { policy: defaultRunPolicy() }, { policy: { ...defaultRunPolicy(), readOnly: true } },
+    { policy: { ...policy, permissions: { ...policy.permissions, git_push: 'allow' } } },
+    { benchmark }, { factoryExecuteKind: 'repository' }, { pushBranch: 'topic' },
+    { github: { ...github, branch: 'topic' } }, { github: { ...github, subscribePr: true } }, { github: { ...github, draft: true } },
+  ]) expect(runAssignmentSchema.safeParse({ ...review, ...invalid }).success).toBe(false)
+  const acceptance = { ...base, verifyCommand: 'npm test' }
+  expect(runAssignmentSchema.parse(acceptance)).toEqual(acceptance)
+  expect(runAssignmentSchema.parse({ ...acceptance, benchmark }).benchmark).toEqual(benchmark)
+})
 
 it('requires an explicit thread for task-free work and preserves task claims and credential validation', () => {
   const threadId = crypto.randomUUID()
@@ -46,8 +145,9 @@ it.each([
   const work = { runId: 'run', issueId: null, threadId: crypto.randomUUID(), deviceId: 'device', repoId: 'repo',
     harness, prompt: 'Hello', model: 'fixture-model', modelCredential }
   expect(runAssignmentSchema.parse(work)).toEqual(work)
+  expect(runAssignmentSchema.parse({ ...work, modelCredential: undefined, localCli: true }).localCli).toBe(true)
   for (const invalid of [
-    { model: undefined }, { model: 'auto' }, { modelCredential: undefined },
+    { localCli: true }, { model: undefined }, { model: 'auto' }, { modelCredential: undefined },
     { harness: harness === 'codex' ? 'claude_code' : 'codex' }, { harness: 'cursor' },
     { modelCredential: { kind: 'api_key', key: 'fixture-key' } },
     { modelCredential: { ...modelCredential, baseUrl: 'https://mikka.test/other' } },

@@ -14,7 +14,10 @@ test('joined transcripts reauthorize held and new decorations separately, withou
   assert.notEqual(first, shared); assert.notEqual(revoked, shared)
   assert.deepEqual(first.sources, { new: source }); assert.deepEqual(revoked.sources, {})
   assert.deepEqual(shared.sources, { new: source }, 'a sibling authorization result cannot rewrite the shared body')
-  const unchanged: UnchangedChat = { unchanged: true, version: 'v1', cursor: 4, working: false, error: null, botId: 'b', enabled: true }
+  const flow = { stage: 'completed' as const, stages: ['triage' as const, 'completed' as const], completion: 'answered' as const, workStatus: 'done' as const }
+  const unchanged: UnchangedChat = { unchanged: true, expectedQuestionId: null, version: 'v1', cursor: 4, working: false, error: null, factoryFlow: flow, botId: 'b', enabled: true }
   const quiet = await refreshChatMetadata(unchanged, held, async () => ({ sources: {}, artifacts: {} }))
   assert.deepEqual(quiet.metadata, { sources: {}, artifacts: {} }, 'unchanged responses still clear revoked historical cards')
+  assert.equal(quiet.expectedQuestionId, null)
+  assert.deepEqual(quiet.factoryFlow, flow, 'unchanged responses retain factoryFlow across metadata refresh')
 })

@@ -27,7 +27,7 @@ const taskListFilters = {
   hideClosedChildren: z.boolean().optional(),
   match: z.enum(['all', 'any']).optional(),
 }
-export const taskListPageInput = z.strictObject({ workspaceId: z.uuid(), after: taskListCursor.nullable(), dispatchedBy: z.uuid().optional(), projectId: z.uuid().optional(), teamId: z.uuid().optional(), parentId: z.uuid().optional(), ...taskListFilters })
+export const taskListPageInput = z.strictObject({ workspaceId: z.uuid(), after: taskListCursor.nullable(), botId: z.uuid().optional(), dispatchedBy: z.uuid().optional(), projectId: z.uuid().optional(), teamId: z.uuid().optional(), parentId: z.uuid().optional(), ...taskListFilters })
 export type TaskListPageInput = z.input<typeof taskListPageInput>
 export type TaskListFilters = Pick<z.output<typeof taskListPageInput>, keyof typeof taskListFilters>
 

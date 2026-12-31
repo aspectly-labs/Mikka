@@ -160,7 +160,8 @@ export async function verifyBotPlan({ runtime, account, query, until, signal, pr
      WHERE "userId"=$1 AND "botId"=$2 AND message->>'role'='user' AND message#>>'{mikkaUserEvent,id}'=$3`,
     [account.userId, ordinaryBotId, original.id],
   ))[0]?.failed, true, 'A provider failure is projected as retryable')
-  assert.match(original.payload.text, /^<browser-note /)
+  assert.equal(original.payload.text, `/plan Bot plan acceptance ${runId}:failure`)
+  assert.equal(original.payload.notes[0].note, 'Retain this context when retrying')
   assert.equal((await browserRpc('coordinator.retryCoordinatorTurn', ordinaryBotId)).queued, true)
   const retried = await until(async () => (await query(`SELECT payload->>'submissionId' AS submission_id
     FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2 AND payload->>'taskRequestSourceEventId'=$3
@@ -168,7 +169,8 @@ export async function verifyBotPlan({ runtime, account, query, until, signal, pr
   const recoveredSource = await sourceEvent(retried.submission_id)
   const recovered = await settled({ ...failure, sessionId: recoveredSource.session_id, submissionId: retried.submission_id },
     defaultBot, { expected: `Plan verified ${runId}:failure` })
-  assert.match(recovered.payload.text, /^<browser-note /)
+  assert.equal(recovered.payload.text, original.payload.text)
+  assert.deepEqual(recovered.payload.notes, original.payload.notes)
   assert.notEqual(recovered.session_id, original.session_id)
   await progress(item, 'retry', `${original.session_id}:${original.turn_id} -> ${recovered.session_id}:${recovered.turn_id}`)
 

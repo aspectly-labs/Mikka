@@ -26,6 +26,24 @@ export const executionIdentitySchema = z.object({
   personalResourcePolicy: z.literal('requester_only'),
 })
 export type ExecutionIdentity = z.infer<typeof executionIdentitySchema>
+
+type ExecutionTarget = {
+  agentId: string | null
+  deviceId: string | null
+  deviceRepoId: string | null
+  agentDefinition: WorkerDefinitionSnapshot | null
+}
+
+/** Local checkouts belong to one device. In hosted execution the physical
+ * sandbox is ephemeral, but the assigned Agent, platform and payer are not. */
+export function sameExecutionTarget(prior: ExecutionTarget, next: ExecutionTarget): boolean {
+  if (!prior.agentId || prior.agentId !== next.agentId || !prior.deviceId || !next.deviceId) return false
+  const before = prior.agentDefinition?.executionIdentity?.billingAccount?.runtime
+  const after = next.agentDefinition?.executionIdentity?.billingAccount?.runtime
+  if (!isDeepStrictEqual(before, after)) return false
+  if (before?.kind === 'e2b' || before?.kind === 'cloudflare_sponsored') return true
+  return prior.deviceId === next.deviceId && prior.deviceRepoId === next.deviceRepoId
+}
 type Query = Pick<Pool | PoolClient, 'query'>
 type RunAuthority = { userId: string; botId: string | null; deviceId: string | null; agentDefinition: WorkerDefinitionSnapshot | null }
 
@@ -81,6 +99,11 @@ export async function freezeExecutionIdentity(query: Query, run: RunAuthority, m
     })
   }
   let model: ExecutionIdentity['billingAccount']['model'] = { kind: 'native_login', ownerId: run.userId, resourceId: run.deviceId, amount: 'provider_unknown' }
+  if (definition.modelSource === 'local_cli') {
+    if (device.kind !== 'local' || definition.pinnedDeviceId !== run.deviceId || definition.apiKey || definition.subscription || definition.credits)
+      return denied()
+    if (workspaceId && !await (await import('./personal-policy')).workspaceMemberCredentialsAllowed(query, workspaceId)) return denied()
+  }
   if (definition.apiKey && definition.subscription) return denied()
   if (definition.apiKey) {
     if (workspaceId) await assertOrganizationModelProvider(workspaceId, 'api-key', membership)
@@ -143,16 +166,17 @@ export async function executionIdentityForRun(query: Query, runId: string, userI
   return revalidateExecutionIdentity(query, run, membership)
 }
 
-/** Only the host's device handoff path calls this, after choosing another device owned by the same requester.
- * A dead source device need not be online. All non-device grants are checked again and retain their original identity. */
+/** A cloud task is admitted before its dedicated sandbox device exists.
+ * Registration may update that device while retaining the runtime and every other grant. */
 export async function rebindExecutionDevice(query: Query, run: RunAuthority, deviceId: string, membership?: Query): Promise<WorkerDefinitionSnapshot | null> {
   if (!run.agentDefinition?.executionIdentity) return run.agentDefinition
   const prior = executionIdentitySchema.parse(run.agentDefinition.executionIdentity)
+  if (prior.billingAccount.runtime.kind === 'local_device') return denied()
   const next = await freezeExecutionIdentity(query, { ...run, deviceId }, membership, prior.workspaceId)
   const standing = (identity: ExecutionIdentity) => ({ requester: identity.requester, botId: identity.botId, botOwner: identity.botOwner,
     executionPrincipal: identity.executionPrincipal, workspaceId: identity.workspaceId, outputOwner: identity.outputOwner,
-    resourceBindings: identity.resourceBindings.filter(binding => binding.kind !== 'device' && binding.kind !== 'e2b'),
-    model: identity.billingAccount.model.kind === 'native_login' ? { ...identity.billingAccount.model, resourceId: null } : identity.billingAccount.model, runtimeOwner: identity.billingAccount.runtime.ownerId, personalResourcePolicy: identity.personalResourcePolicy })
+    resourceBindings: identity.resourceBindings.filter(binding => binding.kind !== 'device'),
+    model: identity.billingAccount.model.kind === 'native_login' ? { ...identity.billingAccount.model, resourceId: null } : identity.billingAccount.model, runtime: identity.billingAccount.runtime, personalResourcePolicy: identity.personalResourcePolicy })
   if (!isDeepStrictEqual(standing(prior), standing(next))) return denied()
   return { ...run.agentDefinition, executionIdentity: next }
 }

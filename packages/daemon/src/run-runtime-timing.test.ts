@@ -1,5 +1,6 @@
 import { expect, it } from "vitest"
 import { HttpServerLink } from "./server-link-http"
+import { CLOUD_SERVER } from "./device-server"
 import { ServerUnreachableError } from "./errors"
 import { RunRuntimeTimings, RUNTIME_REQUEST_LIMIT, runRuntimeTimings } from "./run-runtime-timing"
 import { runIdHash } from "./tracing"
@@ -165,11 +166,18 @@ it("counts mailbox SSE and direct capture transports, and classifies skill reval
       new AbortController().signal, () => {})
     await mailbox?.close()
     await link.sendCapture(actualRun, "capture", { target: "server" } as import("@mikka/protocol/capture").CaptureUploadResponse["upload"], Buffer.from("private-capture"), "image/png")
-    await link.sendCapture(actualRun, "capture", { target: "storage", url: "https://storage.invalid/private", headers: {} } as import("@mikka/protocol/capture").CaptureUploadResponse["upload"], Buffer.from("private-capture"), "image/png")
+    const upload = { target: "storage", url: "https://storage.invalid/private", headers: {} } as const
+    const send = (client: HttpServerLink) => client.sendCapture(actualRun, "capture", upload, Buffer.from("private-capture"), "image/png")
+    await expect(send(link)).rejects.toThrow("Capture must be relayed by the selected server")
+    await send(new HttpServerLink(CLOUD_SERVER, async (url, init) => {
+      expect(String(url)).toBe(upload.url)
+      expect(init?.method).toBe("PUT")
+      return new Response(null, { status: 204 })
+    }))
     runRuntimeTimings.request("GET", `/v1/runs/${actualRun}/skill-receipt?receiptId=private`, undefined)(200)
     const receipt = observation.finish()!
     expect(receipt.requests.map(item => item.endpoint)).toEqual(["mailbox_operation", "mailbox_operation", "mailbox_operation", "task_data", "storage_transfer", "permission_check"])
     expect(receipt.requests.every(item => item.outcome === "ok")).toBe(true)
-    expect(JSON.stringify(receipt)).not.toMatch(/private|mkw_|mikka.invalid|storage.invalid/)
+    expect(JSON.stringify(receipt)).not.toMatch(/private|mkw_|mikka.invalid|storage.invalid|aspectlylabs/)
   } finally { observation.close() }
 })

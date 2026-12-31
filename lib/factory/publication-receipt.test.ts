@@ -5,7 +5,7 @@ import { FactoryError } from "./contract";
 import { publicationBindingHash } from "./publication-operation";
 import { checkedSkillReceipt } from "./publication-receipt";
 
-function fixture(environment = "preview") {
+function fixture(environment: "preview" | "production" = "preview") {
   const candidate = {
     repository: "fixture/Mikka",
     sha: "a".repeat(40),
@@ -27,7 +27,7 @@ function fixture(environment = "preview") {
     },
     eventId: randomUUID(),
     action: "activate_skill" as const,
-    target: "mikka-builtin:run-report",
+    target: "mikka-builtin:run-report" as const,
     targetEnvironment: environment,
   };
   const bindingHash = publicationBindingHash({
@@ -35,8 +35,9 @@ function fixture(environment = "preview") {
     candidate,
     authorization,
   });
+  const versionId = randomUUID();
   const receipt = {
-    reference: `skill:${randomUUID()}`,
+    reference: `skill-activation:${publicationId}:${versionId}:sha256:${"b".repeat(64)}`,
     verifiedTarget: {
       kind: "skill-activation",
       operationId: publicationId,
@@ -50,7 +51,7 @@ function fixture(environment = "preview") {
         version: 1,
         publicationId,
         bindingHash,
-        versionId: randomUUID(),
+        versionId,
         sha256: "b".repeat(64),
         proposalId: randomUUID(),
         evaluationId: randomUUID(),
@@ -62,7 +63,7 @@ function fixture(environment = "preview") {
   return { candidate, publicationId, authorization, bindingHash, receipt, check };
 }
 
-for (const environment of ["preview", "production"])
+for (const environment of ["preview", "production"] as const)
   test(`accepts exact candidate-bound Skill publication for ${environment}`, () => {
     fixture(environment).check();
   });
@@ -97,11 +98,12 @@ test("Skill publication rejects wrong action, kind, source, operation, target an
       f.receipt.verifiedTarget.skill.bindingHash = "malformed";
     },
     (f) => {
-      f.authorization.target = f.receipt.verifiedTarget.target = "mikka-builtin:other";
+      Object.assign(f.authorization, { target: "mikka-builtin:other" });
+      Object.assign(f.receipt.verifiedTarget, { target: "mikka-builtin:other" });
     },
     (f) => {
-      f.authorization.targetEnvironment = f.receipt.verifiedTarget.environment =
-        "local-acceptance";
+      Object.assign(f.authorization, { targetEnvironment: "local-acceptance" });
+      Object.assign(f.receipt.verifiedTarget, { environment: "local-acceptance" });
     },
     (f) => {
       f.receipt.verifiedTarget.reference = "other-reference";
@@ -118,7 +120,9 @@ test("shared assertion validates proof version and strict fields and requires tr
   for (const mutation of [
     { version: 2 },
     { versionId: "invalid" },
+    { versionId: randomUUID() },
     { sha256: "bad" },
+    { sha256: "c".repeat(64) },
     { proposalId: "invalid" },
     { evaluationId: "invalid" },
     { extra: "untrusted" },
@@ -132,7 +136,18 @@ test("shared assertion validates proof version and strict fields and requires tr
   assert.throws(f.check, FactoryError);
 });
 
-test("authorization hash binds candidate, action, target, environment and publication", () => {
+test("authorization hash rejects unsupported actions and targets", () => {
+  const f = fixture();
+  for (const change of [{ action: "deploy_preview" }, { target: "other" }, { targetEnvironment: "other" }]) {
+    const authorization = structuredClone(f.authorization);
+    Object.assign(authorization, change);
+    assert.throws(() => publicationBindingHash({
+      idempotencyKey: f.publicationId, candidate: f.candidate, authorization,
+    }), { code: "factoryPublicationBindingRequired" });
+  }
+});
+
+test("authorization hash binds candidate, owner, session, environment and publication", () => {
   const f = fixture();
   for (const change of [
     { idempotencyKey: randomUUID() },
@@ -140,11 +155,8 @@ test("authorization hash binds candidate, action, target, environment and public
     { authorization: { ...f.authorization, expiresAt: "2026-10-28T00:00:00.000Z" } },
     { candidate: { ...f.candidate, sha: "c".repeat(40) } },
     { candidate: { ...f.candidate, scope: "changed" } },
-    {
-      authorization: { ...f.authorization, action: "deploy_preview" as const },
-    },
-    { authorization: { ...f.authorization, target: "other" } },
-    { authorization: { ...f.authorization, targetEnvironment: "production" } },
+    { authorization: { ...f.authorization, ownerId: "another-owner" } },
+    { authorization: { ...f.authorization, targetEnvironment: "production" as const } },
     {
       authorization: {
         ...f.authorization,

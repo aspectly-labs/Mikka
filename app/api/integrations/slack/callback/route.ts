@@ -5,6 +5,7 @@ import { RouteResponse } from '@/lib/server-runtime/server'
 import { auth } from '@/lib/auth'
 import { withBasePath } from '@/lib/base-path'
 import { pool } from '@/lib/db'
+import { workspaceListChanged } from '@/lib/live/lists'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { installPlatform, redeemSlackCode, SLACK_CALLBACK_PATH, SLACK_INSTALL_RETURN_PATH, SLACK_STATE_COOKIE } from '@/lib/slack/install-provider'
 import { isSlackSettingsSection, SLACK_SETTINGS_RETURN_COOKIE } from '@/lib/slack/browser-return'
@@ -86,6 +87,7 @@ async function handle(request: Request) {
       if (!validCode) return
       const grant = await redeemSlackCode(platform, validCode)
       await acceptInstall(pool, session.user.id, workspace, grant)
+      await workspaceListChanged(pool, workspace, ['workspace_settings'])
     })
     if (validCode) {
       back.searchParams.set('installation', 'connected')

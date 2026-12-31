@@ -13,77 +13,29 @@ import {
 } from './execution-envelope'
 import { SubagentStore } from '../cloud-computer/subagents'
 
-test('Side Thread and Fork entrypoints converge onto unified Warp Factory outcome and seal GitHub writes for Q&A', () => {
-  const sideQa = buildFactoryExecutionEnvelope({
-    entrypoint: 'side_thread',
-    hasQuestion: true,
-    hasRepository: true,
-    requestedOutcome: 'pull_request',
-    needsSpec: true,
-  })
-  assert.equal(sideQa.outcome, 'answer')
-  assert.equal(sideQa.initialStage, 'execute')
-  assert.equal(sideQa.nextStageAfterExecute, null)
-  assert.equal(sideQa.skipsReviewAndApproval, true)
-  assert.equal(sideQa.githubWriteAllowed, false)
-  assert.equal(sideQa.readOnly, true)
-  assert.equal(sideQa.workStatus, 'waiting')
+test('only the thread entrypoint can bind a quoted question to a new thread', () => {
+  const answer = buildFactoryExecutionEnvelope({ entrypoint: 'thread', requestedOutcome: 'answer', hasRepository: true, needsSpec: true })
+  assert.equal(answer.initialStage, 'execute')
+  assert.equal(answer.nextStageAfterExecute, null)
+  assert.equal(answer.skipsReviewAndApproval, true)
+  assert.equal(answer.githubWriteAllowed, false)
+  assert.equal(answer.readOnly, true)
+  assert.equal(answer.workStatus, 'waiting')
+  for (const entrypoint of ['fork', 'side_thread'])
+    assert.equal(factoryExecutionEnvelopeSchema.safeParse({ ...answer, entrypoint }).success, false)
 
-  const sideDefault = buildFactoryExecutionEnvelope({
-    entrypoint: 'side_thread',
-    hasRepository: true,
-  })
-  assert.equal(sideDefault.outcome, 'answer')
-  assert.equal(sideDefault.githubWriteAllowed, false)
-  assert.equal(sideDefault.readOnly, true)
-
-  assert.equal(
-    resolveFactoryOutcome({ entrypoint: 'side_thread', requestedOutcome: 'pull_request', hasRepository: false }),
-    'answer',
-  )
-
-  const forkPullRequest = buildFactoryExecutionEnvelope({
-    entrypoint: 'fork',
-    parentOutcome: 'pull_request',
-    hasRepository: true,
-    needsSpec: true,
-  })
-  assert.equal(forkPullRequest.outcome, 'pull_request')
-  assert.equal(forkPullRequest.initialStage, 'spec')
-  assert.equal(forkPullRequest.nextStageAfterExecute, 'review')
-  assert.equal(forkPullRequest.skipsReviewAndApproval, false)
-  assert.equal(forkPullRequest.githubWriteAllowed, true)
-  assert.equal(forkPullRequest.readOnly, false)
-
-  const forkReadOnly = buildFactoryExecutionEnvelope({
-    entrypoint: 'fork',
-    parentOutcome: 'pull_request',
-    readOnly: true,
-    hasRepository: true,
-  })
-  assert.equal(forkReadOnly.outcome, 'answer')
-  assert.equal(forkReadOnly.githubWriteAllowed, false)
-  assert.equal(forkReadOnly.readOnly, true)
-
-  const forkNoRepo = buildFactoryExecutionEnvelope({
-    entrypoint: 'fork',
-    parentOutcome: 'pull_request',
-    hasRepository: false,
-  })
-  assert.equal(forkNoRepo.outcome, 'deliverable')
-  assert.equal(forkNoRepo.githubWriteAllowed, false)
-
-  assert.equal(readAgentDefinitionFactoryOutcome({ factoryExecution: sideQa }), 'answer')
-  assert.equal(readAgentDefinitionFactoryOutcome({ factoryExecution: forkPullRequest }), 'pull_request')
+  const pull = buildFactoryExecutionEnvelope({ entrypoint: 'thread', requestedOutcome: 'pull_request', hasRepository: true, needsSpec: true })
+  assert.equal(pull.initialStage, 'spec')
+  assert.equal(pull.nextStageAfterExecute, 'review')
+  assert.equal(pull.skipsReviewAndApproval, false)
+  assert.equal(pull.githubWriteAllowed, true)
+  assert.equal(readAgentDefinitionFactoryOutcome({ factoryExecution: answer }), 'answer')
+  assert.equal(readAgentDefinitionFactoryOutcome({ factoryExecution: pull }), 'pull_request')
   assert.equal(readAgentDefinitionFactoryOutcome({ factoryExecution: { outcome: 'forged' } }), undefined)
   assert.equal(readAgentDefinitionFactoryOutcome(null), undefined)
 })
 
 test('resolveFactoryOutcome fails closed when hasRepository is omitted (undefined) across all entrypoints', () => {
-  assert.equal(resolveFactoryOutcome({ entrypoint: 'side_thread', requestedOutcome: 'pull_request' }), 'answer')
-  assert.equal(resolveFactoryOutcome({ entrypoint: 'fork', requestedOutcome: 'pull_request' }), 'deliverable')
-  assert.equal(resolveFactoryOutcome({ entrypoint: 'fork', parentOutcome: 'pull_request' }), 'deliverable')
-  assert.equal(resolveFactoryOutcome({ entrypoint: 'fork', requestedOutcome: 'detect' }), 'deliverable')
   assert.equal(resolveFactoryOutcome({ entrypoint: 'group_chat', action: 'delegate', requestedOutcome: 'pull_request' }), 'deliverable')
   assert.equal(resolveFactoryOutcome({ entrypoint: 'group_chat', action: 'delegate', requestedOutcome: 'detect' }), 'deliverable')
   assert.equal(resolveFactoryOutcome({ entrypoint: 'automation', taskKind: 'dispatch_task', requestedOutcome: 'pull_request' }), 'deliverable')
@@ -93,11 +45,11 @@ test('resolveFactoryOutcome fails closed when hasRepository is omitted (undefine
 })
 
 test('buildFactoryExecutionEnvelope rejects contradictory review/approval/spec stages for answer outcomes', () => {
-  for (const stage of ['spec', 'review', 'verify', 'approval', 'publish', 'monitor'] as const) {
+  for (const stage of ['spec', 'review', 'approval', 'publish'] as const) {
     assert.throws(
       () => buildFactoryExecutionEnvelope({
-        entrypoint: 'side_thread',
-        hasQuestion: true,
+        entrypoint: 'thread',
+        requestedOutcome: 'answer',
         stage,
         taskStatus: 'waiting',
       }),
@@ -147,20 +99,48 @@ test('enforceSourceFactoryExecution inherits sealed envelopes and rejects outcom
   assert.equal(narrowed?.readOnly, true)
   assert.equal(narrowed?.githubWriteAllowed, false)
 
-  // Legacy schedule.codeReview: true without persisted factoryExecution still seals to answer/readOnly.
-  const legacyReview = enforceSourceFactoryExecution({ schedule: { codeReview: true } }, undefined)
-  assert.equal(legacyReview?.outcome, 'answer')
-  assert.equal(legacyReview?.readOnly, true)
-  assert.throws(
-    () => enforceSourceFactoryExecution({ schedule: { codeReview: true } }, 'pull_request'),
-    error => error instanceof FactoryError && error.code === 'factoryTransition',
-  )
+  const schedule = { codeReview: true }
+  for (const requested of [undefined, 'answer', 'pull_request'] as const) {
+    assert.throws(
+      () => enforceSourceFactoryExecution({ schedule }, requested),
+      error => error instanceof FactoryError && error.code === 'factoryTransition',
+    )
+  }
+  const review = enforceSourceFactoryExecution({ schedule, factoryExecution: deliverableEnvelope })
+  assert.equal(review?.outcome, 'answer')
+  assert.equal(review?.readOnly, true)
+  assert.equal(review?.githubWriteAllowed, false)
+  assert.equal(enforceSourceFactoryExecution({ schedule: { codeReview: false } }), null)
+  assert.equal(enforceSourceFactoryExecution({ text: 'Ordinary request' }), null)
 
   // Malformed persisted factoryExecution fails closed.
   assert.throws(
     () => enforceSourceFactoryExecution({ factoryExecution: { outcome: 'pull_request', forged: true } }, undefined),
     error => error instanceof FactoryError && error.code === 'factoryTransition',
   )
+})
+
+test('a direct file completes in its thread while issue-backed deliverables still go to review', () => {
+  const request = { entrypoint: 'thread', requestedOutcome: 'deliverable', taskStatus: 'passed' } as const
+  const direct = buildFactoryExecutionEnvelope({ ...request, issueId: null })
+  assert.equal(direct.initialStage, 'execute')
+  assert.equal(direct.nextStageAfterExecute, null)
+  assert.equal(direct.skipsReviewAndApproval, true)
+  assert.equal(direct.workStatus, 'done')
+  assert.equal(direct.githubWriteAllowed, false)
+  for (const issueId of [undefined, 'issue']) {
+    const assignment = buildFactoryExecutionEnvelope({ ...request, issueId })
+    assert.equal(assignment.nextStageAfterExecute, 'review')
+    assert.equal(assignment.skipsReviewAndApproval, false)
+    assert.equal(assignment.githubWriteAllowed, false)
+  }
+  // Promoting an envelope into an issue must not inherit the direct thread's shortcut.
+  const promoted = enforceSourceFactoryExecution({ factoryExecution: direct })!
+  assert.equal(promoted.envelope.nextStageAfterExecute, 'review')
+  assert.equal(promoted.envelope.skipsReviewAndApproval, false)
+  const readOnly = buildFactoryExecutionEnvelope({ ...request, issueId: null, readOnly: true })
+  assert.equal(readOnly.outcome, 'answer')
+  assert.equal(readOnly.githubWriteAllowed, false)
 })
 
 test('Group Chat turns and delegations converge onto unified Warp Factory envelope', () => {
@@ -480,13 +460,14 @@ test('Local Factory dispatch suppresses run_publications and preserves replay pa
 })
 
 test('Clarify-stage resolve preserves sealed answer outcome and skips spec even when needsSpec is true', async () => {
-  const { routeStage } = await import('./contract')
+  const { resolveBlueprintInitialStage } = await import('./blueprint-engine')
+  const { CORE_FACTORY_BLUEPRINT } = await import('./blueprint-spec')
   assert.equal(
-    routeStage({ missingInformation: [], missingPermissions: [], needsSpec: true, outcome: 'answer' }),
+    resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, { missingInformation: [], missingPermissions: [], needsSpec: true, outcome: 'answer' }),
     'execute',
   )
   assert.equal(
-    routeStage({ missingInformation: [], missingPermissions: [], needsSpec: true, outcome: 'pull_request' }),
+    resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, { missingInformation: [], missingPermissions: [], needsSpec: true, outcome: 'pull_request' }),
     'spec',
   )
 })

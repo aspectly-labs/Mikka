@@ -6,6 +6,8 @@ import { Pool, type QueryResult } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { seedFactoryDevice } from '../../tests/helpers/factory-resource-boundary'
+import { ALLOWED_MODEL } from '../../tests/support/allowed-model'
+import { seedWorkerAssignments } from '../../tests/support/worker-routing'
 import { seedBoundBot, seedIssue } from '../../tests/support/workspace-admin-db'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { requireProjectResourceLease } from '../project-resources/store'
@@ -62,7 +64,11 @@ test('Factory admission and replay hold their real Workspace and APP locks in or
     [owner, 'Dispatch lock fixture', `${randomUUID()}@example.invalid`])
   const workspaceId = await seedFixtureWorkspace(workspacePool, owner, 'team')
   const botId = await seedBoundBot(pool, workspaceId, owner)
-  const { agentId, repoId } = await seedFactoryDevice(pool, owner, workspaceId)
+  const { agentId, repoId, deviceId } = await seedFactoryDevice(pool, owner, workspaceId)
+  const { rows: [connection] } = await pool.query('SELECT id FROM byos_connections WHERE "ownerId"=$1 AND "workspaceId"=$2', [owner, workspaceId])
+  await seedWorkerAssignments(pool, { ownerId: owner, workspaceId }, {
+    place: 'device', agentId, deviceId, harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'subscription', connectionId: connection.id },
+  }, ['planner'])
   const issueId = await seedIssue(pool, owner, workspaceId), sourceEventId = randomUUID()
   await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
     VALUES ($1,$2,$3,$4,'user_message',$5,'{"text":"Plan a regression test."}',now())`, [sourceEventId, owner, botId, issueId, sourceEventId])

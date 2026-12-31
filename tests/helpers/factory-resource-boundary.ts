@@ -5,10 +5,11 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER, DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION, MIN_DAEMON_VERSION, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER } from '@mikka/protocol/device'
+import { REPO_ORIGIN_HEADER, RUN_INPUT_CONTEXT_HEADER, RUN_CREDENTIALS_HEADER, DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION, MIN_DAEMON_VERSION, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER } from '@mikka/protocol/device'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CLIENT_VERSION_HEADER, HOSTED_API_HEADERS } from '@mikka/protocol/version'
 import { ALLOWED_MODEL, codexWithModel, seedAllowedModel } from '../support/allowed-model'
+import { seedWorkerAssignments } from '../support/worker-routing'
 import { assertE2eTarget } from './e2e-target.mjs'
 import { seedFixtureWorkspace } from './task-workspace'
 import type { Pool } from 'pg'
@@ -38,8 +39,12 @@ export const resourceBoundReconcilerConstructor = (create: typeof createFactoryR
   (pool, store, questions, consumers, botId, automatic, boundary) =>
     create(pool, store, questions, consumers, botId, automatic, boundary ?? factoryResourceWorkspace(pool))
 
-export async function authorizeFactoryDevice(pool: Pool, userId: string, workspaceId: string, deviceId: string) {
-  await seedAllowedModel(pool, userId, { workspaceId, deviceIds: [deviceId] })
+export async function authorizeFactoryDevice(pool: Pool, userId: string, workspaceId: string, deviceId: string, agentId?: string) {
+  const { connectionId } = await seedAllowedModel(pool, userId, { workspaceId, deviceIds: [deviceId] })
+  if (agentId) await seedWorkerAssignments(pool, { ownerId: userId, workspaceId }, {
+    place: 'device', deviceId, agentId, harness: 'codex', model: ALLOWED_MODEL,
+    source: { kind: 'subscription', connectionId },
+  })
   await allowPush(pool, workspaceId)
 }
 
@@ -49,9 +54,9 @@ async function allowPush(pool: Pool, workspaceId: string) {
     ON CONFLICT ("workspaceId") DO UPDATE SET cli_run_policy=excluded.cli_run_policy`, [workspaceId])
 }
 
-export async function seedFactoryDevice(pool: Pool, userId: string, workspaceId: string) {
+export async function seedFactoryDevice(pool: Pool, userId: string, workspaceId: string, options: { configureWorkers?: boolean } = {}) {
   const device = await insertDevice(pool, userId, workspaceId)
-  await authorizeFactoryDevice(pool, userId, workspaceId, device.deviceId)
+  await authorizeFactoryDevice(pool, userId, workspaceId, device.deviceId, options.configureWorkers ? device.agentId : undefined)
   return device
 }
 
@@ -61,7 +66,7 @@ async function insertDevice(pool: Pool, userId: string, workspaceId: string) {
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"protocolVersion","sessionOpenedAt","lastSeenAt",harnesses)
     VALUES ($1,$2,'Factory HTTP fixture','local',$3,now(),now(),$4)`, [deviceId, userId, DAEMON_PROTOCOL_VERSION, JSON.stringify(codexWithModel)])
   await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId")
-    VALUES ($1,$2,'Factory HTTP fixture','codex',$3)`, [agentId, userId, deviceId])
+    VALUES ($1,$2,$4,'codex',$3)`, [agentId, userId, deviceId, `codex ${deviceId}`])
   await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl","verifyCommand")
     VALUES ($1,$2,$3,$4,$5,'node acceptance.mjs')`, [repoId, deviceId, userId, remoteKey(remoteUrl), remoteUrl])
   return { deviceId, agentId, repoId, workspaceId, remoteUrl }
@@ -135,6 +140,10 @@ export async function factoryClaimFixture(t: TestContext) {
   const scope = { ownerId: userId, workspaceId }
   await changeOrder(pool, scope, { kind: 'location', location: 'local' })
   await changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'api_key', keyId: key.id } }] })
+  await seedWorkerAssignments(pool, scope, {
+    place: 'device', deviceId: device.deviceId, agentId: device.agentId, harness: 'codex', model: ALLOWED_MODEL,
+    source: { kind: 'api_key', keyId: key.id },
+  })
   const token = await issueDeviceToken(userId)
   const headers = {
     ...HOSTED_API_HEADERS,
@@ -142,6 +151,7 @@ export async function factoryClaimFixture(t: TestContext) {
     [DEVICE_SESSION_HEADER]: String(DEVICE_SESSION_VERSION),
     [REPO_ORIGIN_HEADER]: '1',
     [RUN_CREDENTIALS_HEADER]: '1',
+    [RUN_INPUT_CONTEXT_HEADER]: '1',
     [MODEL_CREDENTIAL_HEADER]: '1',
     [MODEL_GATEWAY_LOOPBACK_HEADER]: '1',
   }

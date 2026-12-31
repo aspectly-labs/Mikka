@@ -5,7 +5,6 @@ import test from 'node:test'
 import pg from 'pg'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import type { CreateOnlyCommand } from '../lib/task-create-command'
 import type { WorkspaceTaskLabel } from '@mikka/protocol/task-labels'
 
 test('workspace task label HTTP management and real task writers preserve tenant, role and reference boundaries', { skip: !dbUrl }, async t => {
@@ -98,14 +97,18 @@ test('workspace task label HTTP management and real task writers preserve tenant
     } finally { await concurrent.query('ROLLBACK'); await concurrent.end() }
   })
 
-  const command = (labelIds: string[], extra: Partial<CreateOnlyCommand> = {}): CreateOnlyCommand => ({ version: 1, intent: 'create_only', requestId: randomUUID(), workspaceId: workspace.id,
-    title: 'Labelled task', content: { type: 'doc' }, status: 'todo', priority: 'normal', labelIds, ...extra })
-  const createTask = async (userId: string, labelIds: string[], extra: Partial<CreateOnlyCommand> = {}) => {
-    const result = await as(userId, () => tasks.createTaskOnly(command(labelIds, extra)))
-    assert.ok('taskId' in result, JSON.stringify(result))
-    return result.taskId!
+  const createTask = async (userId: string, labelIds: string[], { title = 'Labelled task', privateTask = false } = {}) => {
+    const created = await as(userId, () => tasks.saveIssue({ workspaceId: workspace.id, title, content: { type: 'doc' }, status: 'todo', priority: 'normal' }))
+    assert.ok('issue' in created)
+    const { issue } = created
+    if (privateTask) await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1`, [issue.id])
+    if (labelIds.length) {
+      const result = await as(userId, () => actions.updateIssueMetadata({ id: issue.id, revision: issue.revision, patch: { labelIds } }))
+      assert.ok('issue' in result && result.issue, JSON.stringify(result))
+    }
+    return issue.id
   }
-  const privateTask = await createTask(owner, [bug.id, review.id], { access: { kind: 'members', memberIds: [] } })
+  const privateTask = await createTask(owner, [bug.id, review.id], { privateTask: true })
   const memberTask = await createTask(member, [bug.id])
   const taskRow = async (id: string) => (await pool.query('SELECT revision,content,title FROM issues WHERE id=$1', [id])).rows[0]
   const refs = async (id: string) => (await pool.query('SELECT label_id FROM issue_label_refs WHERE issue_id=$1 ORDER BY position', [id])).rows.map(row => row.label_id)
@@ -130,15 +133,17 @@ test('workspace task label HTTP management and real task writers preserve tenant
     assert.ok('issue' in oldClient)
     assert.deepEqual(oldClient.issue!.metadata.labels, [{ name: 'Bug', color: 'red' }])
     assert.deepEqual(oldClient.issue!.metadata.labelIds, [bug.id])
-    const options = await as(member, () => actions.getNewTaskOptions(workspace.id))
+    const options = await as(member, () => actions.getIssuePropertyOptions(memberTask))
     assert.ok(options.labelRecords.some(label => label.id === review.id), 'an unused registry label is selectable')
     const taskOptions = await as(owner, () => actions.getIssuePropertyOptions(privateTask))
     assert.deepEqual(taskOptions.labelRecords, options.labelRecords)
     const { rows: countBefore } = await pool.query('SELECT count(*)::int n FROM issues WHERE "userId"=$1', [member])
-    const invalid = command([foreign.id])
-    assert.ok((await as(member, () => tasks.createTaskOnly(invalid))).error)
+    const snapshot = await taskRow(memberTask)
+    const invalid = await as(member, () => actions.updateIssueMetadata({ id: memberTask, revision: snapshot.revision, patch: { labelIds: [foreign.id] } }))
+    assert.equal(invalid.error, 'issueMetadataInvalid')
+    assert.deepEqual(await taskRow(memberTask), snapshot)
+    assert.deepEqual(await refs(memberTask), [bug.id])
     assert.deepEqual((await pool.query('SELECT count(*)::int n FROM issues WHERE "userId"=$1', [member])).rows, countBefore)
-    assert.equal((await pool.query('SELECT 1 FROM task_creation_receipts WHERE "requestId"=$1', [invalid.requestId])).rowCount, 0)
     assert.equal((await pool.query('SELECT 1 FROM workspace_issue_labels WHERE name=\'Unregistered\'')).rowCount, 0)
   })
 
@@ -238,7 +243,7 @@ test('workspace task label HTTP management and real task writers preserve tenant
 
   await t.test('an unrelated metadata action and registry edits leave the migrated private snapshots intact', async () => {
     const label = await create('Registry bug', 'red')
-    const taskId = await createTask(owner, [label.id], { access: { kind: 'members', memberIds: [] } })
+    const taskId = await createTask(owner, [label.id], { privateTask: true })
     const legacy = [{ name: 'Private only', color: 'gray' }, { name: 'PRIVATE ONLY', color: 'green' }]
     const client = await pool.connect()
     try {

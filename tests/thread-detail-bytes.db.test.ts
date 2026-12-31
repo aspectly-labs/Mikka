@@ -51,7 +51,9 @@ test('an open thread\'s later reads leave its prompt and report in the database 
     await pool.query('insert into issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState") values($1,$2,$3,$4,$5,$6,$7,\'bound\')', [issue, owner, 'Checkout task', JSON.stringify({ type: 'doc', content: [] }), 'doing', 'normal', await seedFixtureWorkspace(pool, owner)])
     await pool.query('insert into agent_runs(id,"userId","issueId","agentId",status,prompt,report,"promptTaskStart","promptTaskLength") values($1,$2,$3,$4,$5,$6,$7,0,$8)', [run, owner, issue, agent, 'running', prompt + instructions, JSON.stringify(report), Array.from(prompt).length])
     await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_build_object('model','selected-fixture') WHERE id=$1`, [run])
-    for (let seq = 1; seq <= 3; seq++) await chunk(seq)
+    await chunk(-1, { type: 'text', id: 'parent', text: 'Fork origin' })
+    await chunk(1, { type: 'text-delta', id: 't1', delta: 'part 1 ', copied: true })
+    for (let seq = 2; seq <= 3; seq++) await chunk(seq)
 
     assert.equal(await as(() => findThreadIssue(run)), null)
     await assert.rejects(as(() => getIssueThread(issue, run)), { code: 'runNotFound' })
@@ -64,6 +66,8 @@ test('an open thread\'s later reads leave its prompt and report in the database 
     assert.equal(first.value.thread.detail?.summary, 'Fixed the rounding.')
     assert.equal(first.value.promptOmitted, undefined)
     assert.deepEqual(first.value.context?.composerModel, { selected: 'selected-fixture', served: 'observed-fixture' })
+    assert.deepEqual(first.value.thread.attempts.map(attempt => attempt.modelLabel), ['observed-fixture'])
+    assert.deepEqual(first.value.chunks.map(row => row.copied), [true, undefined, undefined, undefined])
     assert.ok(first.bytes < prompt.length + JSON.stringify(report).length / 4, `the report's other fields stay in the database: ${first.bytes} B`)
 
     await t.test('group turn status is not a work thread, even after historical backfill', async () => {
@@ -159,16 +163,19 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       let before: import('../lib/thread-history').ThreadHistoryPosition | null = initial.historyPage.before
       while (before) {
         const older = await as(() => getOlderIssueThread(issue, run, before!))
+        assert.ok('chunks' in older)
         assert.ok(older.chunks.length + older.messages.length <= 500)
         history.unshift(older.chunks)
         before = older.before
       }
-      assert.equal(history.flat().length, 1204)
-      assert.equal(new Set(history.flat().map(row => row.chunk.delta)).size, 1204)
+      assert.deepEqual(history.flat().filter(row => row.copied).map(row => row.chunk.text), ['Fork origin'])
+      assert.equal(history.flat().length, 1205)
+      assert.equal(new Set(history.flat().map(row => row.chunk.delta)).size, 1205)
       await chunk(1205)
       const position = { chain: initial.historyPage.chain, count: initial.historyPage.count, position: initial.historyPage.latest }
       const next = await as(() => getIssueThread(issue, run, { kind: 'history', after: position }))
       assert.equal(next.historyPage?.append, true)
+      assert.equal(next.thread.attempts[0].modelLabel, 'observed-fixture')
       assert.equal(next.promptOmitted, true)
       assert.deepEqual(next.chunks.map(row => row.chunk.delta), ['part 1205 '])
       await pool.query(`INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES(gen_random_uuid(),$1,1206,'{"type":"text-delta","delta":"late event"}',now()-interval '1 day')`, [run])
@@ -176,6 +183,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       assert.equal(reset.historyPage?.append, false)
       assert.ok(reset.historyPage.before)
       const byRunOnly = await as(() => getOlderIssueThread(null, run, initial.historyPage!.before!))
+      assert.ok('chain' in byRunOnly)
       assert.equal(byRunOnly.chain, initial.historyPage.chain)
       await assert.rejects(as(() => getOlderIssueThread(randomUUID(), run, initial.historyPage!.before!)))
       const outsider = `thread-detail-outsider-${randomUUID()}`
@@ -241,6 +249,8 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         assert.equal((await read())?.served, 'observed-fixture')
         assert.equal((await patch(token, 'native', 'daemon-model')).status, 204)
         assert.deepEqual(await read(), { selected:'selected-fixture',served:'daemon-model' })
+        const live = await as(() => getIssueThread(issue, run, { kind: 'history' }))
+        assert.equal(live.thread.attempts[0].modelLabel, 'daemon-model')
         assert.equal((await patch(token, 'native', 'daemon-model')).status, 204)
         assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1',[run])).rows[0].status,'waiting_input')
         await pool.query("UPDATE agent_runs SET status='succeeded' WHERE id=$1",[run])
@@ -318,6 +328,20 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await pool.query('DELETE FROM run_messages WHERE id=ANY($1::uuid[])', [[answerId, ordinaryId, foreignAnswerId]])
         await pool.query('DELETE FROM agent_runs WHERE id=$1', [otherRun])
         await pool.query('DELETE FROM issues WHERE id=$1', [otherIssue])
+      }
+    })
+    await t.test('a continuation without an observation never inherits a model from the first attempt or requested defaults', async () => {
+      const child = randomUUID()
+      try {
+        await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","issueId","workspaceId",thread_id,"continuesRunId",status,"agentDefinition",report)
+          SELECT $2,"userId","agentId","issueId","workspaceId",thread_id,id,'running',"agentDefinition",'{"runtime":{"requestedModel":"requested-only"}}'
+          FROM agent_runs WHERE id=$1`, [run, child])
+        const read = async () => (await as(() => getIssueThread(issue, run, { kind: 'history' }))).thread.attempts.map(a => [a.runId, a.modelLabel])
+        assert.deepEqual(await read(), [[run, 'daemon-model'], [child, undefined]])
+        await pool.query('UPDATE agent_runs SET "observedModel"=$2 WHERE id=$1', [child, 'worker-v2'])
+        assert.deepEqual(await read(), [[run, 'daemon-model'], [child, 'worker-v2']])
+      } finally {
+        await pool.query('DELETE FROM agent_runs WHERE id=$1', [child])
       }
     })
     await t.test('the context estimate counts stored words by code point and ignores status frames', async () => {

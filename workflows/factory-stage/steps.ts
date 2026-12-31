@@ -2,7 +2,7 @@ import { withThreadWorkflowAuthority } from '@/lib/enterprise/execution-authorit
 import type { QuestionWake } from '@/lib/factory/questions/schema'
 import type { PausedPlanner } from '@/lib/factory/approved-spec-handoff'
 
-export async function handoffStage(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake, workflowRunId?: string, planner?: PausedPlanner) {
+export async function handoffStage(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, questionWake?: QuestionWake, workflowRunId?: string, planner?: PausedPlanner) {
   'use step'
   return withThreadWorkflowAuthority(actor, runId, async () => {
     const [{ pool }, { handoffFactoryCloudStage }] = await Promise.all([import('@/lib/db'), import('@/lib/factory/cloud-stage-handoff')])
@@ -12,8 +12,8 @@ export async function handoffStage(actor: { userId: string; workspaceId: string 
       if (await questionWakeClaimed(pool, actor, runId, questionWake, workflowRunId)) return true
       if (!await claimQuestionWake(pool, actor, runId, questionWake, workflowRunId)) return false
     }
-    console.info(JSON.stringify({ event: 'factory_cloud_handoff', runId, previousRunId, providerContinuation }))
-    const started = await handoffFactoryCloudStage(pool, actor, previousRunId, runId, providerContinuation, planner)
+    console.info(JSON.stringify({ event: 'factory_cloud_handoff', runId, previousRunId }))
+    const started = await handoffFactoryCloudStage(pool, actor, previousRunId, runId, planner)
     console.info(JSON.stringify({ event: 'factory_cloud_handoff_finished', runId, started: typeof started === 'object' ? { retryAt: started.retryAt } : started }))
     return started
   })

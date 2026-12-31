@@ -3,147 +3,55 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool, type PoolClient } from 'pg'
-import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { threadPromptView } from '../thread-prompt'
-import { cleanAllowedModels, seedAllowedModel } from '../../tests/support/allowed-model'
+import { readFile, readdir } from 'node:fs/promises'
+import { orderMigrations } from '../../scripts/migration-order.mjs'
+import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
+import { seedAllowedModel } from '../../tests/support/allowed-model'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
-import { createFactoryStore, type FactoryTask } from './store'
-import { factoryBinding } from './dispatch'
-import { FactoryError } from './contract'
-import { advanceFactoryRequest, continueActiveFactoryRequest } from './request-epoch'
-import { currentFactoryRequest } from './checks'
-import { factoryRecoveryHandoff, persistFactoryHandoff } from './handoff'
-import { sweepFactoryWatchdog, type WatchdogDependencies } from './watchdog'
+import { type FactoryTask } from './store'
+import { type WatchdogDependencies } from './watchdog'
 
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 process.env.MIKKA_BYOS_ENABLED = '1'
 
-function handoffFixture() {
-  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-  const task: FactoryTask = {
-    id: id(1), userId: 'handoff-owner', botId: null, issueId: id(2), scopeVersion: null,
-    sourceEventId: id(3), stage: 'execute', status: 'pending', revision: 3, attemptId: id(4), candidateId: id(5), reason: 'Continue',
-    route: { issueId: id(2), eventId: id(6), sourceEventId: id(3), rationale: 'Owner request', missingInformation: [], missingPermissions: [], needsSpec: false },
-  }
-  return { id, task }
-}
-
-test('handoff batches its bounded history without changing the existing Date and digest receipt', async () => {
-  const { id, task } = handoffFixture()
-  // These are the pg results before batching. PostgreSQL text retains both the
-  // offset and sub-millisecond fraction; the existing pg Date does not.
-  const timestamp = '2026-11-06 23:59:59.123456+05:30'
-  const date = new Date('2026-11-06T18:29:59.123Z')
-  const history = {
-    source: [{ id: task.sourceEventId, createdAt: date, text: 'Retain the exact output', title: 'Task', content: { type: 'doc', content: [] } }],
-    attempts: [{ id: id(7), stage: 'execute', status: 'passed', runId: id(8), reason: 'Done', candidateId: id(5), requestEpoch: id(9),
-      finishedAt: date, runStatus: 'succeeded', stopReason: 'submitted', error: null, deviceId: id(10), sessionId: 'fixture-session',
-      sha: 'a'.repeat(40), repository: 'fixture/repository', environment: 'test', candidateCreatedAt: date,
-      checkpointCommit: 'b'.repeat(40), checkpointAt: date, checkpointFiles: 2, unavailableReason: null }],
-    effects: [{ id: id(11), status: 'uncertain', action: 'merge', target: 'fixture-target',
-      receipt: { updatedAt: timestamp, nested: { finishedAt: timestamp }, note: 'x'.repeat(10001) }, candidateId: id(5), finishedAt: null }],
-    publications: [{ runId: id(8), status: 'processing', remoteKey: 'fixture/repository', branch: 'fixture-branch',
-      pullRequest: { number: 1, updatedAt: timestamp }, errorCode: null, updatedAt: date }],
-    operations: [{ operationId: id(12), status: 'uncertain', runId: id(8), action: 'fixture_observation', target: null, receipt: null, updatedAt: date }],
-    dependencies: [{ id: id(13), status: 'open', originRunId: id(8), kind: 'context' }],
-  }
-  let reads = 0
-  const writes: unknown[][] = []
-  const query = async (sql: string, ...parameters: unknown[][]) => {
-    const [values] = parameters
-    if (sql.startsWith('INSERT INTO factory_events')) { writes.push(values); return { rows: [] } }
-    assert.equal(parameters.length, 0, 'native multi-result queries must use the simple protocol')
-    reads++
-    return structuredClone(Object.values(history).map(rows => ({ command: 'SELECT', rows, rowCount: rows.length, fields: [] })))
-  }
-  const handoff = await persistFactoryHandoff({ query: query as PoolClient['query'] }, task)
-  // Captured from the six-read implementation: field order, nulls, masking,
-  // truncation, embedded JSON and timestamp precision all affect this digest.
-  assert.equal(handoff.digest, '7ce1b343a988b179b4782da14fb9574426ea99213c0625ef041b8df9502bb6ad')
-  assert.equal(handoff.goal.recordedAt, date.toISOString())
-  assert.equal(handoff.checkpoint?.storedAt, date.toISOString())
-  assert.equal(handoff.externalEffects.publications[0].updatedAt, date.toISOString())
-  assert.equal(handoff.externalEffects.effects[0].finishedAt, null)
-  assert.equal(handoff.externalEffects.effects[0].receipt.updatedAt, timestamp, 'receipt strings are not database Date columns')
-  assert.equal(handoff.externalEffects.effects[0].receipt.note.length, 10000)
-  assert.equal(writes.length, 1)
-  assert.equal(JSON.parse(writes[0][2] as string).digest, handoff.digest)
-  assert.equal(reads, 1, 'one database round trip returns the six original result sets')
-})
-
-test('handoff simple-query literals contain quotes, backslashes and SQL-like identifier text', async () => {
-  const { task } = handoffFixture()
-  Object.assign(task, {
-    id: String.raw`task'\; SELECT 'injected' --`, userId: String.raw`owner'\tail`,
-    issueId: String.raw`issue'\tail`, sourceEventId: String.raw`source'\tail`,
-  })
-  let reads = 0, writes = 0
-  const query = async (sql: string, ...parameters: unknown[][]) => {
-    if (sql.startsWith('INSERT INTO factory_events')) { writes++; return { rows: [] } }
-    reads++
-    assert.equal(parameters.length, 0)
-    assert.ok(sql.includes(String.raw`WHERE a."taskId"= E'task''\\; SELECT ''injected'' --' ORDER BY`))
-    assert.ok(sql.includes(String.raw`e."userId"= E'owner''\\tail'`))
-    assert.ok(sql.includes(String.raw`i.id= E'issue''\\tail'`))
-    assert.ok(sql.includes(String.raw`WHERE e.id= E'source''\\tail'`))
-    return Array.from({ length: 6 }, () => ({ command: 'SELECT', rows: [], rowCount: 0, fields: [] }))
-  }
-  await persistFactoryHandoff({ query: query as PoolClient['query'] }, task)
-  assert.equal(reads, 1)
-  assert.equal(writes, 1)
-})
-
-test('handoff rejects malformed native result sets before recording evidence', async () => {
-  const empty = { command: 'SELECT', rows: [], rowCount: 0, fields: [] }
-  const valid = Array.from({ length: 6 }, () => empty)
-  for (const response of [
-    { rows: [] }, valid.slice(1), [...valid, empty],
-    [{ ...empty, command: 'UPDATE' }, ...valid.slice(1)],
-    [{ ...empty, rows: null }, ...valid.slice(1)],
-    [{ ...empty, rows: [null] }, ...valid.slice(1)],
-  ]) {
-    let writes = 0
-    const query = async (sql: string) => {
-      if (sql.startsWith('INSERT INTO factory_events')) writes++
-      return response
-    }
-    await assert.rejects(persistFactoryHandoff({ query: query as PoolClient['query'] }, handoffFixture().task), /Invalid Factory handoff history/)
-    assert.equal(writes, 0)
-  }
-})
-
 test('PG: request epochs, stale completion fences and unattended handoff are durable', { skip: !dbUrl, timeout: 120000 }, async t => {
+  assert.ok(dbUrl)
+  // Recovery scans the oldest 40 eligible tasks across the installation.
+  // Isolate the whole sweep, including the independent membership checks.
+  const admin = new Pool({ connectionString: dbUrl, max: 1 })
+  const database = 'factory_continuity_' + randomUUID().replaceAll('-', '') + '_e2e'
+  await createTestDatabase(admin, database, 'template0')
+  const url = new URL('/' + database, dbUrl).toString()
+  t.mock.property(process, 'env', { ...process.env, E2E_DATABASE_URL: url, MIKKA_DATABASE_URL: url, DATABASE_URL: url, ORVILO_DATABASE_URL: url })
   await ownLiveRuntime(t)
-  const pool = new Pool({ connectionString: dbUrl, max: 8 })
+  const pool = new Pool({ connectionString: url, max: 8 })
   const [{ pool: appPool }, { workspacePool }] = await Promise.all([import('../db'), import('../workspace-db')])
+  t.after(async () => {
+    await dropTestDatabase(admin, database, pool, appPool, workspacePool)
+    await admin.end()
+  })
+  const migrations = new URL('../../drizzle/', import.meta.url)
+  for (const file of orderMigrations((await readdir(migrations)).filter(f => f.endsWith('.sql'))))
+    await pool.query(await readFile(new URL(file, migrations), 'utf8'))
+  const { createFactoryStore } = await import('./store')
+  const { factoryBinding } = await import('./dispatch')
+  const { FactoryError } = await import('./contract')
+  const { advanceFactoryRequest } = await import('./request-epoch')
+  const { factoryTurn } = await import('./worker-input')
+  const { factoryRecoveryHandoff, persistFactoryHandoff } = await import('./handoff')
+  const { sweepFactoryWatchdog } = await import('./watchdog')
   const owner = await seedUser(pool, 'factory-continuity')
   const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const agentId = await seedAgent(pool, owner)
   const store = createFactoryStore(pool, async (user, issue, tx) => user === owner && Boolean((await tx.query('SELECT id FROM issues WHERE id=$1 AND "userId"=$2', [issue, user])).rowCount), null, {})
-  const taskIds: string[] = []
-  t.after(async () => {
-    await pool.query('DELETE FROM operation_ledger WHERE "ownerId"=$1', [owner])
-    await pool.query('DELETE FROM factory_tasks WHERE id=ANY($1::uuid[])', [taskIds])
-    await pool.query('DELETE FROM coordinator_events WHERE "userId"=$1', [owner])
-    await pool.query('DELETE FROM agent_runs WHERE "userId"=$1', [owner])
-    await cleanAllowedModels(pool, [owner])
-    await pool.query('DELETE FROM agents WHERE "userId"=$1', [owner])
-    await pool.query('DELETE FROM devices WHERE "ownerId"=$1', [owner])
-    await pool.query('DELETE FROM bots WHERE "ownerId"=$1', [owner])
-    await pool.query('DELETE FROM workspace_environments WHERE "workspaceId"=$1', [workspace.id])
-    await pool.query('DELETE FROM issues WHERE "userId"=$1', [owner])
-    await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1', [workspace.id])
-    await pool.query('DELETE FROM mikka_workspaces WHERE id=$1', [workspace.id])
-    await pool.query('DELETE FROM "user" WHERE id=$1', [owner])
-    await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
-  })
   async function fixture() {
     const issueId = await seedIssue(pool, owner, workspace.id)
     const sourceEventId = randomUUID()
     await pool.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
       VALUES($1::uuid,$2,$3,'user_message',$1::text,$4)`, [sourceEventId, owner, issueId, JSON.stringify({ text: 'Write exactly 53 bytes and retain the null-input test.' })])
     const state = await store.route(owner, { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Owner request' })
-    taskIds.push(state.task.id)
     const runId = await seedRun(pool, { userId: owner, agentId, issueId, status: 'succeeded' })
     await pool.query(`UPDATE factory_attempts SET "runId"=$2,status='passed',"finishedAt"=now(),output=$3 WHERE id=$1`,
       [state.task.attemptId, runId, JSON.stringify({ requestEpoch: sourceEventId })])
@@ -168,30 +76,19 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
       (SELECT count(*)::int FROM coordinator_events WHERE "userId"=t."userId" AND "issueId"=t."issueId" AND kind='user_message') AS messages
       FROM factory_tasks t JOIN agent_runs r ON r.id=$2 WHERE t.id=$1`, [original.id, original.runId])).rows[0]
     const before = await snapshot()
-    assert.equal(await continueActiveFactoryRequest(pool, owner, original.runId,
-      'Forward the already accepted task; this is not a new owner request.', original.sourceEventId), true)
+    assert.equal((await advance(original, original.sourceEventId)).attemptId, original.attemptId)
     assert.deepEqual(await snapshot(), before)
     assert.equal(before.status, 'running')
     assert.equal(before.stopRequestedAt, null)
     assert.equal(before.attempts, 1)
     assert.equal(before.messages, 1)
-    assert.equal(await continueActiveFactoryRequest(pool, 'not-the-owner', original.runId,
-      'An event ID does not grant a different account authority.', original.sourceEventId), false)
-    assert.deepEqual(await snapshot(), before)
-  })
-
-  await t.test('a genuinely new authenticated request still replaces the current execution', async () => {
-    const original = await fixture()
-    await pool.query(`UPDATE factory_tasks SET status='running' WHERE id=$1`, [original.id])
-    await pool.query(`UPDATE factory_attempts SET status='running',"finishedAt"=NULL WHERE id=$1`, [original.attemptId])
-    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now(),"leaseExpiresAt"=now()+interval '90 seconds' WHERE id=$1`, [original.runId])
-    const sourceEventId = await followup(original, 'The owner now requests a different exact artifact.')
-    assert.equal(await continueActiveFactoryRequest(pool, owner, original.runId, 'Forward the new request.', sourceEventId), true)
-    const current = (await pool.query(`SELECT t."sourceEventId",t."attemptId",r."stopRequestedAt"
-      FROM factory_tasks t JOIN agent_runs r ON r.id=$2 WHERE t.id=$1`, [original.id, original.runId])).rows[0]
-    assert.equal(current.sourceEventId, sourceEventId)
-    assert.notEqual(current.attemptId, original.attemptId)
-    assert.ok(current.stopRequestedAt)
+    const next = await followup(original, 'Revisit the implementation.')
+    const pending = await snapshot()
+    await assert.rejects(advance(original, next), { code: 'factoryRunStillActive' })
+    assert.deepEqual(await snapshot(), pending)
+    await assert.rejects(store.route(owner, { issueId: original.issueId, sourceEventId: next,
+      eventId: randomUUID(), rationale: 'Still in progress' }), { code: 'factoryRunStillActive' })
+    assert.deepEqual(await snapshot(), pending)
   })
 
   await t.test('concurrent resend keeps one Task/epoch/attempt; old callbacks cannot finish or repair it', async () => {
@@ -210,11 +107,11 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     await assert.rejects(store.apply(owner, factoryBinding(original), randomUUID(), { action: 'finish', status: 'passed', reason: 'Late old report', evidence: [], output: {} }), (e: unknown) => e instanceof FactoryError && e.code === 'factoryStale')
     await assert.rejects(store.apply(owner, factoryBinding(original), randomUUID(), { action: 'repair', reason: 'Old review requested 53 bytes' }), (e: unknown) => e instanceof FactoryError && e.code === 'factoryStale')
     assert.equal((await pool.query('SELECT status FROM factory_attempts WHERE id=$1', [original.attemptId])).rows[0].status, 'passed', 'accepted history stays immutable')
-    const prompt = await currentFactoryRequest(pool, a)
-    assert.match(prompt, /74 bytes/)
-    assert.match(prompt, /retain the null-input test/)
-    assert.match(prompt, /supersedes/)
     const handoff = await persistFactoryHandoff(pool, a)
+    const turn = factoryTurn({}, handoff)
+    assert.match(turn.prompt, /74 bytes/)
+    assert.ok(!turn.inputContext.some(block => block.text.includes('retain the null-input test')), 'an earlier turn is not rebuilt as input')
+    assert.ok(turn.inputContext.some(block => block.kind === 'instructions' && block.text.includes('supersedes')))
     assert.equal(handoff.requestEpoch, id)
     assert.equal(handoff.completed[0].requestEpoch, original.sourceEventId)
     assert.equal(handoff.digest, (await persistFactoryHandoff(pool, a)).digest)
@@ -233,95 +130,6 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2', [owner, original.issueId])).rows[0].n, 1);
     await store.apply(owner, factoryBinding(next.task), randomUUID(), { action: 'cancel', reason: 'Fixture complete' });
   });
-
-  for (const entry of ['owner', 'route', 'allocated'] as const) await t.test(`a new request epoch handles its exact native queue (${entry})`, async () => {
-    const old = await fixture(), workspaceId = workspace.id, actor = { userId: owner, workspaceId }
-    const botId = await seedBoundBot(pool, workspaceId, owner)
-    const { writeQueuedThreadPlaceholder } = await import('../computer/queued-thread-placeholder')
-    await pool.query(`UPDATE factory_tasks SET status='running' WHERE id=$1`, [old.id])
-    await pool.query(`UPDATE factory_attempts SET status='running',"finishedAt"=NULL WHERE id=$1`, [old.attemptId])
-    await pool.query(`UPDATE agent_runs SET status='queued',"workspaceId"=$2 WHERE id=$1`, [old.runId, workspaceId])
-    const unrelated = await seedRun(pool, { userId: owner, workspaceId, agentId, issueId: old.issueId, status: 'queued' })
-    for (const runId of [old.runId, unrelated]) {
-      await pool.query('INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId, botId, workspaceId, owner])
-      await writeQueuedThreadPlaceholder(pool, actor, runId, botId, null)
-    }
-    if (entry === 'allocated') await pool.query(`UPDATE thread_machines SET "snapshotId"='codex',"templateKind"='codex',"issueId"=$2,
-      "workerLeaseId"=$3,"workerLeaseUntil"=now()+interval '1 minute',epoch=epoch+1 WHERE "runId"=$1`, [old.runId, old.issueId, randomUUID()])
-    const read = async (id: string) => (await pool.query(`SELECT r.status,r."stopRequestedAt",r."explicitStopRequested",r."finishedAt",to_jsonb(m) AS machine
-      FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [id])).rows[0]
-    const original = await read(old.runId), neighbor = await read(unrelated)
-    const sourceEventId = await followup(old, 'Use the new request before the original executor starts.')
-    const request = { issueId: old.issueId, sourceEventId, eventId: randomUUID(), rationale: 'Owner replacement' }
-    if (entry === 'owner') {
-      const { reconcileThreadMachine } = await import('../cloud-computer/thread-lifecycle')
-      const claimed = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
-      const observerPool = { query: async (text: string, values?: unknown[]) => {
-        const result = await pool.query(text, values)
-        if (text.includes("'reconcileId',$6::text,'reconcileUntil'") && result.rowCount === 1) {
-          claimed.resolve()
-          await release.promise
-        }
-        return result
-      } } as unknown as Pool
-      const observer = reconcileThreadMachine(observerPool, actor, old.runId, {
-        provider: { info: async () => assert.fail('only bookkeeping is in flight') },
-      })
-      try {
-        await Promise.race([claimed.promise, observer.then(() => assert.fail('expected a persisted observer claim'))])
-        assert.equal(await continueActiveFactoryRequest(pool, owner, old.runId, 'Use the new request.', sourceEventId,
-          { recordOwnerMessage: true, interrupt: true }), true)
-        const stopped = await read(old.runId)
-        release.resolve()
-        await observer
-        assert.deepEqual(await read(old.runId), stopped, 'the released old observer cannot undo the terminal record')
-      } finally {
-        release.resolve()
-        await observer
-      }
-    } else await store.route(owner, request)
-    const after = await read(old.runId)
-    assert.ok(after.stopRequestedAt)
-    assert.equal(after.explicitStopRequested, false, 'supersession is not an individual Stop click')
-    assert.deepEqual(await read(unrelated), neighbor)
-    if (entry === 'allocated') {
-      assert.deepEqual([after.status, after.finishedAt, after.machine], ['queued', null, original.machine],
-        'an allocated predecessor still awaits its own worker/provider acknowledgement')
-    } else {
-      assert.deepEqual([after.status, after.machine.state, after.machine.sandboxId, after.machine.operationId],
-        ['stopped', 'ended', null, original.machine.operationId])
-      assert.ok(after.finishedAt && after.machine.endedAt)
-    }
-
-    const { createFactoryReconciler } = await import('./reconcile')
-    const { rows: [next] } = await pool.query<FactoryTask>('SELECT * FROM factory_tasks WHERE id=$1', [old.id])
-    assert.equal(next.sourceEventId, sourceEventId)
-    assert.notEqual(next.attemptId, old.attemptId)
-    const runs: string[] = []
-    const reconcile = createFactoryReconciler(pool, store, undefined, {}, null, async (tx, authority, task) => {
-      assert.equal(task.attemptId, next.attemptId)
-      const runId = randomUUID()
-      await tx.query(`INSERT INTO agent_runs (id,"userId","workspaceId","agentId","issueId",status)
-        VALUES ($1,$2,$3,$4,$5,'queued')`, [runId, owner, workspaceId, agentId, old.issueId])
-      await tx.query('INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId, botId, workspaceId, owner])
-      await writeQueuedThreadPlaceholder(tx, actor, runId, botId, null)
-      await authority.apply(owner, factoryBinding(task), task.attemptId, { action: 'bind_run', runId }, tx)
-      runs.push(runId)
-      return undefined
-    })
-    await reconcile.run(owner, old.runId)
-    await reconcile.run(owner, old.runId)
-    assert.equal(runs.length, entry === 'allocated' ? 0 : 1, 'only the prior native acknowledgement may block the exact replacement')
-    if (entry !== 'owner') {
-      const replay = await store.route(owner, request)
-      assert.equal(replay.task.attemptId, next.attemptId)
-      assert.deepEqual(await read(old.runId), after)
-      if (runs[0]) {
-        const successor = await read(runs[0])
-        assert.deepEqual([successor.status, successor.stopRequestedAt, successor.machine.state], ['queued', null, 'starting'])
-      }
-    }
-  })
 
   await t.test('cancel closes the task and its waiting marker in the same transaction (#1863)', async () => {
     const original = await fixture()
@@ -378,7 +186,7 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     assert.equal(wakes, 1)
     assert.equal(dispatches, 0)
   })
-  await t.test('an older uncertain receipt survives a full handoff window and blocks lease recovery', async t => {
+  await t.test('an older uncertain receipt survives a full handoff window and blocks lease recovery', async () => {
     const task = await fixture()
     const pending = await advance(task, await followup(task, 'Continue the same work'))
     const operationId = randomUUID()
@@ -396,7 +204,6 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     // combined read lost either its owner or its task/run predicate.
     const foreign = await fixture()
     const excludedIds = [randomUUID(), randomUUID()]
-    t.after(async () => { await pool.query('DELETE FROM operation_ledger WHERE "operationId"=ANY($1::uuid[])', [excludedIds]) })
     for (const [index, other] of [{ owner: `${owner}-other`, runId: task.runId }, { owner, runId: foreign.runId }].entries()) {
       await pool.query(`INSERT INTO operation_ledger("operationId","ownerId","workspaceId",binding,"idempotencyKey",status,"attemptToken","runId")
         VALUES($1,$2,$3,$4,$5,'uncertain',$6,$7)`, [excludedIds[index], other.owner, workspace.id,
@@ -404,11 +211,17 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     }
     const visibleTask = 'Resume the current request. 🧪'
     const leaseRecovery = await factoryRecoveryHandoff(pool, { id: task.runId, userId: owner }, {
-      prompt: visibleTask + '\n\nSYNTHETIC_INTERNAL_STANDING_INSTRUCTION', promptTaskStart: 0, promptTaskLength: Array.from(visibleTask).length,
+      prompt: visibleTask, promptTaskStart: 0, promptTaskLength: Array.from(visibleTask).length,
     })
     assert.equal(threadPromptView(leaseRecovery.prompt, leaseRecovery.promptTaskStart, leaseRecovery.promptTaskLength).task, visibleTask)
-    assert.ok(leaseRecovery.promptTaskStart! > 0, 'the actual Factory request prefix moves the trusted range')
+    assert.equal(leaseRecovery.promptTaskStart, 0, 'recovery guidance does not alter the original request')
     assert.match(leaseRecovery.blocked ?? '', /Reconcile its existing receipt/)
+    const long = '🧪'.repeat(49_999)
+    const oversized = await factoryRecoveryHandoff(pool, { id: task.runId, userId: owner }, {
+      prompt: long, promptTaskStart: 0, promptTaskLength: Array.from(long).length,
+    })
+    assert.match(oversized.blocked ?? '', /Reconcile its existing receipt/)
+    assert.equal(oversized.prompt, long)
     await pool.query(`UPDATE factory_tasks SET "updatedAt"=now()-interval '2 minutes' WHERE id=$1`, [task.id])
     const count = dispatches
     await sweepFactoryWatchdog(pool, dependencies)
@@ -520,7 +333,7 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     }
   })
 
-  await t.test('2257 owner interrupt keeps its exact superseded run cancelled when a heartbeat revocation arrives first', async group => {
+  await t.test('device loss retains its native reason even after a stop request', async group => {
     const { persistRunCompletion } = await import('../run-publications')
     const device = randomUUID()
     await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,enabled) VALUES($1,$2,'epoch daemon','local',true)`, [device, owner])
@@ -533,17 +346,6 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
       return original
     }
     const terminal = async (id: string) => (await pool.query(`SELECT status,"stopReason","finishedAt" FROM agent_runs WHERE id=$1`, [id])).rows[0]
-    const superseded = await active()
-    const event = await followup(superseded, 'Stop this attempt and use a different input.')
-    const next = await advance(superseded, event)
-    assert.notEqual(next.attemptId, superseded.attemptId)
-    assert.equal(await persistRunCompletion(owner, superseded.runId, { stopReason: 'device_lost' }, randomUUID()), null)
-    assert.equal((await terminal(superseded.runId)).status, 'running')
-    await persistRunCompletion(owner, superseded.runId, { stopReason: 'device_lost' }, device)
-    const receipt = await terminal(superseded.runId)
-    assert.deepEqual([receipt.status, receipt.stopReason], ['cancelled', 'cancelled'])
-    await persistRunCompletion(owner, superseded.runId, { stopReason: 'device_lost' }, device)
-    assert.deepEqual(await terminal(superseded.runId), receipt)
     const ordinary = await active()
     // A stop flag alone also covers device and policy revocation.
     await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1`, [ordinary.runId])
@@ -558,7 +360,7 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
         [tokenId, owner, randomUUID(), device, workspace.id])
       await pool.query(`UPDATE agent_runs SET "deviceTokenId"=$2 WHERE id=$1`, [revoked.runId, tokenId])
       try {
-        await advance(revoked, await followup(revoked, 'Replace this request before its claim credential is revoked.'))
+        await assert.rejects(advance(revoked, await followup(revoked, 'Continue while busy.')), { code: 'factoryRunStillActive' })
         if (path === 'audited') assert.ok(await revokeDeviceCredential(pool, owner, tokenId))
         else {
           // Cloud device rotation and release retire the token directly without creating an audit row.

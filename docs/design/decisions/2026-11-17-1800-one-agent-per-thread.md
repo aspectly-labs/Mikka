@@ -1,7 +1,7 @@
 # 一个线程只用一个 Agent；每次派发都要点名 Agent
 
 - Date: 2026-11-17
-- **Status:** Accepted
+- **Status:** Superseded in part by [2026-12-30-0524](2026-12-30-0524-blueprint-worker-authority.md)
 - Source: Alex, 2026-11-17, 「要改」: approving no cross-Agent fallback and a required Agent on every dispatch.
 - Rule: —
 - Replaces:

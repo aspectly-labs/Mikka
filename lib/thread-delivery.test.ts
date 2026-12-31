@@ -13,8 +13,6 @@ test('non-compact controls and other delivery modes remain unchanged', () => {
   assert.equal(normalizeThreadDelivery('steer', { kind: 'client_composed' }), 'steer')
   assert.equal(normalizeThreadDelivery('steer', { kind: 'plan' }), 'steer')
   assert.equal(normalizeThreadDelivery('queue', { kind: 'compact' }), 'queue')
-  assert.equal(normalizeThreadDelivery('interrupt', { kind: 'compact' }), 'interrupt')
   assert.equal(normalizeThreadDelivery('afterRun', { kind: 'compact' }), 'afterRun')
-  assert.equal(normalizeThreadDelivery('version', { kind: 'compact' }), 'version')
   assert.equal(normalizeThreadDelivery(undefined, { kind: 'compact' }), undefined)
 })

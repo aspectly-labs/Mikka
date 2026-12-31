@@ -9,6 +9,7 @@ import { runChanged } from '../live/panels'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
 import { jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
+import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import { ComputerError } from '@/lib/computer/store'
 import { threadMachineTemplateKind, type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
@@ -18,6 +19,7 @@ import { hostedSnapshot } from './sponsored-task'
 import type { Actor } from './subagents'
 import { COMPUTE_SECONDS_SQL, RetainedTaskMachineUnavailable, revokeDeviceTokens, THREAD_MACHINE_SQL } from './thread-machines'
 import { type ThreadSnapshotRow } from './thread-machine-snapshots'
+import { safePointSettledSql } from '../run-safe-point'
 
 // Only the original machine may carry an acknowledged prelaunch cancellation
 // forward. This receipt never proves a checkpoint or permits a new placement.
@@ -27,7 +29,7 @@ export function cancelledBeforeLaunch(alias: 'p' | 'r') {
   return sql`${run}.status='cancelled' AND ${run}."stopReason"='cancelled'
     AND ${run}."stopRequestedAt" IS NOT NULL AND ${run}."leaseExpiresAt" IS NULL
     AND ${run}."startedAt" IS NOT NULL AND ${run}."deviceTokenId" IS NOT NULL
-    AND ${run}."sessionId" IS NULL AND ${run}."issueId" IS NULL AND ${run}."botId" IS NULL
+    AND ${run}."sessionId" IS NULL AND ${run}."issueId" IS NULL
     AND ${point}->>'session'='not_started' AND ${point}->>'checkpoint'='unavailable'
     AND ${point}->>'observedAt' IS NOT NULL AND NOT (${point} ? 'checkpointTakenAt')
     AND (${point}->>'workspace'='ready' OR (${point}->>'workspace'='absent' AND ${run}."worktreePath" IS NULL))`
@@ -40,11 +42,11 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
   const { rows: [run] } = await drizzle(client).execute<{ id: string; agentDefinition: typeof agentRuns.$inferSelect['agentDefinition'] }>(sql`
     SELECT r.id,r."agentDefinition" FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId"
       WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status IN ('succeeded','failed','stopped','cancelled')
-        AND r."stopRequestedAt" IS NULL AND r.report->'safePoint'->>'session'='exited'
+        AND r."stopRequestedAt" IS NULL AND ${safePointSettledSql('r')}
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
         AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
         AND EXISTS (SELECT 1 FROM ${agentRuns} n JOIN computer_run_bindings b ON b."runId"=n.id
-          WHERE n.id=${nextRunId} AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued'
+          WHERE n.id=${nextRunId} AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued' AND n."threadRelation" IS DISTINCT FROM 'fork'
             AND ${taskMachineContinuationSource(sql`COALESCE(n."continuesRunId", n."retryOf")`, sql`n.thread_id`)}
             AND n."stopRequestedAt" IS NULL AND (n."leaseExpiresAt" IS NULL OR n."leaseExpiresAt"<=now())
             AND b."ownerId"=r."userId" AND b."workspaceId"=${actor.workspaceId})
@@ -85,8 +87,8 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
   const nextKind = placement?.targetRemote ? placement.harness === 'claude_code' ? 'claude' : placement.harness === 'codex' ? 'codex' : null : 'desktop'
   const targetCompute = admittedTaskCompute(placement?.agentDefinition)
   const sourceCompute = admittedTaskCompute(run.agentDefinition)
-  const isNewSiblingRoot = (placement?.threadRelation === 'fork' || placement?.threadRelation === 'side') && !placement.retryOf && !placement.continuesRunId
-  if (!placement || isNewSiblingRoot ||
+  const sideRoot = placement?.threadRelation === 'side' && !placement.retryOf && !placement.continuesRunId
+  if (!placement || sideRoot ||
     targetCompute?.provider !== 'e2b' || placement.sourcePath !== placement.targetPath || placement.sourceRemote !== placement.targetRemote || threadMachineTemplateKind(machine) !== nextKind ||
     (targetCompute.sku && sourceCompute?.sku && targetCompute.sku.size !== sourceCompute.sku.size) ||
     (placement.agentDefinition?.taskCompute?.requireVerifiedHardware === true && run.agentDefinition?.taskCompute?.requireVerifiedHardware !== true)) {
@@ -173,22 +175,59 @@ export async function adoptTaskMachine(
   return transferMachine(client, actor, runId, run, previous)
 }
 
+/** The Foreman queued this child on the original desktop checkout.
+ * Roll back a competing transfer and refuse to replace a lost sandbox. */
+export function retainedDesktopContinuation(run: Pick<typeof agentRuns.$inferSelect,
+  'issueId' | 'continuesRunId' | 'dispatchKey' | 'deviceId' | 'deviceRepoId'> & { remoteUrl: string | null },
+  machine: { sandboxId: string | null; deviceId: string | null; repoId: string | null } | undefined) {
+  if (run.remoteUrl || !run.issueId || !run.continuesRunId || !run.dispatchKey?.startsWith('standalone:')) return false
+  if (!machine?.sandboxId || machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId)
+    throw new RetainedTaskMachineUnavailable()
+  return true
+}
+
 type TransferMachine = ThreadSnapshotRow & {
   runId: string; deviceId: string; repoId: string; state: string; snapshotId: string; snapshotTakenAt: Date | null
 }
 
 type StandaloneReuse = 'quota' | 'lease_lost' | 'followup'
 
+/** A new native session can keep the worktree only when this exact owner
+ * submission, execution grant and successor all name the same choice. */
+const ownerSelectedAccount = sql`n."agentDefinition"#>>'{modelDispatch,mode}'='picked'
+  AND n."sessionId" IS NULL AND n."questionContinuation" IS NULL
+  AND EXISTS (
+    SELECT 1 FROM factory_thread_turns f
+    JOIN factory_attempts handoff ON handoff.id=f.attempt_id AND handoff.stage='clarify' AND handoff.status='passed'
+      AND handoff.output->>'foremanOutcome'='execution'
+      AND handoff.output#>>'{delegation,continuation,runId}'=r.id::text
+    JOIN factory_attempts worker ON worker."runId"=n.id AND worker.stage='execute'
+      AND worker."taskId"=handoff."taskId" AND worker.output->>'foremanEventId'=handoff.id::text
+    JOIN factory_tasks task ON task.id=worker."taskId" AND task."attemptId"=worker.id AND task.status<>'revoked'
+      AND task."userId"=r."userId" AND task."workspaceId"=r."workspaceId" AND task."threadId"=r.thread_id
+      AND task."botId"=r."botId" AND task."issueId" IS NULL
+    WHERE f.worker_run_id=n.id AND f.thread_id=r.thread_id AND f.owner_id=r."userId" AND f.workspace_id=r."workspaceId"
+      AND f.bot_id=r."botId" AND f.outcome='execution' AND f.request_hash=n."dispatchFingerprint"
+      AND n."dispatchKey"='thread:' || r.id::text || ':' || f.attempt_id::text
+      AND f.settings#>>'{workerModel,model}'=n."agentDefinition"->>'model'
+      AND f.settings#>'{workerModel,source}'=n."agentDefinition"#>'{modelDispatch,entry,source}'
+      AND (f.settings#>>'{workerModel,effort}' IS NULL OR f.settings#>>'{workerModel,effort}'=
+        COALESCE(n."agentDefinition"#>>'{agentProfile,effort}',n."agentDefinition"#>>'{modelDispatch,effort}')))`
+
 /** Check the retained machine before queueing, then repeat under write locks
  * with the exact persisted successor before moving custody. A quota fallback
  * may change its model credential, never its placement or harness. */
 export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string,
-  request: StandaloneReuse | { runId: string; botId: string; stopping?: boolean }) {
+  request: StandaloneReuse | { runId: string; botId: string; stopping?: boolean }, foremanAttemptId?: string) {
   const { LEASED_RUN_STATUSES } = await import('../run-retry')
+  // After admission the successor owns the current attempt, while the
+  // predecessor still owns the machine until this transfer commits.
+  const currentId = typeof request === 'object' ? request.runId : sourceId
   const terminal = sql`r.status IN ('succeeded','failed','stopped','cancelled')`
   const lost = sql`r.status='failed' AND r."stopReason"='device_lost'`
   const exhausted = sql`r.status='failed' AND r."stopReason" IN ('quota_exhausted','provider_failure')`
   const exited = sql`r.report->'safePoint'->>'session'='exited'`
+  const settled = safePointSettledSql('r')
   let eligible = terminal
   if (request === 'quota') {
     eligible = sql`r."stopRequestedAt" IS NULL AND ${exited}
@@ -209,8 +248,8 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
         AND n."agentDefinition"->'projectExecution'=r."agentDefinition"->'projectExecution'
         AND n."agentDefinition"->'taskCompute' IS NOT DISTINCT FROM r."agentDefinition"->'taskCompute'
         AND n.status='queued' AND (n."stopRequestedAt" IS NOT NULL)=${request.stopping === true}
-        AND n."issueId" IS NULL AND n."botId" IS NULL AND n."deletedAt" IS NULL
-        AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ${sameModel})
+        AND n."issueId" IS NULL AND n."botId"=r."botId" AND n."deletedAt" IS NULL
+        AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ((${sameModel}) OR (${ownerSelectedAccount})))
           OR (n."retryOf"=r.id AND n."continuesRunId" IS NULL AND r."stopRequestedAt" IS NULL
             AND ((${lost} AND n.attempt=r.attempt+1 AND ${sameModel})
               OR (${exhausted} AND n.attempt=r.attempt AND ${exited})))))`
@@ -224,7 +263,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
   // successful exit lets the successor supersede observation/parking only.
   // Park takes the same run and machine locks before issuing a provider pause.
   const completedTurn = sql`${explicit} AND r.status='succeeded' AND r."stopRequestedAt" IS NULL
-    AND r."leaseExpiresAt" IS NULL AND ${exited} AND m."workerLeaseId" IS NULL
+    AND r."leaseExpiresAt" IS NULL AND ${settled} AND m."workerLeaseId" IS NULL
     AND m.state IN ('running','paused') AND m."snapshotState" IS DISTINCT FROM 'creating'
     AND m.lifecycle->>'owner'='run-recovery'`
   const stoppedUnclaimed = sql`${explicit} AND r.status='stopped' AND r."stopRequestedAt" IS NOT NULL
@@ -250,9 +289,10 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
     JOIN ${bots} c ON c.id=b."botId" AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."archivedAt" IS NULL
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"
     WHERE r.id=${sourceId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+      AND EXISTS (${standaloneRunBinding(actor.userId, actor.workspaceId, currentId, false, request === 'followup' ? foremanAttemptId : undefined)})
       AND ${eligible} AND r.kind='implement' AND r."parentRunId" IS NULL AND r."threadRelation" IS NULL
-      AND t.kind='work' AND t.issue_id IS NULL AND t.bot_id IS NULL AND t.archived_at IS NULL
-      AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
+      AND t.kind='work' AND t.issue_id IS NULL AND t.bot_id=c.id AND t.archived_at IS NULL
+      AND r."issueId" IS NULL AND r."botId"=t.bot_id AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
       AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
       AND m."issueId" IS NULL AND m."snapshotId"<>${hostedSnapshot}
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())
@@ -264,7 +304,7 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
           OR ((${completedTurn}) AND m.lifecycle->>'phase'='pause_requested')
           OR (m.state='error' AND ${retained}))
         AND ((${retained}) OR (${explicit} AND ${cancelledBeforeLaunch('r')})
-          OR (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
+          OR (${settled} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
           AND NOT ${sql.raw(THREAD_MACHINE_SQL.unconfirmedNativeExitSql)})))
       AND NOT EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s."runId"=r.id)
     ${typeof request === 'object' ? sql`FOR UPDATE OF r,m` : sql`FOR SHARE OF r,m`} FOR SHARE OF t,c,b,d,repo`)
@@ -276,8 +316,8 @@ export async function standaloneMachineSource(client: Pick<PoolClient, 'query'>,
   return threadMachineTemplateKind(previous) === kind ? previous : null
 }
 
-export async function canReuseStandaloneMachine(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string, mode: StandaloneReuse) {
-  return Boolean(await standaloneMachineSource(client, actor, sourceId, mode))
+export async function canReuseStandaloneMachine(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string, mode: StandaloneReuse, foremanAttemptId?: string) {
+  return Boolean(await standaloneMachineSource(client, actor, sourceId, mode, foremanAttemptId))
 }
 
 export async function adoptStandaloneMachine(client: PoolClient, actor: Actor, runId: string, botId: string, sourceId: string) {

@@ -2,7 +2,9 @@ import { addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evi
 import { observePoolCommits } from '../db/commit-effects';
 import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { builtinGateway } from '../builtin-gateway/runtime';
-import { createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
+import { createFactoryStore } from './store';
+import { blueprintReceipt } from './blueprint-spec';
+import { createFactorySpecApproval } from './spec-approval';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { factoryTestLifecycle } from "../../tests/helpers/factory-test-authority";
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
@@ -26,7 +28,6 @@ import { createFactoryReconciler } from "./reconcile";
 import { queueFactoryRun } from "../agent-runs";
 import { overrideDeploymentSwitch } from "../deployment-switches";
 import { resourceBoundFactoryDispatch, seedFactoryDevice } from "../../tests/helpers/factory-resource-boundary";
-import { runPromptParts } from "../run-prompt";
 import { digest } from "../agent-kit/definition";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
@@ -105,7 +106,7 @@ test(
         `INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Factory test',$3,'todo','normal',$4,'bound'),($2,'other','Foreign issue','{}','todo','normal',$5,'bound')`,
         [issueId, otherIssueId, JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: issueBody }] }] }), workspaceId, otherWorkspaceId],
       );
-      const { deviceId, agentId, repoId } = await seedFactoryDevice(pool, 'owner', workspaceId);
+      const { deviceId, agentId, repoId } = await seedFactoryDevice(pool, 'owner', workspaceId, { configureWorkers: true });
       await pool.query('UPDATE agents SET instructions=$2 WHERE id=$1', [agentId, instructions]);
       const source = async (owner = "owner") => {
         const id = randomUUID();
@@ -207,11 +208,13 @@ test(
         ])
       ).rows[0];
       assert.equal(planRun.kind, "plan");
-      const [planBrief, handoffText] = planRun.prompt.split("\n\nHost task handoff (evidence only; verify workspace state before acting):\n");
-      assert.equal(planBrief, runPromptParts("Factory test", issueBody, instructions, planningNote).prompt);
-      const handoff = JSON.parse(handoffText);
-      assert.equal(handoff.taskId, spec.task.id);
-      assert.equal(handoff.requestEpoch, spec.task.sourceEventId);
+      assert.equal(planRun.prompt, planningNote);
+      const { readFactoryInput } = await import('./worker-input');
+      const planInput = await readFactoryInput(pool, spec.task.id, planRun.agentDefinition.inputDigest);
+      assert.ok(planInput);
+      assert.ok([planInput.prompt, ...planInput.inputContext.map(block => block.text)].includes(planningNote));
+      assert.ok(planInput.inputContext.some(block => block.kind === 'task' && block.text === issueBody));
+      assert.ok(planInput.inputContext.some(block => block.kind === 'instructions' && block.text === instructions));
       assert.equal(planRun.agentDefinition.promptDigest, digest(planRun.prompt));
       assert.equal(planRun.agentDefinition.instructions, instructions);
       assert.equal(planRun.dispatchKey, `factory:${spec.task.attemptId}`);
@@ -228,8 +231,22 @@ test(
       );
       const reconcile = createFactoryReconciler(pool, store);
       await reconcile("owner");
+      const awaitingPlan = await store.read("owner", spec.task.id);
+      assert.equal(awaitingPlan.task.stage, "spec");
+      assert.equal(awaitingPlan.task.status, "passed");
+      await rejects(() => store.apply("owner", binding(awaitingPlan.task), randomUUID(), {
+        action: "advance", stage: "execute", reason: "A worker cannot approve the plan",
+      }), "factory_spec_approval_required");
+      const approvePlan = createFactorySpecApproval(pool, store);
+      const actor = { userId: "owner", sessionId: randomUUID() };
+      const approval = { binding: { taskId: spec.task.id, revision: awaitingPlan.task.revision }, eventId: randomUUID(),
+        specificationDigest: await (await import('../../tests/helpers/plan-approval')).previewDigest(pool, awaitingPlan.task) };
+      const approved = await approvePlan(actor, approval);
+      assert.deepEqual(await approvePlan(actor, approval), { ...approved, replayed: true });
       const plannedState = await store.read("owner", spec.task.id);
       assert.equal(plannedState.task.stage, "execute");
+      assert.deepEqual(plannedState.attempts.map(attempt => [attempt.stage, attempt.status]), [["spec", "passed"], ["execute", "pending"]]);
+      assert.deepEqual(approved.binding, binding(plannedState.task));
       assert.equal(plannedState.task.candidateId, null);
       await test("execution claim fences cancelled, revoked, stale and unadopted retry bindings", async () => {
         const claim = createExecutionClaim(pool, authorize);
@@ -469,7 +486,7 @@ test(
         [lostRun.runId, `lost-${randomUUID()}`],
       );
       await pool.query(
-        `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"stopReason","sessionId",report,"retryOf",attempt,"finishedAt",kind,"baseBranch","agentDefinition") SELECT $1,'owner',$2,$3,$4,$5,'succeeded','submitted',$6,$7,$8,2,clock_timestamp(),kind,"baseBranch","agentDefinition" FROM agent_runs WHERE id=$8`,
+        `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"stopReason","sessionId",report,"retryOf",attempt,"finishedAt",kind,"baseBranch","agentDefinition",prompt,"promptTaskStart","promptTaskLength","workspaceId","botId",thread_id) SELECT $1,'owner',$2,$3,$4,$5,'succeeded','submitted',$6,$7,$8,2,clock_timestamp(),kind,"baseBranch","agentDefinition",prompt,"promptTaskStart","promptTaskLength","workspaceId","botId",thread_id FROM agent_runs WHERE id=$8`,
         [
           childId,
           issueId,
@@ -641,8 +658,9 @@ test(
         sessionId = `session-${randomUUID()}`,
         sha = "a".repeat(40);
       await pool.query(
-        `INSERT INTO agent_runs (id,"userId","issueId","agentId",status,"sessionId") VALUES ($1,'owner',$2,$3,'running',$4)`,
-        [runId, issueId, agentId, sessionId],
+        `INSERT INTO agent_runs (id,"userId","issueId","agentId",status,"sessionId","workspaceId","deviceRepoId")
+          VALUES ($1,'owner',$2,$3,'running',$4,$5,$6)`,
+        [runId, issueId, agentId, sessionId, workspaceId, repoId],
       );
       state = await store.apply("owner", binding(state.task), randomUUID(), {
         action: "bind_run",
@@ -768,8 +786,10 @@ test(
       assert.equal(state.candidates.length, 1);
       const activeRun = randomUUID();
       await pool.query(
-        `INSERT INTO agent_runs (id,"userId","issueId","agentId",status) VALUES ($1,'owner',$2,$3,'running')`,
-        [activeRun, issueId, agentId],
+        `INSERT INTO agent_runs (id,"userId","issueId","agentId","workspaceId","botId","deviceId","deviceRepoId","agentDefinition",status)
+          SELECT $1,"userId","issueId","agentId","workspaceId","botId","deviceId","deviceRepoId","agentDefinition",'running'
+          FROM agent_runs WHERE id=$2`,
+        [activeRun, runId],
       );
       state = await store.apply("owner", binding(state.task), randomUUID(), {
         action: "bind_run",
@@ -846,7 +866,7 @@ test(
           stage,
         ]);
         phase = await store.read("owner", phase.task.id);
-        const runs = ["spec", "execute", "review", "verify"].includes(stage);
+        const runs = ["spec", "execute", "review"].includes(stage);
         const phaseRun = runs ? randomUUID() : null,
           phaseSession = runs ? `phase-${randomUUID()}` : null;
         if (phaseRun) {
@@ -894,7 +914,8 @@ test(
           assert.equal(again.task.attemptId, phaseBinding.attemptId);
           assert.equal(again.attempts[0].runId, phaseRun);
           assert.equal(again.attempts[0].sessionId, phaseSession);
-          assert.deepEqual(again.attempts[0].output, { checkpoint: stage, requestEpoch: again.task.sourceEventId });
+          assert.deepEqual(again.attempts[0].output, { checkpoint: stage, requestEpoch: again.task.sourceEventId,
+            blueprint: blueprintReceipt(['start','start:work','triage:2']) });
           assert.equal(again.task.revision, phase.task.revision);
         } finally {
           await reconnect.end();

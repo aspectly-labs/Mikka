@@ -1,15 +1,23 @@
 import { z } from 'zod'
+import { nativeAnswer } from '@mikka/protocol/device'
 import { usageMonth } from '@/lib/usage/month'
 import { threadPullMergeInput } from '@/lib/pull-directory-mutations'
 import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
 import { createTokenInput } from '@/lib/tokens/format'
 import { projectInput, projectPatch } from '@/lib/project-input'
 import { createReadBatchSchema, rpcSchemaHelpers as s } from './schema-primitives'
-import { startThreadInput } from '@/lib/threads/standalone-input'
+import { factoryThreadStart, foremanReply } from '@/lib/threads/foreman-input'
 
 const factSubject = s.text(200).trim().min(1)
 const memberId = s.text(128).min(1)
 
+// Tracker submissions can record an unassigned task. Editing requires the
+// exact record and revision. Neither input carries execution options.
+const taskRecord = s.object({
+  workspaceId: s.workspace, title: s.text(200).trim().min(1), content: s.document,
+  status: z.enum(s.ISSUE_STATUS_CODES), priority: z.enum(s.ISSUE_PRIORITY_CODES),
+})
+const taskEdit = taskRecord.extend({ id: s.uuid, revision: s.positive, stateId: s.uuid.nullable().optional() })
 const threadTarget = s.tuple(s.uuid.nullable(), s.uuid)
 
 /** Explicit transport whitelist. Optional parameters and array lengths are
@@ -73,7 +81,7 @@ export const desktopActionSchemas = {
   'agents.findThreadIssue': s.oneId,
   'agents.getIssueThread': s.tuple(s.uuid.nullable(), s.uuid, z.union([s.object({ chain: s.text(s.THREAD_CHAIN_LIMIT), runId: s.uuid.nullable(), seq: s.count, runs: s.count, count: s.count }), s.threadHistoryInput]).nullish()),
   'agents.getIssueThreadContext': threadTarget,
-  'agents.getOlderIssueThread': s.tuple(s.uuid.nullable(), s.uuid, s.threadHistoryPosition),
+  'agents.getOlderIssueThread': s.tuple(s.uuid.nullable(), s.uuid, z.union([s.threadHistoryPosition, s.object({ turnId: s.uuid })])),
   'agents.getThreadChanges': threadTarget,
   'agents.getThreadMachine': threadTarget,
   'agents.getThreadSummary': threadTarget,
@@ -81,27 +89,27 @@ export const desktopActionSchemas = {
   'agents.getThreadMachineDetail': threadTarget,
   'agents.pauseOrResumeThreadMachine': s.tuple(s.uuid.nullable(), s.uuid, z.enum(['pause', 'resume'])),
   'agents.setThreadMachineKeepAwake': s.tuple(s.uuid.nullable(), s.uuid, s.bool),
-  'agents.moveThreadToTarget': s.tuple(s.uuid.nullable(), s.uuid, s.object({ deviceId: z.union([s.uuid, z.literal('cloud')]) })),
   'agents.retryAllQuotaPausedRuns': s.none,
   'agents.setThreadPullMergeWhenReady': s.tuple(s.uuid.nullable(), s.uuid, threadPullMergeInput),
   'agents.syncThreadPullMerges': threadTarget,
   'agents.getThreadGitStatus': threadTarget,
   'agents.getThreadTurnChanges': s.tuple(s.uuid.nullable(), s.uuid, s.uuid),
   'agents.getThreadInstructions': threadTarget,
-  'agents.replyToThread': s.tuple(s.object({ threadId: s.uuid, ...s.threadReplyFields })),
-  'agents.sendIssueThreadReply': s.tuple(s.object({ issueId: s.uuid.nullable(), runId: s.uuid, ...s.threadReplyFields })),
-  'agents.startThread': s.tuple(startThreadInput),
-  'agents.stopThread': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid })),
+  'agents.replyToThread': s.tuple(z.union([
+    foremanReply,
+    s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid, expectedOwnerId: s.text(256), expectedWorkspaceId: s.uuid, nativeAnswer }),
+    s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid.optional(), ...s.threadReplyFields }),
+  ])),
+  'agents.startThread': s.tuple(factoryThreadStart),
+  'agents.stopThread': s.tuple(z.union([s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid }), s.object({ threadId: s.uuid, expectedTurnId: s.uuid })])),
   'agents.pauseThreadGoal': s.tuple(s.threadGoalActionTarget),
   'agents.resumeThreadGoal': s.tuple(s.threadGoalActionTarget.extend({ requestId: s.uuid })),
   'agents.clearThreadGoal': s.tuple(s.threadGoalActionTarget),
-  'agents.createThreadReplyVersion': s.createThreadReplyVersionInput,
-  'agents.getThreadReplyVersions': threadTarget,
-  'agents.changeQueuedThreadReply': s.tuple(s.object({issueId: s.uuid.nullable(), runId: s.uuid, messageId: s.uuid, action: z.enum(['cancel','sendNow','edit']), text: s.text(10_000).optional()})),
-  'agents.getThreadContinuationModels': s.tuple(s.uuid, s.uuid),
+  'agents.changeQueuedThreadReply': s.tuple(s.object({expectedOwnerId:s.text(256),expectedWorkspaceId:s.uuid,issueId: s.uuid.nullable(), runId: s.uuid, messageId: s.uuid, action: z.enum(['cancel','sendNow','edit']), text: s.text(10_000).optional()})),
+  'agents.getThreadModelMenu': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid })),
   'agents.getThreadName': s.oneId,
   'agents.stopRun': s.oneId,
-  'agents.resumeQuotaPausedRunOnApiKey': s.oneId,
+  'agents.resumeQuotaPausedRunOnApiKey': s.tuple(s.uuid, s.uuid),
   'agents.retryQuotaPausedRun': s.oneId,
   'agents.resumeQuotaPausedRunOnCredits': s.tuple(s.uuid, s.text(128)),
   'agents.resumeAllQuotaPausedOnCredits': s.tuple(s.text(128)),
@@ -128,7 +136,7 @@ export const desktopActionSchemas = {
   'bots.listBots': s.none,
   'bots.pollBots': s.inWorkspace,
   'bots.createBot': s.createBotInput,
-  'bots.updateBot': s.tuple(s.object({ botId: s.uuid, name: s.text(200).trim().min(1).optional(), color: s.text(50).min(1).optional(), shape: s.text(50).min(1).optional(), publicRole: s.text(2000).optional(), ...s.botSettingFields }), s.workspace),
+  'bots.updateBot': s.tuple(s.object({ botId: s.uuid, factoryName: s.text(60).trim().min(1).nullable().optional(), name: s.text(200).trim().min(1).optional(), color: s.text(50).min(1).optional(), shape: s.text(50).min(1).optional(), publicRole: s.text(2000).optional(), ...s.botSettingFields }), s.workspace),
   'bots.getBotSettings': s.tuple(s.uuid, s.workspace),
   'bots.listBotEnvironments': s.inWorkspace,
   'bots.getBotAccess': s.tuple(s.uuid, s.workspace),
@@ -173,14 +181,13 @@ export const desktopActionSchemas = {
   'coordinator.retryCoordinatorTurn': s.tuple(s.bot.optional()),
   'coordinator.sendSuggestion': s.oneId,
   'coordinator.getBotCommands': s.tuple(s.bot.optional()),
-  'execution-settings.getBotModelMenu': s.tuple(s.bot, s.workspace),
+  'execution-settings.getBotModelMenu': z.union([s.tuple(s.bot, s.workspace), s.tuple(s.uuid, s.uuid, s.uuid)]),
   'execution-settings.refreshBotModelMenuAction': s.tuple(s.bot),
   'execution-settings.chooseBotModel': s.tuple(s.bot, s.text(1000).min(1)),
   'execution-settings.setPreferredModelRoute': s.tuple(s.bot, s.text(500).min(1), s.text(300).min(1)),
   'execution-settings.setChatModelOptions': s.tuple(s.bot, s.chatModelOptionsSchema),
   'execution-settings.getUsageLimits': s.tuple(s.workspace),
   'issue-metadata.getIssuePropertyOptions': s.oneId,
-  'issue-metadata.getNewTaskOptions': s.oneId,
   'issue-metadata.updateIssueMetadata': s.tuple(s.object({ id: s.uuid, revision: s.positive, patch: s.metadata, inviteEmail: z.email().max(254).optional() })),
   'issue-operations.listIssueConnections': s.oneId,
   'issue-operations.updateIssueRelation': s.tuple(s.object({ id: s.uuid, revision: s.positive, targetId: s.uuid.nullable(), kind: z.enum(['parent', 'child', 'related', 'blockedBy', 'blocks', 'duplicate']), remove: s.bool.optional() })),
@@ -212,9 +219,7 @@ export const desktopActionSchemas = {
   'issues.listWorkspaceTaskPage': s.tuple(s.taskListPageInput),
   'issues.getIssue': s.oneId,
   'issues.pollIssue': s.tuple(s.uuid, s.version.optional()),
-  'issues.createTaskOnly': s.tuple(s.createOnlyCommand),
-  'issues.getDispatchedTaskReceipt': s.tuple(s.dispatchReceiptInput),
-  'issues.saveIssue': s.tuple(s.object({ id: s.uuid.optional(), revision: s.positive.optional(), workspaceId: s.uuid.optional(), title: s.text(200).trim().min(1), content: s.document, status: z.enum(s.ISSUE_STATUS_CODES), stateId: s.uuid.nullable().optional(), priority: z.enum(s.ISSUE_PRIORITY_CODES) })),
+  'issues.saveIssue': s.tuple(z.union([taskRecord, taskEdit])),
   'issues.promoteIssueToTeam': s.tuple(s.object({ requestId: s.uuid, issueId: s.uuid, revision: s.positive, teamId: s.uuid, expectedTeamId: s.uuid.nullable() })),
   'issues.moveIssue': s.tuple(s.object({ id: s.uuid, status: z.enum(s.ISSUE_STATUS_CODES), stateId: s.uuid.optional(), revision: s.positive, block: s.blockFlagSchema.strict().optional() })),
   'issues.changeIssuePriority': s.tuple(s.object({ id: s.uuid, priority: z.enum(s.ISSUE_PRIORITY_CODES), revision: s.positive })),
@@ -235,7 +240,6 @@ export const desktopActionSchemas = {
   'model-api-keys.getApiKeys': s.inWorkspace,
   'model-api-keys.refetchApiKeyModels': s.tuple(s.uuid, s.workspace),
   'model-api-keys.refreshApiKeyDaybreak': s.tuple(s.uuid, s.workspace),
-  'model-api-keys.updateApiKeyAfterQuota': s.tuple(s.bool, s.workspace),
   'model-api-keys.updateApiKeyWebSearch': s.tuple(s.bool, s.workspace),
   'model-api-keys.createApiKey': s.tuple(s.apiKey, s.workspace, s.object({ share: s.bool.optional() }).optional()),
   'model-api-keys.testApiKey': s.tuple(s.testApiKeyInput, s.workspace),
@@ -300,12 +304,10 @@ export const desktopActionSchemas = {
   'task-runs.restoreThread': s.oneId,
   'task-runs.shareThread': s.oneId,
   'task-runs.revokeThreadShare': s.oneId,
-  'task-runs.updateThread': s.tuple(s.uuid, s.object({ taskId: s.uuid.nullable().optional(), tags: z.array(s.text(60)).optional(), folder: s.text(60).nullable().optional() })),
+  'task-runs.updateThread': s.tuple(s.uuid, s.object({ tags: z.array(s.text(60)).optional(), folder: s.text(60).nullable().optional() })),
   'task-runs.threadTags': z.union([s.tuple(s.uuid), s.tuple(s.uuid, z.array(s.text(64)).max(20))]),
   'task-runs.threadFolder': z.union([s.tuple(s.uuid), s.tuple(s.uuid, s.text(64).nullable())]),
   'task-runs.listThreadFolders': s.none,
-  'task-runs.threadAutomationSeed': s.tuple(s.uuid),
-  'task-runs.forkThreadFrom': s.tuple(s.object({ runId: s.uuid, itemId: s.text(200).min(1).nullable().optional(), mode: z.enum(['full', 'summary']), text: s.text(4000), requestId: s.uuid })),
   'team-relations.getIssueTeam': s.oneId,
   'team-relations.setIssueTeam': s.tuple(s.object({ issueId: s.uuid, teamId: s.uuid.nullable(), expectedTeamId: s.uuid.nullable() })),
   'team-relations.listProjectTeams': s.none,
@@ -347,7 +349,6 @@ export const desktopActionSchemas = {
   'workspace-settings.deleteWorkspace': s.tuple(s.uuid, s.text(120).min(1)),
   'workspace-settings.takeOverArchivedBot': s.tuple(s.uuid, s.workspace),
   'workspace.createWorkspace': s.tuple(z.union([s.text(120).trim().min(1), s.object({ name: s.text(120).trim().min(1), slug: s.slug })])),
-  'agents.getReferencePreview': s.tuple(s.object({ issueId: s.uuid.nullable(), runId: s.uuid, references: z.array(s.object({ type: z.enum(['file','task','pr','thread','bot']), id: s.text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20) })),
   'agents.btwIssueThreadMessage': s.tuple(s.object({ issueId: s.uuid.nullable(), runId: s.uuid, text: s.text(10_000).min(1), fromMessageId: s.uuid.nullable().optional() })),
   'agents.getThreadContextStats': s.tuple(s.object({ issueId: s.uuid.nullable(), runId: s.uuid })),
   'agents.compactThread': s.tuple(s.object({ issueId: s.uuid.nullable(), runId: s.uuid, instructions: s.text(4_000).optional() })),

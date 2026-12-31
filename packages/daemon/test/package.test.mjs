@@ -1,16 +1,58 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { isAbsolute, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { tsImport } from 'tsx/esm/api'
+import { copyLocalOutput, packageDeviceEve } from '../scripts/package-local.mjs'
 import { serveDaemonRun } from './daemon-http.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
+
+test('local Eve package materializes dependency links and refuses host files and runtime state', { skip: process.platform !== 'linux' }, async t => {
+  const temporary = await mkdtemp(join(tmpdir(), 'mikka-local-package-'))
+  t.after(() => rm(temporary, { recursive: true, force: true }))
+  const source = join(temporary, 'source'), destination = join(temporary, 'image')
+  const modules = join(source, 'server/node_modules')
+  await mkdir(join(modules, '.nf3/pg'), { recursive: true })
+  await writeFile(join(modules, '.nf3/pg/index.js'), 'module.exports = {}')
+  await symlink(join(modules, '.nf3/pg'), join(modules, 'pg'))
+  await copyLocalOutput(source, destination)
+  const packaged = join(destination, 'server/node_modules/pg')
+  assert.equal(await realpath(packaged), packaged)
+  assert.equal(await readFile(join(packaged, 'index.js'), 'utf8'), 'module.exports = {}')
+  await symlink(temporary, join(source, 'host'))
+  await assert.rejects(copyLocalOutput(source, join(temporary, 'unsafe')), /LOCAL_EXTERNAL_LINK_FORBIDDEN/)
+  await rm(join(source, 'host'))
+  for (const name of ['.env.local', '.workflow-data', 'installation-secrets.json']) {
+    await writeFile(join(source, name), '')
+    await assert.rejects(copyLocalOutput(source, join(temporary, 'unsafe-' + name)), /LOCAL_RUNTIME_STATE_FORBIDDEN/)
+    await rm(join(source, name))
+  }
+})
+
+test('only a local-world Eve artifact can become the device package', async t => {
+  const temporary = await mkdtemp(join(tmpdir(), 'mikka-only-eve-'))
+  t.after(() => rm(temporary, { recursive: true, force: true }))
+  const source = join(temporary, 'source'), out = join(temporary, 'out')
+  await mkdir(join(source, 'server'), { recursive: true })
+  await mkdir(join(source, '.eve/compile'), { recursive: true })
+  await writeFile(join(source, 'server/index.mjs'), 'export {}')
+  await writeFile(join(source, '.eve/compile/compiled-agent-manifest.json'), '{}')
+  const manifest = { version: 1, eve: '1.9.0', preset: 'node-server', revision: 'a'.repeat(40) }
+  const file = join(source, 'mikka-eve-build.json')
+  await writeFile(file, JSON.stringify({ ...manifest, world: '@workflow/world-postgres' }))
+  await assert.rejects(packageDeviceEve(source, out), /LOCAL_EVE_BUILD_REQUIRED/)
+  await writeFile(file, JSON.stringify(manifest))
+  await packageDeviceEve(source, out)
+  assert.equal(await readFile(join(out, 'mikka-local/eve/server/index.mjs'), 'utf8'), 'export {}')
+  assert.deepEqual(await readdir(join(out, 'mikka-local')), ['eve'])
+})
 
 test('registry-installed tarball runs its CLI and a real mock-daemon git task without workspace dependencies', { timeout: 240_000 }, async t => {
   const buildDirectory = process.env.MIKKA_DAEMON_DIST_DIR
@@ -75,8 +117,6 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
   assert.match(installedHelp, /mikka daemon login/)
   const data = join(temporary, 'data')
   const token = `orv_${'t'.repeat(43)}`
-  execFileSync(installedCommand, ['daemon', 'login', '--token', token, '--data-dir', data], { cwd: temporary, env: runtimeEnv, stdio: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' })
-  assert.equal(JSON.parse(await readFile(join(data, 'device.json'), 'utf8')).credential, token)
   // These child scripts are resolved relative to bundled entries at runtime.
   for (const asset of ['mikka-mcp.mjs', 'mcp-stdio-launcher.mjs', 'computer/proxy.mjs', 'computer/driver.mjs', 'fixtures/success-edit.jsonl']) {
     assert.ok((await readFile(join(installed, asset))).length > 0)
@@ -99,7 +139,7 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
     assert.equal(submitted.summary, 'Packaged MCP submission')
   }
   // Only the parent owns the fixture and TypeScript loader. The plain Node
-  // child uses the installed transport, logged in by the packaged CLI above.
+  // child uses the installed transport, signed in to the fixture server by the packaged CLI.
   const { MemoryServer } = await tsImport('./memory-server.ts', import.meta.url)
   const server = new MemoryServer('package-device')
   const bare = join(temporary, 'origin.git')
@@ -117,6 +157,11 @@ test('registry-installed tarball runs its CLI and a real mock-daemon git task wi
       env: { SERVICE_TOKEN: 'synthetic-packaged-mcp-credential', MCP_TEST_RECORD: mcpCalls } } }
   const api = await serveDaemonRun(server.link(), server.deviceId, runId, token, [mcpCommand])
   t.after(api.close)
+  await promisify(execFile)(installedCommand, ['daemon', 'login', '--server', api.origin, '--token', token, '--data-dir', data], { cwd: temporary, env: runtimeEnv, stdio: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' })
+  const profile = JSON.parse(await readFile(join(data, 'device.json'), 'utf8'))
+  assert.equal(profile.credential, token)
+  assert.equal(profile.serverUrl, api.origin)
+  assert.ok(profile.ownerId)
   const { stdout: output } = await promisify(execFile)(process.execPath,
     [join(root, 'test/package-runtime.mjs'), installed, temporary, api.origin, runId],
     { cwd: installation, env: runtimeEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL' })

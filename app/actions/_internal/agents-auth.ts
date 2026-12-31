@@ -5,8 +5,10 @@ import type { HarnessInfo } from '@mikka/protocol/harness'
 import type { PresenceDevice } from '@mikka/protocol/live-presence'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import type { SystemEventData } from '@mikka/protocol/slash-commands'
+import { localCliModels } from '@/lib/model-order-plan'
 import { readThreadRunIds } from '@/lib/threads/read'
 import { ActionFailureError } from '@/lib/action-error'
+import { actingContext } from '@/lib/activity-actor'
 import { actAs, requireUser } from '@/lib/acting-user'
 import { auth } from '@/lib/auth'
 import { db, pool } from '@/lib/db'
@@ -22,6 +24,7 @@ import type { ThreadQuestionDeadline } from '@/lib/issue-thread-questions'
 import { canReadThread, type IssueThread } from '@/lib/issue-threads'
 import { runAgentName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
 import { headers } from '@/lib/server-runtime/headers'
+import { ownerThreadTitle } from '@/lib/tenant-data/work-thread-state'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
 import type { ThreadHistoryPage } from '@/lib/thread-history'
 import type { ThreadModelChoice } from '@/lib/thread-model-choice'
@@ -45,7 +48,7 @@ export interface DeviceView {
   hostname: string | null
   platform: string | null
   arch: string | null
-  harnesses: HarnessInfo[]
+  harnesses: (HarnessInfo & { localModels?: ReturnType<typeof localCliModels> })[]
   online: boolean
   presenceReason?: PresenceReason
   offlineDays?: number | null
@@ -71,10 +74,10 @@ export interface IssueThreadDetail {
   /** Authorized scopes for every attempt; browser state never guesses them. */
   live?: { viewerId?: string; runs: import('@/lib/live/panels').ThreadLiveReference[]; issueWorkspaceId: string | null; questionDeadline: ThreadQuestionDeadline | null; revisions?: Record<string, number> }
   /** The owner sees the stop deadline too, so a reload does not reset the timeout. */
-  thread: IssueThread & { issueId: string | null; factoryTaskId: string | null; factoryFlow?: import('@/lib/factory/thread-turn').ThreadFactoryFlow; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null; modelFallback?: import('@/lib/run-model-fallback-view').ThreadModelFallbackView[] | null; modelFallbackPending?: boolean }
+  thread: IssueThread & { inputRequests?: import('@mikka/protocol/device').NativeQuestion[]; issueId: string | null; factoryTaskId: string | null; factoryFlow?: import('@/lib/factory/thread-turn').ThreadFactoryFlow; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null }
   historyPage?: ThreadHistoryPage
   messageUpdates?: IssueThreadDetail['messages']
-  chunks: { chunk: Record<string, unknown>; at: Date }[]
+  chunks: import('@/lib/thread-history-read').HistoryChunk[]
   messages: { id: string; sourceRunId?: string | null; editable?: boolean; submissionId?: string; systemEvent?: SystemEventData; text: string; at: Date; author: string; image: string | null; mine: boolean; answer?: ThreadQuestionAnswer }[]
   chunkCursor: ThreadChunkCursor | null
   chunksAppend: boolean
@@ -91,8 +94,8 @@ export interface IssueThreadDetail {
 
 export type GoalActionTarget = { issueId: string | null; runId: string; goalId: string; expectedOwnerId: string; expectedWorkspaceId: string }
 
-export type SendIssueThreadMessageInput = {
-  issueId: string | null
+export type ThreadMessageInput = {
+  expectedLatestRunId?: string
   runId: string
   text: string
   requestId?: string
@@ -101,15 +104,11 @@ export type SendIssueThreadMessageInput = {
   expectedOwnerId?: string
   expectedWorkspaceId?: string
   expectedCodexPlan?: boolean
-  retryOriginalSession?: true
-  questionWakeGeneration?: string
-  references?: import('@/lib/thread-references-server').ThreadReference[]
-  mentions?: import('@mikka/protocol/slash-commands').StructuredMention[]
   sendAsText?: boolean
   goal?: { tokenBudget: number | null }
 }
 
-export type SendIssueThreadMessageResult = {
+export type ThreadMessageResult = {
   runId: string
   continued: boolean
   blocked?: {
@@ -128,8 +127,8 @@ export async function requireThreadMembers(userId: string, runId: string) {
 
 export const getUserId = async () => (await requireUser()).id
 
-export async function getWorkspaceReader() {
-  const session = await auth.api.getSession({ headers: await headers() })
+export async function getWorkspaceReader(verified?: Awaited<ReturnType<typeof requireThreadHumanSession>>) {
+  const session = verified ?? await auth.api.getSession({ headers: await headers() })
   if (!session?.user) throw new ActionFailureError('authRequired')
   const context = await loadWorkspaceContext(undefined, session.user)
   return { id: session.user.id, [tokenWorkspace]: context.workspace.id, [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.session.id } }
@@ -164,7 +163,10 @@ export async function readDevices(userId: string) {
   const presence = deviceOnlineStates(rows)
   const views: DeviceView[] = rows.map(device => ({
     id: device.id, name: device.name, description: device.description, deviceType: device.deviceType, hostname: device.hostname, platform: device.platform, arch: device.arch,
-    harnesses: device.harnesses, lastSeenAt: device.lastSeenAt, enabled: device.enabled,
+    harnesses: device.harnesses.map(info => info.localCli
+      ? { ...info, localModels: localCliModels([info], info.harness) }
+      : info),
+    lastSeenAt: device.lastSeenAt, enabled: device.enabled,
     online: presence.get(device.id) ?? false,
     ...devicePresenceView(device.lastSeenAt, presence.get(device.id) ?? false, observedAt),
     repos: repos.filter(repo => repo.deviceId === device.id).map(repo => ({
@@ -193,7 +195,7 @@ export async function issueThreadAccess(issueId: string) {
 }
 
 export const threadColumns = {
-  id: agentRuns.id, issueId: agentRuns.issueId, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId, agentId: agentRuns.agentId, status: agentRuns.status, title: agentRuns.title, prompt: agentRuns.prompt, promptTaskStart: agentRuns.promptTaskStart, promptTaskLength: agentRuns.promptTaskLength,
+  id: agentRuns.id, issueId: agentRuns.issueId, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId, agentId: agentRuns.agentId, status: agentRuns.status, title: ownerThreadTitle, prompt: agentRuns.prompt, promptTaskStart: agentRuns.promptTaskStart, promptTaskLength: agentRuns.promptTaskLength,
   // Only the report's summary: runSummaryText reads nothing else of it.
   sessionId: agentRuns.sessionId, deviceRepoId: agentRuns.deviceRepoId, failureDetails: agentRuns.failureDetails, report: sql<Record<string, unknown> | null>`case when jsonb_typeof(${agentRuns.report}) = 'object' then jsonb_build_object('summary', ${agentRuns.report}->'summary') end`, error: agentRuns.error, createdAt: agentRuns.createdAt, finishedAt: agentRuns.finishedAt,
   agentName: runBotName, harness: agents.harness, ownerName: users.name, stopRequestedAt: agentRuns.stopRequestedAt, pauseReason: agentRuns.pauseReason, outcome: agentRuns.outcome, kind: agentRuns.kind, threadRelation: agentRuns.threadRelation, tags: agentRuns.tags, folder: agentRuns.folder,
@@ -242,10 +244,10 @@ async function readableThreadSelect(issueId: string, runId: string, columns: Thr
 
 /** Issue reads require current membership and ownership. Standalone reads bind the
  * same owner and workspace in the query, including when resolving a linked run. */
-export function readableThread<T extends ThreadColumns>(issueId: string | null, runId: string, columns: T): Promise<ReadableThreadResult<T>>
-export async function readableThread(issueId: string | null, runId: string, columns: ThreadColumns): Promise<ReadableThreadResult<ThreadColumns>> {
+export function readableThread<T extends ThreadColumns>(issueId: string | null, runId: string, columns: T, reader?: Awaited<ReturnType<typeof getWorkspaceReader>>): Promise<ReadableThreadResult<T>>
+export async function readableThread(issueId: string | null, runId: string, columns: ThreadColumns, reader?: Awaited<ReturnType<typeof getWorkspaceReader>>): Promise<ReadableThreadResult<ThreadColumns>> {
   if (issueId !== null) return readableThreadSelect(issueId, runId, columns)
-  const user = await getWorkspaceReader()
+  const user = reader ?? await getWorkspaceReader()
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
   const lookup = (id: string) => db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns).where(and(workThreadRun, eq(agentRuns.id, id))).limit(1)
   let [binding] = await lookup(runId)
@@ -270,12 +272,12 @@ export async function readableThread(issueId: string | null, runId: string, colu
 }
 
 /** Something a person says in a running thread; the daemon delivers it to the agent. */
-export async function requireThreadHumanSession(userId: string, mismatch: 'authRequired' | 'runNotFound' = 'authRequired') {
+export async function requireThreadHumanSession(userId = actingContext.getStore()?.userId, mismatch: 'authRequired' | 'runNotFound' = 'authRequired') {
   const requestHeaders = await headers()
   if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
     throw new ActionFailureError('authRequired')
   const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } })
-  if (!session?.user || !session.session?.id || session.user.id !== userId) throw new ActionFailureError(mismatch)
+  if (!session?.user || !session.session?.id || (userId !== undefined && session.user.id !== userId)) throw new ActionFailureError(mismatch)
   return session
 }
 

@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 69,
-  "schemaDigest": "24ad52b5db067ab6caa324eb3f307eabed9984e410e29707ca7a4dd27ec94c01",
+  "frozenActionCount": 68,
+  "schemaDigest": "94970e1a559ff6794fe6c9aa1739d0f9343d175603982bf584e7bda4c9a49332",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -761,7 +761,7 @@
       }
     },
     "agents.getThreadCommands": {
-      "schemaDigest": "aeb2096d84e4e740d4cb3efa456e2b1cf6d76e6bd26ed6bae0b3570db802ef56",
+      "schemaDigest": "bb48473f964adb862f04431cecf95597155dd3b3aaec11665ab6ffc2a69324ee",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -849,7 +849,7 @@
               ],
               "type": "object"
             },
-            "maxItems": 509,
+            "maxItems": 507,
             "type": "array"
           },
           "discovering": {
@@ -1300,6 +1300,231 @@
           "options"
         ],
         "type": "object"
+      }
+    },
+    "agents.getThreadModelMenu": {
+      "schemaDigest": "4351d211f7cdc6b8cb3fc491b92d817dfbe1d4570135d3e3099f4c87365fdf33",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "current": {
+                "additionalProperties": false,
+                "properties": {
+                  "effort": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "low",
+                          "medium",
+                          "high",
+                          "xhigh",
+                          "max"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "anyOf": [
+                      {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "connectionId": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                "type": "string"
+                              },
+                              "kind": {
+                                "const": "subscription",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "connectionId"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "keyId": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                "type": "string"
+                              },
+                              "kind": {
+                                "const": "api_key",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "keyId"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "local_cli",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "model",
+                  "source",
+                  "effort"
+                ],
+                "type": "object"
+              },
+              "options": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "defaultEffort": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "efforts": {
+                      "items": {
+                        "enum": [
+                          "low",
+                          "medium",
+                          "high",
+                          "xhigh",
+                          "max"
+                        ],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "connectionId": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                              "type": "string"
+                            },
+                            "kind": {
+                              "const": "subscription",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "connectionId"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "keyId": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                              "type": "string"
+                            },
+                            "kind": {
+                              "const": "api_key",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "keyId"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "kind": {
+                              "const": "local_cli",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "model",
+                    "source",
+                    "provider",
+                    "label",
+                    "efforts",
+                    "defaultEffort"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "current",
+              "options"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "agents.getThreadName": {
@@ -2172,302 +2397,211 @@
         ]
       }
     },
-    "agents.moveThreadToTarget": {
-      "schemaDigest": "60096374c8971d176ed76fd75db895e6c1e042d27e7a11667bfa833ff728c65d",
-      "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": [
-          "boolean",
-          "null"
-        ]
-      }
-    },
     "agents.replyToThread": {
-      "schemaDigest": "35160a901e74f6ac737fad1f92c6caedd92a262225dc7f841e80b8bf23183e1e",
+      "schemaDigest": "5053b4bc6c984042d9f8b58ed46dad81f3e7ddbd1d04a2b98ee23d895b21bb3d",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
           {
-            "additionalProperties": false,
-            "properties": {
-              "continued": {
-                "type": "boolean"
-              },
-              "runId": {
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                "type": "string"
-              },
-              "sent": {
-                "const": true,
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "sent",
-              "runId",
-              "continued"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "blocked": {
+            "anyOf": [
+              {
                 "additionalProperties": false,
                 "properties": {
-                  "command": {
-                    "maxLength": 160,
-                    "minLength": 1,
+                  "continued": {
+                    "type": "boolean"
+                  },
+                  "runId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                     "type": "string"
                   },
-                  "originalText": {
-                    "maxLength": 10000,
-                    "minLength": 1,
+                  "sent": {
+                    "const": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "sent",
+                  "runId",
+                  "continued"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "blocked": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "command": {
+                        "maxLength": 160,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "originalText": {
+                        "maxLength": 10000,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "reason": {
+                        "enum": [
+                          "dangerous_passthrough",
+                          "terminal_only",
+                          "host_owned"
+                        ],
+                        "type": "string"
+                      },
+                      "validCommands": {
+                        "items": {
+                          "maxLength": 160,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "maxItems": 500,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "command",
+                      "originalText",
+                      "validCommands",
+                      "reason"
+                    ],
+                    "type": "object"
+                  },
+                  "continued": {
+                    "const": false,
+                    "type": "boolean"
+                  },
+                  "runId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                     "type": "string"
                   },
-                  "reason": {
+                  "sent": {
+                    "const": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "sent",
+                  "runId",
+                  "continued",
+                  "blocked"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
                     "enum": [
-                      "dangerous_passthrough",
-                      "terminal_only",
-                      "host_owned"
+                      "agentHarnessMissing",
+                      "agentNoDevice",
+                      "agentRepoMissing",
+                      "authRequired",
+                      "executionAccountUnavailable",
+                      "issueNotFound",
+                      "messageRequired",
+                      "planTaskRequired",
+                      "referenceBroken",
+                      "runInvalid",
+                      "runNotActive",
+                      "runNotFound",
+                      "submissionConflict",
+                      "threadCannotContinue",
+                      "threadDeliveryUnavailable",
+                      "threadModelUnavailable",
+                      "threadPlanChanged",
+                      "threadRecoveryUnavailable",
+                      "threadReplaced",
+                      "threadStopping",
+                      "threadSubmissionOutcomeUnconfirmed",
+                      "validationGeneric",
+                      "workspaceAccessDenied"
                     ],
                     "type": "string"
                   },
-                  "validCommands": {
-                    "items": {
-                      "maxLength": 160,
-                      "minLength": 1,
-                      "type": "string"
+                  "params": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$mikka": {
+                        "const": "undefined"
+                      }
                     },
-                    "maxItems": 500,
-                    "type": "array"
+                    "required": [
+                      "$mikka"
+                    ],
+                    "type": "object"
                   }
                 },
                 "required": [
-                  "command",
-                  "originalText",
-                  "validCommands",
-                  "reason"
+                  "error"
                 ],
                 "type": "object"
-              },
-              "continued": {
-                "const": false,
-                "type": "boolean"
-              },
-              "runId": {
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                "type": "string"
-              },
-              "sent": {
-                "const": true,
-                "type": "boolean"
               }
-            },
-            "required": [
-              "sent",
-              "runId",
-              "continued",
-              "blocked"
-            ],
-            "type": "object"
+            ]
           },
           {
             "additionalProperties": false,
             "properties": {
-              "error": {
-                "enum": [
-                  "agentHarnessMissing",
-                  "agentNoDevice",
-                  "agentRepoMissing",
-                  "authRequired",
-                  "executionAccountUnavailable",
-                  "issueNotFound",
-                  "messageRequired",
-                  "planTaskRequired",
-                  "referenceBroken",
-                  "runInvalid",
-                  "runNotActive",
-                  "runNotFound",
-                  "submissionConflict",
-                  "threadCannotContinue",
-                  "threadDeliveryUnavailable",
-                  "threadModelUnavailable",
-                  "threadPlanChanged",
-                  "threadRecoveryUnavailable",
-                  "threadReplaced",
-                  "threadStopping",
-                  "threadSubmissionOutcomeUnconfirmed",
-                  "validationGeneric",
-                  "workspaceAccessDenied"
-                ],
-                "type": "string"
+              "duplicate": {
+                "type": "boolean"
               },
-              "params": {
-                "additionalProperties": false,
-                "properties": {
-                  "$mikka": {
-                    "const": "undefined"
-                  }
-                },
-                "required": [
-                  "$mikka"
-                ],
-                "type": "object"
+              "sent": {
+                "const": true,
+                "type": "boolean"
+              },
+              "threadId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
               }
             },
             "required": [
-              "error"
+              "sent",
+              "threadId",
+              "duplicate"
             ],
             "type": "object"
           }
         ]
       }
     },
-    "agents.sendIssueThreadReply": {
-      "schemaDigest": "35160a901e74f6ac737fad1f92c6caedd92a262225dc7f841e80b8bf23183e1e",
+    "agents.resumeQuotaPausedRunOnApiKey": {
+      "schemaDigest": "cb31bfc2cf1de6ef24d430d6cbab66746f94a1faa07a726b347dfbb47a8a5aed",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "anyOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "continued": {
-                "type": "boolean"
-              },
-              "runId": {
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                "type": "string"
-              },
-              "sent": {
-                "const": true,
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "sent",
-              "runId",
-              "continued"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "blocked": {
-                "additionalProperties": false,
-                "properties": {
-                  "command": {
-                    "maxLength": 160,
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "originalText": {
-                    "maxLength": 10000,
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "reason": {
-                    "enum": [
-                      "dangerous_passthrough",
-                      "terminal_only",
-                      "host_owned"
-                    ],
-                    "type": "string"
-                  },
-                  "validCommands": {
-                    "items": {
-                      "maxLength": 160,
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "maxItems": 500,
-                    "type": "array"
-                  }
-                },
-                "required": [
-                  "command",
-                  "originalText",
-                  "validCommands",
-                  "reason"
-                ],
-                "type": "object"
-              },
-              "continued": {
-                "const": false,
-                "type": "boolean"
-              },
-              "runId": {
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                "type": "string"
-              },
-              "sent": {
-                "const": true,
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "sent",
-              "runId",
-              "continued",
-              "blocked"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "error": {
-                "enum": [
-                  "agentHarnessMissing",
-                  "agentNoDevice",
-                  "agentRepoMissing",
-                  "authRequired",
-                  "executionAccountUnavailable",
-                  "issueNotFound",
-                  "messageRequired",
-                  "planTaskRequired",
-                  "referenceBroken",
-                  "runInvalid",
-                  "runNotActive",
-                  "runNotFound",
-                  "submissionConflict",
-                  "threadCannotContinue",
-                  "threadDeliveryUnavailable",
-                  "threadModelUnavailable",
-                  "threadPlanChanged",
-                  "threadRecoveryUnavailable",
-                  "threadReplaced",
-                  "threadStopping",
-                  "threadSubmissionOutcomeUnconfirmed",
-                  "validationGeneric",
-                  "workspaceAccessDenied"
-                ],
-                "type": "string"
-              },
-              "params": {
-                "additionalProperties": false,
-                "properties": {
-                  "$mikka": {
-                    "const": "undefined"
-                  }
-                },
-                "required": [
-                  "$mikka"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "error"
-            ],
-            "type": "object"
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string"
           }
-        ]
+        },
+        "required": [
+          "runId"
+        ],
+        "type": "object"
+      }
+    },
+    "agents.retryQuotaPausedRun": {
+      "schemaDigest": "cb31bfc2cf1de6ef24d430d6cbab66746f94a1faa07a726b347dfbb47a8a5aed",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ],
+        "type": "object"
       }
     },
     "agents.startThread": {
@@ -2515,26 +2649,55 @@
       }
     },
     "agents.stopThread": {
-      "schemaDigest": "5105a1e77280c35594910604a459253fb88b6fe9d45ee65e5a29a8424de2a761",
+      "schemaDigest": "c4f96e0f2f8d71d4b8355e77323e1139e72bbea7cebbc19099231d751511bdea",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "stoppedRunIds": {
-            "items": {
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-              "type": "string"
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "stoppedRunIds": {
+                "items": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "maxItems": 1,
+                "minItems": 1,
+                "type": "array"
+              }
             },
-            "maxItems": 1,
-            "minItems": 1,
-            "type": "array"
+            "required": [
+              "stoppedRunIds"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "stoppedRunIds": {
+                "items": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "maxItems": 0,
+                "minItems": 0,
+                "type": "array"
+              },
+              "stoppedTurnId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "stoppedRunIds",
+              "stoppedTurnId"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "stoppedRunIds"
-        ],
-        "type": "object"
+        ]
       }
     },
     "app-policy.getAppPolicy": {
@@ -3646,7 +3809,7 @@
       }
     },
     "bots.getBotSettings": {
-      "schemaDigest": "c2c568f72f6c62b007e99f54b6b81edde254e9f47e64c3d4dd5a1c5c0fc5b87d",
+      "schemaDigest": "b76a856df91f3b031db6971d0102ca4a78d7170d2473192a2e2ed65641b9463d",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -3723,6 +3886,18 @@
                       "claude_code",
                       "codex"
                     ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "defaultPlannerId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                     "type": "string"
                   },
                   {
@@ -3841,6 +4016,7 @@
               "crewTarget",
               "defaultAgent",
               "defaultProfileId",
+              "defaultPlannerId",
               "runsOn",
               "effort"
             ],
@@ -5097,153 +5273,6 @@
           "count"
         ],
         "type": "object"
-      }
-    },
-    "issues.createTaskOnly": {
-      "schemaDigest": "07b9f86bf779a77aa65fa3a5004ed4a89076dfaaf0625c8d106fedfe0031c58a",
-      "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "anyOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "dispatch": {
-                "type": "null"
-              },
-              "identifier": {
-                "maxLength": 100,
-                "minLength": 1,
-                "type": "string"
-              },
-              "taskId": {
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                "type": "string"
-              },
-              "version": {
-                "const": 1,
-                "type": "number"
-              }
-            },
-            "required": [
-              "version",
-              "taskId",
-              "identifier",
-              "dispatch"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "confirmable": {
-                "const": true,
-                "type": "boolean"
-              },
-              "error": {
-                "enum": [
-                  "accessChangeConfirmationRequired",
-                  "agentNotFound",
-                  "issueCreateFailed",
-                  "issueMetadataInvalid",
-                  "issueNotFound",
-                  "issueOutdated",
-                  "memberNotFound",
-                  "memberNotJoined",
-                  "projectMoveFailed",
-                  "submissionConflict",
-                  "teamIssueAccessDenied",
-                  "teamIssueChanged",
-                  "teamIssueInvalid",
-                  "teamIssueOutcomeUnknown",
-                  "teamIssueRequestConflict",
-                  "teamIssueRetry",
-                  "validationGeneric",
-                  "workspaceAccessDenied"
-                ],
-                "type": "string"
-              },
-              "params": {
-                "additionalProperties": {
-                  "type": [
-                    "string",
-                    "number"
-                  ]
-                },
-                "propertyNames": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              "requestId": {
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "error"
-            ],
-            "type": "object"
-          }
-        ]
-      }
-    },
-    "issues.getDispatchedTaskReceipt": {
-      "schemaDigest": "5cc6adf9f7978be8c31e65252826deef5efcbc4667904a14d6a0973ebf32aeff",
-      "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "anyOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "dispatch": {
-                "additionalProperties": false,
-                "properties": {
-                  "botId": {
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                    "type": "string"
-                  },
-                  "sourceEventId": {
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "sourceEventId",
-                  "botId"
-                ],
-                "type": "object"
-              },
-              "identifier": {
-                "maxLength": 100,
-                "minLength": 1,
-                "type": "string"
-              },
-              "taskId": {
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                "type": "string"
-              },
-              "version": {
-                "const": 1,
-                "type": "number"
-              }
-            },
-            "required": [
-              "version",
-              "taskId",
-              "identifier",
-              "dispatch"
-            ],
-            "type": "object"
-          },
-          {
-            "type": "null"
-          }
-        ]
       }
     },
     "list-views.listPullPins": {
@@ -8245,7 +8274,7 @@
       }
     },
     "task-runs.updateThread": {
-      "schemaDigest": "0409f4b21172a7a52cb1c599695dea819973fbd827080bdfe35df8c0a133bcb5",
+      "schemaDigest": "4ec226cc3799248220ef7ef075ee7cfc645e66fa3e44f3db08e3eef1ebc01171",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -8268,7 +8297,6 @@
               "error": {
                 "enum": [
                   "runNotFound",
-                  "taskNotFound",
                   "validationGeneric"
                 ],
                 "type": "string"

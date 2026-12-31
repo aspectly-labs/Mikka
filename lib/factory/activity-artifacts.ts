@@ -3,6 +3,7 @@ import { artifactPath, workspaceLink } from '../workspace-navigation'
 import { withBasePath } from '../base-path'
 import type { ArtifactKind } from '../db/schema'
 import { taskReaderScope } from '../task-workspace'
+import { factoryStagesSql } from './public-flow'
 import { maskFactoryNote } from './note-mask'
 import type { FactoryTask } from './store'
 
@@ -47,7 +48,7 @@ export async function readFactoryActivityDocuments(
         run.id AS "runId",run."userId",run."issueId"
       FROM factory_attempts attempt
       JOIN agent_runs run ON run.id=attempt."runId" AND run."userId"=$2 AND run."issueId"=$3
-      WHERE attempt."taskId"=$1
+      WHERE attempt."taskId"=$1 AND attempt.stage IN (${factoryStagesSql})
     ), submitted AS (
       SELECT attempt.*,document.id AS "artifactId",document.kind AS format,
         left(COALESCE(NULLIF(receipt.payload->>'title',''),document.title),200) AS title,

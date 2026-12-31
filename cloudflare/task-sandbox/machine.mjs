@@ -6,7 +6,7 @@ import { TaskFiles } from './files.mjs'
 import { processOptions, taskProcess, stopTaskProcesses } from './process.mjs'
 import { TaskWorkspace } from './workspace.mjs'
 import { readComputeMeter, measuredComputeInterval } from './compute-meter.mjs'
-import { capturePortableWorkspace, readPortableWorkspace, deletePortableWorkspace, stagePortableWorkspace } from './portable-workspace.mjs'
+import { capturePortableWorkspace, readPortableWorkspace, deletePortableWorkspace, stagePortableWorkspace, validArchiveId } from './portable-workspace.mjs'
 import { routeReviewBrowser, review, reviewBrowser } from './review-operations.mjs'
 import { captureReviewExit, prepareReviewGuest, restoreReviewExit } from './review-guest.mjs'
 
@@ -29,7 +29,7 @@ export default class TaskMachines extends WorkerEntrypoint {
   }
   open(identity) { return this.#endpoint(identity).open(identity) }
   park(identity) { return this.#endpoint(identity).park(identity) }
-  portableArchive(identity, operation, id) { return this.#endpoint(identity).portableArchive(identity, operation, id) }
+  portableArchive(identity, operation, id, worktreeRunId) { return this.#endpoint(identity).portableArchive(identity, operation, id, worktreeRunId) }
   stagePortableArchive(identity, bytes) { return this.#endpoint(identity).stagePortableArchive(identity, bytes) }
   review(identity, op) { return this.#endpoint(identity).review(identity, op) }
   status(identity) { return this.#endpoint(identity).status(identity) }
@@ -234,17 +234,22 @@ export class TaskMachine extends DurableObject {
       }
     })
   }
-  portableArchive(identity, operation, id) {
+  portableArchive(identity, operation, id, worktreeRunId) {
     return this.withMachine(identity, async (container, run) => {
       const store = this.ctx.storage
       const key = 'portable-archive:' + run.grant.operationId
       if (operation === 'capture') {
         requireWorkspace(run)
+        // Only the API's terminal grant may name a prior checkout in the
+        // restored task image. The operation and archive stay with this run.
+        if (!validArchiveId(id) || !validArchiveId(worktreeRunId) ||
+            (worktreeRunId !== run.grant.runId && (identity.archiveOnly !== true || !run.restored)))
+          throw Error('Invalid task machine grant')
         const old = await store.get(key)
         if (old && old !== id) await deletePortableWorkspace(container, old)
         await store.put('run', { ...run, portableArchiveFence: true })
         await stopTaskProcesses(container)
-        const receipt = await capturePortableWorkspace(container, run.grant.runId, id)
+        const receipt = await capturePortableWorkspace(container, worktreeRunId, id)
         await store.put(key, id)
         return receipt
       }

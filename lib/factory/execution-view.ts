@@ -4,9 +4,10 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns } from '../db/schema'
 import { runChainSql } from '../threads/history-sql'
 import type { FactoryAttemptViewSource } from './attempt-view'
+import { executionRouteSchema, type ExecutionRoute } from './execution-route'
+import { factoryStagesSql } from './public-flow'
 import type { FactoryTask } from './store'
 import { factoryRunVisibility, factoryTaskReader, githubPullRequest, iso, text, type Instant } from './task-view'
-import { executionRouteSchema, executionRouteForRun, type ExecutionRoute } from './execution-route'
 
 interface Attempt {
   id: string; stage: FactoryTask['stage']; position: number; status: string; candidateId: string | null
@@ -17,7 +18,7 @@ interface Attempt {
 }
 
 interface ExecutionAttempt extends Attempt {
-  rootRunId: string | null; persistentThreadId: string | null; recordedRoute: unknown; evidence: unknown
+  threadId: string | null; recordedRoute: unknown; evidence: unknown
   candidateSha: string | null; pullUrl: string | null; hasMachine: boolean; computeSeconds: string | number | null
 }
 
@@ -26,7 +27,7 @@ type Projection = { activity: Attempt & FactoryAttemptViewSource; execution: Exe
 function historySql(view: keyof Projection) {
   const execution = view === 'execution'
   const ancestry = execution ? 'WITH RECURSIVE ' + runChainSql('r."issueId"=$3 AND r."userId"=$2') : ''
-  const columns = execution ? `chain.root AS "rootRunId",chain.thread_id AS "persistentThreadId",
+  const columns = execution ? `chain.thread_id AS "threadId",
       a.output->'executionRoute' AS "recordedRoute",a.evidence,c.sha AS "candidateSha",p."pullRequest"->>'url' AS "pullUrl",
       m."runId" IS NOT NULL AS "hasMachine",
       m."computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (now()-m."runningSince")))::bigint,0) AS "computeSeconds"`
@@ -48,13 +49,12 @@ function historySql(view: keyof Projection) {
     LEFT JOIN agents agent ON agent.id=r."agentId" AND agent."userId"=$2
     LEFT JOIN devices device ON device.id=r."deviceId" AND device."ownerId"=$2
     ${sql.raw(joins)}
-    WHERE a."taskId"=$1 ORDER BY a.position,a.id`).sql
+    WHERE a."taskId"=$1 AND a.stage IN (${sql.raw(factoryStagesSql)}) ORDER BY a.position,a.id`).sql
 }
 
 const statements = { activity: historySql('activity'), execution: historySql('execution') }
 
-/** Shared Factory stage history. Activity never pays for the v1 execution audit's
- * legacy root-id contract, machine cost, or immutable route/evidence joins. */
+/** Shared Factory stage history. Activity never pays for machine cost or route/evidence joins. */
 export async function readAttemptHistory<K extends keyof Projection>(tx: PoolClient, task: FactoryTask, view: K) {
   const params = [task.id, task.userId, task.issueId]
   if (view === 'activity') params.push(task.sourceEventId)
@@ -103,19 +103,12 @@ function evidenceArtifacts(evidence: unknown): FactoryExecutionArtifact[] {
 /**
  * The v1 audit shape over the single attempt reader. A missing original binding is
  * distinct from a private run; its run receipt, cost and timings must not leak.
- * The factory-owned frozen routing/evidence and candidate still describe the attempt.
+ * Only the host's immutable route receipt can identify an executor; never guess.
  */
 function executionForAttempt(taskId: string, row: ExecutionAttempt) {
   const runBound = row.boundRunId !== null && row.runId !== null
   const recorded = executionRouteSchema.safeParse(row.recordedRoute)
-  let route: ExecutionRoute | null = recorded.success ? recorded.data : null
-  let routeSource: 'recorded' | 'derived' | null = recorded.success ? 'recorded' : null
-  if (!route && runBound) {
-    try {
-      route = executionRouteForRun({ deviceKind: row.deviceKind, harness: row.harness })
-      routeSource = 'derived'
-    } catch { route = null }
-  }
+  const route: ExecutionRoute | null = recorded.success ? recorded.data : null
   const artifacts = evidenceArtifacts(row.evidence)
   const pull = runBound ? githubPullRequest(row.pullUrl) : null
   if (pull) artifacts.push({ ref: pull, kind: 'pull_request' })
@@ -128,13 +121,11 @@ function executionForAttempt(taskId: string, row: ExecutionAttempt) {
     candidateId: row.candidateId,
     runId: runBound ? row.runId : null,
     runUnavailable: row.boundRunId !== null && !runBound,
-    threadId: runBound ? row.rootRunId : null,
-    persistentThreadId: runBound ? row.persistentThreadId : null,
+    threadId: runBound ? row.threadId : null,
     route,
-    routeSource,
     executor: route?.executor ?? null,
     place: route?.place ?? null,
-    harness: route?.harness ?? (runBound ? text(row.harness) : null),
+    harness: route?.harness ?? null,
     provider: route?.provider ?? null,
     model: runBound ? text(row.model) : null,
     agent: runBound && row.agentId ? { id: row.agentId, name: text(row.agentName) } : null,

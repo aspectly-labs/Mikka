@@ -34,7 +34,7 @@ test('PG17: independent clients serialize rotating refresh and protect callback 
     scope: mode === 'user' ? 'github' : 'github models', server_id: serverId, workspace_id: randomUUID(), subject: mode === 'user' ? 'user:cloud-user' : 'workspace:cloud-team', grant_type: mode })
   const fetcher: typeof fetch = async (target, init) => {
     const path = new URL(String(target)).pathname
-    if (path.endsWith('/servers/register')) return Response.json({ serverId, serverSecret: secret, redirectUri: 'https://self.example/mikka/api/cloud/callback', tokenEndpoint: 'https://app.aspectlylabs.com/mikka/cloud/oauth/token', authorizationEndpoint: 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize' })
+    if (path.endsWith('/servers/register')) return Response.json({ serverId, serverSecret: secret, redirectUri: 'https://self.example/mikka/api/cloud/callback', tokenEndpoint: 'https://self.example/mikka/cloud/oauth/token', authorizationEndpoint: 'https://self.example/mikka/cloud/oauth/authorize' })
     if (path.endsWith('/oauth/token')) {
       const body = new URLSearchParams(String(init?.body))
       assert.equal(body.get('client_id'), serverId)
@@ -85,7 +85,7 @@ test('PG17: independent clients serialize rotating refresh and protect callback 
   assert.equal(tokens[0].token.accessToken, tokens[1].token.accessToken)
   await first.connectTeamKey(teamKey)
   assert.equal(await first.capability('person', 'models'), null, 'readiness preserves the missing personal scope')
-  assert.deepEqual(await first.capability('other', 'models'), { serviceUrl: 'https://app.aspectlylabs.com/mikka/cloud' })
+  assert.deepEqual(await first.capability('other', 'models'), { serviceUrl: 'https://self.example/mikka/cloud' })
   assert.equal(refreshCount, 1, 'readiness never refreshes tokens or calls the service')
   await assert.rejects(first.access('person', 'models'), { code: 'cloud_scope_missing' }, 'a missing personal scope never silently changes billing to the team')
   await pool.query("UPDATE cloud_service_bindings SET revoked=true WHERE owner='user:person'")
@@ -94,8 +94,21 @@ test('PG17: independent clients serialize rotating refresh and protect callback 
   await first.disconnect('person')
   assert.equal(revoked, true)
   assert.equal((await first.access('person', 'github')).token.grantType, 'server_key')
-  assert.deepEqual(await first.capability('person', 'models'), { serviceUrl: 'https://app.aspectlylabs.com/mikka/cloud' })
+  assert.deepEqual(await first.capability('person', 'models'), { serviceUrl: 'https://self.example/mikka/cloud' })
   assert.equal(await second.connected(), true)
+
+  await t.test('a retired Cloud registration cannot send grants or appear connected', async () => {
+    const old = 'https://app.aspectlylabs.com/mikka/cloud'
+    await pool.query('UPDATE cloud_service_registration SET service_url=$1', [old])
+    const guarded = new CloudClientStore(pool, env, async () => assert.fail('no remote relay'))
+    try {
+      assert.equal(await guarded.connected(), false)
+      assert.equal(await guarded.registration(), null)
+      assert.equal(await guarded.capability('other', 'models'), null)
+      assert.equal((await guarded.view('person', true)).team.connected, false)
+      await assert.rejects(guarded.request('other', 'github', '/v1/me'), { code: 'cloud_not_connected' })
+    } finally { await pool.query('UPDATE cloud_service_registration SET service_url=$1', ['https://self.example/mikka/cloud']) }
+  })
 
   const rebindPerson = async () => {
     const next = new URL((await second.beginBinding('person', 'session-new', ['github'])).url)
@@ -125,7 +138,7 @@ test('PG17: independent clients serialize rotating refresh and protect callback 
     let exchanges = 0, capabilityCalls = 0, settled = false
     const controlledFetch: typeof fetch = async (target, init) => {
       const endpoint = new URL(String(target))
-      assert.equal(endpoint.origin, 'https://app.aspectlylabs.com')
+      assert.equal(endpoint.origin, 'https://self.example')
       if (endpoint.pathname.endsWith('/oauth/token')) {
         exchanges++
         const form = new URLSearchParams(String(init?.body))

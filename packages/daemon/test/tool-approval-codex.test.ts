@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { afterEach, expect, it } from 'vitest'
 import { spawnCli } from '../src/agents/child'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
-import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
+import { defaultRunPolicy, readOnlyRunPolicy } from '@mikka/protocol/agent-policy'
 import { CodexAdapter } from '../src/adapters/codex'
 import { createLogger } from '../src/log'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
@@ -67,14 +67,17 @@ it.each(['allow', 'deny', 'readOnly'] as const)('scopes native computer elicitat
   for (const name of ['foreignThread', 'foreignTurn', 'unknownServer', 'replay', 'afterCompletion']) expect(result[name]).toEqual({ action: 'decline' })
 })
 
-it.each(['MIKKA_ELICITATION_TEST', 'MIKKA_CONTEXT_ELICITATION_TEST'] as const)('permits the fixed Mikka hand-in without a computer spec: %s', async prompt => {
+it.each([
+  ['MIKKA_ELICITATION_TEST', false, true], ['MIKKA_ELICITATION_TEST', true, true],
+  ['MIKKA_CONTEXT_ELICITATION_TEST', false, true], ['MIKKA_CONTEXT_ELICITATION_TEST', true, false],
+] as const)('permits only listed Mikka hand-ins for %s with native input %s', async (prompt, nativeInput, permitted) => {
   const cwd = await makeRepo(), stateDir = tempDir()
   const policy = defaultRunPolicy()
   policy.permissions.computer_use = 'deny'
   const gate = new ToolApprovalGate('run-1', { isLive: () => true })
-  const session = await adapter({ stateDir }).start({ runId: 'run-1', cwd, prompt, policy, env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: gate })
+  const session = await adapter({ stateDir }).start({ runId: 'run-1', cwd, prompt, nativeInput, policy, env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: gate })
   const result = await output(session)
-  expect(result.first).toEqual({ action: 'accept', content: {} })
+  expect(result.first).toEqual(permitted ? { action: 'accept', content: {} } : { action: 'decline' })
   for (const name of ['foreignThread', 'foreignTurn', 'unknownServer', 'replay', 'afterCompletion']) expect(result[name]).toEqual({ action: 'decline' })
   expect(existsSync(join(stateDir, 'runs', 'run-1', 'handoff.json'))).toBe(false)
 })
@@ -82,8 +85,9 @@ it.each(['MIKKA_ELICITATION_TEST', 'MIKKA_CONTEXT_ELICITATION_TEST'] as const)('
 it.each([false, true])('permits repository selection only on an executing Agent (fixed check: %s)', async fixed => {
   const cwd = await makeRepo(), policy = defaultRunPolicy()
   const gate = new ToolApprovalGate('run-1', { isLive: () => true })
-  const session = await adapter().start({ runId: 'run-1', kind: 'implement', cwd, prompt: 'MIKKA_REPOSITORY_ELICITATION_TEST', policy,
-    ...(fixed ? { factoryCheck: { stage: 'review' as const, reportOnly: true, inferCommand: false } } : {}),
+  const session = await adapter().start({ runId: 'run-1', cwd, prompt: 'MIKKA_REPOSITORY_ELICITATION_TEST',
+    ...(fixed ? { kind: 'acceptance' as const, policy: readOnlyRunPolicy(policy),
+      factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false } as const } : { kind: 'implement' as const, policy }),
     env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: gate })
   const result = await output(session)
   expect(result.first).toEqual({ action: fixed ? 'decline' : 'accept', ...(fixed ? {} : { content: {} }) })
@@ -92,8 +96,8 @@ it.each([false, true])('permits repository selection only on an executing Agent 
 
 it('permits the advertised fixed artifact reader without a repository-switch grant', async () => {
   const cwd = await makeRepo(), gate = new ToolApprovalGate('run-1', { isLive: () => true })
-  const session = await adapter().start({ runId: 'run-1', kind: 'implement', cwd, prompt: 'MIKKA_ARTIFACT_ELICITATION_TEST',
-    factoryCheck: { stage: 'verify', reportOnly: true, inferCommand: false }, policy: defaultRunPolicy(),
+  const session = await adapter().start({ runId: 'run-1', kind: 'acceptance', cwd, prompt: 'MIKKA_ARTIFACT_ELICITATION_TEST',
+    factoryCheck: { stage: 'review', reportOnly: true, inferCommand: false }, policy: readOnlyRunPolicy(defaultRunPolicy()),
     env: { PATH: process.env.PATH ?? '' }, log: createLogger(), toolApproval: gate })
   expect((await output(session)).first).toEqual({ action: 'accept', content: {} })
 })

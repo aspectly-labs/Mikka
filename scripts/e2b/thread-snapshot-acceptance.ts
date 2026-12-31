@@ -140,8 +140,7 @@ export async function runThreadSnapshotAcceptance({ checkOnly = false } = {}) {
     }
     restoreProvider = () => { threadLifecycleProvider.createFromSnapshot = originalCreateFromSnapshot }
     const actor = { userId: owner, workspaceId }
-    const restored = await restoreThreadMachineFromSnapshot(pool, actor, runId, leaseId, { sandboxId: sourceId, kind: 'codex' }, template,
-      { create: async () => { throw new Error('snapshot restore must not fall back to the template') } })
+    const restored = await restoreThreadMachineFromSnapshot(pool, actor, runId, leaseId, { sandboxId: sourceId, kind: 'codex' }, template)
     assert.ok(restored, 'restore_transition_refused')
     assert.equal(await restored.sandbox.files.read(markerPath), marker, 'restored_filesystem_lost_marker')
     const transitioned = (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [runId])).rows[0]

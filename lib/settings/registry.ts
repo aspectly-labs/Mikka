@@ -6,16 +6,16 @@ import { workVisibilitySchema } from '@mikka/protocol/work-visibility'
 import { archiveIdleDays } from '@/lib/conversation-directory-input'
 import { DEFAULT_DND_SCHEDULE, DND_DAYS, DND_TIME_PATTERN, NOTIFICATION_SOUNDS } from '@/lib/push-allowed'
 import { DEFAULT_TITLE_TRIGGERS, THREAD_TITLE_TRIGGERS, TITLE_INSTRUCTIONS_MAX } from '@/lib/thread-title'
-import { pullRequestBranchPrefix, pullRequestTitlePrefix, reviewIgnoredPaths, reviewModel, REVIEW_OUTPUTS, REVIEW_SEVERITIES } from '@/lib/code-review/settings-contract'
+import { pullRequestBranchPrefix, pullRequestTitlePrefix, reviewIgnoredPaths, REVIEW_OUTPUTS, REVIEW_SEVERITIES } from '@/lib/code-review/settings-contract'
 import {
   BACKGROUND_EFFECTS, CHAT_FONTS, CODE_SIZES, COLOR_SCHEMES, DIFF_COLORS, DIFF_VIEWS, HEX_COLOR_PATTERN,
-  HIDDEN_FILES, RAIL_PAGE_IDS, RUN_KEY_ACTIONS, SIDEBAR_LAYOUTS, UI_THEME_IDS,
+  HIDDEN_FILES, RAIL_PAGE_IDS, SIDEBAR_LAYOUTS, UI_THEME_IDS,
 } from '@/lib/ui-preferences'
 import { settingMetadata } from './metadata'
 
 export type ReviewSettingMirror =
   | { table: 'pull-request'; column: 'titlePrefix' | 'branchPrefix' | 'autoMerge' | 'draft' }
-  | { table: 'code-review'; column: 'model' | 'severity' | 'ignoredPaths' | 'output' }
+  | { table: 'code-review'; column: 'severity' | 'ignoredPaths' | 'output' }
 
 export interface SettingDefinition extends SettingSchemaEntry {
   guard: z.ZodType<SettingValue>
@@ -125,18 +125,6 @@ const fields = {
     ...personalAccount, group: 'interface', page: 'preferences',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
-  enterAction: {
-    ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'steer', options: [...RUN_KEY_ACTIONS],
-  },
-  modEnterAction: {
-    ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'interrupt', options: [...RUN_KEY_ACTIONS],
-  },
-  altEnterAction: {
-    ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'queue', options: [...RUN_KEY_ACTIONS],
-  },
   gitAuthorName: {
     ...inherited, group: 'git', page: 'git',
     type: 'string', guard: gitAuthorNameSchema, defaultValue: '',
@@ -197,10 +185,6 @@ const fields = {
   prDraft: {
     ...inherited, group: 'git', page: 'git',
     type: 'boolean', guard: z.boolean(), defaultValue: false, personalContext: 'workspace', mirror: { table: 'pull-request', column: 'draft' },
-  },
-  codeReviewModel: {
-    scope: ['workspace'], group: 'code-review', page: 'review-config',
-    type: 'string', guard: reviewModel, defaultValue: '', personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace', mirror: { table: 'code-review', column: 'model' },
   },
   codeReviewSeverity: {
     scope: ['workspace'], group: 'code-review', page: 'review-config',

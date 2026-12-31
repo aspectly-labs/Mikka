@@ -36,7 +36,7 @@ type MergeRow = { id: string; taskId: string; candidateId: string; eventId: stri
 
 /** All database migrations, human authority, frozen source, Factory store,
  * approval evidence/gates and merge receipts are real. Three completed Run
- * records model independent execute/review/verify evidence; they are fixtures,
+ * records model execution and independent review evidence; they are fixtures,
  * not claimed CLI executions. Only upstream GitHub credentials and HTTP are
  * controlled; no fake Factory store, approval gate or merge success is used. */
 test('Task review merge uses the real Factory receipt and exact source on PostgreSQL 17', { skip: !url, timeout: 240_000 }, async t => {
@@ -85,6 +85,8 @@ test('Task review merge uses the real Factory receipt and exact source on Postgr
       getTranslations: async () => Object.assign((key: string) => key, { has: () => true }) } })
     const { saveGitHubConnection } = await import('../../github/connection')
     const { factoryHumanStore } = await import('../../factory/server')
+    const { freezeWorkerDefinition } = await import('../../agent-kit/worker')
+    const { freezeExecutionIdentity } = await import('../../execution-identity')
     const { approvalEvidence } = await import('../../factory/evidence')
     const { ensureReviewScope } = await import('../diff/service')
     const { withReviewTransaction } = await import('../diff/authority')
@@ -136,16 +138,21 @@ test('Task review merge uses the real Factory receipt and exact source on Postgr
         [repoId, owner.id, deviceId, repositoryKey, remote])
       async function completedRun(stage: string, sha = headSha) {
         const id = randomUUID(), sessionId = 'fixture-native-' + randomUUID()
+        const definition = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: 'Review the candidate.',
+          parent: null, executionId: null, pinnedDeviceId: deviceId, readOnly: stage === 'review' })
+        const executionIdentity = await freezeExecutionIdentity(pool, {
+          userId: owner.id, botId: null, deviceId, agentDefinition: definition,
+        }, pool, workspaceId)
         const report = stage === 'execute' ? { sourceCommit: baseSha, publish: { commit: sha, pushed: true },
           verify: { status: 'passed' }, summary: 'Completed repository candidate.' } : { summary: 'Independent ' + stage + ' passed.' }
         const { rows: [row] } = await pool.query<{ finishedAt: Date }>(`INSERT INTO agent_runs
           (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"sessionId","startedAt","finishedAt","stopReason",report,"agentDefinition")
           VALUES($1,$2,$3,$4,$5,$6,'succeeded',$7,clock_timestamp()-interval '1 minute',clock_timestamp()-interval '30 seconds','submitted',$8,$9)
           RETURNING "finishedAt"`, [id, owner.id, issueId, agentId, deviceId, repoId, sessionId, report,
-          { executionIdentity: { workspaceId }, repositoryAdmission: { workspaceId, remoteKey: repositoryKey } }])
+          { ...definition, executionIdentity, repositoryAdmission: { workspaceId, remoteKey: repositoryKey } }])
         return { id, sessionId, recordedAt: new Date(row!.finishedAt.getTime() + 1000).toISOString() }
       }
-      const producer = await completedRun('execute'), reviewer = await completedRun('review'), verifier = await completedRun('verify')
+      const producer = await completedRun('execute'), reviewer = await completedRun('review')
       // The handoff gate requires the producer's ready visual capture; these
       // merge fixtures exercise the claim/PUT path, not evidence collection.
       await addFactoryVisualEvidence(pool, producer.id)
@@ -160,15 +167,15 @@ test('Task review merge uses the real Factory receipt and exact source on Postgr
           rationale: 'Fixture existing repository flow', missingInformation: [], missingPermissions: [], needsSpec: false }, approvalId])
         await tx.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId",kind)
           VALUES($1,$2,$3,$4,'preview','Task merge fixture',$5,'repository')`, [candidateId, taskId, headSha, fullName, producer.id])
-        for (const [position, stage, run] of [[1, 'execute', producer], [2, 'review', reviewer], [3, 'verify', verifier]] as const) {
+        for (const [position, stage, run] of [[1, 'execute', producer], [2, 'review', reviewer]] as const) {
           const evidence = { artifact: 'run-report:' + run.id, kind: 'report', runId: run.id, sessionId: run.sessionId,
             candidateId, sha: headSha, environment: 'preview', recordedAt: run.recordedAt }
           await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId","runId","sessionId",reason,evidence,output,"finishedAt")
-            VALUES($1,$2,$3,1,$4,'passed',$5,$6,$7,'Completed independent fixture',$8,'{}',now())`,
-          [randomUUID(), taskId, stage, position, candidateId, run.id, run.sessionId, JSON.stringify([evidence])])
+            VALUES($1,$2,$3,1,$4,'passed',$5,$6,$7,'Completed independent fixture',$8,$9,now())`,
+          [randomUUID(), taskId, stage, position, candidateId, run.id, run.sessionId, JSON.stringify([evidence]), { requestEpoch: sourceEventId }])
         }
-        await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason)
-          VALUES($1,$2,'approval',1,4,'waiting',$3,'Awaiting owner acceptance')`, [approvalId, taskId, candidateId])
+        await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason,output)
+          VALUES($1,$2,'approval',1,3,'waiting',$3,'Awaiting owner acceptance',$4)`, [approvalId, taskId, candidateId, { requestEpoch: sourceEventId }])
         await tx.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [taskId, candidateId])
         await tx.query('COMMIT')
       } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
@@ -183,7 +190,7 @@ test('Task review merge uses the real Factory receipt and exact source on Postgr
       try {
         await proof.query('BEGIN')
         const task = await factoryHumanStore.lockTask(proof, owner.id, taskId)
-        assert.equal((await approvalEvidence(proof, task)).evidence.length, 3, 'real independent artifacts satisfy the production approval evidence reader')
+        assert.equal((await approvalEvidence(proof, task)).evidence.length, 2, 'real independent artifacts satisfy the production approval evidence reader')
         await proof.query('ROLLBACK')
       } catch (error) { await proof.query('ROLLBACK'); throw error } finally { proof.release() }
       const token = { token: 'fixture-merge-' + randomUUID(), githubAccountId: String(1_000_000 + tokens.size),
@@ -724,11 +731,13 @@ test('Task review merge uses the real Factory receipt and exact source on Postgr
 
     await t.test('an actual external merge of another HEAD is never reported as the reviewed HEAD having merged', async t => {
       const f = await fixture(t), input = f.input(); f.state.putMode = 'timeout'
+      const before = (await f.rows()).task
       const pending = await f.merge(input)
       await pool.query('UPDATE factory_merges SET "createdAt"=now()-interval \'61 seconds\' WHERE id=$1', [pending.body.mergeId])
       f.state.merged = true; f.state.head = otherHeadSha; f.state.mergeCommit = 'e'.repeat(40)
       const elsewhere = await f.merge(input)
       assert.equal(elsewhere.status, 409); assert.equal(elsewhere.body.state, 'merged_elsewhere')
+      assert.deepEqual((await f.rows()).task, before, 'an observed external merge does not advance the human approval')
       assert.equal(elsewhere.body.merged, true); assert.equal(elsewhere.body.reviewedHeadMerged, false)
       assert.equal(elsewhere.body.expectedHeadSha, headSha); assert.equal(elsewhere.body.actualHeadSha, otherHeadSha)
       assert.equal(elsewhere.body.mergeCommitSha, 'e'.repeat(40)); assert.equal(elsewhere.body.mergeId, pending.body.mergeId)

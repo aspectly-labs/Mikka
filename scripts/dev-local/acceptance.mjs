@@ -1,5 +1,5 @@
 import { setupLocalAccount } from './setup.mjs'
-import { accountRpc } from '../acceptance/rpc-actions.mjs'
+import { accountRpc, ownedThreadId } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
 // HTTP + real daemon acceptance. Never import Playwright or impersonate CI.
 import assert from 'node:assert/strict'
@@ -18,7 +18,7 @@ import { acquireTestAccounts, recordAuthenticationSecrets } from '../test-accoun
 import { TestAccountPool } from '../test-accounts/pool.mjs'
 import { verifyMailbox } from './mailbox-acceptance.mjs'
 import { verifyWorkerMailbox } from './worker-mailbox-acceptance.mjs'
-import { assertHandoffConfiguration, verifyFactoryHandoff } from './factory-handoff-acceptance.mjs'
+import { assertDeviceFaultConfiguration, configureLocalWorker, verifyOfflineDevice, waitForOnlineDaemonStatus } from './factory-device-acceptance.mjs'
 import { verifyFactoryWatchdog } from './factory-watchdog-acceptance.mjs'
 import { verifyWorkspaceGovernance } from './workspace-governance-acceptance.mjs'
 import { verifyBotPlan } from './bot-plan-acceptance.mjs'
@@ -29,6 +29,7 @@ import { REPOSITORY_KEY } from '../../tests/mvp/isolated-env.mjs'
 const root = resolve(import.meta.dirname, '../..')
 const selectedItems = process.env.LOCAL_LOOP_ITEMS?.split(',') ?? ['1', '2', '3', '4', '5', '6', '7']
 assert.ok(selectedItems.length && selectedItems.every(item => /^(?:[1-9]|1[0-3])$/.test(item)) && new Set(selectedItems).size === selectedItems.length, 'LOCAL_LOOP_ITEMS must be unique item numbers 1–13')
+const deviceFault = selectedItems.includes('9') || selectedItems.includes('10')
 const needsDaemon = selectedItems.some(item => ['1', '2', '3', '7', '9', '10'].includes(item))
 const needsModels = selectedItems.some(item => item !== '11')
 // Keep the daemon Unix socket below Linux's 108-byte pathname limit even in
@@ -41,7 +42,7 @@ const progressFile = resolve(root, '.cache/dev-local/progress.jsonl')
 const started = Date.now(), children = [], secrets = new Set(), expectedChildExits = new WeakSet()
 const completedItems = []
 const cleanupHooks = [], daemonDirectories = [join(daemonDataRoot, 'daemon')]
-let cloudRelease, cloudApiKey, pool, accounts, environment, runtime, localStackChild, secondDaemonPromise, activeStep, cleanupPromise, sourceFingerprint, serviceFailure, releaseHold, output = '', daemonCode, interrupted = false
+let cloudRelease, cloudApiKey, pool, accounts, environment, runtime, localStackChild, activeStep, cleanupPromise, sourceFingerprint, serviceFailure, releaseHold, output = '', daemonCode, interrupted = false
 async function fingerprint() {
   const paths = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'app', 'lib', 'packages', 'scripts', 'agents', 'drizzle', 'package.json', 'pnpm-lock.yaml'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean).sort()
   const hash = createHash('sha256')
@@ -183,8 +184,8 @@ async function setup() {
     cloudApiKey = cloud.apiKey
     if (cloudApiKey) secrets.add(cloudApiKey)
   }
-  if (selectedItems.includes('9') || selectedItems.includes('10')) {
-    assertHandoffConfiguration({ existing, platform: process.platform, revision: driverRevision, expectedSource: process.env.LOCAL_LOOP_EXPECTED_SOURCE_SHA })
+  if (deviceFault) {
+    assertDeviceFaultConfiguration({ existing, platform: process.platform, revision: driverRevision, expectedSource: process.env.LOCAL_LOOP_EXPECTED_SOURCE_SHA })
   }
   // An attached runner can contain reviewed harness changes. Bind auth/DB
   // attestation to the existing server's descriptor, recording driver code
@@ -262,10 +263,12 @@ async function setup() {
   accounts = await step('account-lease', 120_000, () => acquireTestAccounts({ environment, database: pool, runId, workerId: 'local-loop', requestId: runId }))
   if (needsDaemon) await query(`INSERT INTO repository_settings("userId","remoteKey","verifyCommand") VALUES($1,$2,'npm test')
     ON CONFLICT ("userId","remoteKey") DO UPDATE SET "verifyCommand"=excluded."verifyCommand","updatedAt"=now()`, [accounts.owner.userId, REPOSITORY_KEY])
+  let fixtureChoice
   if (needsModels) await step('local-account-ready', 120_000, async signal => {
     const workspaceId = await setupLocalAccount(runtime, accounts.owner, signal)
-    const choices = await query(`SELECT "apiKeyId" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"='coordinator'`, [accounts.owner.userId, workspaceId])
+    const choices = await query(`SELECT "apiKeyId","apiKeyModel","workspaceId" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"='coordinator'`, [accounts.owner.userId, workspaceId])
     assert.ok(choices[0]?.apiKeyId, 'The scripted model must be selected for the leased account')
+    fixtureChoice = choices[0]
   })
   if (!needsDaemon) {
     await writeFile(join(directory, 'environment-summary.json'), JSON.stringify({ revision, driverRevision, sourceFingerprint, items: selectedItems, origin, database: environment.database.name, instanceId: environment.instanceId, leaseId: accounts.lease.id, started: new Date(started).toISOString(), externalBoundaries: [needsModels ? 'Scripted LiteLLM HTTP boundary; no real model calls' : 'No model calls required by selected items', 'No daemon required by selected items', 'No browser tests', 'No production DB writes'] }, null, 2), { mode: 0o600 })
@@ -293,11 +296,31 @@ async function setup() {
     await step('device-credential-ready', 30_000, signal => until(signal, () => access(join(daemonDataRoot, 'daemon/device.json')).then(() => true, () => false)))
     standaloneDaemon(['daemon', '--no-auto-update', '--server', runtime.server, '--data-dir', join(daemonDataRoot, 'daemon')], true)
   }
-  const devices = await step('daemon-ready', 60_000, signal => until(signal, async () => {
-    const result = await json(accounts.owner, '/api/devices')
-    return result.items?.some(device => device.online) ? result.items : null
-  }))
-  const device = devices.find(value => value.online)
+  const device = await step('daemon-ready', 60_000, async signal => {
+    const devices = async () => (await json(accounts.owner, '/api/devices')).items ?? []
+    if (deviceFault) {
+      const status = await waitForOnlineDaemonStatus({ root, dataDir: runtime.daemonDataDir,
+        until: predicate => until(signal, predicate), devices })
+      const owned = (await devices()).find(value => value.online && value.id === status.deviceId)
+      assert.ok(owned, 'The owned daemon must be available before Worker setup')
+      return owned
+    }
+    return until(signal, async () => (await devices()).find(value => value.online) ?? null)
+  })
+  if (deviceFault) {
+    device.worker = await step('local-worker-ready', 60_000, async signal => {
+      const { workspaceId } = fixtureChoice
+      const agents = await until(signal, async () => {
+        const rows = await query(`SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2 AND harness='claude_code'`,
+          [accounts.owner.userId, device.id])
+        return rows.length ? rows : null
+      })
+      assert.equal(agents.length, 1, 'Use one registered Claude Code Agent on the owned test device')
+      const { candidates } = await accountRpc(accounts.owner, 'model-order.getModelOrder', [workspaceId], signal)
+      return configureLocalWorker({ workspaceId, deviceId: device.id, agentId: agents[0].id, choice: fixtureChoice, candidates,
+        json: (path, body, method) => json(accounts.owner, path, body, method) })
+    })
+  }
   await writeFile(join(directory, 'environment-summary.json'), JSON.stringify({ revision, driverRevision, sourceFingerprint, origin, database: environment.database.name, instanceId: environment.instanceId, leaseId: accounts.lease.id, deviceId: device.id, started: new Date(started).toISOString(), externalBoundaries: ['Scripted LiteLLM HTTP boundary; no real model calls', 'Synthetic GitHub API and real local bare Git push', 'No browser tests', 'No production DB writes'] }, null, 2), { mode: 0o600 })
   return device
 }
@@ -310,20 +333,13 @@ async function factoryApproval(runId, signal) {
     return row.stage === 'approval' && row.status === 'pending' ? row : null
   })
   const stages = await query(`SELECT a.stage,r."sessionId" FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" WHERE a."taskId"=$1 AND a.status='passed' ORDER BY a.position`,[task.id])
-  const expectedStages = task.route?.flowVersion === 2 ? ['execute','review'] : ['execute','review','verify']
+  const expectedStages = ['execute','review']
   assert.deepEqual(stages.slice(-expectedStages.length).map(row=>row.stage),expectedStages)
   assert.equal(new Set(stages.slice(-expectedStages.length).map(row=>row.sessionId)).size,expectedStages.length,'independent CLI sessions for every required check stage')
   return task
 }
 
-async function secondDaemon(signal) {
-  return secondDaemonPromise ??= startSecondDaemon(signal)
-}
-
-async function stopSecondDaemon() {
-  if (!secondDaemonPromise) return
-  const { processChild } = await secondDaemonPromise
-  secondDaemonPromise = undefined
+async function stopSecondDaemon(processChild) {
   if (processChild.exitCode !== null || processChild.signalCode !== null) return
   expectedChildExits.add(processChild)
   const exited = new Promise(resolve => processChild.once('exit', resolve))
@@ -352,18 +368,13 @@ async function startSecondDaemon(signal) {
     const argv = [join(root, 'packages/daemon/bin/mikka.ts'), ...args, '--data-dir', dataDir]
     return child(daemonUser ? 'setpriv' : tsx, daemonUser ? ['--reuid', daemonUser, '--regid', daemonUser, '--init-groups', tsx, ...argv] : argv, env, persistent)
   }
-  // The next scenario reuses only this runner's already approved B identity.
-  // It stays stopped until A has actually begun its automatic execution.
-  if (!await access(join(dataDir, 'device.json')).then(() => true, () => false)) {
-    daemonCode = undefined
-    launch(['daemon', 'login', '--server', runtime.server])
-    const code = await until(signal, () => daemonCode)
-    await json(accounts.owner, `/api/auth/device?user_code=${encodeURIComponent(code)}`)
-    await json(accounts.owner, '/api/auth/device/approve', { userCode: code })
-    await until(signal, () => access(join(dataDir, 'device.json')).then(() => true, () => false))
-  }
-  const processChild = launch(['daemon', '--no-auto-update', '--server', runtime.server,
-    ...(selectedItems.includes('10') ? ['--stall-minutes', '60'] : [])], true)
+  daemonCode = undefined
+  launch(['daemon', 'login', '--server', runtime.server])
+  const code = await until(signal, () => daemonCode)
+  await json(accounts.owner, `/api/auth/device?user_code=${encodeURIComponent(code)}`)
+  await json(accounts.owner, '/api/auth/device/approve', { userCode: code })
+  await until(signal, () => access(join(dataDir, 'device.json')).then(() => true, () => false))
+  const processChild = launch(['daemon', '--no-auto-update', '--server', runtime.server], true)
   return { dataDir, pid: processChild.pid, processChild }
 }
 
@@ -471,19 +482,20 @@ async function accept(device) {
   })
   if (only.includes('6')) await check('item6-agent-mailbox', 600_000, signal => verifyMailbox({ runtime, accounts, pool, progress, signal }))
   if (only.includes('7')) await check('item7-worker-mailbox', 600_000, signal => verifyWorkerMailbox({ runtime, accounts, pool, progress, signal, device }))
-  if (only.includes('9')) await check('item9-factory-handoff', 900_000, async signal => { try { return await verifyFactoryHandoff({
-    root, directory, runtime, ownerId: accounts.owner.userId, device, signal, progress,
-    query, json: (path, body) => json(accounts.owner, path, body), until: predicate => until(signal, predicate),
-    run, dispatch: (name, text) => dispatch(name, text, signal), terminal: id => terminal(id, signal),
-    factoryApproval: id => factoryApproval(id, signal), observations, startSecondDaemon: () => secondDaemon(signal),
-    stackPid: localStackChild.pid, registerCleanup: hook => cleanupHooks.push(hook), daemonStallMinutes: selectedItems.includes('10') ? 60 : 10,
-  }) } finally { await stopSecondDaemon() } })
+  const faultContext = signal => ({
+    root, directory, runtime, ownerId: accounts.owner.userId, device, signal, progress, query, run, observations,
+    json: path => json(accounts.owner, path), until: predicate => until(signal, predicate),
+    dispatch: (name, text) => dispatch(name, text, signal), stackPid: localStackChild.pid,
+    registerCleanup: hook => cleanupHooks.push(hook),
+  })
+  if (only.includes('9')) await check('item9-offline', 900_000, async signal => {
+    const b = await startSecondDaemon(signal)
+    try { await verifyOfflineDevice({ ...faultContext(signal), b, daemonStallMinutes: only.includes('10') ? 60 : 10 }) }
+    finally { await stopSecondDaemon(b.processChild) }
+  })
   if (only.includes('10')) await check('item10-online-watchdog', 3_600_000, signal => {
-    assert.ok(!only.includes('9') || completedItems.includes(9), 'Complete the selected offline handoff case before reusing its devices for the hour-long watchdog case')
-    return verifyFactoryWatchdog({ root, directory, runtime, owner: accounts.owner, ownerId: accounts.owner.userId, device, signal, progress,
-      query, json: (path, body) => json(accounts.owner, path, body), until: predicate => until(signal, predicate), run,
-      dispatch: (name, text) => dispatch(name, text, signal), observations, startSecondDaemon: () => secondDaemon(signal),
-      stackPid: localStackChild.pid, registerCleanup: hook => cleanupHooks.push(hook) })
+    assert.ok(!only.includes('9') || completedItems.includes(9), 'Restore the owned daemon after the offline exercise first')
+    return verifyFactoryWatchdog({ ...faultContext(signal), owner: accounts.owner, accountRpc, ownedThreadId })
   })
   if (only.includes('11')) await check('item11-workspace-governance', 180_000, signal => verifyWorkspaceGovernance({ accounts, pool, progress, signal, runId,
     recordSecrets: async values => {
@@ -519,7 +531,7 @@ async function accept(device) {
 async function cleanup() {
   return cleanupPromise ??= (async () => {
     for (const hook of cleanupHooks.reverse()) {
-      try { await hook() } catch { await progress('cleanup', 'warning', 'Owned handoff fault cleanup needs inspection; evidence retained') }
+      try { await hook() } catch { await progress('cleanup', 'warning', 'Owned device fault cleanup needs inspection; evidence retained') }
     }
     try {
       if (accounts) {

@@ -5,7 +5,8 @@ import { runPatchSchema } from '@mikka/protocol/device'
 import { db, pool } from '@/lib/db'
 import { agentRuns, devices } from '@/lib/db/schema'
 import { authenticateDevice, type DeviceCaller } from '@/lib/device-link'
-import { maskFor, maskForRun } from '@/lib/secrets/runtime'
+import { maskDeep } from '@/lib/secrets/mask'
+import { maskFor, maskForRun, runSecretMasker } from '@/lib/secrets/runtime'
 import { runChanged } from '@/lib/live/panels'
 import { runListChanged } from '@/lib/live/lists'
 import { liveGoalDeviceClaim } from '@/lib/thread-goal-completion'
@@ -83,8 +84,20 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ run
     }
     return new RouteResponse(null, { status: 204 })
   }
+  // The SDK can keep working while a request is open. Merge callbacks by
+  // their native keys so a retried event never overwrites an answer.
+  const pending = agentRuns.inputRequests
+  const call = patch.inputRequest && maskDeep(patch.inputRequest, await runSecretMasker(runId))
+  const inputRequests = call
+    ? sql`jsonb_build_object(${call.requestId}::text, ${JSON.stringify({ request: call })}::jsonb) || coalesce(${pending}, '{}'::jsonb)`
+    : patch.inputResolved
+      ? sql`nullif(${pending} - ${patch.inputResolved}::text, '{}'::jsonb)`
+      : patch.state === 'finishing' ? null : undefined
+  const sameCall = (call || patch.inputResolved) && patch.sessionId
+    ? and(liveGoalDeviceClaim(caller), isNull(agentRuns.stopRequestedAt), eq(agentRuns.sessionId, patch.sessionId)) : undefined
   const changed = await db.update(agentRuns)
     .set({
+      inputRequests,
       status: sql`CASE WHEN ${agentRuns.status}='paused' THEN 'paused' ELSE ${patch.state} END`,
       resumeStatus: sql`CASE WHEN ${agentRuns.status}='paused' THEN ${patch.state} ELSE NULL END`,
       ...(patch.sessionId !== undefined ? {
@@ -96,7 +109,7 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ run
       updatedAt: new Date(),
     })
     // A run paused on its quota has ended on the daemon; a late patch does not move it.
-    .where(and(eq(agentRuns.id, runId), goalSessionWriter(caller, patch.sessionId), inArray(agentRuns.status, [...LIVE_STATES, 'paused']), or(isNull(agentRuns.pauseReason), ne(agentRuns.pauseReason, 'quota_exhausted'))))
+    .where(and(eq(agentRuns.id, runId), sameCall, goalSessionWriter(caller, patch.sessionId), inArray(agentRuns.status, [...LIVE_STATES, 'paused']), or(isNull(agentRuns.pauseReason), ne(agentRuns.pauseReason, 'quota_exhausted'))))
     .returning({ id: agentRuns.id })
   // Supervisor state transitions use this route. Its periodic device lease
   // heartbeat and streaming chunks have separate writers and send no list key.

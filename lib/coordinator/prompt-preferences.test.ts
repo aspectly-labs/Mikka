@@ -77,7 +77,7 @@ const unexpectedAuth = () => { throw new Error('Unexpected authentication or OAu
 stub('../auth.ts', { auth: new Proxy({}, { get: unexpectedAuth }), authBaseURL: 'https://auth-fixture.example.invalid' })
 stub('../device-link.ts', { DEVICE_ONLINE_WINDOW_MS: 60000, WORKSPACE_ID: 'synthetic-unused', issueDeviceToken: unexpectedAuth })
 stub('../composio.ts', { runComposioAction: forbidden })
-stub('../github/user-access.ts', { readAuthorizedIssue: forbidden, githubRepositoryReadCredential: forbidden, GitHubAccessError })
+stub('../github/user-access.ts', { githubRepositoryReadCredential: forbidden, GitHubAccessError })
 stub('../pending-action-store.ts', { writeAccountAction: forbidden })
 stub('../telegram/client.ts', { postTelegramText: forbidden })
 stub('../../workflows/coordinator/tool-scope.ts', { assertNativeToolScope: forbidden })

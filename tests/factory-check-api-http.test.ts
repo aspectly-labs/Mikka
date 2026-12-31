@@ -32,7 +32,7 @@ test("Factory review pins a read-only SHA without inheriting a command and keeps
         `fixture-execute-${randomUUID()}`,
         JSON.stringify({
           summary: "Completed implementation", filesChanged: [], openQuestions: [], nextStep: null,
-          verify: { status: "passed" },
+          verify: { status: "passed", command: "node acceptance.mjs", output: "CI fixture", exitCode: 0, signal: null, timedOut: false },
           publish: { commit: sha, pushed: true, branch: "mikka/fixture", remote: "origin" },
         }),
       ],
@@ -40,7 +40,6 @@ test("Factory review pins a read-only SHA without inheriting a command and keeps
     await addFactoryVisualEvidence(pool, implement.runId);
     const reconcile = createFactoryReconciler(pool, store, undefined, {
       review: reconcileFactoryCheck,
-      verify: reconcileFactoryCheck,
     }, null, undefined, factoryResourceWorkspace(pool));
     await reconcile(userId);
     let state = await store.read(userId, initial.task.id);
@@ -81,12 +80,14 @@ test("Factory review pins a read-only SHA without inheriting a command and keeps
       baseBranch: assignment.baseBranch,
       kind: assignment.kind,
       verifyCommand: assignment.verifyCommand,
+      pushBranch: assignment.pushBranch,
       factoryCheck: assignment.factoryCheck,
       policy: { readOnly: assignment.policy?.readOnly },
     }, {
       baseBranch: sha,
       kind: "acceptance",
       verifyCommand: undefined,
+      pushBranch: undefined,
       factoryCheck: { stage: "review", reportOnly: true, inferCommand: false },
       policy: { readOnly: true },
     });
@@ -104,14 +105,7 @@ test("Factory review pins a read-only SHA without inheriting a command and keeps
       filesChanged: [],
       openQuestions: [],
       nextStep: null,
-      verify: {
-        status: "passed",
-        command: "node acceptance.mjs",
-        output: "CI fixture",
-        exitCode: 0,
-        signal: null,
-        timedOut: false,
-      },
+      verify: { status: "not_run" },
       check: { sha, readOnly: true },
       criteria: [
         {
@@ -134,10 +128,9 @@ test("Factory review pins a read-only SHA without inheriting a command and keeps
     assert.equal(persisted.sessionId, sessionId);
     assert.equal(persisted.status, "succeeded");
     assert.deepEqual(persisted.report.check, { sha, readOnly: true });
-    assert.equal(persisted.report.verify.exitCode, 0);
+    assert.equal(persisted.report.verify.status, "not_run");
     await reconcile(userId);
     state = await store.read(userId, state.task.id);
-    assert.equal(state.task.route.flowVersion, 2);
     assert.equal(state.task.stage, "approval");
     assert.equal(state.task.status, "pending");
     assert.deepEqual(state.attempts.map(({ stage }) => stage), ["execute", "review", "approval"]);

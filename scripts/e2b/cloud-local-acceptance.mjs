@@ -118,7 +118,7 @@ async function main() {
   assert.ok(metric.model, 'The cloud Bot must have a scripted model')
   const marker = `cloud-acceptance-${id}`
   await submitEveMessage(accounts.owner, null, `请只创建一个个人任务，标题“${marker}”，描述“在当前仓库写入文件 cloud-acceptance.txt，内容为 ${marker}。完成后用 submit 工具提交报告，不推送、不创建PR。”。不要派发，不启动线程，不调用电脑。`, randomUUID(), { expectedOwnerId: actor.userId, expectedWorkspaceId: actor.workspaceId })
-  const issue = await wait(async () => (await pool.query('SELECT id FROM issues WHERE "userId"=$1 AND title=$2', [actor.userId, marker])).rows[0])
+  await wait(async () => (await pool.query('SELECT id FROM issues WHERE "userId"=$1 AND title=$2', [actor.userId, marker])).rows[0])
 
   stage = 'restricted-https-relay'
   const baseBranch = runtime.scenario.baseBranch
@@ -143,8 +143,27 @@ async function main() {
   }
 
   stage = 'api-task-dispatch'
-  const queued = await api(`/api/bots/${botId}/computer/runs`, { issueId: issue.id, harness: 'claude_code', note: `Use the selected ${metric.model}. Write cloud-acceptance.txt with ${marker}, then submit. Do not push or open a PR.` })
-  runId = queued.runId
+  const apiKeyRow = (await pool.query('SELECT id FROM model_api_keys WHERE "ownerId"=$1 ORDER BY "createdAt" DESC LIMIT 1', [actor.userId])).rows[0]
+  assert.ok(apiKeyRow?.id, 'The cloud Bot must have a scripted API key')
+  const createdWorker = await api(`/api/factory/workers?workspaceId=${encodeURIComponent(actor.workspaceId)}`, {
+    requestId: randomUUID(),
+    name: `Cloud acceptance ${id.slice(0, 8)}`,
+    description: 'Isolated cloud acceptance worker',
+    enabled: true,
+    routing: { place: 'cloud', harness: 'claude_code', model: metric.model, source: { kind: 'api_key', keyId: apiKeyRow.id } },
+  })
+  assert.ok(createdWorker?.worker?.id, 'Cloud acceptance worker creation must return worker id')
+  await accountRpc(accounts.owner, 'bots.updateBot', [{ botId, defaultProfileId: createdWorker.worker.id }, actor.workspaceId], abort.signal)
+  const started = await accountRpc(accounts.owner, 'agents.startThread', [{
+    expectedOwnerId: actor.userId,
+    expectedWorkspaceId: actor.workspaceId,
+    requestId: randomUUID(),
+    botId,
+    message: `Use the selected ${metric.model}. Write cloud-acceptance.txt with ${marker}, then submit. Do not push or open a PR.`,
+  }], abort.signal)
+  assert.ok(started?.threadId, 'agents.startThread must return threadId')
+  const admitted = await wait(async () => (await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2 ORDER BY "createdAt" DESC LIMIT 1', [started.threadId, actor.userId])).rows[0])
+  runId = admitted.id
   assert.ok(runId)
   const frozen = (await pool.query('SELECT r."agentDefinition",k.provider FROM agent_runs r JOIN model_api_keys k ON k.id=CASE WHEN (r."agentDefinition"->\'apiKey\'->>\'keyId\') ~* \'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\' THEN (r."agentDefinition"->\'apiKey\'->>\'keyId\')::uuid ELSE NULL END AND k."ownerId"=r."userId" WHERE r.id=$1 AND r."userId"=$2', [runId, actor.userId])).rows[0]
   assert.equal(frozen?.provider, 'deepseek', 'Cloud run must freeze the selected provider at the LiteLLM boundary')
