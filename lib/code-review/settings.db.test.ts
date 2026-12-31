@@ -165,7 +165,7 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
   assert.equal(schedule.owner_id, owner)
   assert.equal(schedule.definition.timing.kind, 'manual')
   assert.equal(schedule.definition.task.kind, 'dispatch_task')
-  assert.deepEqual(schedule.definition.events?.map(event => event.event), ['pull_request_opened', 'pull_request_pushed'])
+  assert.deepEqual(schedule.definition.events?.map(event => event.source === 'github' ? event.event : null), ['pull_request_opened', 'pull_request_pushed'])
   assert.equal(schedule.status, 'active')
   const name = repository.replace('v2/github.com/', '')
   const payload = { action: 'opened', sender: { login: 'fixture', type: 'User' }, repository: { full_name: name },

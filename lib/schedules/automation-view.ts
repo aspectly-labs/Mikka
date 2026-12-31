@@ -64,7 +64,9 @@ type AutomationRun = {
   /** The event a run started on (blank for a member who is neither its creator nor an owner or admin). */
   trigger?: { event: { source?: 'github'; event: string; repository: string; number: number | null; title: string | null; url: string | null } }
     | { event: { source: 'linear'; event: string; identifier: string | null; title: string | null; url: string | null } }
-    | { event: { source: 'slack'; event: string; channel: string; reaction: string | null } } | { webhook: { requests: { at: string }[] } } | null
+    | { event: { source: 'slack'; event: string; channel: string; reaction: string | null } }
+    | { event: { source: 'composio'; toolkit: string; trigger: string; accountId: string | null } }
+    | { webhook: { requests: { at: string }[] } } | null
 }
 /** Public batch metadata shared by history and the two closure actions. */
 export type WebhookBatch = {

@@ -1640,6 +1640,8 @@
     "billingOrganizationAccountRequired": "此组织使用指定的计费账户，请在组织计费中管理额度。",
     "apiKeyInvalid": "Key 无效或已被撤销。",
     "scheduleSlackUnavailable": "Slack 触发器用到的频道 Mikka 的 Slack 应用看不到，或者你不在这个工作区的 Slack 里。",
+    "scheduleComposioUnavailable": "此触发器用到的应用账号未连接、已停用或不可用。",
+    "scheduleComposioUnreachable": "现在连不上关联应用服务，稍后会重试。",
     "threadDeliveryUnavailable": "当前线程无法按这种方式投递消息。",
     "threadPlanChanged": "计划模式已切换，请确认后重新发送。",
     "planTaskRequired": "请输入要制定计划的任务",

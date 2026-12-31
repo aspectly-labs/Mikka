@@ -20,6 +20,8 @@ export const ACTION_ERROR_CODES = [
   'scheduleLinearUnreachable',
   'scheduleSlackUnavailable',
   'scheduleSlackUnreachable',
+  'scheduleComposioUnavailable',
+  'scheduleComposioUnreachable',
   'scheduleRunConflict',
   'scheduleRunNotFound',
   'scheduleRunNotQueued',

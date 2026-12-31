@@ -11,6 +11,7 @@ export const automationDelivery = z.discriminatedUnion('source', [
   z.object({ source: z.literal('github'), deliveryId, event: z.string().min(1).max(100), payload }),
   z.object({ source: z.literal('linear'), deliveryId, payload }),
   z.object({ source: z.literal('slack'), payload }),
+  z.object({ source: z.literal('composio'), deliveryId, payload }),
   z.object({ source: z.literal('webhook'), keyHash: z.string().regex(/^[a-f0-9]{64}$/), body: z.string().max(66_000), requestKey: deliveryId.optional() }),
 ])
 export type AutomationDelivery = z.infer<typeof automationDelivery>

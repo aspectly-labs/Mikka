@@ -1640,6 +1640,8 @@
     "billingOrganizationAccountRequired": "This organization uses a designated billing account; manage credits in organization billing.",
     "apiKeyInvalid": "The key is invalid or has been revoked.",
     "scheduleSlackUnavailable": "Mikka's Slack app cannot see a channel this Slack trigger uses, or you are not in this workspace's Slack.",
+    "scheduleComposioUnavailable": "Your connected app account for this trigger is disconnected, disabled, or unavailable.",
+    "scheduleComposioUnreachable": "The connected app service could not be reached. It will try again shortly.",
     "threadDeliveryUnavailable": "This thread cannot use that delivery mode right now.",
     "threadPlanChanged": "Plan mode changed. Review the mode and send again.",
     "planTaskRequired": "Enter a task to plan",
