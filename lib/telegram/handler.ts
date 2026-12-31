@@ -25,6 +25,7 @@ import { permittedTeamIssueIds } from '@/lib/issue-team-access'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { parseTelegramCommand } from './commands'
 import { isPostgresUniqueViolation } from './unique-violation'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Locale = 'en' | 'zh-CN'
@@ -88,6 +89,7 @@ async function pairAccount(input: { token: string; telegramUserId: string; teleg
       })
       await tx.delete(telegramLinkTokens).where(eq(telegramLinkTokens.userId, candidate.userId))
       await ensureConversation(tx, input.threadId, candidate.userId)
+      await ownerIntegrationSettingsChanged(tx, candidate.userId)
       return candidate.userId
     })
     return userId ? 'linked' as const : 'invalid' as const
