@@ -91,7 +91,7 @@ function scanTagEnd(src: string, start: number): number {
       return i
     }
   }
-  return src.length - 1
+  return -1
 }
 
 function consumeRawtextElement(
@@ -101,11 +101,13 @@ function consumeRawtextElement(
   drop: boolean,
 ): { emitted: string; nextIndex: number } {
   const openEnd = scanTagEnd(src, start)
+  if (openEnd < 0) return { emitted: '', nextIndex: src.length }
   const contentStart = openEnd + 1
   const closeRe = tag === 'script' ? SCRIPT_CLOSE_RE : STYLE_CLOSE_RE
   const closeMatch = closeRe.exec(src.slice(contentStart))
   const closeStart = closeMatch ? contentStart + closeMatch.index : src.length
-  const nextIndex = closeMatch ? scanTagEnd(src, closeStart) + 1 : src.length
+  const closeEnd = closeMatch ? scanTagEnd(src, closeStart) : -1
+  const nextIndex = closeMatch ? (closeEnd < 0 ? src.length : closeEnd + 1) : src.length
   if (drop) return { emitted: '', nextIndex }
   const openTag = src.slice(start, contentStart)
   const rawBody = src.slice(contentStart, closeStart)
@@ -123,7 +125,8 @@ function stripDangerousHtmlPass(src: string, stripScripts: boolean): string {
     }
     if (src[i] === '<') {
       if (/^<!doctype\b/i.test(src.slice(i, i + 10))) {
-        i = scanTagEnd(src, i) + 1
+        const end = scanTagEnd(src, i)
+        i = end < 0 ? src.length : end + 1
         continue
       }
       const match = /^<(\/?)([a-zA-Z][\w:-]*)(?=[\s/>]|$)/.exec(src.slice(i, i + 32))
@@ -137,7 +140,8 @@ function stripDangerousHtmlPass(src: string, stripScripts: boolean): string {
           continue
         }
         if (STRIP_HTML_TAGS.has(tag) || (stripScripts && tag === 'script')) {
-          i = scanTagEnd(src, i) + 1
+          const end = scanTagEnd(src, i)
+          i = end < 0 ? src.length : end + 1
           continue
         }
       }

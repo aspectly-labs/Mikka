@@ -180,6 +180,16 @@ test('Layer 2 HTML/SVG sanitizer preserves rawtext script/style, closes 9+ neste
     assert.equal(cleanedNested.html, '<p>Clean</p>')
   }
 
+  // Unclosed <style>/<script> opening tags terminate immediately without infinite loop or OOM
+  for (const unclosed of ['<style x="', '<style x=">', '<style ', '<script x="']) {
+    for (const interactiveMode of [false, true]) {
+      assert.deepEqual(sanitizeHtmlWidget(unclosed, { interactive: interactiveMode }), { ok: false, reason: 'empty' })
+      const withPrefix = sanitizeHtmlWidget(`<p>Safe</p>${unclosed}`, { interactive: interactiveMode })
+      assert.equal(withPrefix.ok, true)
+      if (withPrefix.ok) assert.equal(withPrefix.html, '<p>Safe</p>')
+    }
+  }
+
   // SVG security checks: valid passes; XXE, recursive <use>, and invalid-href <use id="bad"> fail closed
   assert.equal(sanitizeSvgWidget('<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" fill="#22c55e"/></svg>').ok, true)
   assert.equal(sanitizeSvgWidget('<!DOCTYPE svg [<!ENTITY x "boom">]><svg></svg>').ok, false)
