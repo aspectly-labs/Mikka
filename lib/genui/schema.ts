@@ -2,22 +2,22 @@ import { z } from 'zod'
 import { parseMcpAppDescriptor, type McpAppDescriptor } from './mcp-app'
 
 /** Layer 1 StructuredCard & UiSpecNode bounds matching Mikka-frontend/packages/client/src/genui.ts. */
-export const MAX_UI_SPEC_DEPTH = 4
-export const MAX_UI_SPEC_NODES = 60
+const MAX_UI_SPEC_DEPTH = 4
+const MAX_UI_SPEC_NODES = 60
 export const MAX_TABLE_COLUMNS = 12
 export const MAX_TABLE_ROWS = 50
 export const MAX_CARDS_PER_TURN = 4
 
-export type SemanticCardTone = 'neutral' | 'working' | 'attention' | 'success' | 'destructive'
+type SemanticCardTone = 'neutral' | 'working' | 'attention' | 'success' | 'destructive'
 
-export type UiSpecStackNode = { id: string; type: 'stack'; direction: 'vertical' | 'horizontal'; gap?: 'sm' | 'md'; children: UiSpecNode[] }
-export type UiSpecSectionNode = { id: string; type: 'section'; title: string; collapsible?: boolean; defaultOpen?: boolean; children: UiSpecNode[] }
-export type UiSpecMetricNode = { id: string; type: 'metric'; label: string; value: string; delta?: string; tone?: SemanticCardTone; progress?: number }
-export type UiSpecCompareNode = { id: string; type: 'compare'; items: { id: string; title: string; badge?: string; tone?: SemanticCardTone; points: { label: string; value: string }[] }[] }
-export type UiSpecTableNode = { id: string; type: 'table'; title: string; columns: string[]; rows: string[][] }
-export type UiSpecChecklistNode = { id: string; type: 'checklist'; items: { id: string; label: string; detail?: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; checkable?: boolean }[] }
-export type UiSpecDiffNode = { id: string; type: 'diff'; path: string; patch: string; status?: 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' }
-export type UiSpecTabsNode = { id: string; type: 'tabs'; defaultTab?: string; items: { id: string; label: string; badge?: number; children: UiSpecNode[] }[] }
+type UiSpecStackNode = { id: string; type: 'stack'; direction: 'vertical' | 'horizontal'; gap?: 'sm' | 'md'; children: UiSpecNode[] }
+type UiSpecSectionNode = { id: string; type: 'section'; title: string; collapsible?: boolean; defaultOpen?: boolean; children: UiSpecNode[] }
+type UiSpecMetricNode = { id: string; type: 'metric'; label: string; value: string; delta?: string; tone?: SemanticCardTone; progress?: number }
+type UiSpecCompareNode = { id: string; type: 'compare'; items: { id: string; title: string; badge?: string; tone?: SemanticCardTone; points: { label: string; value: string }[] }[] }
+type UiSpecTableNode = { id: string; type: 'table'; title: string; columns: string[]; rows: string[][] }
+type UiSpecChecklistNode = { id: string; type: 'checklist'; items: { id: string; label: string; detail?: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; checkable?: boolean }[] }
+type UiSpecDiffNode = { id: string; type: 'diff'; path: string; patch: string; status?: 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' }
+type UiSpecTabsNode = { id: string; type: 'tabs'; defaultTab?: string; items: { id: string; label: string; badge?: number; children: UiSpecNode[] }[] }
 
 export type UiSpecNode =
   | UiSpecStackNode
@@ -34,9 +34,9 @@ const nonNegInt = z.number().int().nonnegative()
 const toneSchema = z.enum(['neutral', 'working', 'attention', 'success', 'destructive'])
 const GITHUB_PR_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/
 
-export const isSafeGitHubPullUrl = (raw: string): boolean => GITHUB_PR_RE.test(raw.trim())
+const isSafeGitHubPullUrl = (raw: string): boolean => GITHUB_PR_RE.test(raw.trim())
 
-export const uiSpecNodeSchema: z.ZodType<UiSpecNode> = z.lazy(() =>
+const uiSpecNodeSchema: z.ZodType<UiSpecNode> = z.lazy(() =>
   z.discriminatedUnion('type', [
     z.object({
       id: nonEmpty,
@@ -144,10 +144,10 @@ function measureSpecNodes(nodes: readonly UiSpecNode[], depth: number): number {
   return count
 }
 
-export const isWithinUiSpecBounds = (nodes: readonly UiSpecNode[]): boolean =>
+const isWithinUiSpecBounds = (nodes: readonly UiSpecNode[]): boolean =>
   measureSpecNodes(nodes, 1) <= MAX_UI_SPEC_NODES
 
-export const uiSpecListSchema = z.array(uiSpecNodeSchema).min(1).refine(isWithinUiSpecBounds, 'UI spec exceeds bounds or has duplicate IDs')
+const uiSpecListSchema = z.array(uiSpecNodeSchema).min(1).refine(isWithinUiSpecBounds, 'UI spec exceeds bounds or has duplicate IDs')
 
 const base = {
   version: z.literal(1),
@@ -230,7 +230,7 @@ const uiSpecCardSchema = z.object({
   nodes: uiSpecListSchema,
 })
 
-export const structuredCardSchema = z.discriminatedUnion('kind', [
+const structuredCardSchema = z.discriminatedUnion('kind', [
   planApprovalSchema,
   clarifyChoiceSchema,
   diffSummarySchema,
@@ -240,13 +240,13 @@ export const structuredCardSchema = z.discriminatedUnion('kind', [
   uiSpecCardSchema,
 ])
 
-export type PlanApprovalCard = z.infer<typeof planApprovalSchema>
-export type ClarifyChoiceCard = z.infer<typeof clarifyChoiceSchema>
-export type DiffSummaryCard = z.infer<typeof diffSummarySchema>
-export type PrCiStatusCard = z.infer<typeof prCiStatusSchema>
-export type ArtifactRefCard = z.infer<typeof artifactRefSchema>
-export type PluginMcpResultCard = Omit<z.infer<typeof pluginMcpResultSchema>, 'mcpApp'> & { mcpApp?: McpAppDescriptor }
-export type UiSpecCard = z.infer<typeof uiSpecCardSchema>
+type PlanApprovalCard = z.infer<typeof planApprovalSchema>
+type ClarifyChoiceCard = z.infer<typeof clarifyChoiceSchema>
+type DiffSummaryCard = z.infer<typeof diffSummarySchema>
+type PrCiStatusCard = z.infer<typeof prCiStatusSchema>
+type ArtifactRefCard = z.infer<typeof artifactRefSchema>
+type PluginMcpResultCard = Omit<z.infer<typeof pluginMcpResultSchema>, 'mcpApp'> & { mcpApp?: McpAppDescriptor }
+type UiSpecCard = z.infer<typeof uiSpecCardSchema>
 export type StructuredCard =
   | PlanApprovalCard
   | ClarifyChoiceCard

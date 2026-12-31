@@ -64,10 +64,20 @@ export function normalizeMcpToolDescriptor<T extends Record<string, unknown>>(en
   return { ...entry, _meta: { ui: uiMeta } }
 }
 
-/** Preserve validated SEP-1865 `_meta.ui.resourceUri` + strict HTTPS-only CSP on MCP tool call results. */
+/** Preserve validated SEP-1865 `_meta.ui.resourceUri` + strict HTTPS-only CSP on MCP tool call results; strip invalid `_meta.ui` entries. */
 export function normalizeMcpCallResult<T extends Record<string, unknown>>(result: T): T {
   const uiMeta = extractMcpToolUiMeta(result._meta)
-  if (!uiMeta) return result
+  if (!uiMeta) {
+    if (!result._meta || typeof result._meta !== 'object' || Array.isArray(result._meta)) return result
+    const meta = result._meta as Record<string, unknown>
+    if (!('ui' in meta) && !('ui/resourceUri' in meta)) return result
+    const { ui: _ui, 'ui/resourceUri': _legacy, ...restMeta } = meta
+    if (!Object.keys(restMeta).length) {
+      const { _meta: _dropped, ...rest } = result
+      return rest as T
+    }
+    return { ...result, _meta: restMeta }
+  }
   const csp = extractCspFromMeta(result._meta)
   return {
     ...result,
@@ -81,8 +91,12 @@ export function normalizeMcpCallResult<T extends Record<string, unknown>>(result
   }
 }
 
-/** Validate, sanitize, size-bound, and fingerprint an MCP `resources/read` response for a `ui://` app. */
-export function normalizeMcpAppResourceResponse(uri: string, raw: unknown): McpAppResourceResult {
+/** Validate, redact, sanitize, size-bound, and fingerprint an MCP `resources/read` response for a `ui://` app. */
+export function normalizeMcpAppResourceResponse(
+  uri: string,
+  raw: unknown,
+  redactHtml?: (html: string) => string,
+): McpAppResourceResult {
   const resourceUri = parseUiResourceUri(uri)
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new PluginError('mcpAppResourceInvalid', 502)
@@ -93,9 +107,9 @@ export function normalizeMcpAppResourceResponse(uri: string, raw: unknown): McpA
   }
   const matched = contents.find(item =>
     item && typeof item === 'object' && !Array.isArray(item) && (item as { uri?: unknown }).uri === resourceUri,
-  ) ?? contents[0]
+  )
   if (!matched || typeof matched !== 'object' || Array.isArray(matched)) {
-    throw new PluginError('mcpAppResourceInvalid', 502)
+    throw new PluginError('mcpAppResourceNotFound', 404)
   }
   const entry = matched as { mimeType?: unknown; text?: unknown; blob?: unknown; _meta?: unknown }
   if (!isMcpAppMimeType(entry.mimeType)) {
@@ -113,7 +127,8 @@ export function normalizeMcpAppResourceResponse(uri: string, raw: unknown): McpA
   if (utf8ByteLength(rawHtml) > MAX_PREVIEW_BYTES) {
     throw new PluginError('mcpAppResourceTooLarge', 413)
   }
-  const sanitized = sanitizeHtmlWidget(rawHtml, { interactive: true })
+  const redactedHtml = redactHtml ? redactHtml(rawHtml) : rawHtml
+  const sanitized = sanitizeHtmlWidget(redactedHtml, { interactive: true })
   if (!sanitized.ok) {
     throw new PluginError(sanitized.reason === 'too_large' ? 'mcpAppResourceTooLarge' : 'mcpAppResourceInvalid', sanitized.reason === 'too_large' ? 413 : 422)
   }

@@ -1,6 +1,6 @@
 import { MAX_PREVIEW_BYTES } from './mcp-app'
 
-export const STATIC_PREVIEW_CSP = [
+const STATIC_PREVIEW_CSP = [
   "default-src 'none'",
   "script-src 'none'",
   "style-src 'unsafe-inline'",
@@ -13,7 +13,7 @@ export const STATIC_PREVIEW_CSP = [
   "media-src 'none'",
 ].join('; ')
 
-export const INTERACTIVE_PREVIEW_CSP = [
+const INTERACTIVE_PREVIEW_CSP = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
   "style-src 'unsafe-inline'",
@@ -65,15 +65,17 @@ const FRAGMENT_URL_ATTRS = new Set(['clip-path', 'mask', 'marker-start', 'marker
 const HREF_ALLOWED_TAGS = new Set(['use', 'linearGradient', 'radialGradient', 'pattern'])
 const TEXT_CONTAINER_TAGS = new Set(['title', 'desc', 'text', 'tspan'])
 const STRIP_HTML_TAGS = new Set(['base', 'meta', 'head', 'html', 'body'])
+const SCRIPT_CLOSE_RE = /<\/script(?=[\s/>])/i
+const STYLE_CLOSE_RE = /<\/style(?=[\s/>])/i
 const encoder = new TextEncoder()
 
 export const utf8ByteLength = (text: string): number => encoder.encode(text).byteLength
 
-export type HtmlSanitizationResult =
+type HtmlSanitizationResult =
   | { ok: true; html: string; byteLength: number; csp: string; interactive: boolean }
   | { ok: false; reason: 'empty' | 'too_large' }
 
-export type SvgSanitizationResult =
+type SvgSanitizationResult =
   | { ok: true; svg: string; byteLength: number }
   | { ok: false; reason: 'empty' | 'too_large' | 'invalid_svg' }
 
@@ -92,6 +94,24 @@ function scanTagEnd(src: string, start: number): number {
   return src.length - 1
 }
 
+function consumeRawtextElement(
+  src: string,
+  start: number,
+  tag: 'script' | 'style',
+  drop: boolean,
+): { emitted: string; nextIndex: number } {
+  const openEnd = scanTagEnd(src, start)
+  const contentStart = openEnd + 1
+  const closeRe = tag === 'script' ? SCRIPT_CLOSE_RE : STYLE_CLOSE_RE
+  const closeMatch = closeRe.exec(src.slice(contentStart))
+  const closeStart = closeMatch ? contentStart + closeMatch.index : src.length
+  const nextIndex = closeMatch ? scanTagEnd(src, closeStart) + 1 : src.length
+  if (drop) return { emitted: '', nextIndex }
+  const openTag = src.slice(start, contentStart)
+  const rawBody = src.slice(contentStart, closeStart)
+  return { emitted: `${openTag}${rawBody}</${tag}>`, nextIndex }
+}
+
 function stripDangerousHtmlPass(src: string, stripScripts: boolean): string {
   let out = ''
   let i = 0
@@ -108,10 +128,12 @@ function stripDangerousHtmlPass(src: string, stripScripts: boolean): string {
       }
       const match = /^<(\/?)([a-zA-Z][\w:-]*)(?=[\s/>]|$)/.exec(src.slice(i, i + 32))
       if (match) {
+        const isClosing = Boolean(match[1])
         const tag = match[2].toLowerCase()
-        if (stripScripts && tag === 'script' && !match[1]) {
-          const closeIdx = src.slice(i).search(/<\/script\s*>/i)
-          i = closeIdx < 0 ? src.length : i + closeIdx + src.slice(i + closeIdx).indexOf('>') + 1
+        if (!isClosing && (tag === 'script' || tag === 'style')) {
+          const consumed = consumeRawtextElement(src, i, tag, stripScripts && tag === 'script')
+          out += consumed.emitted
+          i = consumed.nextIndex
           continue
         }
         if (STRIP_HTML_TAGS.has(tag) || (stripScripts && tag === 'script')) {
@@ -128,12 +150,11 @@ function stripDangerousHtmlPass(src: string, stripScripts: boolean): string {
 
 function stripDangerousHeadTags(html: string, stripScripts: boolean): string {
   let current = html
-  for (let pass = 0; pass < 8; pass += 1) {
+  for (;;) {
     const next = stripDangerousHtmlPass(current, stripScripts)
     if (next === current) return next
     current = next
   }
-  return current
 }
 
 /** Validate and sanitize a Layer 2 HTML widget against size, dangerous head tags, and CSP policy. */
@@ -315,15 +336,17 @@ function sanitizeSvgNode(node: XmlElement, inDef: boolean, ancestors: readonly s
   for (const [k, v] of node.attrs) {
     const safe = sanitizeSvgAttr(node.tag, k, v)
     if (!safe) continue
-    if (safe[0] === 'id') { ownId = safe[1]; ctx.definedIds.add(safe[1]) }
-    if (node.tag === 'use' && safe[0] === 'href') ctx.usedRefs.push(safe[1].slice(1))
+    if (safe[0] === 'id') ownId = safe[1]
     cleanAttrs.set(safe[0], safe[1])
   }
   if (node.tag === 'use') {
-    if (!cleanAttrs.has('href')) return null
+    const href = cleanAttrs.get('href')
+    if (!href) return null
+    ctx.usedRefs.push(href.slice(1))
     for (const id of ancestors) ctx.containsUseIds.add(id)
     if (ownId) ctx.containsUseIds.add(ownId)
   }
+  if (ownId) ctx.definedIds.add(ownId)
   const nextInDef = inDef || node.tag === 'defs' || node.tag === 'symbol'
   const nextAncestors = ownId ? [...ancestors, ownId] : ancestors
   const cleanChildren: (XmlElement | string)[] = []

@@ -1,10 +1,9 @@
 import { z } from 'zod'
 
 /** SEP-1865 MCP Apps wire constants, matching Mikka-frontend/packages/client/src/mcp-app-protocol.ts. */
-export const MCP_APP_PROTOCOL_VERSION = '2026-01-26'
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app' as const
 export const MAX_PREVIEW_BYTES = 262_144
-export const MAX_UI_RESOURCE_URI_LENGTH = 2048
+const MAX_UI_RESOURCE_URI_LENGTH = 2048
 
 export type McpAppCspConfig = {
   connectDomains?: string[]
@@ -20,7 +19,7 @@ export type McpAppDescriptor = {
   csp?: McpAppCspConfig
 }
 
-export type McpToolUiMeta = {
+type McpToolUiMeta = {
   resourceUri: string
   mimeType: typeof MCP_APP_MIME_TYPE
   visibility?: ('model' | 'app')[]
@@ -34,18 +33,18 @@ function hasControlOrSpace(value: string): boolean {
   return false
 }
 
-/** Strict SEP-1865 ui:// URI validation (never allows http/https/file/data/javascript). */
+/** Strict SEP-1865 ui:// URI validation (never allows http/https/file/data/javascript or slash-only paths like ui:////). */
 export function isValidUiResourceUri(uri: string): boolean {
   const trimmed = uri.trim()
   if (!trimmed.startsWith('ui://') || trimmed.length > MAX_UI_RESOURCE_URI_LENGTH || hasControlOrSpace(trimmed)) {
     return false
   }
   const parsed = URL.parse(trimmed)
-  return Boolean(parsed && parsed.protocol === 'ui:' && (parsed.host || parsed.pathname.length > 1))
+  return Boolean(parsed && parsed.protocol === 'ui:' && (parsed.host || /^\/+[^/]/.test(parsed.pathname)))
 }
 
 /** Strict HTTPS origin validation for MCP App CSP directives (no wildcards, paths, userinfo or http). */
-export function isSafeHttpsOrigin(raw: string): boolean {
+function isSafeHttpsOrigin(raw: string): boolean {
   const trimmed = raw.trim()
   if (!trimmed || trimmed.includes('*') || hasControlOrSpace(trimmed)) return false
   const parsed = URL.parse(trimmed)
@@ -55,7 +54,7 @@ export function isSafeHttpsOrigin(raw: string): boolean {
   return parsed.origin === trimmed.slice(0, end)
 }
 
-export function sanitizeCspDomains(domains?: readonly string[]): string[] {
+function sanitizeCspDomains(domains?: readonly string[]): string[] {
   if (!domains?.length) return []
   const seen = new Set<string>()
   for (const raw of domains) {
@@ -95,7 +94,7 @@ export function buildMcpAppCsp(csp?: McpAppCspConfig): string {
   ].join('; ')
 }
 
-export const mcpAppCspSchema = z.object({
+const mcpAppCspSchema = z.object({
   connectDomains: z.array(z.string()).max(32).optional(),
   resourceDomains: z.array(z.string()).max(32).optional(),
 })

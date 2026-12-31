@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { tool } from 'ai'
 import { z } from 'zod'
+import { MAX_PREVIEW_BYTES } from './mcp-app'
 import { buildChartSvg, fencedPreviewMarkdown, sanitizeHtmlWidget, sanitizeSvgWidget } from './sanitize'
 import { MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, parseStructuredCard, serializeCardToMarkdown, type StructuredCard, type UiSpecNode } from './schema'
 
@@ -8,7 +9,7 @@ const nonEmpty = z.string().trim().min(1).max(4000)
 const tone = z.enum(['neutral', 'working', 'attention', 'success', 'destructive'])
 
 /** Non-recursive JSON-Schema-friendly input for Eve's `render_ui` tool. */
-export const renderUiInputSchema = z.discriminatedUnion('kind', [
+const renderUiInputSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('card'),
     card: z.record(z.string(), z.unknown()).describe('Canonical Mikka v1 StructuredCard (plan_approval, clarify_choice, diff_summary, pr_ci_status, artifact_ref, plugin_mcp_result, ui_spec).'),
@@ -92,14 +93,14 @@ export const renderUiInputSchema = z.discriminatedUnion('kind', [
     kind: z.literal('preview'),
     format: z.enum(['html', 'svg']),
     title: nonEmpty.optional(),
-    source: z.string().min(1),
+    source: z.string().min(1).max(MAX_PREVIEW_BYTES),
     interactive: z.boolean().optional(),
   }),
 ])
 
-export type RenderUiInput = z.infer<typeof renderUiInputSchema>
+type RenderUiInput = z.infer<typeof renderUiInputSchema>
 
-export type RenderUiOutput =
+type RenderUiOutput =
   | {
       ok: true
       kind: 'mikka.ui.v1'
@@ -116,7 +117,7 @@ function cardResponse(card: StructuredCard | null): RenderUiOutput {
 }
 
 function buildShorthandCard(input: Exclude<RenderUiInput, { kind: 'card' | 'preview' | 'chart' }>, fallbackId: string): StructuredCard | null {
-  const id = (input.id?.trim() || fallbackId)
+  const id = input.id?.trim() || fallbackId
   if (input.kind === 'choice') {
     return parseStructuredCard({ version: 1, id, kind: 'clarify_choice', question: input.question, options: input.options, multiSelect: input.multiSelect })
   }
@@ -152,7 +153,7 @@ function buildShorthandCard(input: Exclude<RenderUiInput, { kind: 'card' | 'prev
 }
 
 /** Validate and normalize a `render_ui` invocation into Mikka-frontend's exact Layer 1/2 wire contract. */
-export function executeRenderUi(rawInput: unknown, callId?: string): RenderUiOutput {
+function executeRenderUi(rawInput: unknown, callId?: string): RenderUiOutput {
   const parsed = renderUiInputSchema.safeParse(rawInput)
   if (!parsed.success) return { ok: false, error: 'invalidUiInput' }
   const input = parsed.data
@@ -223,7 +224,7 @@ export function executeRenderUi(rawInput: unknown, callId?: string): RenderUiOut
 
 export function createRenderUiTool() {
   return tool({
-    description: 'Emit a validated structured UI card (choice, form, table, metric, chart, checklist, diff, or canonical ui_spec) or a sandboxed HTML/SVG preview widget. Never use for permission or consent prompts.',
+    description: 'Emit a validated structured UI card (choice, form, table, metric, chart, checklist, diff, or canonical ui_spec) or a sandboxed HTML/SVG preview widget. Layer 1 cards auto-render from mikka.ui.v1; for Layer 2 previews, include the returned fallbackMarkdown fenced block in your reply. Never use for permission or consent prompts.',
     inputSchema: renderUiInputSchema,
     execute: (input, ctx) => executeRenderUi(input, ctx.toolCallId),
   })

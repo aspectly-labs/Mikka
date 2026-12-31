@@ -217,6 +217,21 @@ export class ForemanStreamParser {
     }
   }
 
+  private resetReplyState(callId: string) {
+    this.replyCallId = callId
+    this.state = 'before_root'
+    this.keyBuf = ''
+    this.kindBuf = ''
+    this.kind = null
+    this.bufferedText = ''
+    this.textPendingMask = ''
+    this.emittedText = false
+    this.strState = { inEscape: false, unicodeHex: null }
+    this.skipDepth = 0
+    this.skipInString = false
+    this.skipEscape = false
+  }
+
   consume(part: { type: string; [key: string]: unknown }): ForemanStreamChunk[] {
     const out: ForemanStreamChunk[] = []
     if (part.type === 'reasoning-delta' && typeof part.delta === 'string') {
@@ -230,13 +245,8 @@ export class ForemanStreamParser {
       if (this.emittedReasoning) out.push({ type: 'reasoning-end' })
       return out
     }
-    if (part.type === 'tool-input-start' && typeof part.id === 'string' && typeof part.toolName === 'string') {
-      if (part.toolName === 'eve__reply') {
-        this.replyCallId = part.id
-        this.state = 'before_root'
-      } else {
-        out.push({ type: 'tool-start', toolCallId: part.id, toolName: part.toolName })
-      }
+    if (part.type === 'tool-input-start' && typeof part.id === 'string' && part.toolName === 'eve__reply') {
+      this.resetReplyState(part.id)
       return out
     }
     if (part.type === 'tool-input-delta' && typeof part.id === 'string' && typeof part.delta === 'string') {
@@ -289,7 +299,7 @@ export class ForemanStreamParser {
 }
 
 /** Merge consecutive text/reasoning deltas to minimize RPC round-trips while preserving event order. */
-export function coalesceForemanChunks(chunks: readonly ForemanStreamChunk[]): ForemanStreamChunk[] {
+function coalesceForemanChunks(chunks: readonly ForemanStreamChunk[]): ForemanStreamChunk[] {
   const out: ForemanStreamChunk[] = []
   for (const chunk of chunks) {
     const prev = out.at(-1)

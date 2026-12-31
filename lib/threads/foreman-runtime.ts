@@ -1,5 +1,6 @@
 import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { FactoryError } from '../factory/contract'
 import { AgentProfileError } from '../factory/agent-profile-definition'
@@ -17,7 +18,8 @@ import { withFactoryTransaction } from '../factory/transaction'
 import type { HostedRuntimeSnapshot } from '../hosted-model-selection'
 import { foremanStreamChanged } from '../live/factory'
 import { threadReadChanged } from '../live/lists'
-import { assertCredentialSafeChat } from '../credentials/chat-guard'
+import { assertCredentialSafeChat, credentialChatFingerprints } from '../credentials/chat-guard'
+import { assertNoSecret } from '../credentials/fingerprint'
 import { credentialMasker, maskDeep } from '../secrets/mask'
 import { writeTransaction } from '../operations/write-transaction'
 import { withProjectResourceLease } from '../project-resources/store'
@@ -105,14 +107,19 @@ export async function bindForemanSession(input: ThreadForemanInput, sessionId: s
 export async function recordForemanStream(input: ThreadForemanInput, sessionId: string, chunks: readonly ForemanStreamChunk[]) {
   if (!sessionId || !chunks.length) return
   await requireTaskWorkspace(input.ownerId, input.workspaceId)
-  const masked = maskDeep(chunks, credentialMasker) as ForemanStreamChunk[]
-  await assertCredentialSafeChat(input.ownerId, masked)
+  // Load vault fingerprints outside row locks so no nested pool connection is held inside the transaction.
+  const [masked, fingerprints] = [
+    maskDeep(chunks, credentialMasker) as ForemanStreamChunk[],
+    await credentialChatFingerprints(input.ownerId),
+  ]
   await writeTransaction(pool, async client => {
     const row = await turn(client, input, true)
     if (row.execution_device_id || row.outcome || row.stop_requested_at || row.session_id !== sessionId) return
     const { rows: [attempt] } = await client.query<{ stream: unknown }>(
       `SELECT output->'foremanStream' AS stream FROM factory_attempts WHERE id=$1`, [input.attemptId])
     const next = reduceForemanStream(attempt?.stream, masked)
+    // Check accumulated state (not just the single batch) so secrets split across flush boundaries cannot persist.
+    assertNoSecret(input.ownerId, next, fingerprints)
     await client.query(
       `UPDATE factory_attempts SET output=output || jsonb_build_object('foremanStream', $2::jsonb) WHERE id=$1`,
       [input.attemptId, JSON.stringify(next)],
@@ -182,6 +189,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     ? extractValidForemanCards(maskDeep(result.cards, credentialMasker))
     : []
   if (settledCards.length) {
+    await assertCredentialSafeChat(input.ownerId, settledCards, drizzle(client))
     await client.query(
       `UPDATE factory_attempts SET output=(output - 'foremanStream') || jsonb_build_object('foremanCards', $2::jsonb) WHERE id=$1`,
       [input.attemptId, JSON.stringify(settledCards)],

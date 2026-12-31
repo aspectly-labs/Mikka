@@ -74,7 +74,7 @@ export async function runMcpCommand(target: () => Promise<McpTarget>, command: M
       const uri = parseUiResourceUri(command.resourceUri)
       const raw = await abortable(() => client!.readResource({ uri, options: { signal } }), signal)
       const safe = maskDeep(redact(raw, connection.secrets), credentialMasker)
-      return normalizeMcpAppResourceResponse(uri, safe)
+      return normalizeMcpAppResourceResponse(uri, safe, html => credentialMasker(redact(html, connection.secrets)))
     }
     stage = 'name' in command ? 'call' : 'list'
     if ('name' in command) {

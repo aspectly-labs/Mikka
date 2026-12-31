@@ -30,19 +30,6 @@ export const foremanStreamChunkSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('reasoning-end') }),
   z.strictObject({ type: z.literal('text-delta'), delta: z.string().min(1).max(8_000) }),
   z.strictObject({ type: z.literal('text-end') }),
-  z.strictObject({
-    type: z.literal('tool-start'),
-    toolCallId: z.string().min(1).max(128),
-    toolName: z.string().min(1).max(128),
-    summary: z.string().max(160).optional(),
-  }),
-  z.strictObject({
-    type: z.literal('tool-finish'),
-    toolCallId: z.string().min(1).max(128),
-    status: z.enum(['completed', 'error']),
-    output: z.unknown().optional(),
-    errorText: z.string().max(1024).optional(),
-  }),
   z.strictObject({ type: z.literal('data-card'), card: z.record(z.string(), z.unknown()) }),
 ])
 export type ForemanStreamChunk = z.infer<typeof foremanStreamChunkSchema>

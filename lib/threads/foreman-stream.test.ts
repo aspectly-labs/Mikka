@@ -9,12 +9,11 @@ import {
 } from './foreman-stream'
 import { foremanResult } from '../eve/foreman/session'
 
-test('reduceForemanStream accumulates incremental deltas, tool progress, and upserts valid data-card payloads', () => {
+test('reduceForemanStream accumulates incremental deltas and upserts valid data-card payloads', () => {
   const t1 = '2026-12-30T10:00:01.000Z'
   const t2 = '2026-12-30T10:00:02.000Z'
   const s1 = reduceForemanStream(undefined, [
     { type: 'reasoning-delta', delta: 'Inspecting ' },
-    { type: 'tool-start', toolCallId: 'tool-1', toolName: 'render_ui', summary: 'Metrics' },
     { type: 'text-delta', delta: 'Hello ' },
     {
       type: 'data-card',
@@ -22,7 +21,7 @@ test('reduceForemanStream accumulates incremental deltas, tool progress, and ups
     },
     { type: 'data-card', card: { version: 1, id: 'bad', kind: 'permission_approval', title: 'No' } },
   ], t1)
-  assert.equal(s1.seq, 5)
+  assert.equal(s1.seq, 4)
   assert.equal(s1.reasoning, 'Inspecting ')
   assert.equal(s1.text, 'Hello ')
   assert.equal(s1.cards.length, 1)
@@ -31,7 +30,6 @@ test('reduceForemanStream accumulates incremental deltas, tool progress, and ups
   const s2 = reduceForemanStream(s1, [
     { type: 'reasoning-delta', delta: 'done.' },
     { type: 'reasoning-end' },
-    { type: 'tool-finish', toolCallId: 'tool-1', status: 'completed', output: { ok: true } },
     { type: 'text-delta', delta: 'world!' },
     { type: 'text-end' },
     {
@@ -43,7 +41,6 @@ test('reduceForemanStream accumulates incremental deltas, tool progress, and ups
   assert.equal(s2.reasoningDone, true)
   assert.equal(s2.text, 'Hello world!')
   assert.equal(s2.textDone, true)
-  assert.equal(s2.tools[0].status, 'completed')
   assert.equal(s2.cards.length, 1, 'same card id must upsert, never duplicate')
   assert.equal(((s2.cards[0] as { nodes: Array<{ value: string }> }).nodes)[0].value, '2')
 })

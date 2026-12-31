@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { replyOnlyModel } from './model'
-import { coalesceForemanChunks, createForemanStreamFlusher, ForemanStreamParser } from './stream-parser'
+import { createForemanStreamFlusher, ForemanStreamParser } from './stream-parser'
 import type { ForemanStreamChunk } from './contract'
 
 function feedReply(chunks: string[], extras: Array<{ type: string; [key: string]: unknown }> = []): ForemanStreamChunk[] {
@@ -17,7 +17,6 @@ function feedReply(chunks: string[], extras: Array<{ type: string; [key: string]
 
 test('ForemanStreamParser streams answer and question text incrementally across arbitrary escapes and chunk splits', () => {
   const payload = JSON.stringify({ kind: 'answer', text: 'Hello "world"\nLine 2 \\ path\t\u4f60\u597d!' })
-  // Split into 2-char chunks so JSON escapes and \uXXXX are split mid-token.
   const slices: string[] = []
   for (let i = 0; i < payload.length; i += 2) slices.push(payload.slice(i, i + 2))
   const events = feedReply(slices)
@@ -28,18 +27,31 @@ test('ForemanStreamParser streams answer and question text incrementally across 
 })
 
 test('ForemanStreamParser buffers text until kind is known, then flushes for question or suppresses for execution/research', () => {
-  // text arrives BEFORE kind -> question flushes buffered text and continues streaming
   const questionEvents = feedReply(['{"text":"Which ', 'branch?","ki', 'nd":"question"}'])
   assert.equal(questionEvents.filter(e => e.type === 'text-delta').map(e => e.delta).join(''), 'Which branch?')
   assert.equal(questionEvents.at(-1)?.type, 'text-end')
 
-  // execution & research MUST suppress internal delegation briefs even when text precedes kind
   for (const kind of ['execution', 'research']) {
     const before = feedReply([`{"kind":"${kind}","text":"Internal worker brief"}`])
     assert.deepEqual(before.filter(e => e.type === 'text-delta'), [])
     const after = feedReply([`{"text":"Internal worker brief","kind":"${kind}"}`])
     assert.deepEqual(after.filter(e => e.type === 'text-delta'), [])
   }
+})
+
+test('ForemanStreamParser resets all per-call state cleanly on subsequent eve__reply tool-input-start', () => {
+  const parser = new ForemanStreamParser()
+  // Call 1: aborted mid-execution with unclosed skip state / buffered text
+  parser.consume({ type: 'tool-input-start', id: 'call_1', toolName: 'eve__reply' })
+  parser.consume({ type: 'tool-input-delta', id: 'call_1', delta: '{"text":"stale-brief","extra":{"nested":"open' })
+  // Call 2: fresh answer call must not inherit call_1 kind, bufferedText, or skipDepth
+  const out: ForemanStreamChunk[] = []
+  out.push(...parser.consume({ type: 'tool-input-start', id: 'call_2', toolName: 'eve__reply' }))
+  out.push(...parser.consume({ type: 'tool-input-delta', id: 'call_2', delta: '{"kind":"answer","text":"Fresh reply"}' }))
+  out.push(...parser.consume({ type: 'tool-input-end', id: 'call_2' }))
+  out.push(...parser.finish())
+  assert.equal(out.filter(e => e.type === 'text-delta').map(e => e.delta).join(''), 'Fresh reply')
+  assert.equal(out.at(-1)?.type, 'text-end')
 })
 
 test('ForemanStreamParser streams reasoning deltas, masks credentials mid-stream, and validates data-card payloads', () => {
@@ -130,20 +142,7 @@ test('replyOnlyModel restricts tools to eve__reply and taps doStream without alt
   assert.equal(all.filter(c => c.type === 'text-delta').map(c => c.delta).join(''), 'Hello live!')
 })
 
-test('coalesceForemanChunks merges consecutive deltas and flusher isolates transient transport errors', async () => {
-  const merged = coalesceForemanChunks([
-    { type: 'text-delta', delta: 'a' },
-    { type: 'text-delta', delta: 'b' },
-    { type: 'text-end' },
-    { type: 'reasoning-delta', delta: 'x' },
-    { type: 'reasoning-delta', delta: 'y' },
-  ])
-  assert.deepEqual(merged, [
-    { type: 'text-delta', delta: 'ab' },
-    { type: 'text-end' },
-    { type: 'reasoning-delta', delta: 'xy' },
-  ])
-
+test('createForemanStreamFlusher coalesces consecutive deltas and isolates transient transport errors', async () => {
   const received: ForemanStreamChunk[][] = []
   let calls = 0
   const warn = console.warn
@@ -153,14 +152,17 @@ test('coalesceForemanChunks merges consecutive deltas and flusher isolates trans
       calls += 1
       if (calls === 1) throw new Error('transient_network_blip')
       received.push(batch)
-    }, 5)
+    }, 50)
     flusher.push([{ type: 'text-delta', delta: 'first' }, { type: 'text-end' }])
-    flusher.push([{ type: 'text-delta', delta: 'second' }, { type: 'text-end' }])
+    flusher.push([
+      { type: 'text-delta', delta: 'a' },
+      { type: 'text-delta', delta: 'b' },
+      { type: 'text-end' },
+    ])
     await flusher.close()
   } finally {
     console.warn = warn
   }
   assert.equal(calls, 2)
-  assert.equal(received.length, 1)
-  assert.equal(received[0][0].type, 'text-delta')
+  assert.deepEqual(received, [[{ type: 'text-delta', delta: 'ab' }, { type: 'text-end' }]])
 })

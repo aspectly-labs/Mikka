@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MAX_PREVIEW_BYTES, MCP_APP_MIME_TYPE } from './mcp-app'
-import { INTERACTIVE_PREVIEW_CSP, STATIC_PREVIEW_CSP, sanitizeHtmlWidget, sanitizeSvgWidget } from './sanitize'
-import { MAX_UI_SPEC_DEPTH, MAX_UI_SPEC_NODES, parseStructuredCard, serializeCardToMarkdown, type UiSpecNode } from './schema'
-import { executeRenderUi } from './tool'
+import { sanitizeHtmlWidget, sanitizeSvgWidget } from './sanitize'
+import { parseStructuredCard, serializeCardToMarkdown, type UiSpecNode } from './schema'
+import { createRenderUiTool } from './tool'
 
 const UNSAFE_SCRIPT_URL = ['java', 'script:alert(1)'].join('')
+const renderUiTool = createRenderUiTool()
+
+async function runRenderUi(input: unknown, toolCallId = 'call-1') {
+  const schema = renderUiTool.inputSchema as unknown as { safeParse: (v: unknown) => { success: true; data: never } | { success: false } }
+  const parsed = schema.safeParse(input)
+  if (!parsed.success) return { ok: false as const, error: 'invalidUiInput' }
+  return renderUiTool.execute!(parsed.data, { toolCallId, messages: [], context: {} }) as Promise<{
+    ok: boolean
+    kind?: string
+    error?: string
+    card?: { kind: string; id: string }
+    preview?: { format: string; source: string; csp?: string; interactive?: boolean }
+    fallbackMarkdown?: string
+  }>
+}
 
 test('Layer 1 StructuredCard accepts all 7 Mikka-frontend v1 kinds and rejects invalid/permission/oversized specs', () => {
   const validCards = [
@@ -62,51 +77,51 @@ test('Layer 1 StructuredCard accepts all 7 Mikka-frontend v1 kinds and rejects i
       { id: 'same', type: 'metric', label: 'B', value: '2' },
     ],
   }), null)
-  // Reject depth > MAX_UI_SPEC_DEPTH
+  // Reject depth > 4
   let deep: UiSpecNode = { id: 'leaf', type: 'metric', label: 'Leaf', value: '1' }
-  for (let i = 0; i < MAX_UI_SPEC_DEPTH; i += 1) {
+  for (let i = 0; i < 4; i += 1) {
     deep = { id: `s-${i}`, type: 'stack', direction: 'vertical', children: [deep] }
   }
   assert.equal(parseStructuredCard({ version: 1, id: 'too-deep', kind: 'ui_spec', nodes: [deep] }), null)
-  // Reject node count > MAX_UI_SPEC_NODES
-  const tooMany = Array.from({ length: MAX_UI_SPEC_NODES + 1 }, (_, i) => ({
+  // Reject node count > 60
+  const tooMany = Array.from({ length: 61 }, (_, i) => ({
     id: `m-${i}`, type: 'metric' as const, label: `M${i}`, value: String(i),
   }))
   assert.equal(parseStructuredCard({ version: 1, id: 'too-many', kind: 'ui_spec', nodes: tooMany }), null)
 })
 
-test('render_ui validates shorthand cards (choice, form, table, metric, chart, checklist, diff) and emits mikka.ui.v1', () => {
-  const choice = executeRenderUi({
+test('render_ui validates shorthand cards (choice, form, table, metric, chart, checklist, diff) and emits mikka.ui.v1', async () => {
+  const choice = await runRenderUi({
     kind: 'choice',
     question: 'Deploy target?',
     options: [{ id: 'preview', label: 'Preview', recommended: true }, { id: 'staging', label: 'Staging' }],
   }, 'call-choice')
   assert.equal(choice.ok, true)
-  assert.equal(choice.ok && choice.kind, 'mikka.ui.v1')
-  assert.equal(choice.ok && choice.card?.kind, 'clarify_choice')
+  assert.equal(choice.kind, 'mikka.ui.v1')
+  assert.equal(choice.card?.kind, 'clarify_choice')
 
-  const form = executeRenderUi({
+  const form = await runRenderUi({
     kind: 'form',
     title: 'Release fields',
     fields: [{ name: 'env', label: 'Environment', value: 'staging', required: true }],
   }, 'call-form')
   assert.equal(form.ok, true)
-  assert.equal(form.ok && form.card?.kind, 'ui_spec')
+  assert.equal(form.card?.kind, 'ui_spec')
 
-  const table = executeRenderUi({ kind: 'table', title: 'Services', columns: ['Name', 'State'], rows: [['API', 'Healthy']] })
+  const table = await runRenderUi({ kind: 'table', title: 'Services', columns: ['Name', 'State'], rows: [['API', 'Healthy']] })
   assert.equal(table.ok, true)
-  assert.equal(table.ok && table.card?.kind, 'ui_spec')
+  assert.equal(table.card?.kind, 'ui_spec')
 
-  const metric = executeRenderUi({ kind: 'metric', title: 'Latency', metrics: [{ label: 'p95', value: '42ms', tone: 'success' }] })
+  const metric = await runRenderUi({ kind: 'metric', title: 'Latency', metrics: [{ label: 'p95', value: '42ms', tone: 'success' }] })
   assert.equal(metric.ok, true)
 
-  const checklist = executeRenderUi({ kind: 'checklist', items: [{ id: 'c1', label: 'Verify gates', status: 'done' }] })
+  const checklist = await runRenderUi({ kind: 'checklist', items: [{ id: 'c1', label: 'Verify gates', status: 'done' }] })
   assert.equal(checklist.ok, true)
 
-  const diff = executeRenderUi({ kind: 'diff', path: 'lib/genui/tool.ts', patch: '+export const ok = true' })
+  const diff = await runRenderUi({ kind: 'diff', path: 'lib/genui/tool.ts', patch: '+export const ok = true' })
   assert.equal(diff.ok, true)
 
-  const chart = executeRenderUi({
+  const chart = await runRenderUi({
     kind: 'chart',
     title: 'Errors <script>alert(1)</script>',
     chartType: 'bar',
@@ -114,42 +129,64 @@ test('render_ui validates shorthand cards (choice, form, table, metric, chart, c
     points: [{ label: 'Mon', value: 12 }, { label: 'Tue', value: 24 }],
   })
   assert.equal(chart.ok, true)
-  assert.equal(chart.ok && chart.preview?.format, 'svg')
-  assert.ok(chart.ok && !chart.preview?.source.includes('<script>'))
-  assert.equal(chart.ok && chart.card?.kind, 'ui_spec')
+  assert.equal(chart.preview?.format, 'svg')
+  assert.ok(!chart.preview?.source.includes('<script>'))
+  assert.equal(chart.card?.kind, 'ui_spec')
+
+  // Oversized preview.source rejected at schema boundary
+  const oversized = await runRenderUi({ kind: 'preview', format: 'html', source: 'x'.repeat(MAX_PREVIEW_BYTES + 1) })
+  assert.deepEqual(oversized, { ok: false, error: 'invalidUiInput' })
 })
 
-test('Layer 2 HTML/SVG sanitizer enforces strict CSP, size limits, and XSS/XXE/use-bomb rejection', () => {
-  // Oversized HTML & SVG rejected
+test('Layer 2 HTML/SVG sanitizer preserves rawtext script/style, closes 9+ nested bypasses, handles HTML5 closing tags, and hardens SVG <use>', () => {
   assert.deepEqual(sanitizeHtmlWidget('x'.repeat(MAX_PREVIEW_BYTES + 1)), { ok: false, reason: 'too_large' })
   assert.deepEqual(sanitizeSvgWidget(`<svg>${'a'.repeat(MAX_PREVIEW_BYTES)}</svg>`), { ok: false, reason: 'too_large' })
-  const oversized = executeRenderUi({ kind: 'preview', format: 'html', source: 'x'.repeat(MAX_PREVIEW_BYTES + 10) })
-  assert.deepEqual(oversized, { ok: false, error: 'uiPreviewTooLarge' })
 
-  // Static HTML strips <script>, <base>, <meta> and emits script-src 'none' CSP
-  const staticHtml = sanitizeHtmlWidget('<base href="https://evil.test"><meta http-equiv="refresh" content="0"><script>alert(1)</script><p>Safe</p>')
+  // Static HTML strips <script>, HTML5 variant closing tags (</script/x>, </script foo>), <base>, and <meta>
+  const staticHtml = sanitizeHtmlWidget(
+    '<base href="https://evil.test"><meta http-equiv="refresh" content="0"><script>alert(1)</script/x><script>alert(2)</script foo><p>Safe</p>',
+  )
   assert.equal(staticHtml.ok, true)
   if (staticHtml.ok) {
-    assert.equal(staticHtml.csp, STATIC_PREVIEW_CSP)
+    assert.ok(staticHtml.csp.includes("script-src 'none'"))
+    assert.ok(!staticHtml.html.includes('alert(1)'))
+    assert.ok(!staticHtml.html.includes('alert(2)'))
     assert.ok(!staticHtml.html.includes('<script'))
     assert.ok(!staticHtml.html.includes('<base'))
     assert.ok(!staticHtml.html.includes('<meta'))
     assert.ok(staticHtml.html.includes('<p>Safe</p>'))
   }
 
-  // Interactive HTML strips <base>/<meta> and enforces connect-src 'none' CSP
-  const interactive = sanitizeHtmlWidget('<base href="https://evil.test"><div id="app">Hi</div>', { interactive: true })
+  // Interactive HTML preserves rawtext inside <script> and <style> without corrupting comments/strings
+  const interactive = sanitizeHtmlWidget(
+    '<base href="https://evil.test"><style>/* <!-- */ .x { color: red; }</style><script>const a = "<!--"; const b = "<html><meta>";</script foo><div id="app">Hi</div>',
+    { interactive: true },
+  )
   assert.equal(interactive.ok, true)
   if (interactive.ok) {
-    assert.equal(interactive.csp, INTERACTIVE_PREVIEW_CSP)
+    assert.ok(interactive.csp.includes("script-src 'unsafe-inline'"))
+    assert.ok(interactive.csp.includes("connect-src 'none'"))
     assert.ok(!interactive.html.includes('<base'))
+    assert.ok(interactive.html.includes('const a = "<!--"; const b = "<html><meta>";</script>'))
+    assert.ok(interactive.html.includes('<style>/* <!-- */ .x { color: red; }</style>'))
   }
 
-  // SVG security checks: valid SVG passes; XXE, script, foreignObject, event handlers, external href, use bombs rejected/stripped
-  const goodSvg = sanitizeSvgWidget('<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" fill="#22c55e"/></svg>')
-  assert.equal(goodSvg.ok, true)
+  // 12-deep nested <meta>/<base> tag obfuscation stripped completely to fixed point
+  let nestedMeta = '<meta http-equiv="refresh" content="0">'
+  for (let i = 0; i < 12; i += 1) nestedMeta = `<me${nestedMeta}ta http-equiv="refresh">`
+  const cleanedNested = sanitizeHtmlWidget(`${nestedMeta}<p>Clean</p>`)
+  assert.equal(cleanedNested.ok, true)
+  if (cleanedNested.ok) {
+    assert.equal(cleanedNested.html, '<p>Clean</p>')
+  }
+
+  // SVG security checks: valid passes; XXE, recursive <use>, and invalid-href <use id="bad"> fail closed
+  assert.equal(sanitizeSvgWidget('<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" fill="#22c55e"/></svg>').ok, true)
   assert.equal(sanitizeSvgWidget('<!DOCTYPE svg [<!ENTITY x "boom">]><svg></svg>').ok, false)
   assert.equal(sanitizeSvgWidget('<svg><defs><g id="a"><use href="#a"/></g></defs><use href="#a"/></svg>').ok, false)
+  // Invalid external <use id="bad"> dropped before registering "bad" in definedIds -> later <use href="#bad"/> must fail
+  assert.equal(sanitizeSvgWidget('<svg><use id="bad" href="https://evil.example/x"/><use href="#bad"/></svg>').ok, false)
+
   const strippedSvg = sanitizeSvgWidget(`<svg viewBox="0 0 10 10"><script>alert(1)</script><foreignObject><body/></foreignObject><rect width="10" height="10" onclick="alert(1)" href="${UNSAFE_SCRIPT_URL}"/></svg>`)
   assert.equal(strippedSvg.ok, true)
   if (strippedSvg.ok) {
