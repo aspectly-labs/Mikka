@@ -86,8 +86,11 @@ after(async () => {
   await pool.query('DELETE FROM pull_request_defaults WHERE "workspaceId"=ANY($1::uuid[])', [workspaceIds])
   await pool.query('DELETE FROM workspace_code_review_configuration WHERE "workspaceId"=ANY($1::uuid[])', [workspaceIds])
   await pool.query('DELETE FROM workspace_setting_values WHERE "workspaceId"=ANY($1::uuid[])', [workspaceIds])
+  await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [[owner, member, outsider]])
   await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [[owner, member, outsider]])
+  await pool.query('DELETE FROM model_api_keys WHERE "ownerId"=ANY($1)', [[owner, member, outsider]])
   await pool.query('DELETE FROM bots WHERE "workspaceId"=ANY($1::uuid[])', [workspaceIds])
+  await pool.query('DELETE FROM devices WHERE "ownerId"=ANY($1)', [[owner, member, outsider]])
   await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [workspaceIds])
   await pool.query('DELETE FROM "user" WHERE id=ANY($1)', [[owner, member, outsider]])
   await (await import('@/lib/builtin-gateway/runtime')).builtinGateway()?.stop()
@@ -182,86 +185,197 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
   assert.match(configured.task.prompt, /severity high or higher/)
   assert.match(configured.task.prompt, /vendor\/\*\*/)
   assert.match(configured.task.prompt, /No GitHub write is authorized by summary mode/)
-  await runtime.schedules().tick()
-  const outcome = (await pool.query('SELECT status,result,error FROM schedule_occurrences WHERE id=$1', [occurrence.id])).rows[0]
-  assert.equal(outcome.status, 'succeeded', outcome.error)
-  assert.ok(outcome.result.eventId)
-  const event = (await pool.query('SELECT payload,"botId","issueId" FROM coordinator_events WHERE id=$1', [outcome.result.eventId])).rows[0]
-  assert.equal(event.payload.schedule.codeReview, true)
-  assert.deepEqual(event.payload.taskCommand, { version: 1, intent: 'create_and_dispatch', description: configured.task.prompt })
-  assert.equal(event.payload.threadRunSettings, undefined)
-  const { requestedCodeReviewReadOnly } = await import('./request-authority')
-  assert.equal(await requestedCodeReviewReadOnly(owner, outcome.result.eventId), true)
-  // Continuations and explicit retries recover their real host request. An
-  // unrelated ordinary request must remain usable on the same production SQL.
-  const followUp = randomUUID(), retry = randomUUID(), ordinary = randomUUID()
-  for (const [id, issueId, payload] of [[followUp, event.issueId, {}], [retry, null, { taskRequestSourceEventId: outcome.result.eventId }], [ordinary, null, {}]] as const) {
-    await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload)
-      VALUES ($1::uuid,$2,$3,$4,'user_message',$1::text,$5)`, [id, owner, event.botId, issueId, JSON.stringify(payload)])
+  const { randomBytes } = await import('node:crypto')
+  const { localRunFixture } = await import('../../tests/support/local-run-fixture')
+  const { seedFactoryDevice } = await import('../../tests/helpers/factory-resource-boundary')
+  const { connectGitHub, githubAppStub, recordPushGrant } = await import('../../tests/support/github-app-stub')
+  const { saveWorkerRoute } = await import('@/lib/factory/worker-route')
+  const { writeTransaction } = await import('@/lib/operations/write-transaction')
+  const { handleForemanRequest } = await import('@/lib/eve/foreman/channel')
+  const { foremanHost } = await import('@/lib/eve/foreman/host')
+  const { handleEveProductRequest } = await import('@/lib/eve/product-gateway')
+  const { finishForemanTurn } = await import('@/lib/threads/foreman-runtime')
+  const { relayForeman } = await import('@/lib/threads/device-relay')
+  const { auth } = await import('@/lib/auth')
+  const { factoryEventId } = await import('@/lib/factory/event-id')
+
+  const origin = 'http://127.0.0.1:3100'
+  const savedEnv = Object.fromEntries(['BETTER_AUTH_SECRET', 'BETTER_AUTH_URL', 'MIKKA_APP_ORIGIN', 'MIKKA_EVE_ORIGIN', 'WORKSPACE_SECRETS_KEY', 'MIKKA_BYOS_ENABLED'].map(k => [k, process.env[k]]))
+  process.env.BETTER_AUTH_SECRET = randomUUID()
+  process.env.BETTER_AUTH_URL = origin
+  process.env.MIKKA_APP_ORIGIN = origin
+  process.env.MIKKA_EVE_ORIGIN = origin + '/mikka/api/agents'
+  process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
+  process.env.MIKKA_BYOS_ENABLED = '1'
+  Object.assign(auth, { $context: Promise.resolve({ options: { account: { encryptOAuthTokens: true } }, secretConfig: randomUUID() }) })
+  const github = githubAppStub()
+  github.install(name, { contents: 'read', pull_requests: 'write' })
+  github.allowWriter(name, '90123')
+  await connectGitHub(github, owner, '90123', [name])
+  await recordPushGrant(pool, owner, repository)
+  const { addKey } = await localRunFixture(pool, [owner], 'code-review-hosted')
+  const key = await addKey(owner, 'anthropic', ['test-model'])
+  const { deviceId, agentId } = await seedFactoryDevice(pool, owner, workspaceId)
+  await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)',
+    [randomUUID(), deviceId, owner, repository, `https://github.com/${name}.git`])
+  const { rows: [account] } = await pool.query<{ id: string }>('SELECT id FROM byos_connections WHERE "ownerId"=$1 AND "workspaceId"=$2 LIMIT 1', [owner, workspaceId])
+  const { rows: [reviewBot] } = await pool.query<{ id: string }>('SELECT id FROM bots WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL ORDER BY "createdAt" LIMIT 1', [owner, workspaceId])
+  await pool.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,$4,'test-model')
+    ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL`,
+    [owner, workspaceId, reviewBot.id, key.id])
+  await writeTransaction(pool, tx => saveWorkerRoute(tx, { ownerId: owner, workspaceId }, 'implementer', {
+    harness: 'codex', model: 'gpt-5', effort: null, place: 'device', deviceId, agentId, provider: null,
+    source: { kind: 'subscription', connectionId: account.id },
+  }))
+  const sessionId = 'wrun_' + randomUUID()
+  const sent: Array<{ content: unknown; options: { outputSchema?: { properties?: { kind?: { enum?: string[] } } } } }> = []
+  const session = {
+    id: sessionId, stream: () => [],
+    async send(content: unknown, options: { outputSchema?: { properties?: { kind?: { enum?: string[] } } } }) {
+      sent.push({ content, options }); return { deliveryId: randomUUID() }
+    },
   }
-  assert.equal(await requestedCodeReviewReadOnly(owner, followUp), true)
-  assert.equal(await requestedCodeReviewReadOnly(owner, retry), true)
-  assert.equal(await requestedCodeReviewReadOnly(owner, ordinary), false)
-  const { reviewGitHubCall } = await import('./github-call')
-  const [repoOwner, repoName] = name.split('/')
-  const call = { name: 'pull_request_review_write', arguments: { owner: repoOwner, repo: repoName, pullNumber: 7, method: 'create', event: 'COMMENT' } }
-  const caller = { botId: event.botId, sourceEventId: outcome.result.eventId }
-  let written = 0
-  const execute = async (guard?: import('@/lib/github/mcp').GitHubMcpGuard) => {
-    assert.ok(guard, 'managed reviews cannot lose their guard')
-    if (!await guard(call, false)) return { error: 'githubActionDenied' }
-    written++; return { accepted: true }
+  const args = { resolveSession: async () => session } as unknown as import('eve/channels').RouteHandlerArgs
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = (async (target: string | URL | Request, init?: RequestInit) => {
+    const req = target instanceof Request ? target : new Request(target, init)
+    const pathname = new URL(req.url).pathname
+    if (pathname === '/mikka/api/internal/eve/tools') return handleEveProductRequest(req)
+    if (pathname === '/mikka/api/agents/eve/v1/mikka/thread-foreman') return handleForemanRequest(req, args, foremanHost)
+    return prevFetch(target as Parameters<typeof fetch>[0], init)
+  }) as typeof fetch
+  try {
+    // Device Foreman cannot receive external event automations (lacks untrusted evidence + read-only sealing).
+    const deviceActor = { ownerId: owner, deviceId, tokenId: randomUUID() }
+    await relayForeman(deviceActor, { action: 'configure', model: 'test-foreman' })
+    await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleDeviceUnavailable/)
+    await relayForeman(deviceActor, { action: 'configure', model: null })
+
+    await runtime.schedules().tick()
+    const outcome = (await pool.query('SELECT status,result,error FROM schedule_occurrences WHERE id=$1', [occurrence.id])).rows[0]
+    assert.equal(outcome.status, 'succeeded', outcome.error)
+    assert.ok(outcome.result.threadId)
+    assert.equal(outcome.result.eventId, undefined)
+    assert.equal(sent.length, 1)
+    assert.deepEqual(sent[0]!.options.outputSchema?.properties?.kind?.enum, ['answer', 'research'])
+    const turn = (await pool.query<{ attempt_id: string; bot_id: string; thread_id: string; message: string; settings: { automation: { codeReview: true; readOnly: true; repositoryKey: string; event: string; factoryExecution: { readOnly: boolean; githubWriteAllowed: boolean } } } }>(
+      'SELECT attempt_id, bot_id, thread_id, message, settings FROM factory_thread_turns WHERE request_id=$1',
+      [factoryEventId('schedule-foreman', occurrence.id)],
+    )).rows[0]
+    assert.ok(turn)
+    assert.equal(turn.thread_id, outcome.result.threadId)
+    assert.equal(turn.message, configured.task.prompt)
+    assert.equal(turn.settings.automation.codeReview, true)
+    assert.equal(turn.settings.automation.readOnly, true)
+    assert.equal(turn.settings.automation.repositoryKey, repository)
+    assert.equal(turn.settings.automation.factoryExecution.readOnly, true)
+    assert.equal(turn.settings.automation.factoryExecution.githubWriteAllowed, false)
+    // Drive real Foreman turn settlement -> queueRepositoryThread -> requestedCodeReviewReadOnly without 40P01 deadlock.
+    await finishForemanTurn(
+      { ownerId: owner, workspaceId, botId: turn.bot_id, threadId: turn.thread_id, attemptId: turn.attempt_id },
+      sessionId,
+      { kind: 'research', text: 'Inspect pull request #7 in read-only mode.' },
+    )
+    const settled = (await pool.query<{ outcome: string | null; failure_code: string | null; worker_run_id: string | null }>(
+      'SELECT outcome, failure_code, worker_run_id FROM factory_thread_turns WHERE attempt_id=$1',
+      [turn.attempt_id],
+    )).rows[0]
+    assert.equal(settled.outcome, 'execution', JSON.stringify(settled))
+    assert.ok(settled.worker_run_id)
+    const runRow = (await pool.query<{ issueId: string; agentDefinition: { readOnly?: boolean; repositoryAdmission?: unknown } }>(
+      'SELECT "issueId","agentDefinition" FROM agent_runs WHERE id=$1', [settled.worker_run_id],
+    )).rows[0]
+    assert.equal(runRow.agentDefinition.readOnly, true)
+    assert.equal(runRow.agentDefinition.repositoryAdmission, undefined)
+    const reviewIssueId = runRow.issueId
+    const { rows: [delegatedEvent] } = await pool.query<{ id: string }>(
+      `SELECT id FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2 AND "issueId"=$3 AND kind='user_message' ORDER BY "createdAt" DESC LIMIT 1`,
+      [owner, turn.bot_id, reviewIssueId],
+    )
+    assert.ok(delegatedEvent)
+    const sourceEventId = delegatedEvent.id
+    const { requestedCodeReviewReadOnly } = await import('./request-authority')
+    assert.equal(await requestedCodeReviewReadOnly(owner, sourceEventId), true)
+    // Continuations and explicit retries recover their real host request. An
+    // unrelated ordinary request must remain usable on the same production SQL.
+    const followUp = randomUUID(), retry = randomUUID(), ordinary = randomUUID()
+    for (const [id, issueId, payload] of [[followUp, reviewIssueId, {}], [retry, null, { taskRequestSourceEventId: sourceEventId }], [ordinary, null, {}]] as const) {
+      await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload)
+        VALUES ($1::uuid,$2,$3,$4,'user_message',$1::text,$5)`, [id, owner, turn.bot_id, issueId, JSON.stringify(payload)])
+    }
+    assert.equal(await requestedCodeReviewReadOnly(owner, followUp), true)
+    assert.equal(await requestedCodeReviewReadOnly(owner, retry), true)
+    assert.equal(await requestedCodeReviewReadOnly(owner, ordinary), false)
+    const { reviewGitHubCall } = await import('./github-call')
+    const [repoOwner, repoName] = name.split('/')
+    const call = { name: 'pull_request_review_write', arguments: { owner: repoOwner, repo: repoName, pullNumber: 7, method: 'create', event: 'COMMENT' } }
+    const caller = { botId: turn.bot_id, sourceEventId }
+    let written = 0
+    const execute = async (guard?: import('@/lib/github/mcp').GitHubMcpGuard) => {
+      assert.ok(guard, 'managed reviews cannot lose their guard')
+      if (!await guard(call, false)) return { error: 'githubActionDenied' }
+      written++; return { accepted: true }
+    }
+    assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' })
+    assert.deepEqual(await reviewGitHubCall(owner, { ...caller, sourceEventId: followUp }, call, execute), { error: 'githubActionDenied' })
+    assert.deepEqual(await reviewGitHubCall(owner, { ...caller, sourceEventId: retry }, call, execute), { error: 'githubActionDenied' })
+    assert.equal(written, 0)
+    assert.equal((await workspace.PATCH(request(`workspace/${workspaceId}`, 'PATCH', patch({ codeReviewOutput: 'comments' })), context())).status, 200)
+    assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { accepted: true })
+    assert.equal(written, 1)
+    await pool.query(`INSERT INTO workspace_computer_policies ("workspaceId",permission,external_write_permissions,external_write_policy_version)
+      VALUES ($1,'allow','{"github":"deny"}',1) ON CONFLICT ("workspaceId") DO UPDATE SET external_write_permissions=excluded.external_write_permissions`, [workspaceId])
+    assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' }, 'review comments never override the existing workspace GitHub deny')
+    assert.equal(written, 1)
+    await pool.query('DELETE FROM workspace_computer_policies WHERE "workspaceId"=$1', [workspaceId])
+    assert.deepEqual(await reviewGitHubCall(member, caller, call, execute), { error: 'githubActionDenied' })
+    assert.equal(written, 1)
+    assert.equal((await saveRepository({ repository })).status, 200)
+    assert.equal((await readSchedule()).id, schedule.id, 'saving twice keeps one native automation')
+    for (const invalid of [{ ...input, ownerId: member }, { ...input, ownerId: outsider }, { ...input, workspaceId: otherWorkspaceId }, { ...input, source: 'webhook' as const }]) {
+      await assert.rejects(configuredReviewDispatch(invalid, async () => assert.fail('Unauthorized dispatch reached task creation')))
+    }
+    await workspacePool.query('UPDATE mikka_workspace_members SET role=\'member\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
+    assert.equal((await saveRepository({ repository })).status, 403)
+    assert.equal((await workspace.PATCH(request(`workspace/${workspaceId}`, 'PATCH', patch({ codeReviewOutput: 'comments' })), context())).status, 403)
+    await assert.rejects(runtime.automationSeams.dispatch!(input), /workspaceAccessDenied/)
+    assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' })
+    assert.equal(written, 1)
+    await workspacePool.query('UPDATE mikka_workspace_members SET role=\'admin\',status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
+    await assert.rejects(runtime.automationSeams.dispatch!(input), /workspaceMembershipSuspended|workspaceAccessDenied/)
+    await workspacePool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
+    await pool.query('UPDATE user_schedules SET owner_id=$2 WHERE id=$1', [schedule.id, member])
+    await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleDispatchUnavailable/)
+    await pool.query('UPDATE user_schedules SET owner_id=$2 WHERE id=$1', [schedule.id, owner])
+    await pool.query('DELETE FROM github_repository_installations WHERE "userId"=$1 AND "remoteKey"=$2', [owner, repository])
+    await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleRepositoryUnavailable/)
+    await pool.query('INSERT INTO github_repository_installations ("userId","remoteKey","githubAccountId","installationId","repositoryId") VALUES ($1,$2,\'1\',1,1)', [owner, repository])
+    assert.equal(await runtime.fireGitHubAutomations(`review-fixture:${randomUUID()}`, 'pull_request', { ...payload, pull_request: { ...payload.pull_request, number: 8 } }), 1)
+    const pending = (await pool.query('SELECT id,status FROM schedule_occurrences WHERE schedule_id=$1 AND id<>$2', [schedule.id, occurrence.id])).rows[0]
+    assert.equal(pending.status, 'pending')
+    assert.equal((await saveRepository({ repository, enabled: false })).status, 200)
+    schedule = await readSchedule()
+    assert.equal(schedule.status, 'paused')
+    assert.equal((await pool.query('SELECT status FROM schedule_occurrences WHERE id=$1', [occurrence.id])).rows[0].status, 'succeeded', 'pausing preserves completed native history')
+    assert.equal((await pool.query('SELECT status FROM schedule_occurrences WHERE id=$1', [pending.id])).rows[0].status, 'cancelled')
+    assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' })
+    await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleDispatchUnavailable/)
+    assert.equal((await repositories.DELETE(request(path, 'DELETE', { repository }), context())).status, 200)
+    const deleted = (await pool.query('SELECT status,status_before_delete FROM user_schedules WHERE id=$1', [schedule.id])).rows[0]
+    assert.equal(deleted.status, 'cancelled')
+    assert.ok(deleted.status_before_delete, 'the native automation preserves its deletion history')
+    assert.equal((await pool.query('SELECT 1 FROM workspace_code_review_repositories WHERE "workspaceId"=$1', [workspaceId])).rowCount, 0)
+    assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' }, 'deletion does not turn an old managed request into an unrestricted GitHub call')
+    assert.deepEqual(await reviewGitHubCall(owner, { ...caller, sourceEventId: followUp }, call, execute), { error: 'githubActionDenied' }, 'a continuation keeps its original managed authority after deletion')
+    assert.equal(written, 1)
+  } finally {
+    await (await import('@/lib/builtin-gateway/runtime')).builtinGateway()?.stop()
+    globalThis.fetch = prevFetch
+    github.restore()
+    Reflect.deleteProperty(auth, '$context')
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
   }
-  assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' })
-  assert.deepEqual(await reviewGitHubCall(owner, { ...caller, sourceEventId: followUp }, call, execute), { error: 'githubActionDenied' })
-  assert.deepEqual(await reviewGitHubCall(owner, { ...caller, sourceEventId: retry }, call, execute), { error: 'githubActionDenied' })
-  assert.equal(written, 0)
-  assert.equal((await workspace.PATCH(request(`workspace/${workspaceId}`, 'PATCH', patch({ codeReviewOutput: 'comments' })), context())).status, 200)
-  assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { accepted: true })
-  assert.equal(written, 1)
-  await pool.query(`INSERT INTO workspace_computer_policies ("workspaceId",permission,external_write_permissions,external_write_policy_version)
-    VALUES ($1,'allow','{"github":"deny"}',1) ON CONFLICT ("workspaceId") DO UPDATE SET external_write_permissions=excluded.external_write_permissions`, [workspaceId])
-  assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' }, 'review comments never override the existing workspace GitHub deny')
-  assert.equal(written, 1)
-  await pool.query('DELETE FROM workspace_computer_policies WHERE "workspaceId"=$1', [workspaceId])
-  assert.deepEqual(await reviewGitHubCall(member, caller, call, execute), { error: 'githubActionDenied' })
-  assert.equal(written, 1)
-  assert.equal((await saveRepository({ repository })).status, 200)
-  assert.equal((await readSchedule()).id, schedule.id, 'saving twice keeps one native automation')
-  for (const invalid of [{ ...input, ownerId: member }, { ...input, ownerId: outsider }, { ...input, workspaceId: otherWorkspaceId }, { ...input, source: 'webhook' as const }]) {
-    await assert.rejects(configuredReviewDispatch(invalid, async () => assert.fail('Unauthorized dispatch reached task creation')))
-  }
-  await workspacePool.query('UPDATE mikka_workspace_members SET role=\'member\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
-  assert.equal((await saveRepository({ repository })).status, 403)
-  assert.equal((await workspace.PATCH(request(`workspace/${workspaceId}`, 'PATCH', patch({ codeReviewOutput: 'comments' })), context())).status, 403)
-  await assert.rejects(runtime.automationSeams.dispatch!(input), /workspaceAccessDenied/)
-  assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' })
-  assert.equal(written, 1)
-  await workspacePool.query('UPDATE mikka_workspace_members SET role=\'admin\',status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
-  await assert.rejects(runtime.automationSeams.dispatch!(input), /workspaceMembershipSuspended|workspaceAccessDenied/)
-  await workspacePool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
-  await pool.query('UPDATE user_schedules SET owner_id=$2 WHERE id=$1', [schedule.id, member])
-  await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleDispatchUnavailable/)
-  await pool.query('UPDATE user_schedules SET owner_id=$2 WHERE id=$1', [schedule.id, owner])
-  await pool.query('DELETE FROM github_repository_installations WHERE "userId"=$1 AND "remoteKey"=$2', [owner, repository])
-  await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleRepositoryUnavailable/)
-  await pool.query('INSERT INTO github_repository_installations ("userId","remoteKey","githubAccountId","installationId","repositoryId") VALUES ($1,$2,\'1\',1,1)', [owner, repository])
-  assert.equal(await runtime.fireGitHubAutomations(`review-fixture:${randomUUID()}`, 'pull_request', { ...payload, pull_request: { ...payload.pull_request, number: 8 } }), 1)
-  const pending = (await pool.query('SELECT id,status FROM schedule_occurrences WHERE schedule_id=$1 AND id<>$2', [schedule.id, occurrence.id])).rows[0]
-  assert.equal(pending.status, 'pending')
-  assert.equal((await saveRepository({ repository, enabled: false })).status, 200)
-  schedule = await readSchedule()
-  assert.equal(schedule.status, 'paused')
-  assert.equal((await pool.query('SELECT status FROM schedule_occurrences WHERE id=$1', [occurrence.id])).rows[0].status, 'succeeded', 'pausing preserves completed native history')
-  assert.equal((await pool.query('SELECT status FROM schedule_occurrences WHERE id=$1', [pending.id])).rows[0].status, 'cancelled')
-  assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' })
-  await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleDispatchUnavailable/)
-  assert.equal((await repositories.DELETE(request(path, 'DELETE', { repository }), context())).status, 200)
-  const deleted = (await pool.query('SELECT status,status_before_delete FROM user_schedules WHERE id=$1', [schedule.id])).rows[0]
-  assert.equal(deleted.status, 'cancelled')
-  assert.ok(deleted.status_before_delete, 'the native automation preserves its deletion history')
-  assert.equal((await pool.query('SELECT 1 FROM workspace_code_review_repositories WHERE "workspaceId"=$1', [workspaceId])).rowCount, 0)
-  assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' }, 'deletion does not turn an old managed request into an unrestricted GitHub call')
-  assert.deepEqual(await reviewGitHubCall(owner, { ...caller, sourceEventId: followUp }, call, execute), { error: 'githubActionDenied' }, 'a continuation keeps its original managed authority after deletion')
-  assert.equal(written, 1)
 })

@@ -294,15 +294,14 @@ export class ScheduleStore {
   }
   /** Creates and hands over the task as its creator, then records the run and posts its task line in the chat. */
   private async finishDispatch(row: Schedule, o: Occurrence, runner: string) {
-    const d = o.definition
-    const task = d.task
-    const workspaceId = row.workspace_id
+    const d = o.definition, task = d.task, workspaceId = row.workspace_id
     if (!this.automation.dispatch || !workspaceId || task.kind !== 'dispatch_task') throw new ScheduleError('scheduleDispatchUnavailable', 503)
     const source = !o.trigger ? undefined : 'event' in o.trigger ? o.trigger.event.source : 'webhook' as const
     const event = !o.trigger ? undefined : 'event' in o.trigger ? (o.trigger.event.source === 'linear' ? describeLinearEvent(o.trigger.event) : o.trigger.event.source === 'slack' ? describeSlackEvent(o.trigger.event) : describeGitHubEvent(o.trigger.event)) : describeWebhook(o.trigger.webhook.requests)
     if (o.trigger && 'event' in o.trigger && event && !await this.runWhenHolds(row, o, event)) return this.skipQuietly(row, o, 'runWhenNotMet')
     const result = await this.automation.dispatch({
       ownerId: runner, workspaceId, scheduleId: row.id, occurrenceId: o.id, task, ...(event && source ? { event, source } : {}),
+      ...(o.trigger && 'event' in o.trigger && o.trigger.event.source === 'github' ? { repositoryKey: o.trigger.event.repository } : {}),
       ...(d.eachRun === 'same_task' ? { single: true as const } : {}), ...(d.eachRun === 'existing_thread' && d.singleThreadId ? { thread: d.singleThreadId } : {}), environmentId: d.environmentId,
     })
     const recorded = await this.workspace(row.owner_id, workspaceId, () => this.transaction(async tx => {

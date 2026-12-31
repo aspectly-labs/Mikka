@@ -323,15 +323,15 @@ async function handleTelegramMessage(input: {
     if (!coordinator || await (await import('@/lib/threads/device-models')).hasDeviceForeman(link.userId, coordinator.botId)
       || !await coordinatorEnabled(link.userId, coordinator.botId)) return t('coordinatorUnavailable')
     if (input.messageId === null) return t('messageUnavailable')
-    const { botChatLockSql, admitHostedBotMessage } = await import('@/lib/eve/submission')
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(link.userId, coordinator.botId)},0))`)
+    const { lockBotChat, admitHostedBotMessage } = await import('@/lib/threads/foreman-home')
+    await lockBotChat(tx, { ownerId: link.userId, botId: coordinator.botId })
     const event = userMessageEvent(link.userId, detail, {
       botId: coordinator.botId,
       issueId: conversation.issueId,
       telegram: { threadId: conversation.threadId, telegramUserId, messageId: input.messageId },
     })
     const eventId = await recordCoordinatorEvent(tx, { ...event, payload: { ...event.payload, source: 'person' } })
-    if (eventId) await admitHostedBotMessage(tx, { ...coordinator, ownerId: link.userId }, eventId)
+    if (eventId) await admitHostedBotMessage(tx, { ...coordinator, ownerId: link.userId }, eventId, undefined, { message: detail })
     // Telegram can resend a stored message. A fresh event registers the same
     // owner key; the commit observer delivers one wake in either case.
     wakeCoordinatorAfterCommit(tx, link.userId)

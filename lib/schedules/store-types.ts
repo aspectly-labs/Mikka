@@ -20,7 +20,7 @@ export type DispatchResult = { title: string; requestedBy: string } & (
   | { threadId: string; turnRequestId: string; continued?: true; id?: never; eventId?: never }
   | { id: string; status: string; identifier: string | null; eventId: string; threadId?: never }
 )
-export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'webhook'; single?: true; thread?: string; environmentId?: string; /** Host-derived, never a schedule form field. */ codeReview?: true }
+export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'webhook'; single?: true; thread?: string; environmentId?: string; /** Host-derived, never a schedule form field. */ codeReview?: true; /** Host-derived from the trigger or review repository, never a form field. */ repositoryKey?: string }
 /** What started a run: a GitHub event and the indexes of the triggers that took it, or the webhook requests it batched. */
 export type OccurrenceTrigger = { event: GitHubAutomationEvent | LinearAutomationEvent | SlackAutomationEvent; triggers: number[] } | { webhook: { requests: WebhookRequest[] } }
 /** One finished run to post: the automation, how it ended, and the task it made or added to. */

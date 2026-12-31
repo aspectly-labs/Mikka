@@ -1,6 +1,7 @@
 import { parts, calls, turn, failure as eveFailure, type SessionView, type TurnOutcome } from 'eve/events'
 import type { sessions } from 'eve/server'
 import type { EveScope } from './scope'
+import { QUIET_REPLY } from '../attention/handoff'
 import { subscriptionRefusal } from '../primitives/error-input'
 import { historyModelLabel } from '../history-model'
 
@@ -59,40 +60,62 @@ export async function stoppedTurnDisplay(reader:ReturnType<typeof sessions.attac
   return undefined
 }
 
+function visibleAssistantText(messages: readonly unknown[]): string | null {
+  const blocks: string[] = []
+  for (const item of messages) {
+    if (!item || typeof item !== 'object' || !('role' in item) || item.role !== 'assistant' || !('content' in item)) continue
+    if (typeof item.content === 'string') {
+      if (item.content.trim()) blocks.push(item.content)
+    } else if (Array.isArray(item.content)) {
+      for (const part of item.content) {
+        if (part && typeof part === 'object' && 'type' in part && part.type === 'text' && 'text' in part && typeof part.text === 'string' && part.text.trim()) {
+          blocks.push(part.text)
+        }
+      }
+    }
+  }
+  const text = blocks.join('\n').trim()
+  return text && text !== QUIET_REPLY ? text : null
+}
+
 export async function projectTurnState(scope:EveScope,sessionId:string,turnId:string,working:boolean,messages?:unknown[],settlement?:{outcome:TurnOutcome;sourceEventId?:string}) {
   if (scope.surface !== 'web') return true
-  const [{db},{sql},{botChatChanged},{coordinatorSessionChanged},{maskDeep,credentialMasker},{assertCredentialSafeChat}] = await Promise.all([
-    import('../db'),import('drizzle-orm'),import('../live/chats'),import('../live/coordinator-session'),import('../secrets/mask'),import('../credentials/chat-guard'),
+  const [{db},{sql},{maskDeep,credentialMasker},{assertCredentialSafeChat},{lockBotChat,notifyBotChatChanged,settleHostedBotTurn}] = await Promise.all([
+    import('../db'),import('drizzle-orm'),import('../secrets/mask'),import('../credentials/chat-guard'),import('../threads/foreman-home'),
   ])
   const safe = messages ? maskDeep(messages,credentialMasker) : undefined
   if (safe) await assertCredentialSafeChat(scope.ownerId,safe)
   return db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`bot-chat:${scope.ownerId}:${scope.botId}`},0))`)
+    await lockBotChat(tx, scope)
     const authority = settlement
       ? await (await import('./goal-store')).eveGoalTurnAuthority(tx, scope, { sessionId, turnId }) : 'ordinary'
     if (authority === 'stale') return false
     const stopping = authority === 'stopping'
     const reply = stopping ? [{ role: 'assistant', content: [], mikkaStreamId: eveStreamId(sessionId, turnId), mikkaStopped: true }] : safe
+    const code = !working && !stopping && settlement?.outcome === 'failed'
+      ? messages?.flatMap(value => value && typeof value === 'object' && 'mikkaFailure' in value && typeof value.mikkaFailure === 'string' && FAILURE_CODE.test(value.mikkaFailure) ? [value.mikkaFailure] : [])[0] ?? 'turn_failed'
+      : null
     if (reply) {
       const inserted = await tx.execute(sql`INSERT INTO eve_projection_receipts(session_id,event_key) VALUES(${sessionId},${turnId}) ON CONFLICT DO NOTHING RETURNING event_key`)
       if (!inserted.rows.length) return !stopping
-      if (settlement?.sourceEventId) await (await import('./foreman')).settleBotForeman(
-        tx, scope, settlement.sourceEventId, stopping ? 'cancelled' : settlement.outcome, reply,
-      )
+      if (settlement?.sourceEventId) {
+        await settleHostedBotTurn(tx, scope, settlement.sourceEventId, stopping ? 'cancelled' : settlement.outcome, {
+          response: visibleAssistantText(reply),
+          failureCode: code,
+        })
+      }
       const position = Number((await tx.execute(sql`SELECT coalesce(max(position),0) AS last FROM coordinator_messages WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)).rows[0]?.last ?? 0)
       for (const [index,message] of reply.entries()) await tx.execute(sql`INSERT INTO coordinator_messages(id,"userId","botId",position,message) VALUES(${crypto.randomUUID()}::uuid,${scope.ownerId},${scope.botId}::uuid,${position+index+1},${JSON.stringify(message)}::jsonb)`)
     }
     const leaseUntil = working ? new Date(Date.now()+24*60*60*1000) : null
     if (working) await tx.execute(sql`INSERT INTO coordinator_sessions("userId","botId","leaseHolder","leaseUntil","updatedAt") VALUES(${scope.ownerId},${scope.botId}::uuid,${sessionId},${leaseUntil},now()) ON CONFLICT("userId","botId") DO UPDATE SET "leaseHolder"=excluded."leaseHolder","leaseUntil"=excluded."leaseUntil","lastError"=null,"lastErrorAt"=null,"lastFailure"=null,"updatedAt"=now()`)
     else {
-      const code=!stopping && settlement?.outcome==='failed' ? messages?.flatMap(value=>value&&typeof value==='object'&&'mikkaFailure' in value&&typeof value.mikkaFailure==='string'&&FAILURE_CODE.test(value.mikkaFailure)?[value.mikkaFailure]:[])[0]??'turn_failed' : null
       await tx.execute(sql`UPDATE coordinator_sessions SET "leaseHolder"=null,"leaseUntil"=null,"lastError"=${code},"lastErrorAt"=${code?new Date():null},"lastFailure"=null,"updatedAt"=now() WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "leaseHolder"=${sessionId}`)
       if(code&&settlement?.sourceEventId) await tx.execute(sql`UPDATE coordinator_messages m SET message=m.message||jsonb_build_object('mikkaFailure',${code}::text)
         WHERE m."userId"=${scope.ownerId} AND m."botId"=${scope.botId}::uuid AND m.message->>'role'='user'
         AND m.message#>>'{mikkaUserEvent,id}'=${settlement.sourceEventId} AND EXISTS(SELECT 1 FROM coordinator_events e WHERE e.id=${settlement.sourceEventId}::uuid AND e."userId"=m."userId" AND e."botId"=m."botId" AND e.kind='user_message')`)
     }
-    await botChatChanged(tx,scope.ownerId,scope.botId)
-    await coordinatorSessionChanged(tx,scope.ownerId,scope.botId)
+    await notifyBotChatChanged(tx, scope)
     return !stopping
   })
 }

@@ -32,9 +32,9 @@ type GoalResult = 'complete' | 'blocked'
 type TurnBinding = { sessionId: string; turnId: string }
 
 async function withGoalLock<T>(scope: EveScope, action: (tx: Executor) => Promise<T>) {
-  const { botChatLockSql } = await import('./submission')
+  const { lockBotChat } = await import('../threads/foreman-home')
   return db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
+    await lockBotChat(tx, scope)
     return action(tx)
   })
 }

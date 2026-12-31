@@ -60,7 +60,8 @@ before(async () => {
       CREATE TABLE device_foremen (LIKE public.device_foremen INCLUDING ALL);
       CREATE TABLE threads (LIKE public.threads INCLUDING ALL);
       CREATE TABLE factory_tasks (LIKE public.factory_tasks INCLUDING ALL);
-      CREATE TABLE factory_attempts (LIKE public.factory_attempts INCLUDING ALL)`)
+      CREATE TABLE factory_attempts (LIKE public.factory_attempts INCLUDING ALL);
+      CREATE TABLE factory_thread_turns (LIKE public.factory_thread_turns INCLUDING ALL)`)
     await pool.query(`INSERT INTO bots (id,"ownerId",name,"workspaceId","environmentId")
       VALUES ($1,'owner','Suggestion Bot',$2,$3)`, [botId, workspaces.get('owner'), randomUUID()])
   })
