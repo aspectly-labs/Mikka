@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { RENDERER_URL } from './bundled-policy'
-import { activatedExternalUrl, appExternalUrl, isTrustedFrame, navigationDecision, trimTrailingChar } from './security'
+import { activatedExternalUrl, appExternalUrl, isTrustedFrame, navigationDecision, resolveNotificationDeepLink, trimTrailingChar } from './security'
 import { allowBundledRequest, allowsOfficialUpdateGate, isOfficialServer, OFFICIAL_SERVER } from './server-policy'
 
 const APP = 'https://app.aspectlylabs.com/mikka'
@@ -111,4 +111,35 @@ test('plain-HTTP links open via activatedExternalUrl like HTTPS while renderer n
   assert.equal(activatedExternalUrl('http://user:pass@example.com', APP, true), null)
   assert.equal(activatedExternalUrl('file:///etc/passwd', APP, true), null)
   assert.equal(activatedExternalUrl('javascript:alert(1)', APP, true), null)
+})
+
+test('notification deep-links resolve internal relative and mikka://app/mikka/... routes and reject external URLs or traversal', () => {
+  assert.deepEqual(
+    resolveNotificationDeepLink('/?view=thread%3A123&question=q1'),
+    { href: '/?view=thread%3A123&question=q1', deepLink: 'mikka://app/mikka/?view=thread%3A123&question=q1' },
+  )
+  assert.deepEqual(
+    resolveNotificationDeepLink('mikka://app/mikka/?view=thread%3A123'),
+    { href: '/?view=thread%3A123', deepLink: 'mikka://app/mikka/?view=thread%3A123' },
+  )
+  assert.deepEqual(
+    resolveNotificationDeepLink('mikka://app/mikka/threads/abc'),
+    { href: '/threads/abc', deepLink: 'mikka://app/mikka/threads/abc' },
+  )
+  for (const denied of [
+    'https://evil.example/threads/abc',
+    'http://localhost:3000/mikka',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    '//evil.example/path',
+    'mikka://evil/mikka/threads/abc',
+    'mikka://app/mikka/api/secret',
+    'mikka://app/mikka/assets/app.js',
+    '/api/secret',
+    '/../outside',
+    '/%2e%2e/outside',
+    '/threads/a\nb',
+  ]) {
+    assert.equal(resolveNotificationDeepLink(denied), null, denied)
+  }
 })

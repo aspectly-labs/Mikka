@@ -160,6 +160,20 @@ function threadAndBotPaths(): OpenApiObject {
         },
       },
     },
+    '/api/v1/threads/{runId}/stream': {
+      get: {
+        operationId: 'streamThread',
+        tags: ['Threads'],
+        summary: 'Stream live thread updates (SSE)',
+        description: 'Subscribe to Server-Sent Events for masked thread messages, live chunks, and status changes (`threads:read` or explicit grant).',
+        security: [...INTEROP_SECURITY],
+        parameters: [...BASE_HEADERS, pathParam('runId', 'Thread ID or any run UUID belonging to the thread.'), queryParam('closeOnTerminal', 'Set to `1` to close the stream when the latest attempt reaches a terminal state.', { type: 'string', enum: ['1'] })],
+        responses: {
+          '200': { description: 'Server-Sent Events thread stream.', headers: STANDARD_RESPONSE_HEADERS, content: { 'text/event-stream': { schema: { type: 'string' } } } },
+          ...COMMON_ERRORS,
+        },
+      },
+    },
     '/api/v1/bots': { // semantic-lint-allow: no-direct-tenant-sql — OpenAPI route path literal, not SQL
       get: {
         operationId: 'listBots',

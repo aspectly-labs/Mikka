@@ -24,12 +24,14 @@ import { connectDaemonInDataDir, isNoDaemon, type DaemonClient } from "./rpc/cli
 import { HttpServerLink } from "./server-link-http"
 import type { HostedModelProbe } from "./cloud-model-probe"
 import { LOCAL_USAGE, runLocalCli } from './local-cli'
+import { THREAD_USAGE, runThreadCli } from './thread-cli'
 import { canonicalDeviceServer, CLOUD_SERVER } from './device-server'
 
-export { runLocalCli }
+export { runLocalCli, runThreadCli }
 
 const USAGE = `Usage:
 ${LOCAL_USAGE}
+${THREAD_USAGE}
   mikka daemon [--dev] [--no-auto-update] [--data-dir <dir>] [--server <url>] [--owner-id <id>] [--local-resources <dir>] [--mock-speed <n>] [--fixtures-dir <dir>] [--stall-minutes <n>] [--hosted-subscriptions]
   mikka daemon login [--server <url>] [--owner-id <id>] [--token <device-token>] [--dev] [--data-dir <dir>]
   mikka daemon logout [--server <url>] [--owner-id <id>] [--dev] [--data-dir <dir>]
@@ -275,37 +277,42 @@ async function logOutDaemon(
   return 0
 }
 
+function dispatchSubcommand(argv: string[], io: CliIO): Promise<number> | null {
+  if (argv[0] === 'local') return runLocalCli(argv.slice(1), io)
+  if (argv[0] === 'threads' || argv[0] === 'thread' || argv[0] === 'send') return runThreadCli(argv, io)
+  return null
+}
+
+const DAEMON_CLI_OPTIONS = {
+  dev: { type: "boolean", default: false },
+  "no-auto-update": { type: "boolean", default: false },
+  "data-dir": { type: "string" },
+  server: { type: "string" },
+  "owner-id": { type: "string" },
+  "local-resources": { type: "string" },
+  "mock-speed": { type: "string" },
+  "fixtures-dir": { type: "string" },
+  "retain-resources": { type: "boolean", default: false },
+  "stall-minutes": { type: "string" },
+  "hosted-subscriptions": { type: "boolean", default: false },
+  "e2b-container-runtime": { type: "boolean", default: false },
+  "e2b-computer": { type: "boolean", default: false },
+  token: { type: "string" },
+  "registration-token-stdin": { type: "boolean" },
+  "device-type": { type: "string" },
+  workspace: { type: "string" },
+  help: { type: "boolean", short: "h", default: false },
+} as const
+
 /** Returns an exit code, or `null` while the daemon keeps running. */
 export async function runCli(
   argv: string[],
   io: CliIO = defaultIO,
   privateConfig?: { taskRegistered?: () => void; protectionBypass?: string; preloadedModels?: HostedModelProbe; initialRunId?: string; collectCliTiming?: boolean; localResources?: string }
 ): Promise<number | null> {
-  if (argv[0] === 'local') return runLocalCli(argv.slice(1), io)
-  const { values, positionals } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    options: {
-      dev: { type: "boolean", default: false },
-      "no-auto-update": { type: "boolean", default: false },
-      "data-dir": { type: "string" },
-      server: { type: "string" },
-      "owner-id": { type: "string" },
-      "local-resources": { type: "string" },
-      "mock-speed": { type: "string" },
-      "fixtures-dir": { type: "string" },
-      "retain-resources": { type: "boolean", default: false },
-      "stall-minutes": { type: "string" },
-      "hosted-subscriptions": { type: "boolean", default: false },
-      "e2b-container-runtime": { type: "boolean", default: false },
-      "e2b-computer": { type: "boolean", default: false },
-      token: { type: "string" },
-      "registration-token-stdin": { type: "boolean" },
-      "device-type": { type: "string" },
-      workspace: { type: "string" },
-      help: { type: "boolean", short: "h", default: false },
-    },
-  })
+  const handled = dispatchSubcommand(argv, io)
+  if (handled) return handled
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: DAEMON_CLI_OPTIONS })
   const [command, sub] = positionals
   if (values.help || command !== "daemon") {
     io.out(USAGE)
