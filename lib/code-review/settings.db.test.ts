@@ -223,7 +223,7 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
   await pool.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,$4,'test-model')
     ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL`,
     [owner, workspaceId, reviewBot.id, key.id])
-  await writeTransaction(pool, tx => saveWorkerRoute(tx, { ownerId: owner, workspaceId, botId: reviewBot.id }, 'implementer', {
+  await writeTransaction(pool, tx => saveWorkerRoute(tx, { ownerId: owner, workspaceId }, 'implementer', {
     harness: 'codex', model: 'gpt-5', effort: null, place: 'device', deviceId, agentId, provider: null,
     source: { kind: 'subscription', connectionId: account.id },
   }))
@@ -369,6 +369,7 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
     assert.deepEqual(await reviewGitHubCall(owner, { ...caller, sourceEventId: followUp }, call, execute), { error: 'githubActionDenied' }, 'a continuation keeps its original managed authority after deletion')
     assert.equal(written, 1)
   } finally {
+    await (await import('@/lib/builtin-gateway/runtime')).builtinGateway()?.stop()
     globalThis.fetch = prevFetch
     github.restore()
     Reflect.deleteProperty(auth, '$context')
