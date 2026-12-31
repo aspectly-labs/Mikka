@@ -16,6 +16,7 @@ const failure = (status: number) => Response.json({ error: status === 404 ? 'Not
 /** `/api/v1` interop routes an `mksvc_` key may call (decision 2026-11-19-2200 §5). The
  * route authenticates the service principal itself and authorizes only its grants. */
 const SERVICE_INTEROP_ROUTES: ReadonlySet<string> = new Set([
+  '/api/v1/me',
   '/api/v1/threads', '/api/v1/threads/[runId]/messages', '/api/v1/artifacts', '/api/v1/artifacts/[artifactId]',
   '/api/v1/drive/volumes', '/api/v1/drive/volumes/[volumeId]/files', '/api/v1/bots', '/api/v1/bots/[botId]/messages',
 ])

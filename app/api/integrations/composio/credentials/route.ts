@@ -5,6 +5,8 @@ import { PluginError } from '@/lib/plugins/contracts'
 import { connectWithCredentials, credentialConnectInput } from '@/lib/plugins/credential-connect'
 import { credentialConnectDeps } from '@/lib/plugins/credential-connect-server'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { pool } from '@/lib/db'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 
 /**
  * Connects an app with the person's own credentials (an API key, a token, a
@@ -24,6 +26,8 @@ export const POST = defineRoute(
     const body = await pluginBody(request, credentialConnectInput)
     const client = getComposio()
     if (!client) throw new PluginError('composioNotConfigured', 503)
-    return connectWithCredentials(credentialConnectDeps(client), userId, body)
+    const result = await connectWithCredentials(credentialConnectDeps(client), userId, body)
+    await ownerIntegrationSettingsChanged(pool, userId)
+    return result
   }, 201),
 )

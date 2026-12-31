@@ -2,7 +2,7 @@ import 'server-only'
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { pool } from '@/lib/db'
 import { getApiSession } from '@/lib/api-auth'
-import type { ApiScope } from '@/lib/tokens/format'
+import { publicTokenScopes, type ApiScope } from '@/lib/tokens/format'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { actingContext } from '@/lib/activity-actor'
 import {
@@ -16,48 +16,85 @@ import { interopFailure } from './tools'
 import type { InteropPrincipal } from './principal'
 import type { InteropDriveScope } from './drive'
 
+export const INTEROP_EXPOSE_HEADERS = [
+  REQUEST_ID_HEADER,
+  API_VERSION_HEADER,
+  API_FLOOR_HEADER,
+  IDEMPOTENCY_KEY_HEADER,
+].join(', ')
+
 const headers = {
   'Cache-Control': 'private, no-store',
   'X-Content-Type-Options': 'nosniff',
-  'Access-Control-Expose-Headers': [
-    REQUEST_ID_HEADER,
-    API_VERSION_HEADER,
-    API_FLOOR_HEADER,
-    IDEMPOTENCY_KEY_HEADER,
-  ].join(', '),
+  'Access-Control-Expose-Headers': INTEROP_EXPOSE_HEADERS,
 }
 const BODY_LIMIT = 6 * 1024 * 1024
 
-const json = (body: unknown, status = 200) => Response.json(body, { status, headers })
+export const interopJson = (body: unknown, status = 200) => Response.json(body, { status, headers })
 
 function failure(error: unknown): Response {
   const body = interopFailure(error)
   const status = error instanceof InteropError ? error.status : 500
-  return json(body, status)
+  return interopJson(body, status)
 }
 
+export type AuthenticatedInteropPrincipal =
+  | {
+      principalKind: 'account'
+      workspaceId: string
+      userId: string
+      scopes: readonly ApiScope[]
+      enterprise?: EnterprisePrincipal
+    }
+  | {
+      principalKind: 'service'
+      workspaceId: string
+      serviceIdentityId: string
+      scopes: readonly []
+    }
+
 /**
- * The `/api/v1` interop principal (decision 2026-11-19-2200 §5): a scoped PAT
- * acts as its owner in the token's Workspace; an `mksvc_` key acts as its
- * service identity, authorized only by that service's grants. A cookie never
- * authenticates `/api/v1`.
+ * Authenticate a `/api/v1` bearer credential (decision 2026-11-19-2200 §5):
+ * a scoped `mkp_` PAT acts as its owner in the token's Workspace; an `mksvc_`
+ * (or `mksvc_org_`) key acts as its service identity, authorized only by its
+ * explicit grants. Cookies and legacy tokens never authenticate `/api/v1`.
  */
-async function interopApiPrincipal(request: Request, scope: ApiScope): Promise<InteropPrincipal | Response> {
+export async function authenticateInterop(request: Request): Promise<AuthenticatedInteropPrincipal | Response> {
   const authorization = request.headers.get('authorization')
   if (/^Bearer\s+mksvc_/i.test(authorization ?? '')) {
     const { authenticateServiceCredential } = await import('@/lib/governance/service-credentials')
     const service = await authenticateServiceCredential(authorization)
-    if (!service) return json({ error: 'authRequired' }, 401)
-    return { kind: 'service', serviceId: service.serviceIdentityId, workspaceId: service.workspaceId }
+    if (!service) return interopJson({ error: 'authRequired' }, 401)
+    return {
+      principalKind: 'service',
+      workspaceId: service.workspaceId,
+      serviceIdentityId: service.serviceIdentityId,
+      scopes: [],
+    }
   }
   const session = await getApiSession({ headers: request.headers, audience: 'v1' })
-  if (!session?.tokenWorkspaceId) return json({ error: 'authRequired' }, 401)
-  if (!session.tokenScopes?.includes(scope)) return json({ error: 'interop_scope_required' }, 403)
+  if (!session?.tokenWorkspaceId) return interopJson({ error: 'authRequired' }, 401)
+  return {
+    principalKind: 'account',
+    workspaceId: session.tokenWorkspaceId,
+    userId: session.user.id,
+    scopes: publicTokenScopes(session.tokenScopes ?? []),
+    ...(session.user[enterprisePrincipal] ? { enterprise: session.user[enterprisePrincipal] } : {}),
+  }
+}
+
+async function interopApiPrincipal(request: Request, scope: ApiScope): Promise<InteropPrincipal | Response> {
+  const authenticated = await authenticateInterop(request)
+  if (authenticated instanceof Response) return authenticated
+  if (authenticated.principalKind === 'service') {
+    return { kind: 'service', serviceId: authenticated.serviceIdentityId, workspaceId: authenticated.workspaceId }
+  }
+  if (!authenticated.scopes.includes(scope)) return interopJson({ error: 'interop_scope_required' }, 403)
   return {
     kind: 'account',
-    userId: session.user.id,
-    workspaceId: session.tokenWorkspaceId,
-    ...(session.user[enterprisePrincipal] ? { enterprise: session.user[enterprisePrincipal] } : {}),
+    userId: authenticated.userId,
+    workspaceId: authenticated.workspaceId,
+    ...(authenticated.enterprise ? { enterprise: authenticated.enterprise } : {}),
   }
 }
 
@@ -66,8 +103,8 @@ export async function interopApi(request: Request, scope: ApiScope, work: (princ
   try {
     const principal = await interopApiPrincipal(request, scope)
     if (principal instanceof Response) return principal
-    if (principal.kind !== 'account') return json(await work(principal), status)
-    return json(await actingContext.run({
+    if (principal.kind !== 'account') return interopJson(await work(principal), status)
+    return interopJson(await actingContext.run({
       userId: principal.userId,
       tokenWorkspaceId: principal.workspaceId,
       ...(principal.enterprise ? { enterprisePrincipal: principal.enterprise } : {}),

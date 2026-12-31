@@ -8,6 +8,7 @@ import { McpOAuthStore } from './mcp-oauth'
 import { mcpFailure, runMcpCommand, type McpDependencies } from './mcp'
 import { saveToolSnapshot } from './tool-snapshot'
 import { withPoolTransaction } from '../db/pool-transaction'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 
 const pageSchema = z.object({ tools: z.array(z.object({ name: mcpToolName, description: z.string().max(100_000).optional() })), nextCursor: z.string().max(2048).nullable() })
 
@@ -92,15 +93,18 @@ export class McpConnectionStore {
   async setTool(userId: string, serverId: string, name: string, enabled: boolean, options: { expectedEnabled?: boolean } = {}) {
     const toolName = mcpToolName.parse(name)
     if (typeof enabled !== 'boolean' || options.expectedEnabled !== undefined && typeof options.expectedEnabled !== 'boolean') throw new PluginError('invalidPluginInput', 400)
-    await withPoolTransaction(this.personal.pool, async client => {
+    const changed = await withPoolTransaction(this.personal.pool, async client => {
       // FOR SHARE: switches on different tools do not wait on each other, but a check or a
       // connection change (both FOR UPDATE) does not interleave with one.
       if (!(await client.query('SELECT 1 FROM personal_mcp_servers WHERE id=$1 AND user_id=$2 FOR SHARE', [serverId, userId])).rowCount) throw new PluginError('mcpNotFound', 404)
       const { rows: [tool] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM mcp_server_tools WHERE server_id=$1 AND tool_name=$2 FOR UPDATE', [serverId, toolName])
       if (!tool) throw new PluginError('mcpToolNotFound', 404)
       if (options.expectedEnabled !== undefined && tool.enabled !== options.expectedEnabled) throw new PluginError('mcpConnectionChanged', 409)
-      if (tool.enabled !== enabled) await client.query('UPDATE mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
+      if (tool.enabled === enabled) return false
+      await client.query('UPDATE mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
+      return true
     })
+    if (changed) await ownerIntegrationSettingsChanged(this.personal.pool, userId)
     return this.detail(userId, serverId)
   }
 
@@ -118,6 +122,7 @@ export class McpConnectionStore {
       await client.query('DELETE FROM mcp_server_environments WHERE server_id=$1 AND workspace_id=$2', [serverId, input.workspaceId])
       for (const environmentId of input.environmentIds) await client.query(`INSERT INTO mcp_server_environments(server_id,workspace_id,environment_id) VALUES($1,$2,$3)`, [serverId, input.workspaceId, environmentId])
     })
+    await ownerIntegrationSettingsChanged(this.personal.pool, userId)
     return this.detail(userId, serverId, input.workspaceId)
   }
 
@@ -157,6 +162,7 @@ export class McpConnectionStore {
       if (!current || current.revision !== installation.revision) throw new PluginError('mcpConnectionChanged', 409)
       await saveToolSnapshot(client, serverId, status, failureReason, tools)
     })
+    await ownerIntegrationSettingsChanged(this.personal.pool, userId)
     const checked = await this.detail(userId, serverId)
     if (checked.status !== 'needs_connect' || !authorize) return checked
     const authorized = await this.oauth.start(userId, serverId).catch(error => { if (!(error instanceof PluginError)) throw error })

@@ -11,6 +11,7 @@ import type { McpOAuthStore } from './mcp-oauth'
 import { scopedMcpAuthority, singleMcpAuthority, WorkspaceMcpStore } from './workspace-mcp'
 import { nativeMcpName } from './native-mcp'
 import type { WorkspaceMcpServers } from './workspace-servers'
+import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 
 type McpRow = Omit<McpServerView, 'authKind' | 'createdAt'> & {
   auth_header: string | null; ciphertext: string | null; iv: string | null; key_version: number | null; created_at: Date; oauth_enabled: boolean;
@@ -48,14 +49,16 @@ export class PersonalPluginStore {
     const header = input.transport === 'stdio' ? stdioHeader(input.env) : input.headers ? '__headers__' : input.auth?.name.toLowerCase() ?? null
     const value = input.transport === 'stdio' ? JSON.stringify({ command: input.command, args: input.args, cwd: input.cwd, env: input.env }) : input.headers ? JSON.stringify(input.headers) : input.auth?.value
     const sealed = value !== undefined ? sealSecret(value, aad(userId, id, url, header!), this.env) : null
-    return this.write(userId, async client => {
+    const created = await this.write(userId, async client => {
       if ((await client.query('SELECT 1 FROM personal_mcp_servers WHERE user_id=$1', [userId])).rowCount! >= 20) throw new PluginError('mcpLimitReached', 409)
       const { rows } = await client.query<McpRow>(`INSERT INTO personal_mcp_servers(id,user_id,name,url,transport,enabled,auth_header,ciphertext,iv,key_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${mcpColumns}`, [id, userId, input.name, url, input.transport, input.enabled, header, sealed?.ciphertext ?? null, sealed?.iv ?? null, sealed?.keyVersion ?? null])
       return mcpView(rows[0])
     })
+    await ownerIntegrationSettingsChanged(this.pool, userId)
+    return created
   }
   async updateMcp(userId: string, input: z.infer<typeof updateMcpSchema>) {
-    return this.write(userId, async client => {
+    const { view, changed } = await this.write(userId, async client => {
       const row = (await client.query<McpRow>(`SELECT ${mcpColumns} FROM personal_mcp_servers WHERE id=$1 AND user_id=$2 FOR UPDATE`, [input.id, userId])).rows[0]
       if (!row) throw new PluginError('mcpNotFound', 404)
       if (row.transport === 'stdio' ? input.auth !== undefined || input.headers !== undefined : input.env !== undefined) throw new PluginError('invalidPluginInput', 400)
@@ -74,15 +77,18 @@ export class PersonalPluginStore {
       const enabled = input.enabled ?? row.enabled
       // Keep already-admitted credential-free references valid when disconnect is retried.
       if ((input.auth === null || input.headers === null) && row.auth_header === null
-        && !row.oauth_enabled && name === row.name && enabled === row.enabled) return mcpView(row)
+        && !row.oauth_enabled && name === row.name && enabled === row.enabled) return { view: mcpView(row), changed: false }
       const credentialsChanged = input.auth !== undefined || input.headers !== undefined || input.env !== undefined
       if (input.auth !== undefined || input.headers !== undefined) await client.query('DELETE FROM personal_mcp_oauth WHERE server_id=$1', [row.id])
       const { rows } = await client.query<McpRow>(`UPDATE personal_mcp_servers SET name=$3,enabled=$4,auth_header=$5,ciphertext=$6,iv=$7,key_version=$8,oauth_enabled=CASE WHEN $9 THEN false ELSE oauth_enabled END,connection_status=CASE WHEN $10 THEN 'needs_connect' ELSE connection_status END,check_failure=CASE WHEN $10 THEN NULL ELSE check_failure END,revision=revision+1 WHERE id=$1 AND user_id=$2 RETURNING ${mcpColumns}`, [row.id, userId, name, enabled, header, sealed?.ciphertext ?? null, sealed?.iv ?? null, sealed?.keyVersion ?? null, input.auth !== undefined || input.headers !== undefined, credentialsChanged])
-      return mcpView(rows[0])
+      return { view: mcpView(rows[0]), changed: true }
     })
+    if (changed) await ownerIntegrationSettingsChanged(this.pool, userId)
+    return view
   }
   async deleteMcp(userId: string, id: string) {
     if (!(await this.pool.query('DELETE FROM personal_mcp_servers WHERE id=$1 AND user_id=$2', [id, userId])).rowCount) throw new PluginError('mcpNotFound', 404)
+    await ownerIntegrationSettingsChanged(this.pool, userId)
   }
   /** Receipt validation already holds the server lock. Read on that same
    * executor; no pool checkout or OAuth refresh belongs inside that transaction. */
@@ -146,22 +152,25 @@ export class PersonalPluginStore {
     return skill
   }
   async installSkill(userId: string, skill: SkillContent) {
-    return this.write(userId, async client => {
+    const { installed, created } = await this.write(userId, async client => {
       const existing = (await client.query<InstalledSkill>(`SELECT ${skillColumns} FROM personal_skills WHERE user_id=$1 AND source=$2 AND slug=$3`, [userId, skill.source, skill.slug])).rows[0]
-      if (existing) return existing
+      if (existing) return { installed: existing, created: false }
       const usage = (await client.query<{ count: number; bytes: number }>('SELECT count(*)::int AS count,COALESCE(sum(octet_length(body)),0)::int AS bytes FROM personal_skills WHERE user_id=$1', [userId])).rows[0]
       if (usage.count >= 20 || usage.bytes + Buffer.byteLength(skill.body) > 100_000) throw new PluginError('skillLimitReached', 409)
       const { rows } = await client.query<InstalledSkill>(`INSERT INTO personal_skills(id,user_id,name,source,slug,source_kind,source_revision,source_path,body,sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${skillColumns}`, [randomUUID(), userId, skill.name, skill.source, skill.slug, skill.sourceKind, skill.sourceRevision, skill.sourcePath, skill.body, skill.sha256])
-      return rows[0]
+      return { installed: rows[0], created: true }
     })
+    if (created) await ownerIntegrationSettingsChanged(this.pool, userId)
+    return installed
   }
   async updateSkill(userId: string, id: string, enabled: boolean) {
     const row = (await this.pool.query<InstalledSkill>(`UPDATE personal_skills SET enabled=$3 WHERE id=$1 AND user_id=$2 RETURNING ${skillColumns}`, [id, userId, enabled])).rows[0]
     if (!row) throw new PluginError('skillNotFound', 404)
+    await ownerIntegrationSettingsChanged(this.pool, userId)
     return row
   }
   async editSkill(userId: string, id: string, input: { enabled?: boolean; name?: string; instructions?: string }) {
-    return this.write(userId, async client => {
+    const updated = await this.write(userId, async client => {
       const current = (await client.query<InstalledSkill & { body: string }>(
         `SELECT ${skillColumns},body FROM personal_skills WHERE id=$1 AND user_id=$2 FOR UPDATE`, [id, userId],
       )).rows[0]
@@ -193,9 +202,12 @@ export class PersonalPluginStore {
       )
       return rows[0]
     })
+    await ownerIntegrationSettingsChanged(this.pool, userId)
+    return updated
   }
   async deleteSkill(userId: string, id: string) {
     if (!(await this.pool.query('DELETE FROM personal_skills WHERE id=$1 AND user_id=$2', [id, userId])).rowCount) throw new PluginError('skillNotFound', 404)
+    await ownerIntegrationSettingsChanged(this.pool, userId)
   }
   /** Resolve the bot's existing runtime environment before freezing connection scope. */
   async snapshotForBot(userId: string, botId: string | null, workspaceId: string | null, client: Pick<PoolClient, 'query'> = this.pool) {

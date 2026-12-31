@@ -13,6 +13,7 @@ import { mcpToolName } from './connection-contracts'
 import { McpOAuthFlow, mcpOAuthTransport, type McpOAuthRow, type McpOAuthSlot } from './mcp-oauth'
 import { mcpFailure, runMcpCommand, type McpDependencies } from './mcp'
 import { withPoolTransaction } from '../db/pool-transaction'
+import { workspaceListChanged } from '@/lib/live/lists'
 
 /**
  * Workspace (organization) MCP servers, as Capy's organization servers
@@ -131,14 +132,19 @@ export class WorkspaceMcpServers {
     await this.member(userId, workspaceId)
     const row = await this.row(this.pool, workspaceId, serverId)
     const result = await this.oauth.startSlot(this.slot(workspaceId, serverId, this.principal(row, userId), userId))
+    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     await this.member(userId, workspaceId)
-    return result.authorizationUrl ? { ...await this.detail(userId, workspaceId, serverId), authorizationUrl: result.authorizationUrl } : this.check(userId, workspaceId, serverId)
+    if (result.authorizationUrl) {
+      return { ...await this.detail(userId, workspaceId, serverId), authorizationUrl: result.authorizationUrl }
+    }
+    return this.check(userId, workspaceId, serverId)
   }
 
   async callback(userId: string, workspaceId: string, serverId: string, input: { code: string; state: string; issuer?: string }) {
     await this.member(userId, workspaceId)
     const row = await this.row(this.pool, workspaceId, serverId)
     await this.oauth.callbackSlot(this.slot(workspaceId, serverId, this.principal(row, userId), userId), input)
+    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     return this.check(userId, workspaceId, serverId)
   }
 
@@ -154,6 +160,7 @@ export class WorkspaceMcpServers {
       await client.query('DELETE FROM workspace_mcp_oauth WHERE server_id=$1 AND user_id IS NOT DISTINCT FROM $2', [serverId, principal])
       if (principal === null) await client.query(`UPDATE workspace_mcp_servers SET connection_status='needs_connect',check_failure=NULL,updated_at=now() WHERE id=$1`, [serverId])
     })
+    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     return this.detail(userId, workspaceId, serverId)
   }
 
@@ -246,6 +253,7 @@ export class WorkspaceMcpServers {
       await activeWorkspace(await this.members(), userId, workspaceId)
       return id
     })
+    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     return this.detail(userId, workspaceId, created)
   }
 
@@ -282,11 +290,13 @@ export class WorkspaceMcpServers {
         input.environmentId === undefined ? row.environment_id : input.environmentId, input.enabled ?? row.enabled, mode, authKind,
         header, sealed?.ciphertext ?? null, sealed?.iv ?? null, sealed?.keyVersion ?? null, reset])
     })
+    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     return this.detail(userId, workspaceId, serverId)
   }
 
   async remove(userId: string, workspaceId: string, serverId: string) {
     await this.write(userId, workspaceId, serverId, client => client.query('DELETE FROM workspace_mcp_servers WHERE id=$1', [serverId]))
+    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     return { deleted: true }
   }
 
@@ -298,14 +308,17 @@ export class WorkspaceMcpServers {
   async setTool(userId: string, workspaceId: string, serverId: string, name: string, enabled: boolean, options: { expectedEnabled?: boolean } = {}) {
     const toolName = mcpToolName.parse(name)
     await this.member(userId, workspaceId)
-    await withPoolTransaction(this.pool, async client => {
+    const changed = await withPoolTransaction(this.pool, async client => {
       await this.row(client, workspaceId, serverId, 'FOR SHARE')
       const { rows: [tool] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM workspace_mcp_server_tools WHERE server_id=$1 AND tool_name=$2 FOR UPDATE', [serverId, toolName])
       if (!tool) throw new PluginError('mcpToolNotFound', 404)
       if (options.expectedEnabled !== undefined && tool.enabled !== options.expectedEnabled) throw new PluginError('mcpConnectionChanged', 409)
-      if (tool.enabled !== enabled) await client.query('UPDATE workspace_mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
+      const updated = tool.enabled !== enabled
+      if (updated) await client.query('UPDATE workspace_mcp_server_tools SET enabled=$3,updated_at=now() WHERE server_id=$1 AND tool_name=$2', [serverId, toolName, enabled])
       await this.member(userId, workspaceId)
+      return updated
     })
+    if (changed) await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     return this.detail(userId, workspaceId, serverId)
   }
 
@@ -351,6 +364,7 @@ export class WorkspaceMcpServers {
       for (const tool of tools) await client.query(`INSERT INTO workspace_mcp_server_tools(server_id,tool_name,description) VALUES($1,$2,$3)
         ON CONFLICT(server_id,tool_name) DO UPDATE SET description=$3,available=true,updated_at=now()`, [serverId, tool.name, (tool.description ?? '').slice(0, 4000)])
     })
+    await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
     return this.detail(userId, workspaceId, serverId)
   }
 
