@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { Daemon } from '../src/main'
 import { MemoryServer } from './memory-server'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
-import { makeRepo } from './helpers'
+import { blueprintGrant, gatewayCredential, makeRepo } from './helpers'
 import { createLogger } from '../src/log'
 import { defaultRunPolicy } from '@mikka/protocol'
 import { daemonTestMode } from '@mikka/protocol/repository'
@@ -43,8 +43,8 @@ link.prepareRunToolApproval=async(assignment,signal,check)=>{
  else signal.addEventListener('abort',abort,{once:true})
  return gate
 }
-const runId=server.queueRun(device,{issueId:randomUUID(),repoId,baseBranch:'main',harness:'codex',prompt:'COMPUTER_CONFIG_TEST',localComputer:authority,policy:{...defaultRunPolicy(),permissions:{...defaultRunPolicy().permissions,computer_use:'allow'}}})
-let endpoint = ''
+const runId=server.queueRun(device,{issueId:randomUUID(),repoId,baseBranch:'main',harness:'codex',blueprint:blueprintGrant(),modelCredential:gatewayCredential('openai'),prompt:'COMPUTER_CONFIG_TEST',localComputer:authority,policy:{...defaultRunPolicy(),permissions:{...defaultRunPolicy().permissions,computer_use:'allow'}}})
+let pipe = ''
 const daemon=await new Daemon({dataDir:join(root,'daemon'),flavor:'dev',link,credential:'synthetic',harnesses:[{harness:'codex',installed:true,version:'fixture'}],harnessBinaries:{codex:resolve('test/fakes/fake-codex.mjs')},quotaSource:null,log:createLogger({level:'silent'})}).start()
 try {
  await daemon.syncWithServer()
@@ -58,15 +58,17 @@ try {
  }
  assert.ok(text.includes('computer'),'Daemon did not emit the adapter computer configuration before the deadline')
  const computer=JSON.parse(text).computer
- endpoint=computer.args[1]
  assert.equal(computer.command,process.execPath)
- assert.equal(computer.args[0],resolve('src/computer/proxy.mjs'))
- assert.match(computer.args[1],/^tcp:\/\/127\.0\.0\.1:[0-9]+$/)
- assert.match(computer.args[2],/^[a-f0-9]{64}$/)
+ assert.equal(computer.args.length,3)
+ assert.equal(computer.args[0],resolve('src/agents/mikka-mcp.mjs'))
+ assert.equal(computer.args[1],'--pipe')
+ assert.equal(typeof computer.args[2],'string')
+ assert.ok(computer.args[2].length>0)
+ assert.equal(JSON.stringify(computer).includes('cua-driver'),false)
+ pipe=computer.args[2]
  console.log(JSON.stringify({actualDaemon:true,actualCodexAdapter:true,syntheticHarness:true,localGrantInjected:true,driverNotExposed:true,runId}))
 } finally { await daemon.stop();restorePath() }
 
-const url=new URL(endpoint)
-const refused=await new Promise<NodeJS.ErrnoException>((resolve,reject)=>{const socket=connect({host:url.hostname,port:Number(url.port)});socket.once('error',resolve);socket.once('connect',()=>{socket.destroy();reject(new Error('Local broker still listening after stop'))});socket.setTimeout(2000,()=>{socket.destroy();reject(new Error('Broker close check timed out'))})})
-assert.equal(refused.code,'ECONNREFUSED')
+const refused=await new Promise<NodeJS.ErrnoException>((resolve,reject)=>{const socket=connect(pipe);socket.once('error',resolve);socket.once('connect',()=>{socket.destroy();reject(new Error('Local computer session socket still listening after stop'))});socket.setTimeout(2000,()=>{socket.destroy();reject(new Error('Session socket close check timed out'))})})
+assert.ok(refused.code==='ENOENT'||refused.code==='ECONNREFUSED',`Expected closed socket error, got ${refused.code}`)
 })

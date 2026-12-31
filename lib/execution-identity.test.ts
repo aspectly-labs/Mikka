@@ -143,7 +143,16 @@ test('a local execution stays on its admitted device', async () => {
   await assert.rejects(() => rebindExecutionDevice(f.query, f.run, id(5), f.query), ExecutionIdentityError)
 })
 
-test('cloud registration can bind a dedicated sandbox only for the same runtime and owner', async () => {
+test('cloud registration can bind a dedicated sandbox only for the same runtime and owner', async t => {
+  const saved = { edition: process.env.MIKKA_EDITION, key: process.env.E2B_API_KEY }
+  process.env.MIKKA_EDITION = 'community'
+  delete process.env.E2B_API_KEY
+  t.after(() => {
+    if (saved.edition === undefined) delete process.env.MIKKA_EDITION
+    else process.env.MIKKA_EDITION = saved.edition
+    if (saved.key === undefined) delete process.env.E2B_API_KEY
+    else process.env.E2B_API_KEY = saved.key
+  })
   const f = fixture()
   f.state.kind = 'cloud'
   await f.freeze()

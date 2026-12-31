@@ -26,6 +26,11 @@ export function analyticsFixtureUrl(value, origin) {
   if (url.username || url.password || url.origin !== rendererOrigin) return null
   return origin + url.pathname + url.search
 }
+export function analyticsFixtureRedirect(value, origin) {
+  const url = URL.parse(value, origin)
+  if (!url || url.username || url.password || url.origin !== origin) return null
+  return rendererOrigin + url.pathname + url.search + url.hash
+}
 export const requiredRuntimeResources = [
   'packages/daemon/scripts/official-e2b-instance-bootstrap.sh',
   'packages/daemon/scripts/refresh-cloud-worker.py',
@@ -254,8 +259,13 @@ export async function checkAnalytics({ root = process.cwd(), env = process.env }
           const request = route.request()
           const fixture = analyticsFixtureUrl(request.url(), origin)
           if (fixture) {
-            const response = await route.fetch({ url: fixture, maxRedirects: 0 })
-            await route.fulfill({ response })
+            const headers = request.resourceType() === 'document'
+              ? { ...request.headers(), 'sec-fetch-dest': request.headers()['sec-fetch-dest'] ?? 'document' }
+              : undefined
+            const response = await route.fetch({ url: fixture, ...(headers ? { headers } : {}), maxRedirects: 0 })
+            const responseHeaders = response.headers()
+            const location = responseHeaders.location ? analyticsFixtureRedirect(responseHeaders.location, origin) : null
+            await route.fulfill(location ? { response, headers: { ...responseHeaders, location } } : { response })
             return
           }
           if (localAnalyticsRequest(request.url(), origin)) { await route.continue(); return }

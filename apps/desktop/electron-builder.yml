@@ -10,7 +10,7 @@ files:
   # main/preload and the renderer are bundled; hoisted workspace dependencies
   # are development inputs, not runtime files (and contain source/maps).
   - '!node_modules/**/*'
-beforePack: scripts/package-device.mjs
+beforePack: ./scripts/package-device.mjs
 extraResources:
   - from: ../../packages/daemon/dist/mikka-local
     to: mikka-local

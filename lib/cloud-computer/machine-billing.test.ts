@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import type { Pool } from 'pg'
 import {
   DEFAULT_MACHINE_SIZE,
   MACHINE_CHUNK_MS,
@@ -89,7 +90,7 @@ test('machine admission preserves billing refusals and requires a matching recei
   })
   const pool = { query: async (sql: string) => ({
     rows: scoped && sql.includes('SELECT thread_id') ? [{ thread_id: 'thread' }] : receipt ? [receipt] : [],
-  }) } as unknown as import('pg').Pool
+  }) } as unknown as Pool
   const hostedUsage = { metered: true, reserve }
   t.mock.module('../db/index.ts', { namedExports: { pool } })
   t.mock.module('../abuse/runtime.ts', { namedExports: { hostedUsage } })

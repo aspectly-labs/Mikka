@@ -13,7 +13,7 @@ import { needsOfficialUi, officialRendererFiles } from '../scripts/official-ui-t
 import { analyticsPath, redactReplayRequest, sanitizeAnalyticsEvent } from '../lib/analytics-policy.ts'
 import { safeLanding } from '../lib/first-touch.ts'
 import { computerAcceptancePreview, computerProductionEnabled, gatedFeatureEnabled, gatedFeatures, killSwitches, proactiveFeatures, upcomingFeatures } from '../lib/feature-flags.ts'
-import { analyticsEnvironment, analyticsFixtureUrl, analyticsKey, analyticsPaths, inspectAnalyticsBuild, localAnalyticsRequest, requiredRuntimeResources, syntheticPostHogRequest, verifyRuntimeResources } from '../scripts/check-analytics-ssr.mjs'
+import { analyticsEnvironment, analyticsFixtureRedirect, analyticsFixtureUrl, analyticsKey, analyticsPaths, inspectAnalyticsBuild, localAnalyticsRequest, requiredRuntimeResources, syntheticPostHogRequest, verifyRuntimeResources } from '../scripts/check-analytics-ssr.mjs'
 import { analyticsBrowserProfile } from '../scripts/analytics-browser-sandbox.mjs'
 import { POSTER_BINARY_ARCHIVE, POSTER_BINARY_MANIFEST, POSTER_LICENSE_FILES, POSTER_RUNTIME_DIRECTORY } from '../lib/captures/poster-binary.mjs'
 
@@ -345,6 +345,12 @@ test('all non-local browser HTTP and WebSocket requests are blocked before sendi
   assert.equal(analyticsFixtureUrl('https://app.aspectlylabs.com/mikka?test=1', origin), origin + '/mikka?test=1')
   assert.equal(analyticsFixtureUrl('https://app.aspectlylabs.com//other.test', origin), origin + '//other.test')
   assert.equal(analyticsFixtureUrl('https://app.aspectlylabs.com.other.test/', origin), null)
+  assert.equal(analyticsFixtureRedirect(origin + '/mikka/sign-in?next=%2F#top', origin), 'https://app.aspectlylabs.com/mikka/sign-in?next=%2F#top')
+  assert.equal(analyticsFixtureRedirect('/mikka/sign-in', origin), 'https://app.aspectlylabs.com/mikka/sign-in')
+  assert.equal(analyticsFixtureRedirect('https://evil.example/mikka/sign-in', origin), null)
+  assert.equal(analyticsFixtureRedirect('//evil.example/mikka/sign-in', origin), null)
+  assert.equal(analyticsFixtureRedirect('http://user@localhost:3186/mikka/sign-in', origin), null)
+  assert.equal(analyticsFixtureRedirect('http://[invalid', origin), null)
   for (const value of ['/mikka', 'http://localhost:3186/mikka', 'ws://localhost:3186/live']) {
     assert.equal(localAnalyticsRequest(value.startsWith('/') ? origin + value : value, origin), true)
   }

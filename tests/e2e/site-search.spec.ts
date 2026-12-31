@@ -343,6 +343,7 @@ test('searchable task grants no colleague thread content, old history or private
   const script = `
     import assert from 'node:assert/strict'
     import { pollIssueThreads, getIssueThread, replyToThread } from './app/actions/agents.ts'
+    import { createRequestScope, runRequestScope } from './apps/api/src/context.ts'
     import { actAs } from './lib/acting-user.ts'
     import { eq } from 'drizzle-orm'
     import { db, pool as applicationPool } from './lib/db/index.ts'
@@ -350,9 +351,17 @@ test('searchable task grants no colleague thread content, old history or private
     import { workspaceDb } from './lib/workspace-db.ts'
     import { tokenWorkspace } from './lib/tokens/principal.ts'
     import { enterprisePrincipal } from './lib/enterprise/principal.ts'
-    const { owner, outsider, boundary, workspace, sessionId, foreignSessionId } = JSON.parse(process.env.SEARCH_THREAD_FIXTURE)
+    import { WORKSPACE_SELECTION_HEADER } from './lib/workspace-selection.ts'
+    const { owner, outsider, boundary, workspace, sessionId, foreignSessionId, cookie } = JSON.parse(process.env.SEARCH_THREAD_FIXTURE)
     const ownerReader = { id: owner, [tokenWorkspace]: workspace, [enterprisePrincipal]: { kind: 'session', sessionId } }
     const outsiderReader = { id: outsider, [tokenWorkspace]: workspace, [enterprisePrincipal]: { kind: 'session', sessionId: foreignSessionId } }
+    const inOwnerSession = async work => {
+      const scope = createRequestScope(new Request('http://127.0.0.1:3210/mikka/api/rpc', {
+        headers: { cookie, [WORKSPACE_SELECTION_HEADER]: workspace },
+      }))
+      try { return await runRequestScope(scope, work) }
+      finally { await scope.after.finish() }
+    }
     try {
       const { threads: rows } = await actAs(ownerReader, () => pollIssueThreads(boundary.issue))
       assert.equal(rows.length, 1)
@@ -364,7 +373,7 @@ test('searchable task grants no colleague thread content, old history or private
       const denied = error => error?.code === 'runNotFound'
       await assert.rejects(actAs(ownerReader, () => getIssueThread(boundary.issue, boundary.run)), denied)
       const own = await actAs(outsiderReader, () => getIssueThread(boundary.issue, boundary.run))
-      assert.equal((await actAs(ownerReader, () => replyToThread({ threadId: own.thread.threadId, text: 'must not be written' }))).error, 'runNotFound')
+      assert.equal((await inOwnerSession(() => replyToThread({ threadId: own.thread.threadId, text: 'must not be written' }))).error, 'runNotFound')
       const messages = await db.select({ id: runMessages.id }).from(runMessages).where(eq(runMessages.runId, boundary.run)).limit(1)
       assert.deepEqual(messages, [])
       assert.equal(own.thread.prompt, 'BOUNDARY_PRIVATE_PROMPT')
@@ -373,7 +382,7 @@ test('searchable task grants no colleague thread content, old history or private
     } finally { await Promise.all([applicationPool.end(), workspaceDb.$client.end()]) }
   `
   const result = await execute(process.execPath, ['--conditions=react-server', '--import', './tests/support/server-only-loader.mjs', '--import', 'tsx', '--input-type=module', '-e', script], {
-    env: { ...process.env, SEARCH_THREAD_FIXTURE: JSON.stringify({ owner, outsider, boundary, workspace, sessionId, foreignSessionId }) }, timeout: 45000,
+    env: { ...process.env, BETTER_AUTH_URL: 'http://127.0.0.1:3210', SEARCH_THREAD_FIXTURE: JSON.stringify({ owner, outsider, boundary, workspace, sessionId, foreignSessionId, cookie }) }, timeout: 45000,
   })
   expect(result.stdout).toContain('zero messages; thread owner reads real chunks')
   console.log(result.stdout.trim())

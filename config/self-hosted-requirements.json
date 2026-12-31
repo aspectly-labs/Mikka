@@ -3250,13 +3250,6 @@
     "test": "tests/task-secret-access.db.test.ts",
     "suite": "test:secrets-db"
   },
-  "lib/agent-no-model.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "A cloud dispatch that names an Agent with no usable model is refused with agentNoModel, its message and a link to 模型与订阅, instead of agentProfileUnavailable.",
-    "test": "tests/cloud-runtime-auto.db.test.ts",
-    "suite": "test:bot-threads-db"
-  },
   "lib/run-authority-stop.ts": {
     "mode": "built-in",
     "environment": [],

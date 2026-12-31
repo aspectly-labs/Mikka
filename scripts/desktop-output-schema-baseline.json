@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 270,
+  "unfrozenCount": 260,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -287,7 +287,6 @@
     "task-runs.renameConversation",
     "task-runs.setConversationOrganization",
     "task-runs.syncThreadList",
-    "task-runs.threadAutomationSeed",
     "task-runs.threadFolder",
     "task-runs.threadTags",
     "task-runs.undoRemoveThread",
