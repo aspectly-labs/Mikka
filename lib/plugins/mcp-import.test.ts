@@ -12,6 +12,8 @@ mock.module('../api-auth.ts', {
     getApiSession: async () => (sessionUser ? { user: { id: sessionUser }, session: { id: 'sess-1' } } : null),
   },
 })
+const personalWorkspaceId = randomUUID()
+
 mock.module('./runtime.ts', {
   namedExports: {
     personalPlugins: {
@@ -24,7 +26,10 @@ mock.module('./runtime.ts', {
     workspaceMcpServers: {
       list: async (userId: string, workspaceId: string) => {
         if (userId !== 'alice') throw new PluginError('workspaceAccessDenied', 403)
-        return { workspaceId, servers: [{ id: randomUUID(), name: 'TeamDocs', serverKey: 'team-docs' }], count: 1 }
+        if (workspaceId === personalWorkspaceId) {
+          return { workspaceId, workspaceKind: 'personal' as const, canAdd: false, servers: [], count: 0 }
+        }
+        return { workspaceId, workspaceKind: 'team' as const, canAdd: true, servers: [{ id: randomUUID(), name: 'TeamDocs', serverKey: 'team-docs' }], count: 1 }
       },
       create: async (_userId: string, _workspaceId: string, input: { name: string; transport: 'http' | 'sse' }) => {
         createdWorkspace.push(input)
@@ -50,7 +55,7 @@ function makeReq(path: string, body: unknown, origin = 'https://mikka.test') {
   })
 }
 
-test('Personal .mcp.json import parses http/streamable-http/sse/stdio, skips duplicates, rejects SSRF/query-secret URLs, and never echoes credentials', async () => {
+test('Personal .mcp.json import parses http/streamable-http/sse/stdio (with cwd), skips duplicates, rejects SSRF/query-secret URLs, and never echoes credentials', async () => {
   sessionUser = null
   assert.equal((await personalImportRoute.POST(makeReq('/api/integrations/mcp/import', { mcpServers: { a: { url: 'https://a.example' } } }))).status, 401)
 
@@ -65,7 +70,7 @@ test('Personal .mcp.json import parses http/streamable-http/sse/stdio, skips dup
       ExistingServer: { url: 'https://existing.example' },
       Linear: { type: 'streamable-http', url: 'https://mcp.linear.app/mcp', headers: { Authorization: `Bearer ${secretToken}` } },
       Sentry: { type: 'sse', url: 'https://mcp.sentry.dev/sse' },
-      LocalFS: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'], env: { API_TOKEN: envSecret } },
+      LocalFS: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'], cwd: '/workspace', env: { API_TOKEN: envSecret } },
       BadQuerySecret: { url: 'https://mcp.example/mcp?api_key=leak' },
       BadLoopback: { url: 'http://127.0.0.1:9000/mcp' },
     },
@@ -96,20 +101,32 @@ test('Personal .mcp.json import parses http/streamable-http/sse/stdio, skips dup
   assert.equal(createdPersonal.length, 3)
 })
 
-test('Workspace .mcp.json import enforces workspace UUID/membership, rejects stdio entries, and skips existing server keys', async () => {
+test('Workspace .mcp.json import enforces team workspace 403 (dryRun true/false), UUID/membership, rejects stdio entries, and skips existing server keys', async () => {
   const workspaceId = randomUUID()
   sessionUser = 'alice'
   createdWorkspace.length = 0
 
   const badId = await workspaceImportRoute.POST(
-    makeReq('/api/workspaces/not-a-uuid/mcp-servers/import', { mcpServers: { docs: { url: 'https://docs.example/mcp' } } }),
+    makeReq('/api/workspaces/not-a-uuid/mcp-servers/import', { mcpServers: { docs: { url: 'https://docs.github.dev/mcp' } } }),
     { params: Promise.resolve({ workspaceId: 'not-a-uuid' }) },
   )
   assert.equal(badId.status, 400)
 
+  // Personal workspace must be rejected with 403 on both dryRun: true and dryRun: false
+  const personalDry = await workspaceImportRoute.POST(
+    makeReq(`/api/workspaces/${personalWorkspaceId}/mcp-servers/import`, { dryRun: true, mcpServers: { docs: { url: 'https://docs.github.dev/mcp' } } }),
+    { params: Promise.resolve({ workspaceId: personalWorkspaceId }) },
+  )
+  assert.equal(personalDry.status, 403)
+  const personalWrite = await workspaceImportRoute.POST(
+    makeReq(`/api/workspaces/${personalWorkspaceId}/mcp-servers/import`, { dryRun: false, mcpServers: { docs: { url: 'https://docs.github.dev/mcp' } } }),
+    { params: Promise.resolve({ workspaceId: personalWorkspaceId }) },
+  )
+  assert.equal(personalWrite.status, 403)
+
   sessionUser = 'outsider'
   const denied = await workspaceImportRoute.POST(
-    makeReq(`/api/workspaces/${workspaceId}/mcp-servers/import`, { mcpServers: { docs: { url: 'https://docs.example/mcp' } } }),
+    makeReq(`/api/workspaces/${workspaceId}/mcp-servers/import`, { mcpServers: { docs: { url: 'https://docs.github.dev/mcp' } } }),
     { params: Promise.resolve({ workspaceId }) },
   )
   assert.equal(denied.status, 403)

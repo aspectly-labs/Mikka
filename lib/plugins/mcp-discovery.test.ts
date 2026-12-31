@@ -149,6 +149,7 @@ test('discoverTools paginates with timeout, preserves toggles, sorts batch locks
         id: serverId, name: 'Linear MCP', url: 'https://mcp.example.test', transport: 'http' as const,
         enabled: true, revision: 1, authKind: 'header' as const, createdAt: new Date().toISOString(),
         headers: { Authorization: 'Bearer super-secret-token' },
+        disabledTools: [],
       }),
       membership: pool,
     },

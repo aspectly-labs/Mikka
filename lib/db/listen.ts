@@ -87,7 +87,7 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
     sessions = new Pool({ ...directPoolOptions(database.options), max: 1, connectionTimeoutMillis: 5_000, application_name: 'mikka-listen',
       // Kernel probes, not SQL/application heartbeat. This improves detection
       // of a dead peer; it is not a delivery deadline or an authorization check.
-      ...(channel === MCP_REPLY_CHANNEL ? { keepAlive: true, keepAliveInitialDelayMillis: 5_000, query_timeout: 5_000 } : {}),
+      ...(channel === MCP_REPLY_CHANNEL || channel === THREAD_STREAM_CHANNEL ? { keepAlive: true, keepAliveInitialDelayMillis: 5_000, query_timeout: 5_000 } : {}),
     })
     sessions.on('error', () => {})
     client = await sessions.connect()
@@ -160,15 +160,16 @@ export async function subscribeShared(database: { options: PoolConfig }, channel
 
 /**
  * Registers a push callback on the shared process-wide PG `LISTEN` session for `channel`.
- * Reuses the exact same single direct connection as `subscribeShared` and supports
- * adding keys dynamically (e.g. new continuation attempt IDs) with idle teardown.
+ * Reuses the exact same single direct connection as `subscribeShared`, surfaces `ready`
+ * and `onLost` for fail-closed SSE handling, and supports adding keys dynamically.
  */
 export function subscribeSharedCallback(
   database: { options: PoolConfig },
   channel: Channel,
   initialKeys: readonly string[],
   onNotify: (payload: string) => void,
-): { addKey(key: string): void; close(): void } {
+  onLost?: () => void,
+): { addKey(key: string): void; ready: Promise<boolean>; close(): void } {
   const id = `${channel}:${String(database.options?.connectionString ?? database.options?.host ?? '')}:${String(database.options?.database ?? '')}`
   let session = sharedSessions.get(id)
   if (!session) { session = openSharedSession(database, channel, id); sharedSessions.set(id, session) }
@@ -177,12 +178,13 @@ export function subscribeSharedCallback(
   const subscriber: SharedSubscriber = {
     keys: new Set(initialKeys),
     notify: onNotify,
-    lost: () => {},
+    lost: () => { onLost?.() },
   }
   session.subscribers.add(subscriber)
   const current = session
   return {
     addKey(key: string) { subscriber.keys.add(key) },
+    ready: current.ready,
     close() {
       if (!current.subscribers.delete(subscriber) || current.subscribers.size) return
       clearTimeout(current.idle)

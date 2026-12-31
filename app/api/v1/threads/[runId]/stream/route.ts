@@ -6,6 +6,7 @@ import {
   authorizedThread,
   readThreadStreamDelta,
   readThreadStreamSnapshot,
+  type ThreadMessageCursor,
   type ThreadStreamDelta,
   type ThreadStreamSnapshot,
 } from '@/lib/interop/threads'
@@ -46,28 +47,27 @@ function emitDeltaFrames(
   enqueue: (frame: Uint8Array) => boolean,
   next: ThreadStreamDelta,
   sentStatuses: Map<string, string>,
-  sentMessages: Map<string, number>,
+  messageCursorByRun: Map<string, ThreadMessageCursor>,
   seqByRun: Map<string, number>,
-  subscription: ThreadStreamSubscription | undefined,
+  pendingByRun: Map<string, string>,
+  subscription: ThreadStreamSubscription,
 ): boolean {
   for (const attempt of next.attempts) {
-    subscription?.addKey(attempt.runId)
+    subscription.addKey(attempt.runId)
     if (sentStatuses.get(attempt.runId) !== attempt.status) {
       sentStatuses.set(attempt.runId, attempt.status)
       if (!enqueue(sseFrame('status', { runId: attempt.runId, attempt: attempt.attempt, status: attempt.status, summary: attempt.summary }))) {
         return false
       }
     }
-    const prevMsgCount = sentMessages.get(attempt.runId) ?? 0
-    if (attempt.messages.length > prevMsgCount) {
-      for (const msg of attempt.messages.slice(prevMsgCount)) {
-        if (!enqueue(sseFrame('message', { runId: attempt.runId, ...msg }))) return false
-      }
-      sentMessages.set(attempt.runId, attempt.messages.length)
+    for (const msg of attempt.messages) {
+      if (!enqueue(sseFrame('message', { runId: attempt.runId, text: msg.text, createdAt: msg.createdAt }))) return false
+      messageCursorByRun.set(attempt.runId, { createdAt: msg.createdAt, id: msg.id })
     }
     if (attempt.nextSeq > (seqByRun.get(attempt.runId) ?? 0)) {
       seqByRun.set(attempt.runId, attempt.nextSeq)
     }
+    pendingByRun.set(attempt.runId, attempt.nextPending)
     if (attempt.textDelta && !enqueue(sseFrame('delta', { runId: attempt.runId, delta: attempt.textDelta }))) {
       return false
     }
@@ -75,31 +75,41 @@ function emitDeltaFrames(
   return true
 }
 
+interface StreamControllerHooks {
+  onWake(handler: () => void): void
+  onLost(handler: () => void): void
+  hadEarlyWake: boolean
+  hadEarlyLoss: boolean
+}
+
 function createThreadSseStream(options: {
   rootRunId: string
   initial: ThreadStreamSnapshot
   closeOnTerminal: boolean
   signal: AbortSignal
-  readDelta: (seqByRun: ReadonlyMap<string, number>) => Promise<ThreadStreamDelta>
+  subscription: ThreadStreamSubscription
+  hooks: StreamControllerHooks
+  readDelta: (
+    seqByRun: ReadonlyMap<string, number>,
+    pendingByRun: ReadonlyMap<string, string>,
+    messageCursorByRun: ReadonlyMap<string, ThreadMessageCursor>,
+  ) => Promise<ThreadStreamDelta>
 }): ReadableStream<Uint8Array> {
-  const { rootRunId, initial, closeOnTerminal, signal, readDelta } = options
+  const { rootRunId, initial, closeOnTerminal, signal, subscription, hooks, readDelta } = options
   const seqByRun = new Map<string, number>(Object.entries(initial.seqByRun))
-  const sentMessages = new Map<string, number>()
+  const pendingByRun = new Map<string, string>(Object.entries(initial.pendingByRun))
+  const messageCursorByRun = new Map<string, ThreadMessageCursor>(Object.entries(initial.messageCursorByRun))
   const sentStatuses = new Map<string, string>()
-  const initialKeys = [rootRunId, ...(initial.threadId ? [initial.threadId] : [])]
   for (const attempt of initial.attempts) {
-    initialKeys.push(attempt.runId)
-    sentMessages.set(attempt.runId, attempt.messages.length)
+    subscription.addKey(attempt.runId)
     sentStatuses.set(attempt.runId, attempt.status)
   }
 
-  let subscription: ThreadStreamSubscription | undefined
   let closed = false
   let onAbort: (() => void) | undefined
 
   const cleanup = () => {
-    subscription?.unsubscribe()
-    subscription = undefined
+    subscription.unsubscribe()
     if (onAbort) {
       signal.removeEventListener('abort', onAbort)
       onAbort = undefined
@@ -132,14 +142,17 @@ function createThreadSseStream(options: {
         }
       }
 
-      const { seqByRun: _cursors, ...snapshotPayload } = initial
+      const failAndClose = () => {
+        if (!closed && safeEnqueue(sseFrame('error', { error: 'stream_unavailable' }))) close()
+      }
+
+      const { seqByRun: _s, pendingByRun: _p, messageCursorByRun: _m, ...snapshotPayload } = initial
       if (!safeEnqueue(sseFrame('snapshot', snapshotPayload))) return
       if (closeOnTerminal && isLatestTerminal(initial.attempts)) {
-        if (safeEnqueue(sseFrame('done', { rootRunId, status: initial.attempts.at(-1)?.status ?? 'unknown' }))) {
-          close()
-        }
+        if (safeEnqueue(sseFrame('done', { rootRunId, status: initial.attempts.at(-1)?.status ?? 'unknown' }))) close()
         return
       }
+      if (hooks.hadEarlyLoss) { failAndClose(); return }
 
       let refreshing = false
       let queued = false
@@ -147,19 +160,17 @@ function createThreadSseStream(options: {
         if (closed) return
         if (refreshing) { queued = true; return }
         refreshing = true
-        void readDelta(seqByRun)
+        void readDelta(seqByRun, pendingByRun, messageCursorByRun)
           .then(next => {
             if (closed) return
-            const ok = emitDeltaFrames(safeEnqueue, next, sentStatuses, sentMessages, seqByRun, subscription)
+            const ok = emitDeltaFrames(safeEnqueue, next, sentStatuses, messageCursorByRun, seqByRun, pendingByRun, subscription)
             if (ok && closeOnTerminal && isLatestTerminal(next.attempts)) {
-              if (safeEnqueue(sseFrame('done', { rootRunId, status: next.attempts.at(-1)?.status ?? 'unknown' }))) {
-                close()
-              }
+              if (safeEnqueue(sseFrame('done', { rootRunId, status: next.attempts.at(-1)?.status ?? 'unknown' }))) close()
             }
           })
           .catch(error => {
             console.warn('[thread-stream] refresh unavailable', error instanceof Error ? error.name : 'unknown')
-            if (!closed && safeEnqueue(sseFrame('error', { error: 'stream_unavailable' }))) close()
+            failAndClose()
           })
           .finally(() => {
             refreshing = false
@@ -168,8 +179,10 @@ function createThreadSseStream(options: {
       }
 
       onAbort = close
-      subscription = subscribeThreadStream(initialKeys, () => pushLatest())
+      hooks.onWake(pushLatest)
+      hooks.onLost(failAndClose)
       signal.addEventListener('abort', onAbort, { once: true })
+      if (hooks.hadEarlyWake) pushLatest()
     },
     cancel() {
       closed = true
@@ -180,8 +193,9 @@ function createThreadSseStream(options: {
 
 /**
  * Event-driven multi-instance SSE stream for `mikka thread <id> --follow` (zero DB polling).
- * Emits an initial `snapshot`, then wakes via PostgreSQL `LISTEN`/`NOTIFY` on daemon chunks,
- * run transitions, and messages, tracking monotonic `run_chunks.seq` cursors per attempt.
+ * Subscribes and awaits PG `LISTEN` readiness BEFORE reading the initial snapshot to eliminate
+ * missed-event races, masks split secrets via `maskStreamStep`, tracks monotonic `run_chunks.seq`
+ * and `(createdAt, id)` message cursors, and fails closed if `LISTEN` drops.
  */
 export const GET = defineRoute<'public', 'none', { runId: string }>(
   {
@@ -204,23 +218,57 @@ export const GET = defineRoute<'public', 'none', { runId: string }>(
         : work()
     )
 
-    let rootRunId: string
-    let initial: ThreadStreamSnapshot
+    let target: Awaited<ReturnType<typeof authorizedThread>>
     try {
-      const target = await runInContext(() => authorizedThread(principal, runId, 'canReadContent'))
-      rootRunId = target.chain.rootRunId
-      initial = await runInContext(() => readThreadStreamSnapshot(principal, runId))
+      target = await runInContext(() => authorizedThread(principal, runId, 'canReadContent'))
     } catch (error) {
       if (error instanceof InteropError) return interopJson(interopFailure(error), error.status)
       throw error
     }
 
+    const initialKeys = [
+      target.chain.rootRunId,
+      ...(target.chain.threadId ? [target.chain.threadId] : []),
+      ...target.chain.attempts.map(attempt => attempt.runId),
+    ]
+    let wakeHandler: (() => void) | undefined
+    let lostHandler: (() => void) | undefined
+    const hooks: StreamControllerHooks = {
+      hadEarlyWake: false,
+      hadEarlyLoss: false,
+      onWake: fn => { wakeHandler = fn },
+      onLost: fn => { lostHandler = fn },
+    }
+    const subscription = subscribeThreadStream(
+      initialKeys,
+      () => { if (wakeHandler) wakeHandler(); else hooks.hadEarlyWake = true },
+      () => { if (lostHandler) lostHandler(); else hooks.hadEarlyLoss = true },
+    )
+
+    const ready = await subscription.ready
+    if (!ready) {
+      subscription.unsubscribe()
+      return interopJson({ error: 'stream_unavailable' }, 503)
+    }
+
+    let initial: ThreadStreamSnapshot
+    try {
+      initial = await runInContext(() => readThreadStreamSnapshot(principal, runId))
+    } catch (error) {
+      subscription.unsubscribe()
+      if (error instanceof InteropError) return interopJson(interopFailure(error), error.status)
+      throw error
+    }
+
     const stream = createThreadSseStream({
-      rootRunId,
+      rootRunId: target.chain.rootRunId,
       initial,
       closeOnTerminal: new URL(request.url).searchParams.get('closeOnTerminal') === '1',
       signal: request.signal,
-      readDelta: cursors => runInContext(() => readThreadStreamDelta(principal, runId, cursors)),
+      subscription,
+      hooks,
+      readDelta: (seqByRun, pendingByRun, messageCursorByRun) =>
+        runInContext(() => readThreadStreamDelta(principal, runId, seqByRun, pendingByRun, messageCursorByRun)),
     })
 
     return new Response(stream, {

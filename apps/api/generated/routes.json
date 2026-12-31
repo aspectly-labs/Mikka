@@ -3320,7 +3320,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "d78a3979b80256ff00486ecb58ace62c0e23abd8f719c7b003bf53424ea86b4e"
+      "sourceHash": "086d8ca443dac840e3639723ddcd6ecfdebf6c4362e29e37c7a3d48e54ff2046"
     },
     {
       "path": "/mikka/api/version",

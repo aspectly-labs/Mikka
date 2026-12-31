@@ -26,7 +26,7 @@ let currentSessionUser: string | null = 'alice'
 let dbReads = 0
 
 function makeDb() {
-  const api = {
+  const baseDb = {
     select: () => ({
       from: (table: unknown) => ({
         where: () => ({
@@ -87,9 +87,12 @@ function makeDb() {
       },
     }),
     update: () => ({ set: () => ({ where: async () => {} }) }),
-    transaction: async <T>(fn: (tx: typeof api) => Promise<T>) => {
-      const tx = {
-        ...api,
+  }
+  return {
+    ...baseDb,
+    transaction: async <T>(fn: (tx: typeof baseDb) => Promise<T>) => {
+      const tx: typeof baseDb = {
+        ...baseDb,
         delete: (table: unknown) => ({
           where: async () => {
             if (table === linearOAuthStates) {
@@ -104,7 +107,6 @@ function makeDb() {
       return fn(tx)
     },
   }
-  return api
 }
 
 mock.module('@/lib/auth', { namedExports: { authBaseURL: 'https://mikka.test' } })

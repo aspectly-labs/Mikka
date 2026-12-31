@@ -17,6 +17,7 @@ const rawEntrySchema = z.object({
   headers: z.record(z.string().max(128), z.string().max(4_096)).optional(),
   command: z.string().max(512).optional(),
   args: z.array(z.string().max(1_024)).max(64).optional(),
+  cwd: z.string().max(1_024).optional(),
   env: z.record(z.string().max(128), z.string().max(4_096)).optional(),
   enabled: z.boolean().optional(),
   disabled: z.boolean().optional(),
@@ -64,6 +65,7 @@ function parseEntryForPersonal(name: string, entry: RawMcpEntry) {
         transport: 'stdio' as const,
         command: entry.command,
         args: entry.args ?? [],
+        ...(entry.cwd !== undefined ? { cwd: entry.cwd } : {}),
         ...(entry.env && Object.keys(entry.env).length ? { env: entry.env } : {}),
         enabled,
       }
@@ -136,6 +138,7 @@ export async function importPersonalMcpJson(
       imported.push({ id: created.id, name: created.name, transport: created.transport, authKind: created.authKind })
       existingNames.add(key)
     } catch (error) {
+      if (error instanceof PluginError && error.status === 403) throw error
       rejected.push({ name, reason: error instanceof PluginError ? error.code : 'mcpImportFailed' })
     }
   }
@@ -153,8 +156,8 @@ export async function importPersonalMcpJson(
 
 /**
  * Imports a standard `.mcp.json` (`{ "mcpServers": { ... } }`) into a shared
- * Workspace's MCP servers (`workspace_mcp_servers`). Rejects local `stdio`
- * entries cleanly and enforces active workspace membership.
+ * Workspace's MCP servers (`workspace_mcp_servers`). Rejects personal workspaces
+ * (HTTP 403) and local `stdio` entries cleanly while enforcing active membership.
  */
 export async function importWorkspaceMcpJson(
   userId: string,
@@ -164,6 +167,9 @@ export async function importWorkspaceMcpJson(
 ): Promise<McpImportSummary> {
   const input = mcpJsonImportBodySchema.parse(rawInput)
   const existing = await store.list(userId, workspaceId)
+  if (!existing.canAdd || existing.workspaceKind !== 'team') {
+    throw new PluginError('workspaceAccessDenied', 403)
+  }
   const existingNames = new Set(existing.servers.map(server => server.name.trim().toLowerCase()))
   const existingKeys = new Set(existing.servers.map(server => server.serverKey.toLowerCase()))
 
@@ -196,6 +202,7 @@ export async function importWorkspaceMcpJson(
       existingNames.add(keyLower)
       existingKeys.add(created.serverKey.toLowerCase())
     } catch (error) {
+      if (error instanceof PluginError && error.status === 403) throw error
       rejected.push({ name, reason: error instanceof PluginError ? error.code : 'mcpImportFailed' })
     }
   }

@@ -227,8 +227,12 @@ async function runViewThread(
   })
   if (response.status === 404 || response.status === 405 || response.status === 501) {
     if (response.status === 404 && (response.headers.get('content-type') ?? '').includes('application/json')) {
-      const body = await response.json() as { error?: string }
-      if (body.error === 'interop_not_found') return handleErrorResponse(new Response(null, { status: 404 }), io)
+      try {
+        const body = await response.json() as { error?: string }
+        if (body.error === 'interop_not_found') return handleErrorResponse(new Response(null, { status: 404 }), io)
+      } catch (error) {
+        io.err(`Malformed 404 response body (${error instanceof Error ? error.name : 'invalid JSON'}).`)
+      }
     }
     io.err('Live SSE thread streaming is unavailable on this server; showing latest snapshot without polling.')
     return runViewThread(connection, threadId, { follow: false, json: options.json }, io, deps)
