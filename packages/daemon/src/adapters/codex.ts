@@ -21,32 +21,14 @@ import { codexGenerationReceiptAttributes, codexTraceEnvironment, startCodexGene
 import type { GenerationMetrics } from '../tracing-ai'
 import { runRuntimeTimings } from '../run-runtime-timing'
 
-import {
-  claimRunDir,
-  endedSession,
-  EventQueue,
-  errorMessage,
-  type spawnCli,
-  untilReady,
-} from "../agents/child"
-import {
-  carryHistory,
-  prepareCodexHome,
-  wipeRunCredentials,
-} from "../agents/harness-home"
+import { claimRunDir, endedSession, EventQueue, errorMessage, type spawnCli, untilReady } from "../agents/child"
+import { carryHistory, prepareCodexHome, wipeRunCredentials } from "../agents/harness-home"
 import { installedBinary, localCliEnvironment } from "../model-probe"
 import { codexCredential, credentialSource } from "../agents/run-credential"
 import { jsonlConnection } from "../agents/jsonl-rpc"
 import {
-  MCP_SERVER_NAME,
-  COMPUTER_MCP_SERVER_NAME,
-  RESUME_MESSAGE,
-  RESUME_PLAN_MESSAGE,
-  RunContext,
-  runMcpProfile,
-  runPaths,
-  type McpServerSpec,
-  type ComputerSpecProvider,
+  MCP_SERVER_NAME, COMPUTER_MCP_SERVER_NAME, RESUME_MESSAGE, RESUME_PLAN_MESSAGE,
+  RunContext, runMcpProfile, runPaths, type McpServerSpec, type ComputerSpecProvider,
 } from "../agents/run-context"
 import { mikkaMcpToolCatalogue } from "../agents/mikka-mcp-backend.mjs"
 import { requireRunToolApproval } from "../agents/tool-approval"
@@ -60,27 +42,15 @@ import { mailboxToolResult } from '../run-mailbox'
 import { codexMailboxCatalogue, codexMailboxResumeVersion, recordCodexMailboxSession, verifyCodexMailboxResume } from './codex-mailbox'
 import { ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { normalizeCodexCommands, normalizeCommandName } from "@mikka/protocol/slash-commands"
+import { adapterToolOutputSecrets, ToolOutputStream } from "./tool-output-stream"
 import type {
-  DeltaNotification,
-  ErrorNotification,
-  ItemNotification,
-  RateLimitsNotification,
-  SkillsListResponse,
-  ThreadItem,
-  ThreadResponse,
-  ThreadResumeParams,
-  TokenUsageNotification,
-  TurnNotification,
-  TurnPlanUpdatedNotification,
-  TurnStartParams,
+  DeltaNotification, ErrorNotification, ItemNotification, RateLimitsNotification,
+  SkillsListResponse, ThreadItem, ThreadResponse, ThreadResumeParams,
+  TokenUsageNotification, TurnNotification, TurnPlanUpdatedNotification, TurnStartParams,
 } from "./codex-protocol"
 import {
-  sessionRunContext,
-  type AgentAdapter,
-  type AgentSession,
-  type SendOptions,
-  type SessionOptions,
-  type StartOptions,
+  sessionRunContext, type AgentAdapter, type AgentSession,
+  type SendOptions, type SessionOptions, type StartOptions,
 } from "./types"
 
 interface CodexAdapterOptions {
@@ -317,14 +287,18 @@ function handleCodexItemNotification(
     worktree: string
     streamed: Set<string>
     queue: EventQueue
+    toolOutput: ToolOutputStream
     observe: (phase: "started" | "completed", event: ItemNotification) => void
   },
 ): boolean {
   switch (method) {
     case "item/commandExecution/outputDelta": {
-      const progress = params as { threadId?: string; turnId?: string; delta?: string }
-      if (progress.threadId === context.sessionId && progress.turnId === context.activeTurn && typeof progress.delta === "string" && progress.delta.length > 0)
+      const progress = params as { threadId?: string; turnId?: string; itemId?: string; delta?: string }
+      if (progress.threadId === context.sessionId && progress.turnId === context.activeTurn && typeof progress.delta === "string" && progress.delta.length > 0) {
         context.queue.progress()
+        if (typeof progress.itemId === "string" && progress.itemId.length > 0)
+          context.toolOutput.append(progress.itemId, progress.delta)
+      }
       return true
     }
     // Codex may revise a proposed plan on completion. Its draft must
@@ -359,6 +333,7 @@ function handleCodexItemNotification(
     case "item/completed": {
       const phase = method === "item/started" ? "started" : "completed"
       const event = params as ItemNotification
+      if (phase === "completed" && event.item.type === "commandExecution") context.toolOutput.finish(event.item.id)
       context.observe(phase, event)
       for (const chunk of codexItemChunks(phase, event.item, context.streamed, context.worktree))
         context.queue.chunk(chunk)
@@ -566,11 +541,9 @@ export class CodexAdapter implements AgentAdapter {
     void child.exited.finally(off)
     // After the whole group is gone (`exited` kills it first).
     void child.exited.then(() => { wipeRunCredentials(runDir) })
-    const { rpc, requestIds } = jsonlConnection(
-      child.process.stdout,
-      child.process.stdin,
-    )
+    const { rpc, requestIds } = jsonlConnection(child.process.stdout, child.process.stdin)
     const streamed = new Set<string>()
+    const toolOutput = new ToolOutputStream({ emit: chunk => queue.chunk(chunk), getMasker: () => options.localTurns ? options.localTurns.masker : options.masker?.(), secrets: adapterToolOutputSecrets(options) })
     let plans = 0
     let activeTurn: string | null = null
     let pendingTurnStart: Promise<void> | undefined
@@ -631,7 +604,7 @@ export class CodexAdapter implements AgentAdapter {
     }
     const close = async (event: Parameters<EventQueue["exit"]>[0] | null) => {
       ending = true
-      callbacks.close()
+      callbacks.close(); toolOutput.dispose()
       options.toolApproval?.revoke()
       rpc.dispose()
       await child.kill()
@@ -704,7 +677,7 @@ export class CodexAdapter implements AgentAdapter {
       if (goal && (method.startsWith('item/') || method.startsWith('turn/')) &&
           (!goalStarted || (params as { threadId?: unknown } | null)?.threadId !== sessionId)) return
       if (handleCodexItemNotification(method, params, {
-        sessionId, activeTurn, worktree: ctx.worktree, streamed, queue, observe: callbacks.observe,
+        sessionId, activeTurn, worktree: ctx.worktree, streamed, queue, toolOutput, observe: callbacks.observe,
       })) return
       switch (method) {
         case 'serverRequest/resolved':
@@ -790,7 +763,7 @@ export class CodexAdapter implements AgentAdapter {
     rpc.listen()
 
     const turnCompleted = async (turn: TurnNotification["turn"]) => {
-      callbacks.endTurn(turn.id)
+      callbacks.endTurn(turn.id); toolOutput.reset(); streamed.clear()
       if (pendingGoalInterrupt?.turnId === turn.id) pendingGoalInterrupt.settle()
       generations.endTurn()
       queue.chunk({
@@ -920,7 +893,7 @@ export class CodexAdapter implements AgentAdapter {
     void child.exited.then(({ code, signal }) => {
       if (ending) return
       ending = true
-      rpc.dispose()
+      toolOutput.dispose(); rpc.dispose()
       if (cancelling) return queue.exit({ outcome: "cancelled" })
       const handoff = currentContext().readHandoff(currentLog())
       if (handoff && (!goal || handoff.stopReason !== 'submitted')) return queue.exit(handoff)

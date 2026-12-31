@@ -22,6 +22,7 @@ import type { Logger } from "../log"
 import { DAEMON_VERSION } from "../paths"
 import { daemonTracer } from "../tracing"
 import { userTexts } from '../agents/run-input'
+import { adapterToolOutputSecrets, ToolOutputStream } from "./tool-output-stream"
 import type { AgentSession, ExitEvent, SendOptions, SessionOptions, StartOptions } from "./types"
 
 /** ACP represents both STDIO environment variables and HTTP headers as name/value pairs. */
@@ -53,16 +54,32 @@ export function acpMcpServers(
   return servers
 }
 
+function toolProgressText(update: acp.ToolCallUpdate): string {
+  if (typeof update.rawOutput === "string") return update.rawOutput
+  if (update.rawOutput && typeof update.rawOutput === "object" && !Array.isArray(update.rawOutput)) {
+    const out = (update.rawOutput as { output?: unknown }).output
+    if (typeof out === "string") return out
+  }
+  return toolText(update.content)
+}
+
 class CursorEvents extends EventQueue {
   private part?: { kind: "text" | "reasoning"; id: string }
   private parts = 0
   private plans = 0
+  private readonly toolOutput: ToolOutputStream
 
-  constructor(readonly sessionId: string) {
+  constructor(readonly sessionId: string, options: CursorStart) {
     super()
+    this.toolOutput = new ToolOutputStream({
+      emit: (chunk) => this.chunk(chunk),
+      getMasker: () => (options.localTurns ? options.localTurns.masker : options.masker?.()),
+      secrets: adapterToolOutputSecrets(options),
+    })
   }
 
   endTurn(usage: acp.PromptResponse["usage"]) {
+    this.toolOutput.reset()
     this.endPart()
     if (usage) {
       // ACP reports turn totals, not individual provider generations.
@@ -72,6 +89,10 @@ class CursorEvents extends EventQueue {
         data: { inputTokens, outputTokens, costUsd: null, source: "cursor acp prompt usage" },
       })
     }
+  }
+
+  dispose() {
+    this.toolOutput.dispose()
   }
 
   endPart() {
@@ -108,8 +129,14 @@ class CursorEvents extends EventQueue {
         return
       case "tool_call_update": {
         const { status, toolCallId } = update
-        if (status === "in_progress") return this.progress()
+        if (status === "in_progress" || status == null) {
+          this.progress()
+          const text = toolProgressText(update)
+          if (text) this.toolOutput.replace(toolCallId, text)
+          return
+        }
         if (status !== "completed" && status !== "failed") return
+        this.toolOutput.finish(toolCallId)
         this.endPart()
         const output = update.rawOutput ?? toolText(update.content)
         if (status === "completed") {
@@ -231,6 +258,7 @@ export async function startCursorSession(
   async function close(event: End, cancelId?: string) {
     const queue = live
     live = undefined
+    queue?.dispose()
     if (pending.length) currentLog().warn({ dropped: pending.length }, "session ended with unsent messages")
     if (cancelId) {
       try {
@@ -256,12 +284,12 @@ export async function startCursorSession(
       )
     })
   log.info({ session_id: sessionId, mode }, "cursor session started")
-  const queue = new CursorEvents(sessionId)
+  const queue = new CursorEvents(sessionId, options)
   live = queue
   // Closing the SDK rejects its outstanding prompt even if a descendant holds stdout open.
   void child.exited.then(({ code, signal }) => {
     connection.close(new Error(`cursor agent exited (${signal ?? code})`))
-    if (queue.idleTurn) queue.exit({ outcome: 'failed' })
+    if (queue.idleTurn) void (closing ??= close({ outcome: 'failed' }))
   })
 
   async function run() {

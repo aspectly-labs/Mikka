@@ -104,9 +104,9 @@ function normalize(runId: string, rows: readonly ChunkRow[]): Normalized {
       const id = scope(raw.toolCallId)
       const current = calls.get(id)
       if (!current) continue
-      if (typeof raw.toolDurationMs === 'number' && Number.isFinite(raw.toolDurationMs) && raw.toolDurationMs >= 0) current.meta.durationMs = raw.toolDurationMs
-      if (raw.outputTruncated === true) current.meta.outputTruncated = true
-      current.chunks.push(type === 'tool-output-available' ? { type, toolCallId: id, output: ref(raw.output, `${id}:output`), dynamic: true }
+      if (raw.preliminary !== true && typeof raw.toolDurationMs === 'number' && Number.isFinite(raw.toolDurationMs) && raw.toolDurationMs >= 0) current.meta.durationMs = raw.toolDurationMs
+      current.meta.outputTruncated = raw.outputTruncated === true ? true : undefined
+      current.chunks.push(type === 'tool-output-available' ? { type, toolCallId: id, output: ref(raw.output, `${id}:output`), dynamic: true, ...(raw.preliminary === true ? { preliminary: true } : {}) }
         : { type, toolCallId: id, errorText: typeof raw.errorText === 'string' ? raw.errorText : '', dynamic: true })
       continue
     }

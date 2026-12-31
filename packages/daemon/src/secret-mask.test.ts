@@ -182,6 +182,28 @@ describe("daemon secret masking (before upload)", () => {
     expect(() => m.checkpoint({ ...cp, patch: Buffer.from([0x1f, 0x8b, 8, 0, 1, 2]).toString("base64") })).toThrow()
   })
 
+  it("masks preliminary tool-output-available snapshots and trims trailing split-secret prefixes", () => {
+    const m = masker()
+    const partial = m.chunk({
+      type: "tool-output-available",
+      toolCallId: "cmd-1",
+      preliminary: true,
+      output: `stdout ${SECRET.slice(0, 12)}`,
+    } as RunChunk)
+    expect(partial).toEqual([
+      { type: "tool-output-available", toolCallId: "cmd-1", preliminary: true, output: "stdout " },
+    ])
+    const complete = m.chunk({
+      type: "tool-output-available",
+      toolCallId: "cmd-1",
+      preliminary: true,
+      output: `stdout ${SECRET} ok`,
+    } as RunChunk)
+    expect(complete).toEqual([
+      { type: "tool-output-available", toolCallId: "cmd-1", preliminary: true, output: "stdout [secret:A] ok" },
+    ])
+  })
+
   it("dispose forgets the secrets and anything held", () => {
     const m = masker()
     m.chunk(delta("x sk_live_0"))

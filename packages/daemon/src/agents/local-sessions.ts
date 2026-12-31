@@ -257,6 +257,8 @@ export class LocalTurns {
 
   get handInTools() { return this.activeHandInTools }
 
+  get masker() { return this.active?.masker?.() }
+
   observeModel(sessionId: string, model: string) {
     this.active?.onRuntimeModel?.(sessionId, model)
   }

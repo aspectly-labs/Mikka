@@ -136,6 +136,9 @@ export function trackParts(open: Set<string>, chunk: RunChunk) {
       open.add(`tool:${chunk.toolCallId}`)
       break
     case "tool-output-available":
+      if (chunk.preliminary) break
+      open.delete(`tool:${chunk.toolCallId}`)
+      break
     case "tool-output-error":
     case "tool-output-denied":
       open.delete(`tool:${chunk.toolCallId}`)

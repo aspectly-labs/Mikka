@@ -293,3 +293,53 @@ test("coalesces ACP text and reasoning and streams tools and plans through Curso
     },
   ])
 })
+
+test("streams live preliminary tool output on ACP in_progress updates with 4KB cap and secret masking", async () => {
+  const { adapter, options } = await fixture()
+  const secret = "sk_live_cursor_secret_987654"
+  const burst = `${"z".repeat(4500)}token=${secret}\n`
+  const session = await adapter.start({
+    ...options,
+    modelCredential: { kind: "provider", protocol: "openai", baseUrl: "https://api.example/v1", key: secret },
+    prompt: "ACP_CONTRACT " + JSON.stringify({
+      updates: [
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-stream",
+          kind: "execute",
+          title: "Stream build",
+          rawInput: { cmd: "pnpm build" },
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-stream",
+          status: "in_progress",
+          rawOutput: burst,
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-stream",
+          status: "completed",
+          rawOutput: { exitCode: 0, output: "done" },
+        },
+      ],
+    }),
+  })
+  const chunks = await collect(session, "succeeded", 1)
+  const preliminary = chunks.find(
+    (c) => c.type === "tool-output-available" && c.toolCallId === "tc-stream" && c.preliminary === true,
+  ) as { output?: string; outputTruncated?: boolean } | undefined
+  assert.ok(preliminary, "expected preliminary tool-output-available chunk")
+  assert.equal(preliminary.outputTruncated, true)
+  assert.equal(preliminary.output?.length, 4096)
+  assert.ok(preliminary.output?.includes("token=[secret:MODEL_API_KEY]\n"))
+  assert.ok(!JSON.stringify(chunks).includes(secret))
+  const final = chunks.find(
+    (c) => c.type === "tool-output-available" && c.toolCallId === "tc-stream" && !c.preliminary,
+  )
+  assert.deepEqual(final, {
+    type: "tool-output-available",
+    toolCallId: "tc-stream",
+    output: { exitCode: 0, output: "done" },
+  })
+})
