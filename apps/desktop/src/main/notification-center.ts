@@ -2,6 +2,7 @@
 // the dedupe and rate limits are unit-testable.
 
 import { desktopBadgeCount, desktopNotification, type DesktopNotificationAccess } from '@mikka/protocol/bridge'
+import { resolveNotificationDeepLink } from './security'
 
 /** What the OS said when it was asked to show one: shown, or the error it gave instead. */
 interface NotificationOutcome {
@@ -32,7 +33,7 @@ export class NotificationCenter {
 
   constructor(
     private readonly sink: NotificationSink,
-    private readonly deliver: (href: string) => void,
+    private readonly deliver: (href: string, deepLink: string) => void,
     private readonly now: () => number = Date.now,
     /** Called when the OS access main has seen changes (the page shows Capy's "notifications are off" banner). */
     private readonly accessChanged: (access: DesktopNotificationAccess) => void = () => {}
@@ -52,6 +53,8 @@ export class NotificationCenter {
   /** Shows one notification per `id`, at most five a minute. */
   show(raw: unknown): void {
     const notification = desktopNotification.parse(raw)
+    const target = resolveNotificationDeepLink(notification.href)
+    if (!target) throw new Error('Invalid notification deep-link')
     if (this.shown.has(notification.id)) return
     if (!this.sink.isSupported()) return
     const now = this.now()
@@ -63,7 +66,7 @@ export class NotificationCenter {
       const oldest = this.shown.values().next().value
       if (oldest !== undefined) this.shown.delete(oldest)
     }
-    this.sink.show(notification.title, notification.body, () => this.deliver(notification.href), {
+    this.sink.show(notification.title, notification.body, () => this.deliver(target.href, target.deepLink), {
       shown: () => this.setAccess('granted'),
       failed: error => { if (DENIED_BY_OS.test(error)) this.setAccess('denied') },
     })
@@ -71,5 +74,37 @@ export class NotificationCenter {
 
   setBadge(raw: unknown): void {
     this.sink.setBadge(desktopBadgeCount.parse(raw))
+  }
+}
+
+export function deliverNotificationClick(
+  href: string,
+  deepLink: string | undefined,
+  env: {
+    gated: boolean
+    hasWindow: boolean
+    windowReady: boolean
+    trustedFrame: boolean
+    bringToFront(): void
+    setPending(href: string): void
+    createWindow(): void
+    focusWindow(): void
+    sendClick(href: string): void
+    loadDeepLink(url: string): void
+  },
+): void {
+  const target = resolveNotificationDeepLink(deepLink ?? href)
+  if (!target) return
+  if (env.gated) { env.bringToFront(); return }
+  if (!env.hasWindow) {
+    env.setPending(target.href)
+    if (env.windowReady) env.createWindow()
+    return
+  }
+  env.focusWindow()
+  if (env.trustedFrame) env.sendClick(target.href)
+  else {
+    env.setPending(target.href)
+    env.loadDeepLink(target.deepLink)
   }
 }

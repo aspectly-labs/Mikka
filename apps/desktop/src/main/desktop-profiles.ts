@@ -1,5 +1,6 @@
-import { app, powerSaveBlocker } from 'electron'
+import { app, powerSaveBlocker, shell } from 'electron'
 import { join } from 'node:path'
+import { z } from 'zod'
 import { unknownQuotaReport } from '@mikka/protocol/quota'
 import { AppSettings } from './app-settings'
 import type { BundledAuth } from './bundled-auth'
@@ -9,8 +10,35 @@ import { daemonDataDir } from './daemon-profile'
 import { connectForUpdate, updateLocalDaemon } from './daemon-update'
 import { deviceEnrollment } from './local-setup'
 import { officialAccount, sameAccount, type DesktopScope } from './server-policy'
+import { createDesktopShellBridge } from './shell-open'
 import type { DesktopTelemetry } from './telemetry'
 import type { Updates } from './updates'
+
+const deviceRepositoriesSchema = z.object({
+  repositories: z.array(z.object({ localPath: z.string().nullable().optional() })).default([]),
+})
+
+async function resolveAllowedLocalRoots(auth: () => BundledAuth | null): Promise<string[]> {
+  const scope = auth()?.account() ?? null
+  if (!scope) return []
+  const roots = [join(daemonDataDir(scope), 'worktrees')]
+  const device = await localDeviceStatus(scope)
+  const currentAuth = auth()
+  if (!device.deviceId || !currentAuth || !sameAccount(scope, currentAuth.account())) return roots
+  try {
+    const response = await currentAuth.request(`/api/devices/${encodeURIComponent(device.deviceId)}/repositories`, {
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5_000),
+    })
+    if (!response.ok || !sameAccount(scope, auth()?.account() ?? null)) return []
+    const parsed = deviceRepositoriesSchema.safeParse(await response.json())
+    if (parsed.success) {
+      for (const repo of parsed.data.repositories) if (repo.localPath) roots.push(repo.localPath)
+    }
+  } catch (error) {
+    console.warn('Enrolled repository roots unavailable', error instanceof Error ? error.name : 'unknown')
+  }
+  return sameAccount(scope, auth()?.account() ?? null) ? roots : []
+}
 
 /** Only the elected server's human login can activate a native profile. */
 export function desktopProfiles(options: {
@@ -60,6 +88,8 @@ export function desktopProfiles(options: {
     settings.setActive(false)
   }
 
+  const allowedLocalRoots = () => resolveAllowedLocalRoots(options.auth)
+
   return {
     bridge: {
       appSettings: settings,
@@ -78,6 +108,10 @@ export function desktopProfiles(options: {
         const report = await localQuota(scope)
         return sameAccount(scope, current()) ? report : unknownQuotaReport()
       },
+      shell: createDesktopShellBridge({
+        allowedRoots: allowedLocalRoots,
+        reveal: target => { shell.showItemInFolder(target) },
+      }),
     },
     verifiedAccount,
     refresh: () => runActivity?.refresh(),

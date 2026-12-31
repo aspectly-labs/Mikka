@@ -319,7 +319,7 @@ export const linearConnections = pgTable('linear_connections', {
   userId: text('userId').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   linearUserId: text('linearUserId').notNull(), organizationId: text('organizationId').notNull(), organizationName: text('organizationName').notNull(),
   accessToken: text('accessToken').notNull(), refreshToken: text('refreshToken').notNull(),
-  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(), revokedAt: timestamp('revokedAt', { withTimezone: true }),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(), revokedAt: timestamp('revokedAt', { withTimezone: true }), authAttemptId: text('authAttemptId'), reauthorizedAt: timestamp('reauthorizedAt', { withTimezone: true }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 })
 export const linearTeamSyncs = pgTable('linear_team_syncs', {
