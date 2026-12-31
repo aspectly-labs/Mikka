@@ -11,14 +11,16 @@ test('connecting Linear for automations creates a user-bound PKCE grant with rea
     delete: () => ({ where: async () => {} }),
     insert: () => ({ values: saveGrant }),
   }, pool: {} } })
-  mock.module('@/lib/live/lists', { namedExports: { ownerWorkspaceSettingsChanged: async () => {}, ownerIntegrationSettingsChanged: async () => {} } })
+  mock.module('@/lib/live/lists', { namedExports: { ownerWorkspaceSettingsChanged: async () => {}, ownerIntegrationSettingsChanged: async () => {}, ownerLinearAuthChanged: async () => {} } })
   mock.module('@/lib/server-runtime/headers', { namedExports: { cookies: async () => ({ set: setCookie }) } })
   process.env.LINEAR_CLIENT_ID = 'fixture-id'
   process.env.LINEAR_CLIENT_SECRET = 'fixture-secret'
   process.env.LINEAR_TOKEN_ENCRYPTION_KEY = randomBytes(32).toString('hex')
   process.env.LINEAR_REDIRECT_URL = 'https://mikka.invalid/api/integrations/linear/callback'
   const actions = await import('../../app/actions/linear-sync')
-  const url = new URL((await actions.startLinearOAuth()).url)
+  const started = await actions.startLinearOAuth()
+  const url = new URL(started.url)
+  assert.match(started.authAttemptId, /^[A-Za-z0-9_-]{32}$/)
   assert.equal(url.searchParams.get('scope'), 'read')
   assert.equal(url.searchParams.get('code_challenge_method'), 'S256')
   assert.ok(url.searchParams.get('code_challenge'))

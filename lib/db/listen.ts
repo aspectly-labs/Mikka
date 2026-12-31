@@ -10,7 +10,9 @@ export const DEVICE_WORK_CHANNEL = 'mikka_device_work'
 export const DEVICE_REGISTRATION_CHANNEL = 'mikka_device_registration'
 /** App reply/scope and workspace membership triggers; ids only, delivered at commit. */
 export const MCP_REPLY_CHANNEL = 'mikka_mcp_reply'
-type Channel = typeof GROUP_TURN_STOP_CHANNEL | typeof COORDINATOR_LEASE_CHANNEL | typeof DEVICE_WORK_CHANNEL | typeof DEVICE_REGISTRATION_CHANNEL | typeof MCP_REPLY_CHANNEL
+/** Live SSE thread stream push invalidations; row ids only, delivered at commit. */
+export const THREAD_STREAM_CHANNEL = 'mikka_thread_stream'
+type Channel = typeof GROUP_TURN_STOP_CHANNEL | typeof COORDINATOR_LEASE_CHANNEL | typeof DEVICE_WORK_CHANNEL | typeof DEVICE_REGISTRATION_CHANNEL | typeof MCP_REPLY_CHANNEL | typeof THREAD_STREAM_CHANNEL
 
 /** Sent with the writer's transaction: PostgreSQL delivers it only on COMMIT.
  * NOTIFY works through the Neon pooler; only LISTEN needs a direct session. */
@@ -51,7 +53,7 @@ export type Listener = Awaited<ReturnType<typeof listenOn>>
 /** Keep a shared session this long after its last waiter, so back-to-back long polls reuse it. */
 const SHARED_IDLE_MS = 10_000
 
-type SharedSubscriber = { keys: ReadonlySet<string>; notify: () => void; lost: () => void }
+type SharedSubscriber = { keys: Set<string>; notify: (payload: string) => void; lost: () => void }
 type SharedSession = { ready: Promise<boolean>; subscribers: Set<SharedSubscriber>; idle?: ReturnType<typeof setTimeout>; close: () => Promise<void> }
 const sharedSessions = new Map<string, SharedSession>()
 
@@ -85,7 +87,7 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
     sessions = new Pool({ ...directPoolOptions(database.options), max: 1, connectionTimeoutMillis: 5_000, application_name: 'mikka-listen',
       // Kernel probes, not SQL/application heartbeat. This improves detection
       // of a dead peer; it is not a delivery deadline or an authorization check.
-      ...(channel === MCP_REPLY_CHANNEL ? { keepAlive: true, keepAliveInitialDelayMillis: 5_000, query_timeout: 5_000 } : {}),
+      ...(channel === MCP_REPLY_CHANNEL || channel === THREAD_STREAM_CHANNEL ? { keepAlive: true, keepAliveInitialDelayMillis: 5_000, query_timeout: 5_000 } : {}),
     })
     sessions.on('error', () => {})
     client = await sessions.connect()
@@ -93,7 +95,7 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
     client.on('end', drop)
     client.on('notification', (message: Notification) => {
       if (message.channel !== channel || !message.payload) return
-      for (const subscriber of subscribers) if (subscriber.keys.has(message.payload)) subscriber.notify()
+      for (const subscriber of subscribers) if (subscriber.keys.has(message.payload)) subscriber.notify(message.payload)
     })
     await client.query(`LISTEN ${channel}`)
     if (closed) throw new Error('listener closed')
@@ -103,6 +105,22 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
   return session
 }
 
+function acquireSharedSession(database: { options: PoolConfig }, channel: Channel): SharedSession {
+  const id = `${channel}:${String(database.options?.connectionString ?? database.options?.host ?? '')}:${String(database.options?.database ?? '')}`
+  let session = sharedSessions.get(id)
+  if (!session) { session = openSharedSession(database, channel, id); sharedSessions.set(id, session) }
+  clearTimeout(session.idle)
+  session.idle = undefined
+  return session
+}
+
+function releaseSharedSubscriber(current: SharedSession, subscriber: SharedSubscriber): void {
+  if (!current.subscribers.delete(subscriber) || current.subscribers.size) return
+  clearTimeout(current.idle)
+  current.idle = setTimeout(() => { if (!current.subscribers.size) void current.close() }, SHARED_IDLE_MS)
+  current.idle.unref?.()
+}
+
 /**
  * Waits on `channel` for any of `keys` over one direct session per process,
  * shared by every concurrent waiter (a long poll per idle device must not hold
@@ -110,32 +128,22 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
  */
 export async function subscribeShared(database: { options: PoolConfig }, channel: Channel, keys: readonly string[], signal?: AbortSignal): Promise<SharedSubscription | null> {
   if (signal?.aborted) return null
-  const id = `${channel}:${String(database.options?.connectionString ?? database.options?.host ?? '')}:${String(database.options?.database ?? '')}`
-  let session = sharedSessions.get(id)
-  if (!session) { session = openSharedSession(database, channel, id); sharedSessions.set(id, session) }
-  clearTimeout(session.idle)
-  session.idle = undefined
+  const current = acquireSharedSession(database, channel)
   let heard = false, lost = false, wake: (() => void) | undefined
   const subscriber: SharedSubscriber = {
     keys: new Set(keys),
     notify: () => { heard = true; wake?.() },
     lost: () => { lost = true; heard = true; wake?.() },
   }
-  session.subscribers.add(subscriber)
-  const current = session
-  const leave = () => {
-    if (!current.subscribers.delete(subscriber) || current.subscribers.size) return
-    clearTimeout(current.idle)
-    current.idle = setTimeout(() => { if (!current.subscribers.size) void current.close() }, SHARED_IDLE_MS)
-    current.idle.unref?.()
-  }
+  current.subscribers.add(subscriber)
+  const leave = () => releaseSharedSubscriber(current, subscriber)
   let cancel = () => {}
   const cancelled = new Promise<false>(resolve => {
     cancel = () => { leave(); resolve(false) }
     signal?.addEventListener('abort', cancel, { once: true })
   })
   let ready: boolean
-  try { ready = await Promise.race([session.ready, cancelled]) }
+  try { ready = await Promise.race([current.ready, cancelled]) }
   finally { signal?.removeEventListener('abort', cancel) }
   if (!ready || signal?.aborted) { leave(); return null }
   return {
@@ -152,6 +160,33 @@ export async function subscribeShared(database: { options: PoolConfig }, channel
         signal?.addEventListener('abort', abort, { once: true })
       })
     },
+    close: leave,
+  }
+}
+
+/**
+ * Registers a push callback on the shared process-wide PG `LISTEN` session for `channel`.
+ * Reuses the exact same single direct connection as `subscribeShared`, surfaces `ready`
+ * and `onLost` for fail-closed SSE handling, and supports adding keys dynamically.
+ */
+export function subscribeSharedCallback(
+  database: { options: PoolConfig },
+  channel: Channel,
+  initialKeys: readonly string[],
+  onNotify: (payload: string) => void,
+  onLost?: () => void,
+): { addKey(key: string): void; ready: Promise<boolean>; close(): void } {
+  const current = acquireSharedSession(database, channel)
+  const subscriber: SharedSubscriber = {
+    keys: new Set(initialKeys),
+    notify: onNotify,
+    lost: () => { onLost?.() },
+  }
+  current.subscribers.add(subscriber)
+  const leave = () => releaseSharedSubscriber(current, subscriber)
+  return {
+    addKey(key: string) { subscriber.keys.add(key) },
+    ready: current.ready,
     close: leave,
   }
 }

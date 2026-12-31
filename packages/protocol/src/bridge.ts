@@ -6,11 +6,14 @@ import type { QuotaSnapshotReport } from "./quota"
 export const FLAVORS = ["prod", "dev"] as const
 export type Flavor = (typeof FLAVORS)[number]
 
-/** An in-app path such as `/issue/ORV-15`; never another origin. */
+/** An in-app path such as `/issue/ORV-15` or validated internal `mikka://app/mikka/...` deep-link; never another origin. */
 const appHref = z
   .string()
   .max(2048)
-  .regex(/^\/(?!\/)/)
+  .refine(
+    value => /^\/(?!\/)/.test(value) || /^mikka:\/\/app\/mikka(?:[/?#]|$)/.test(value),
+    'Expected an internal app path or mikka://app/mikka/ deep-link',
+  )
 
 /**
  * The kinds that become a desktop system notification (interaction spec 8.3):
@@ -22,8 +25,10 @@ const appHref = z
 export const DESKTOP_NOTIFICATION_KINDS = [
   "review",
   "awaiting",
+  "needs_you",
   "failed",
   "finished",
+  "completed",
   "mentioned",
   "merged",
 ] as const
@@ -77,6 +82,7 @@ export type DesktopAppSettingsView = DesktopAppSettings & { loginSupported: bool
 export const desktopTrayState = z.object({
   signedIn: z.boolean(),
   activeRuns: z.number().int().nonnegative().optional(),
+  activeCount: z.number().int().min(0).max(9_999).optional(),
   waiting: z.number().int().min(0).max(9_999),
   threads: z.array(z.object({ title: z.string().max(300), href: appHref })).max(5).nullable(),
   hasMore: z.boolean(),
@@ -85,6 +91,38 @@ export type DesktopTrayState = z.infer<typeof desktopTrayState>
 
 /** The Dock badge: the inbox's unread pending count; 0 hides it. */
 export const desktopBadgeCount = z.number().int().min(0).max(9_999)
+
+export const DESKTOP_EDITORS = ["cursor", "vscode", "zed", "windsurf"] as const
+export type DesktopEditor = (typeof DESKTOP_EDITORS)[number]
+
+/** Validated local path target inside an enrolled repository or active daemon worktree root. */
+export const desktopOpenPathInput = z.strictObject({
+  path: z.string().min(1).max(4_000),
+  filePath: z.string().min(1).max(2_000).optional(),
+})
+export type DesktopOpenPathInput = z.infer<typeof desktopOpenPathInput>
+
+export const desktopOpenInEditorInput = desktopOpenPathInput.extend({
+  line: z.number().int().min(1).max(10_000_000).optional(),
+  editor: z.enum(DESKTOP_EDITORS).default("cursor"),
+})
+export type DesktopOpenInEditorInput = z.input<typeof desktopOpenInEditorInput>
+
+export const desktopShellResult = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true) }),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum([
+      "path_not_allowed",
+      "path_not_found",
+      "editor_not_installed",
+      "terminal_not_available",
+      "invalid_input",
+      "launch_failed",
+    ]),
+  }),
+])
+export type DesktopShellResult = z.infer<typeof desktopShellResult>
 
 /**
  * This computer's daemon as the app sees it (Settings › 我的设备). Never
@@ -229,6 +267,12 @@ export interface MikkaBridge {
   /** Subscription numbers from the local daemon. Never a vendor credential. */
   quota: {
     get(): Promise<QuotaSnapshotReport>
+  }
+  /** Safe local IDE/Terminal/Finder launcher validated strictly against enrolled repos and active worktrees. */
+  shell?: {
+    openInEditor(input: DesktopOpenInEditorInput): Promise<DesktopShellResult>
+    openInTerminal(input: DesktopOpenPathInput): Promise<DesktopShellResult>
+    revealPath(input: DesktopOpenPathInput): Promise<DesktopShellResult>
   }
 }
 export type { BundledBridge, BundledSession, BundledSignIn, BundledLiveEvent, LivePrepareResult, BundledServer, BundledServerState, BundledServerProbe, BundledTelemetryState } from './bundled'

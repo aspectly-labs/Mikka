@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import type { MenuItemConstructorOptions } from 'electron'
-import { trayMenu, trayTitle } from './tray.ts'
+import { trayMenu, traySummary, trayTitle } from './tray.ts'
 
 function build(state: Parameters<typeof trayMenu>[0], locale = 'zh-CN') {
   const opened: string[] = []
@@ -46,4 +46,21 @@ test('signed out, loading and empty trays say so; nothing waiting shows no count
 test('titles are cut at 48 characters and an empty one reads as untitled', () => {
   assert.equal(trayTitle('x'.repeat(60), 'Untitled thread'), `${'x'.repeat(47)}…`)
   assert.equal(trayTitle('  ', 'Untitled thread'), 'Untitled thread')
+})
+
+test('traySummary computes live Dock badge, menu bar title, tooltip, and active thread menu item cleanly', () => {
+  const signedOut = traySummary({ signedIn: false, waiting: 4, activeCount: 2, threads: null, hasMore: false }, 'en')
+  assert.deepEqual(signedOut, { waiting: 0, active: 0, badgeCount: 0, title: '', tooltip: 'Mikka' })
+
+  const activeOnly = traySummary({ signedIn: true, waiting: 0, activeCount: 3, threads: [], hasMore: false }, 'en')
+  assert.deepEqual(activeOnly, { waiting: 0, active: 3, badgeCount: 0, title: '• 3', tooltip: 'Mikka — 3 active threads' })
+
+  const both = traySummary({ signedIn: true, waiting: 2, activeRuns: 1, threads: [], hasMore: false }, 'zh-CN')
+  assert.deepEqual(both, { waiting: 2, active: 1, badgeCount: 2, title: '2', tooltip: 'Mikka — 2 项待处理 · 1 个运行中' })
+
+  const { menu, opened } = build({ signedIn: true, waiting: 1, activeCount: 2, threads: [], hasMore: false }, 'en')
+  assert.deepEqual(labels(menu).slice(0, 3), ['1 pending item', '2 active threads', '—'])
+  click(menu[0]!)
+  click(menu[1]!)
+  assert.deepEqual(opened, ['/?view=inbox', '/?view=threads'])
 })

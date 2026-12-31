@@ -1,7 +1,7 @@
 // Pure URL policy for the shell. Every navigation and external open goes
 // through here, so a renderer bug cannot turn into a privileged navigation.
 
-import { normalizedRendererPath, RENDERER_ORIGIN } from './bundled-policy'
+import { normalizedRendererPath, RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
 import { OFFICIAL_SERVER } from './server-policy'
 
 export type NavigationDecision = 'allow' | 'deny'
@@ -87,4 +87,34 @@ export function activatedExternalUrl(candidate: unknown, server: string, signedI
   const host = trimTrailingChar(new URL(target).hostname, '.')
   if (server !== OFFICIAL_SERVER && (host === officialDomain || host.endsWith(`.${officialDomain}`))) return null
   return host === new URL(server).hostname ? appExternalUrl(target, server) : target
+}
+
+/**
+ * Validates a notification target (internal relative path or `mikka://app/mikka/...`)
+ * and returns both the canonical relative `href` and the internal `mikka://app/mikka/...`
+ * deep-link. Rejects all external URLs, protocol-relative URLs, `/api` or `/assets` paths,
+ * control characters, and traversal sequences.
+ */
+export function resolveNotificationDeepLink(candidate: unknown): { href: string; deepLink: string } | null {
+  if (typeof candidate !== 'string' || !candidate || candidate.length > 2_048) return null
+  // oxlint-disable-next-line no-control-regex -- Reject NUL, controls, whitespace and backslashes in deep-links.
+  if (/[\\\x00-\x20\x7f]/.test(candidate)) return null
+
+  let rawPathAndTail: string
+  if (candidate.startsWith(`${RENDERER_ORIGIN}/`)) {
+    const parsed = URL.parse(candidate)
+    if (!parsed || parsed.protocol !== 'mikka:' || parsed.host !== 'app' || parsed.username || parsed.password) return null
+    rawPathAndTail = candidate.slice(RENDERER_ORIGIN.length)
+  } else if (candidate.startsWith('/') && !candidate.startsWith('//')) {
+    rawPathAndTail = `/mikka${candidate}`
+  } else {
+    return null
+  }
+
+  const normalized = normalizedRendererPath(rawPathAndTail)
+  if (normalized === null || /^\/(?:api|assets)(?:\/|$)/.test(normalized)) return null
+  const tailIndex = rawPathAndTail.search(/[?#]/)
+  const tail = tailIndex === -1 ? '' : rawPathAndTail.slice(tailIndex)
+  const href = `${normalized}${tail}`
+  return { href, deepLink: `${RENDERER_URL}${href}` }
 }

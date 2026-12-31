@@ -1,17 +1,19 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { and, eq, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
+import { isTerminalRunState } from '@mikka/protocol/run-state'
 import { db, pool } from '@/lib/db'
-import { agentRuns, issues, threads } from '@/lib/db/schema'
+import { agentRuns, issues, runChunks, runMessages, threads } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { readRunChainCheckpoint, type RunChain } from '@/lib/threads/read'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
 import { latestThreadRunsSql } from '@/lib/threads/history-sql'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
-import { maskDeep } from '@/lib/secrets/mask'
+import { maskDeep, maskStreamStep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
+import { publishThreadStream } from './thread-stream'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ContinuationGrantRequired, hasExplicitContinuationGrant, type ContinuationSubject } from './continuation-grant'
 import { aclParams, aclPredicate, admitPrincipal, principalOwner, principalReader, principalSender, principalSubject, requireInterop, type InteropPrincipal } from './principal'
@@ -120,6 +122,187 @@ function threadReference(chain: ThreadTarget['chain']) {
   return chain.threadId === chain.rootRunId ? {} : { threadId: chain.threadId }
 }
 
+export interface ThreadMessageCursor {
+  createdAt: string
+  id: string
+}
+
+interface ThreadStreamAttemptDelta {
+  runId: string
+  attempt: number
+  status: string
+  summary: string | null
+  nextSeq: number
+  nextPending: string
+  textDelta: string
+  hasMore: boolean
+  messages: { id: string; text: string; createdAt: string }[]
+}
+
+export interface ThreadStreamSnapshot {
+  threadId?: string
+  rootRunId: string
+  latestRunId: string
+  attempts: ThreadAttemptView[]
+  seqByRun: Record<string, number>
+  pendingByRun: Record<string, string>
+  messageCursorByRun: Record<string, ThreadMessageCursor>
+}
+
+export interface ThreadStreamDelta {
+  threadId?: string
+  rootRunId: string
+  latestRunId: string
+  hasMore: boolean
+  attempts: ThreadStreamAttemptDelta[]
+}
+
+const STREAM_CHUNK_LIMIT = 400
+
+function textFromChunkRows(rows: readonly { chunk: Record<string, unknown> }[]): { text: string; ended: boolean } {
+  let text = ''
+  let ended = false
+  for (const row of rows) {
+    if (row.chunk.type === 'text-delta' && typeof row.chunk.delta === 'string') {
+      text += row.chunk.delta
+      ended = false
+    } else if (row.chunk.type === 'text-end' || row.chunk.type === 'finish') {
+      ended = true
+    }
+  }
+  return { text, ended }
+}
+
+function isAfterMessageCursor(row: { createdAt: string; id: string }, cursor: ThreadMessageCursor | undefined): boolean {
+  if (!cursor) return true
+  if (row.createdAt !== cursor.createdAt) return row.createdAt > cursor.createdAt
+  return row.id > cursor.id
+}
+
+/**
+ * Reads a bounded initial SSE thread snapshot (last 400 chunks per run) along with
+ * monotonic `run_chunks.seq` cursors, `maskStreamStep` holdback tails for active
+ * attempts, and `(createdAt, id)` message cursors so deltas never leak split secrets
+ * or saturate at `MESSAGE_LIMIT`.
+ */
+export async function readThreadStreamSnapshot(principal: InteropPrincipal, runId: string): Promise<ThreadStreamSnapshot> {
+  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const runIds = chain.attempts.map(attempt => attempt.runId)
+  const [reports, messages, chunkGroups, mask] = await Promise.all([
+    db.select({ id: agentRuns.id, report: agentRuns.report }).from(agentRuns).where(inArray(agentRuns.id, runIds)),
+    db.select({ id: runMessages.id, runId: runMessages.runId, text: runMessages.text, createdAt: runMessages.createdAt })
+      .from(runMessages).where(inArray(runMessages.runId, runIds)).orderBy(asc(runMessages.createdAt), asc(runMessages.id)),
+    Promise.all(runIds.map(id =>
+      db.select({ runId: runChunks.runId, seq: runChunks.seq, chunk: runChunks.chunk })
+        .from(runChunks).where(eq(runChunks.runId, id)).orderBy(desc(runChunks.seq)).limit(STREAM_CHUNK_LIMIT),
+    )),
+    secretMaskerFor({ workspaceId, ownerId }),
+  ])
+  const summaries = new Map(reports.map(row => [row.id, typeof row.report?.summary === 'string' ? row.report.summary : null]))
+  const chunksByRun = new Map(runIds.map((id, index) => [id, [...chunkGroups[index]!].reverse()]))
+  const seqByRun: Record<string, number> = {}
+  const pendingByRun: Record<string, string> = {}
+  const messageCursorByRun: Record<string, ThreadMessageCursor> = {}
+
+  const attempts: ThreadAttemptView[] = chain.attempts.map(attempt => {
+    const attemptChunks = chunksByRun.get(attempt.runId) ?? []
+    seqByRun[attempt.runId] = attemptChunks.at(-1)?.seq ?? 0
+    const { text, ended } = textFromChunkRows(attemptChunks)
+    const isFinal = isTerminalRunState(attempt.status) || ended
+    const stepped = maskStreamStep(mask, '', text, isFinal)
+    pendingByRun[attempt.runId] = stepped.pending
+    const agentText = stepped.release.length > AGENT_TEXT_TAIL ? stepped.release.slice(-AGENT_TEXT_TAIL) : stepped.release
+    const allAttemptMessages = messages.filter(row => row.runId === attempt.runId)
+    const lastMessage = allAttemptMessages.at(-1)
+    if (lastMessage) messageCursorByRun[attempt.runId] = { createdAt: lastMessage.createdAt.toISOString(), id: lastMessage.id }
+    const attemptMessages = allAttemptMessages
+      .slice(-MESSAGE_LIMIT)
+      .map(row => ({ text: row.text, createdAt: row.createdAt.toISOString() }))
+    return {
+      runId: attempt.runId,
+      attempt: attempt.attempt,
+      status: attempt.status,
+      summary: summaries.get(attempt.runId) ?? null,
+      agentText,
+      messages: attemptMessages,
+    }
+  })
+  return {
+    ...maskDeep({ ...threadReference(chain), rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts }, mask),
+    seqByRun,
+    pendingByRun,
+    messageCursorByRun,
+  }
+}
+
+/**
+ * Reads only newly appended `run_chunks` rows past each attempt's monotonic `seq`
+ * cursor (never clamped at 8 KiB) and messages past each run's `(createdAt, id)`
+ * cursor, applying `maskStreamStep` with cross-chunk holdback so secrets split
+ * across two chunk flushes never leak unmasked. When a burst hits `STREAM_CHUNK_LIMIT`,
+ * `hasMore` stays true and `isFinal` stays false until all pages drain.
+ */
+export async function readThreadStreamDelta(
+  principal: InteropPrincipal,
+  runId: string,
+  afterSeqByRun: ReadonlyMap<string, number>,
+  pendingByRun: ReadonlyMap<string, string>,
+  afterMessageByRun: ReadonlyMap<string, ThreadMessageCursor>,
+): Promise<ThreadStreamDelta> {
+  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const runIds = chain.attempts.map(attempt => attempt.runId)
+  const [reports, messages, chunkGroups, mask] = await Promise.all([
+    db.select({ id: agentRuns.id, report: agentRuns.report }).from(agentRuns).where(inArray(agentRuns.id, runIds)),
+    db.select({ id: runMessages.id, runId: runMessages.runId, text: runMessages.text, createdAt: runMessages.createdAt })
+      .from(runMessages).where(inArray(runMessages.runId, runIds)).orderBy(asc(runMessages.createdAt), asc(runMessages.id)),
+    Promise.all(runIds.map(id =>
+      db.select({ runId: runChunks.runId, seq: runChunks.seq, chunk: runChunks.chunk })
+        .from(runChunks)
+        .where(and(eq(runChunks.runId, id), gt(runChunks.seq, afterSeqByRun.get(id) ?? 0)))
+        .orderBy(asc(runChunks.seq))
+        .limit(STREAM_CHUNK_LIMIT),
+    )),
+    secretMaskerFor({ workspaceId, ownerId }),
+  ])
+  const summaries = new Map(reports.map(row => [row.id, typeof row.report?.summary === 'string' ? row.report.summary : null]))
+  const chunksByRun = new Map(runIds.map((id, index) => [id, chunkGroups[index]!]))
+  const attempts: ThreadStreamAttemptDelta[] = chain.attempts.map(attempt => {
+    const afterSeq = afterSeqByRun.get(attempt.runId) ?? 0
+    const freshChunks = chunksByRun.get(attempt.runId) ?? []
+    const hasMore = freshChunks.length === STREAM_CHUNK_LIMIT
+    const nextSeq = freshChunks.at(-1)?.seq ?? afterSeq
+    const { text, ended } = textFromChunkRows(freshChunks)
+    const isFinal = !hasMore && (isTerminalRunState(attempt.status) || ended)
+    const stepped = maskStreamStep(mask, pendingByRun.get(attempt.runId) ?? '', text, isFinal)
+    const cursor = afterMessageByRun.get(attempt.runId)
+    const freshMessages = messages
+      .filter(row => row.runId === attempt.runId)
+      .map(row => ({ id: row.id, text: mask(row.text), createdAt: row.createdAt.toISOString() }))
+      .filter(row => isAfterMessageCursor(row, cursor))
+    return {
+      runId: attempt.runId,
+      attempt: attempt.attempt,
+      status: attempt.status,
+      summary: summaries.get(attempt.runId) ?? null,
+      nextSeq,
+      nextPending: stepped.pending,
+      textDelta: stepped.release,
+      hasMore,
+      messages: freshMessages,
+    }
+  })
+  return {
+    ...threadReference(chain),
+    rootRunId: chain.rootRunId,
+    latestRunId: chain.latestRunId,
+    hasMore: attempts.some(attempt => attempt.hasMore),
+    attempts: attempts.map(attempt => ({
+      ...attempt,
+      summary: attempt.summary ? mask(attempt.summary) : null,
+    })),
+  }
+}
+
 /**
  * The thread's retained checkpoint patch: the changes its runs left in the
  * working tree. Refused, not partially shown, when the owner's Secret masker
@@ -200,5 +383,6 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
     throw error
   }
   await pool.query(`UPDATE interop_thread_sends SET result=$5 WHERE "rootRunId"=$1 AND "senderKind"=$2 AND "senderId"=$3 AND key=$4`, [...receipt, JSON.stringify(result)])
+  publishThreadStream(chain.rootRunId, { kind: 'message', runId: result.runId })
   return { ...threadReference(chain), ...result }
 }
