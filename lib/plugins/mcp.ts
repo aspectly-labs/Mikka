@@ -1,12 +1,22 @@
-import { createMCPClient, type MCPClient } from '@ai-sdk/mcp'
+import { createMCPClient, mcpAppClientCapabilities, type MCPClient } from '@ai-sdk/mcp'
 import { PluginError, type PersonalPluginSnapshot } from './contracts'
 import type { PersonalPluginStore } from './store'
 import { publicMcpFetch } from './public-fetch'
+import {
+  normalizeMcpAppResourceResponse,
+  normalizeMcpCallResult,
+  normalizeMcpToolDescriptor,
+  parseUiResourceUri,
+  type McpAppResourceResult,
+} from './mcp-apps'
 import { abortable } from '@/lib/search/url-policy'
 import { catalogueToolDisplayName } from '@/lib/coordinator/tool-metadata'
 import { credentialMasker, maskDeep } from '@/lib/secrets/mask'
 
-export type McpCommand = { cursor?: string } | { name: string; arguments: Record<string, unknown> }
+export type McpCommand =
+  | { cursor?: string }
+  | { name: string; arguments: Record<string, unknown> }
+  | { resourceUri: string }
 export type PersonalMcpCommand = { serverId: string } & McpCommand
 export type McpDependencies = { connect?: typeof createMCPClient; transport?: typeof publicMcpFetch }
 /** `secrets`: header values a result must never carry back (the server can echo them). */
@@ -14,14 +24,30 @@ export type McpTarget = { url: string; transport: 'http' | 'sse'; headers: Recor
 type McpResult = { tools: unknown[]; nextCursor: string | null } | Record<string, unknown>
 
 /**
- * One list or call on a remote MCP server. Errors are codes only: `code` names
- * a known failure from `target` or `ready`; anything else is mcpUnavailable,
- * or mcpOutcomeUnknown once a call was sent.
+ * One list, call, or SEP-1865 `ui://` resource read on a remote MCP server. Errors are codes only:
+ * `code` names a known failure from `target` or `ready`; anything else is mcpUnavailable,
+ * or mcpOutcomeUnknown once a tool call was sent.
  */
+export async function runMcpCommand(target: () => Promise<McpTarget>, command: { resourceUri: string }, dependencies?: McpDependencies, hooks?: {
+  ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined;
+}): Promise<McpAppResourceResult | { error: string }>
+export async function runMcpCommand(target: () => Promise<McpTarget>, command: { cursor?: string } | { name: string; arguments: Record<string, unknown> }, dependencies?: McpDependencies, hooks?: {
+  ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined;
+  beforeCall?: (client: MCPClient, command: Extract<McpCommand, { name: string }>, signal: AbortSignal) => Promise<unknown>;
+}): Promise<McpResult | { error: string }>
+export async function runMcpCommand(target: () => Promise<McpTarget>, command: McpCommand, dependencies?: McpDependencies, hooks?: {
+  ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined;
+  beforeCall?: (client: MCPClient, command: Extract<McpCommand, { name: string }>, signal: AbortSignal) => Promise<unknown>;
+}): Promise<McpResult | McpAppResourceResult | { error: string }>
 export async function runMcpCommand(target: () => Promise<McpTarget>, command: McpCommand, dependencies: McpDependencies = {}, hooks: {
   ready?: () => Promise<unknown>; code?: (error: unknown) => string | undefined;
   beforeCall?: (client: MCPClient, command: Extract<McpCommand, { name: string }>, signal: AbortSignal) => Promise<unknown>;
-} = {}): Promise<McpResult | { error: string }> {
+} = {}): Promise<McpResult | McpAppResourceResult | { error: string }> {
+  if ('resourceUri' in command) {
+    try { parseUiResourceUri(command.resourceUri) } catch (error) {
+      return { error: error instanceof PluginError ? error.code : 'invalidMcpResourceUri' }
+    }
+  }
   let client: MCPClient | undefined
   let transport: ReturnType<typeof publicMcpFetch> | undefined
   const signal = AbortSignal.timeout(25_000)
@@ -37,24 +63,38 @@ export async function runMcpCommand(target: () => Promise<McpTarget>, command: M
     transport = (dependencies.transport ?? publicMcpFetch)(new URL(connection.url).origin, signal)
     client = await (dependencies.connect ?? createMCPClient)({
       transport: { type: connection.transport, url: connection.url, headers: connection.headers, fetch: transport.fetch, redirect: 'error' },
+      capabilities: mcpAppClientCapabilities,
       initializationOptions: { signal }, protocolVersionDiscovery: false, maxRetries: 0,
       onUncaughtError: () => {},
     })
     stage = 'ready'
     await hooks.ready?.()
+    if ('resourceUri' in command) {
+      stage = 'resource'
+      const uri = parseUiResourceUri(command.resourceUri)
+      const raw = await abortable(() => client!.readResource({ uri, options: { signal } }), signal)
+      const safe = maskDeep(redact(raw, connection.secrets), credentialMasker)
+      return normalizeMcpAppResourceResponse(uri, safe)
+    }
     stage = 'name' in command ? 'call' : 'list'
     if ('name' in command) {
       await hooks.beforeCall?.(client, command, signal)
       dispatched = true
       const result = await abortable(() => client!.callTool({ name: command.name, arguments: command.arguments, options: { signal } }), signal)
-      return redact(result, connection.secrets)
+      return normalizeMcpCallResult(redact(result, connection.secrets) as Record<string, unknown>)
     }
     const result = await abortable(() => client!.listTools({ params: { cursor: command.cursor }, options: { signal } }), signal)
     // Server descriptions/schemas are untrusted tool evidence, never system instructions.
     const listed = maskDeep(redact({ tools: result.tools, nextCursor: result.nextCursor ?? null }, connection.secrets), credentialMasker)
-    return { ...listed, tools: listed.tools.map(entry => ({ ...entry, displayName: catalogueToolDisplayName(entry) })) }
+    return {
+      ...listed,
+      tools: listed.tools.map(entry =>
+        normalizeMcpToolDescriptor({ ...entry, displayName: catalogueToolDisplayName(entry) } as Record<string, unknown>),
+      ),
+    }
   } catch (error) {
     if (dispatched) return { error: 'mcpOutcomeUnknown' }
+    if (error instanceof PluginError) return { error: error.code }
     const code = hooks.code?.(error)
     if (code) return { error: code }
     console.warn(redact(JSON.stringify({ event: 'mcp_unavailable', ...mcpFailure(error, stage, host) }), secrets))
@@ -66,7 +106,7 @@ export async function runMcpCommand(target: () => Promise<McpTarget>, command: M
   }
 }
 
-type McpStage = 'target' | 'connect' | 'ready' | 'list' | 'call'
+type McpStage = 'target' | 'connect' | 'ready' | 'list' | 'call' | 'resource'
 
 /**
  * Why an MCP setup failed, as codes only (never the message text, headers or
@@ -138,7 +178,8 @@ export function createPersonalMcpRuntime(store: Pick<PersonalPluginStore, 'mcpCo
       ready: async () => { await guard?.(); const current = await store.mcpConnection(userId, command.serverId, revision, snapshot?.mcpAuthority); disabledTools = current.disabledTools ?? []; if ('name' in command && disabledTools.includes(command.name)) throw new PluginError('mcpToolDisabled', 403) },
       code: error => error instanceof PluginError ? error.code : undefined,
     })
-    return 'name' in command || 'error' in result ? result : { serverId: command.serverId, ...result, tools: (result.tools as { name: string }[]).filter(tool => !disabledTools.includes(tool.name)) }
+    if ('name' in command || 'resourceUri' in command || 'error' in result || !('tools' in result)) return result
+    return { serverId: command.serverId, ...result, tools: (result.tools as { name: string }[]).filter(tool => !disabledTools.includes(tool.name)) }
   }
 }
 

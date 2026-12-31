@@ -44,7 +44,7 @@ function toolLabel(value: unknown, limit: number): string | undefined {
 function toolIdentifier(value: unknown): string | undefined {
   return typeof value === 'string' && IDENTIFIER.exec(value)?.[0] === value ? value : undefined
 }
-const BRAND_WORDS: Record<string, string> = { api: 'API', github: 'GitHub', gmail: 'Gmail', mcp: 'MCP', notion: 'Notion', slack: 'Slack', url: 'URL', id: 'ID', pr: 'PR' }
+const BRAND_WORDS: Record<string, string> = { api: 'API', github: 'GitHub', gmail: 'Gmail', mcp: 'MCP', notion: 'Notion', slack: 'Slack', ui: 'UI', url: 'URL', id: 'ID', pr: 'PR' }
 function readableToolName(name: string): string {
   const text = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ')
   const value = (words(text) ?? name).split(' ').map((part, index) => {

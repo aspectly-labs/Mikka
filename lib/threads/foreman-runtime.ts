@@ -11,11 +11,14 @@ import { pool, withDatabaseClient } from '../db'
 import { afterDatabaseCommit } from '../db/commit-effects'
 import { notifyDeviceWork } from '../device-gateway-notify'
 import { foremanAvailable } from '../tenant-data/device-turns'
-import type { ThreadForemanInput, ThreadForemanResult } from '../eve/foreman/contract'
+import type { ForemanStreamChunk, ThreadForemanInput, ThreadForemanResult } from '../eve/foreman/contract'
 import { authorizeForemanDelegation, settleForemanTurn } from '../factory/foreman'
 import { withFactoryTransaction } from '../factory/transaction'
 import type { HostedRuntimeSnapshot } from '../hosted-model-selection'
+import { foremanStreamChanged } from '../live/factory'
 import { threadReadChanged } from '../live/lists'
+import { assertCredentialSafeChat } from '../credentials/chat-guard'
+import { credentialMasker, maskDeep } from '../secrets/mask'
 import { writeTransaction } from '../operations/write-transaction'
 import { withProjectResourceLease } from '../project-resources/store'
 import { requireTaskWorkspace } from '../task-workspace'
@@ -27,6 +30,7 @@ import { maskFactoryNote } from '../factory/note-mask'
 import { runSecretMasker } from '../secrets/runtime'
 import { foremanSettings } from './foreman-input'
 import { admitChildThread, projectHomeResult } from './foreman-home'
+import { extractValidForemanCards, reduceForemanStream } from './foreman-stream'
 import { enqueueForemanWork, type WorkerRequest } from './foreman-work'
 
 type Turn = WorkerRequest & {
@@ -97,6 +101,26 @@ export async function bindForemanSession(input: ThreadForemanInput, sessionId: s
   })
 }
 
+/** Persist bounded incremental streaming chunks on the active hosted Foreman attempt and push live thread invalidation. */
+export async function recordForemanStream(input: ThreadForemanInput, sessionId: string, chunks: readonly ForemanStreamChunk[]) {
+  if (!sessionId || !chunks.length) return
+  await requireTaskWorkspace(input.ownerId, input.workspaceId)
+  const masked = maskDeep(chunks, credentialMasker) as ForemanStreamChunk[]
+  await assertCredentialSafeChat(input.ownerId, masked)
+  await writeTransaction(pool, async client => {
+    const row = await turn(client, input, true)
+    if (row.execution_device_id || row.outcome || row.stop_requested_at || row.session_id !== sessionId) return
+    const { rows: [attempt] } = await client.query<{ stream: unknown }>(
+      `SELECT output->'foremanStream' AS stream FROM factory_attempts WHERE id=$1`, [input.attemptId])
+    const next = reduceForemanStream(attempt?.stream, masked)
+    await client.query(
+      `UPDATE factory_attempts SET output=output || jsonb_build_object('foremanStream', $2::jsonb) WHERE id=$1`,
+      [input.attemptId, JSON.stringify(next)],
+    )
+    await foremanStreamChanged(client, input.threadId, input.ownerId, input.workspaceId)
+  })
+}
+
 type Authority = { deviceId: string; tokenId: string } | 'stop'
 
 async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: string | null,
@@ -153,6 +177,18 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     needsSpec: !research && !sealedReadOnly && needsSpec === true,
   }) : null
   await settleForemanTurn(client, input, input.attemptId, kind)
+  // Always clear ephemeral streaming deltas on settlement so the settled reply is never duplicated.
+  const settledCards = (kind === 'answer' || kind === 'question') && 'cards' in result
+    ? extractValidForemanCards(maskDeep(result.cards, credentialMasker))
+    : []
+  if (settledCards.length) {
+    await client.query(
+      `UPDATE factory_attempts SET output=(output - 'foremanStream') || jsonb_build_object('foremanCards', $2::jsonb) WHERE id=$1`,
+      [input.attemptId, JSON.stringify(settledCards)],
+    )
+  } else {
+    await client.query(`UPDATE factory_attempts SET output=output - 'foremanStream' WHERE id=$1`, [input.attemptId])
+  }
   const work = decision && (row.home_event_id || (previous && !decision.continuation))
     ? await admitChildThread(client,input,row.environment_id,row.message,decision) : input
   const child = work.threadId !== input.threadId

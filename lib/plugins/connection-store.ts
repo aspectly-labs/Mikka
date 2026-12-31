@@ -169,4 +169,22 @@ export class McpConnectionStore {
     if (authorized?.status === 'connected') return this.check(userId, serverId, false)
     return this.detail(userId, serverId)
   }
+
+  /** Fetch one SEP-1865 `ui://` resource from the caller's own Personal MCP server only. */
+  async readResource(userId: string, serverId: string, rawUri: string) {
+    const { parseUiResourceUri, unwrapMcpAppResource } = await import('./mcp-apps')
+    const resourceUri = parseUiResourceUri(rawUri)
+    const installation = await this.owned(userId, serverId)
+    if (!installation.enabled) throw new PluginError('mcpUnavailable', 403)
+    if (installation.transport === 'stdio') throw new PluginError('mcpUnavailable', 400)
+    const result = await runMcpCommand(async () => {
+      const connection = await this.personal.mcpConnection(userId, serverId, installation.revision)
+      if (connection.transport === 'stdio') throw new PluginError('mcpUnavailable', 400)
+      return { url: connection.url, transport: connection.transport, headers: connection.headers, secrets: [...Object.values(connection.headers), connection.url] }
+    }, { resourceUri }, this.dependencies, {
+      ready: async () => { await this.personal.mcpConnection(userId, serverId, installation.revision) },
+      code: error => error instanceof PluginError ? error.code : undefined,
+    })
+    return unwrapMcpAppResource(result as Parameters<typeof unwrapMcpAppResource>[0])
+  }
 }

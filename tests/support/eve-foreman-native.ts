@@ -10,8 +10,11 @@ import type { ThreadForemanInput } from '../../lib/eve/foreman/contract'
 // model provider. It runs the production channel, delivery, hooks and driver.
 export async function prepareForemanFixture(root: string, fixture: string) {
   await mkdir(join(fixture, 'lib/eve/foreman'), { recursive: true })
+  await mkdir(join(fixture, 'lib/genui'), { recursive: true })
+  await mkdir(join(fixture, 'lib/secrets'), { recursive: true })
   for (const file of ['apps/eve/agent/channels/thread-foreman.ts', 'lib/factory/core-blueprint.json',
-    ...['contract', 'session', 'channel', 'model', 'host', 'device'].map(name => 'lib/eve/foreman/' + name + '.ts')])
+    'lib/genui/mcp-app.ts', 'lib/genui/schema.ts', 'lib/secrets/mask.ts',
+    ...['contract', 'session', 'channel', 'model', 'stream-parser', 'host', 'device'].map(name => 'lib/eve/foreman/' + name + '.ts')])
     await writeFile(join(fixture, file), await readFile(join(root, file)))
   await mkdir(join(fixture, 'lib/threads'), { recursive: true })
   await writeFile(join(fixture, 'lib/threads/foreman-home.ts'), `export function waitForBotAnswer(){throw Error('Public Bot interaction forbidden')}`)
@@ -38,6 +41,10 @@ export async function prepareForemanFixture(root: string, fixture: string) {
         return writeFile(path(input), JSON.stringify({...row, sessionId}))
       }
       if (row.sessionId !== sessionId) throw Error('changed session')
+      if (action.kind === 'stream') {
+        await appendFile(path(input)+'.stream', JSON.stringify(action.chunks)+'\\n')
+        return { ok: true }
+      }
       if (row.message === 'detail') await appendFile(join(process.env.FIXTURE_BINDINGS, 'foreman-finished'), '1')
       await writeFile(path(input)+'.out', JSON.stringify({sessionId, result}), { flag:'wx' })
     }
