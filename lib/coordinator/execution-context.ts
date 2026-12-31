@@ -1,5 +1,6 @@
 import messages from '@/messages/en.json'
 import type { PoolDevice } from '../model-order-plan'
+import { byoE2BKeyEnabled } from '../secrets/flag'
 
 /**
  * What the Bot knows each turn about where the person's work can run, so it
@@ -75,6 +76,7 @@ function defaultSource(userId: string, botId: string): ExecutionContextSource {
       }
     },
     e2b: async () => {
+      if (!byoE2BKeyEnabled()) return null
       const [{ pool }, { ownE2BKeySql }] = await Promise.all([import('@/lib/db'), import('@/lib/secrets/e2b-owner-sql')])
       return (await pool.query(`SELECT 1 WHERE ${ownE2BKeySql('$1::text')}`, [userId])).rowCount !== 0
     },
@@ -147,7 +149,7 @@ export function executionContextText(facts: ExecutionFacts): string {
       ? `Allowed models that cannot run right now: ${blocked.map(item => `${item.index + 1}. ${item.entry.agent} ${item.entry.model} (${item.entry.block})`).join('; ')}.`
       : 'No listed model is marked blocked.')
   }
-  if (facts.e2b !== null) lines.push(facts.e2b ? 'The person has their own E2B key.' : 'The person has no E2B key.')
+  if (byoE2BKeyEnabled() && facts.e2b !== null) lines.push(facts.e2b ? 'The person has their own E2B key.' : 'The person has no E2B key.')
   if (facts.hosted && !['ready', 'usage_in_progress', 'usage_concurrency_limit', 'usage_cost_unavailable'].includes(facts.hosted)) lines.push(`Mikka 默认 (the model for Bot chats) cannot answer right now: ${facts.hosted}. The person sees this on the chat.`)
   if (!lines.length) return ''
   lines.push('These are already known: do not ask the person about them; use them, and the tools, to act.')

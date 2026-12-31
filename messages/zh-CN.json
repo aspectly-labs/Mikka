@@ -2556,6 +2556,7 @@
     "messages": "消息",
     "needsModelNoDevice": "优先使用的模型都没有电脑能跑",
     "needsMachineDescription": "先连接或开启一台电脑，或者填入你的 E2B API Key 用云端运行。",
+    "needsMachineDescriptionCloud": "先连接或开启一台电脑。",
     "AdditionalAnswer": "：补充回答",
     "textParagraph": "正文段落",
     "theQuestionDidNotFinishRetryIn": "本次提问未完成，请在原组件中重试。",

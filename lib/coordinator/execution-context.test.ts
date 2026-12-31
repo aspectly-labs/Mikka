@@ -89,6 +89,15 @@ test('a part that fails or is slow is left out, never claimed missing', async ()
   assert.doesNotMatch(text, /Mikka 默认/, 'a passing busy state is not a refusal')
   assert.match(text, /own E2B key/)
   assert.equal(executionContextText({ workspace: null, devices: null, order: null, e2b: null, hosted: null }), '')
+  const previousEdition = process.env.MIKKA_EDITION
+  process.env.MIKKA_EDITION = 'cloud'
+  try {
+    assert.doesNotMatch(executionContextText({ ...facts, e2b: false }), /E2B key/)
+    assert.doesNotMatch(executionContextText({ ...facts, e2b: true }), /E2B key/)
+  } finally {
+    if (previousEdition === undefined) delete process.env.MIKKA_EDITION
+    else process.env.MIKKA_EDITION = previousEdition
+  }
 })
 
 test('a failure the person can act on becomes the words the web keeps under the message', () => {
