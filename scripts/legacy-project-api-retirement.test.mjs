@@ -79,16 +79,16 @@ function assertEveryHttpMethodDeclaresLegacyProjectDeprecation(file, source) {
 /**
  * Exact shrink-only set of remaining legacy `/api/**` project compatibility bridge routes
  * (reduced from 18 -> 11 in Wave 2 Phase-1 retirement, 11 -> 6 in Wave 8 after retiring
- * dead `/api/projects/[projectId]/map/**` read routes, and 6 -> 2 in Wave 12 after retiring
- * dead personal-default-project and service-identity Project routes; ADR 2026-12-06-1325,
- * sunset 2027-03-01).
+ * dead `/api/projects/[projectId]/map/**` read routes, 6 -> 2 in Wave 12 after retiring
+ * dead personal-default-project and service-identity Project routes, and 2 -> 1 in Wave 2
+ * Legacy Retirement after retiring dead `/api/projects/[projectId]/decisions/from-message`
+ * and `POST /api/projects/[projectId]/decisions`; ADR 2026-12-06-1325, sunset 2027-03-01).
  */
 const ALLOWED_LEGACY_PROJECT_ROUTES = [
-  'app/api/projects/[projectId]/decisions/from-message/route.ts',
   'app/api/projects/[projectId]/decisions/route.ts',
 ]
 
-test('Legacy /api/**/project* routes stay strictly bounded to the 2 remaining compatibility bridges and EVERY exported HTTP method emits Stripe deprecation headers', () => {
+test('Legacy /api/**/project* routes stay strictly bounded to the 1 remaining GET-only compatibility bridge and EVERY exported HTTP method emits Stripe deprecation headers', () => {
   const actual = walkRoutes(join(ROOT, 'app/api')).filter(file => /project/i.test(file))
   const unexpected = actual.filter(file => !ALLOWED_LEGACY_PROJECT_ROUTES.includes(file))
   assert.deepEqual(
@@ -102,12 +102,17 @@ test('Legacy /api/**/project* routes stay strictly bounded to the 2 remaining co
     const source = readFileSync(join(ROOT, file), 'utf8')
     assertEveryHttpMethodDeclaresLegacyProjectDeprecation(file, source)
   }
+
+  const decisionsRoute = readFileSync(join(ROOT, 'app/api/projects/[projectId]/decisions/route.ts'), 'utf8')
+  assert.doesNotMatch(decisionsRoute, /\bexport\s+const\s+POST\b/, 'retired POST /api/projects/[projectId]/decisions must not return')
 })
 
 test('Wave 2, Wave 8 & Wave 12 anti-regression: removed fake stubs, dead shells, and retired legacy project routes cannot return', () => {
   assert.equal(existsSync(join(ROOT, 'lib/plugins/skills-and-mcp-contract.ts')), false)
   assert.equal(existsSync(join(ROOT, 'lib/project-resources/device-checkouts.ts')), false)
   for (const retiredPath of [
+    'app/api/projects/[projectId]/decisions/from-message',
+    'app/api/projects/[projectId]/decisions/from-message/route.ts',
     'app/api/projects/[projectId]/map',
     'app/api/projects/[projectId]/map/route.ts',
     'app/api/projects/[projectId]/map/path/route.ts',
@@ -123,6 +128,7 @@ test('Wave 2, Wave 8 & Wave 12 anti-regression: removed fake stubs, dead shells,
     'lib/project-map/read-http.ts',
     'lib/project-map/graph.ts',
     'lib/secrets/project-map-mask.ts',
+    'apps/desktop/src/main/offline.ts',
   ]) {
     assert.equal(existsSync(join(ROOT, retiredPath)), false, `Retired project path must stay deleted: ${retiredPath}`)
   }

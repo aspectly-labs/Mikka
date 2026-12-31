@@ -14,7 +14,7 @@ import { syntheticLocalRequest } from '@/lib/env/hosts'
 import { maskFor, maskForRun } from '@/lib/secrets/runtime'
 import { ProjectMapError, recordDecisionSchema, type DecisionActor, type DecisionSourceInput, type RecordDecisionInput } from './contracts'
 import { projectForIssue, readerId, resolveProjectScope, withProjectWriteScope, type ProjectScope } from './scope'
-import { resolveDecisionSources, readDecisionSource } from './sources'
+import { resolveDecisionSources } from './sources'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 function canonical(value: unknown): string {
@@ -203,8 +203,7 @@ async function persistDecisionInTransaction(
     const id = randomUUID(), now = new Date()
     const eventTimes = resolved.filter(source => ['bot_message', 'group_message', 'run_message', 'question', 'answer', 'acceptance'].includes(source.locator.type))
       .map(source => source.occurredAt.getTime()).filter(Number.isFinite)
-    const occurredAt = actor.kind === 'human' && actor.originalMessageAt ? actor.originalMessageAt
-      : captureMode === 'reconstructed' && eventTimes.length ? new Date(Math.max(...eventTimes)) : now
+    const occurredAt = captureMode === 'reconstructed' && eventTimes.length ? new Date(Math.max(...eventTimes)) : now
     await tx.insert(projectDecisions).values({
       id, ownerId: userId, workspaceId, projectId: scope.projectId, issueId, factoryTaskId, runId,
       kind: input.kind, title: input.title, summary: input.summary, reason: input.reason,
@@ -266,13 +265,4 @@ export async function listProjectDecisions(scope: ProjectScope, limit = 100) {
     readable.push({ ...decision, sources: references })
   }
   return maskFor({ workspaceId: scope.workspaceId, ownerId: scope.userId }, readable)
-}
-
-export async function markMessageAsDecision(actor: Extract<DecisionActor, { kind: 'human' }>, projectId: string, input: RecordDecisionInput, locator: Parameters<typeof readDecisionSource>[1]) {
-  const scope = await resolveProjectScope(actor.user, projectId, actor.workspaceId)
-  const source = await readDecisionSource(scope, locator)
-  if (!source || !['bot_message', 'group_message', 'run_message', 'question', 'answer', 'acceptance'].includes(locator.type)) unavailable()
-  return recordProjectDecision({ ...actor, originalMessageAt: source.occurredAt }, { ...input, projectId, workspaceId: actor.workspaceId, sources: [
-    ...(input.sources ?? []), { role: 'evidence', source: locator },
-  ] })
 }

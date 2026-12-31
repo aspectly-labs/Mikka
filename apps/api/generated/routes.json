@@ -2273,19 +2273,9 @@
       "template": "/api/projects/[projectId]/decisions",
       "source": "app/api/projects/[projectId]/decisions/route.ts",
       "methods": [
-        "GET",
-        "POST"
+        "GET"
       ],
-      "sourceHash": "d37dfb649d7f7093ac6b4ad0250af9afa6741620bca5bf1b94164511fa7a9643"
-    },
-    {
-      "path": "/mikka/api/projects/[projectId]/decisions/from-message",
-      "template": "/api/projects/[projectId]/decisions/from-message",
-      "source": "app/api/projects/[projectId]/decisions/from-message/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "1d105a1bb862cf3715a95bfabcfe985b6f4ad638478945097d5b6ecf9cb427b0"
+      "sourceHash": "3181a0342c0bfeee7085b3ff9b344285c9a9660cd8d7699e5ad68575b61960ef"
     },
     {
       "path": "/mikka/api/rpc",

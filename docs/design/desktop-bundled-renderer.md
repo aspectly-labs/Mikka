@@ -2,8 +2,8 @@
 
 This implementation reference tracks [#1415](https://github.com/alexj11324/Mikka/issues/1415) and the
 [2026-11-05 decision](decisions/2026-11-05-1615-desktop-bundled-renderer.md).
-`apps/desktop/src/main/index.ts` selects the bundled renderer by default.
-`MIKKA_DESKTOP_RENDERER=hosted` selects the retained hosted path. The baseline
+`apps/desktop/src/main/index.ts` loads the bundled `mikka://app` renderer exclusively
+(the transitional `MIKKA_DESKTOP_RENDERER=hosted` fallback has been retired). The baseline
 inventory and validation plan record the architecture change's original scope.
 
 ## Baseline inventory

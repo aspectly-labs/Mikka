@@ -101,22 +101,9 @@ Node `node-server` 构建仍用于自托管及本地真实运行验收。Cloudfl
 不能通过删除数据、清空迁移账本或把未完成 Workflow 重定向到另一版本来回退。
 公司发布与后端回滚步骤见[私有运维入口](README.md)。
 
-桌面 renderer 的现成回退开关为 `MIKKA_DESKTOP_RENDERER=hosted`。在 macOS 上先完全退出 Mikka，再直接启动应用包内的可执行文件，使进程实际继承该变量（安装位置不同时相应调整路径）：
-
-```sh
-env MIKKA_DESKTOP_RENDERER=hosted /Applications/Mikka.app/Contents/MacOS/Mikka
-```
-
-恢复默认 bundled 时，再次完全退出应用后运行：
-
-```sh
-env -u MIKKA_DESKTOP_RENDERER /Applications/Mikka.app/Contents/MacOS/Mikka
-```
-
-按 Owner 指定目标执行后端回滚时，可配合此开关切回 hosted renderer；开关本身不回滚后端或数据库。参见 [桌面 README](../../apps/desktop/README.md#transition-and-rollback)。
+桌面客户端仅保留本地 bundled（`mikka://app`）渲染路径，过渡期 `MIKKA_DESKTOP_RENDERER=hosted` 回退开关已退役；桌面回退通过正常发布/回滚上一稳定安装包完成，不回退服务端或数据库。参见 [桌面 README](../../apps/desktop/README.md)。
 
 回退前确认目标版本支持现有 schema 和队列合同；不能证明兼容时，先修复兼容性。
-桌面 renderer 开关只切换客户端呈现方式，不回退服务端或数据库。
 
 ## 验收与证据边界
 

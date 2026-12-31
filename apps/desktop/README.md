@@ -156,15 +156,11 @@ account. The renderer CSP has no server origin: the page reaches servers only
 through main. `servers.json` beside the vault holds the sign-in target and each
 server's public name and version, never a credential. Settings › 账户 › 服务器
 switches (sign in on another server as another account) and disconnects (signs
-out every account on that server). The hosted rollback renderer
-(`MIKKA_DESKTOP_RENDERER=hosted`) stays on the built-in server.
+out every account on that server).
 
-## Transition and rollback
+## Profiles and protocol
 
-Bundled mode is the default. Set `MIKKA_DESKTOP_RENDERER=hosted` when launching
-to select the previous hosted window implementation. Its existing browser
-session and `/api/desktop/finish` exchange remain compatible. Remove the variable
-to return to bundled mode; application data stays on the same backend.
+Desktop always renders the bundled local UI on `mikka://app`.
 
 For an isolated profile, `MIKKA_USER_DATA_DIR` accepts an absolute directory.
 Do not point a test run at the production profile. `Mikka Dev` disables all
@@ -172,8 +168,7 @@ production desktop updater checks, launch gates and daemon update attempts.
 
 RPC protocol versions 1 and 0 are accepted. The server's fixed
 `desktop_client_update_required` response stops incompatible calls and offers
-an App update. The old hosted renderer remains supported independently of this
-wire protocol. The generated action manifest and explicit Zod registry are
+an App update. The generated action manifest and explicit Zod registry are
 checked together; changing a server export cannot silently omit its desktop
 client operation.
 
@@ -187,8 +182,8 @@ harness input only; downloadable and release Apps retain the inspector fuse.
 
 Before account acceptance, `test/native-crypto.mjs` launches that same final
 package in three independent macOS processes. Main encrypts random non-credential
-canaries, then later processes must decrypt them across a second profile and a
-hosted-to-bundled restart. The probe uses the real asynchronous OS storage API,
+canaries, then later processes must decrypt them across a second profile and
+process restart. The probe uses the real asynchronous OS storage API,
 reports only checks/counts and closed error categories, and never sends plaintext
 or ciphertext to the renderer. Availability alone does not satisfy the check.
 
