@@ -308,7 +308,8 @@ export async function startThread(input: import('@/lib/threads/foreman-input').F
   const reader = await getWorkspaceReader()
   await requireThreadHumanSession(reader.id)
   const { startFactoryThread } = await import('@/lib/threads/foreman-intake')
-  return actAs(reader, () => startFactoryThread({ ownerId: reader.id, workspaceId: reader[tokenWorkspace] }, input))
+  const { threadId, duplicate } = await actAs(reader, () => startFactoryThread({ ownerId: reader.id, workspaceId: reader[tokenWorkspace] }, input))
+  return { threadId, duplicate }
 }
 
 type ThreadReplyInput = Omit<ThreadMessageInput, 'runId'> & { threadId: string }

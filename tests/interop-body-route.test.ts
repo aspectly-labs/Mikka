@@ -31,7 +31,8 @@ before(async () => {
     createDirectThread: async (principal: { workspaceId: string }, input: Record<string, unknown>) => {
       threadCreates.push({ input })
       return {
-        eventId: '7f8fad5b-d9cb-469f-a165-70867728950e',
+        threadId: '7f8fad5b-d9cb-469f-a165-70867728950e',
+        eventId: '8f8fad5b-d9cb-469f-a165-70867728950e',
         botId: BOT,
         workspaceId: principal.workspaceId,
         requestId: (input.requestId as string) ?? '6f8fad5b-d9cb-469f-a165-70867728950e',
@@ -163,8 +164,10 @@ test('POST /api/v1/threads enforces threads:write scope, validates body/Idempote
     assert.equal(ok.headers.get('x-mikka-api-version'), '1')
     assert.equal(ok.headers.get('x-mikka-api-floor'), '0')
     assert.equal(ok.headers.get('idempotency-key'), key)
-    const payload = await ok.json() as { status: string; requestId: string; duplicate: boolean }
+    const payload = await ok.json() as { status: string; threadId: string; eventId: string; requestId: string; duplicate: boolean }
     assert.equal(payload.status, 'accepted')
+    assert.equal(payload.threadId, '7f8fad5b-d9cb-469f-a165-70867728950e')
+    assert.equal(payload.eventId, '8f8fad5b-d9cb-469f-a165-70867728950e')
     assert.equal(payload.requestId, key)
     assert.equal(payload.duplicate, false)
     assert.equal(threadCreates.length, 1)

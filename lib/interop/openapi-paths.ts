@@ -130,6 +130,7 @@ function threadAndBotPaths(): OpenApiObject {
           '202': jsonResponse('Thread submission accepted.', { $ref: '#/components/schemas/CreateThreadResponse' }, true),
           ...COMMON_ERRORS,
           '400': { $ref: '#/components/responses/BadRequest' },
+          '409': { $ref: '#/components/responses/Conflict' },
           '413': { $ref: '#/components/responses/RequestPayloadTooLarge' },
         },
       },

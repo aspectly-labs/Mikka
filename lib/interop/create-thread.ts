@@ -1,23 +1,29 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
-import { db, pool } from '@/lib/db'
+import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
-import { SubmissionConflictError } from '@/lib/coordinator/record-submission'
-import { recordPersonalSubmission } from '@/lib/coordinator-submission'
-import { taskDestinationSchema } from '@/lib/task-destination'
+import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
 import { taskRunSettingsSchema } from '@/lib/task-run-settings-schema'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
-import { assertCredentialSafeChat } from '@/lib/credentials/chat-guard'
+import { readOwnedBotEnvironment } from '@/lib/tenant-data/bot-ownership'
+import { startFactoryThreadWithAttempt } from '@/lib/threads/foreman-intake'
 import { ThreadInvariantError } from '@/lib/threads/invariants'
-import { admitHostedBotMessage, lockBotChat } from '@/lib/threads/foreman-home'
-import { ensureBotHomeThread } from '@/lib/threads/store'
 import { InteropError } from './errors'
 import { admitPrincipal, type InteropPrincipal } from './principal'
 
 const normalizedUuid = z.uuid().transform(value => value.toLowerCase())
+
+function normalizeMachine(machine?: TaskDestination): TaskDestination | undefined {
+  if (!machine) return undefined
+  if (machine.kind === 'cloud') return machine
+  return {
+    kind: 'device',
+    deviceId: machine.deviceId.toLowerCase(),
+    ...(machine.agentId ? { agentId: machine.agentId.toLowerCase() } : {}),
+  }
+}
 
 /**
  * Direct Thread creation payload for `POST /api/v1/threads` (#4072 / #4066).
@@ -29,7 +35,7 @@ const createThreadInputSchema = z.strictObject({
   environmentId: normalizedUuid.optional(),
   botId: normalizedUuid.optional(),
   model: taskRunSettingsSchema.shape.model,
-  machine: taskDestinationSchema.optional(),
+  machine: taskDestinationSchema.transform(normalizeMachine).optional(),
 })
 type CreateThreadInput = z.infer<typeof createThreadInputSchema>
 
@@ -45,14 +51,42 @@ export function extractCreateThreadInput(
   return parsed.data
 }
 
+function mapStartThreadError(error: unknown): never {
+  if (error instanceof InteropError) throw error
+  if (error instanceof ThreadInvariantError) throw new InteropError('interop_invalid_request', { cause: error })
+  if (error instanceof ActionFailureError) {
+    if (error.code === 'botNotFound' || error.code === 'workspaceAccessDenied' || error.code === 'authRequired')
+      throw new InteropError('interop_not_found', { cause: error })
+    if (error.code === 'threadModelUnavailable' || error.code === 'coordinatorUnavailable' || error.code === 'executionPlaceInvalid')
+      throw new InteropError('interop_send_unavailable', { detail: 'bot_unavailable', cause: error })
+    if (error.code === 'threadCannotContinue')
+      throw new InteropError('interop_send_unavailable', { detail: 'thread_cannot_continue', cause: error })
+    throw new InteropError('interop_invalid_request', { cause: error })
+  }
+  throw error
+}
+
 export async function createDirectThread(
   principal: Extract<InteropPrincipal, { kind: 'account' }>,
   input: CreateThreadInput,
 ) {
   await admitPrincipal(principal)
   const { userId, workspaceId } = principal
-  const { message, environmentId, model, machine, requestId = randomUUID() } = input
-  const botId = await chatBotId(userId, input.botId, workspaceId)
+  const { message, model } = input
+  const requestId = (input.requestId ?? randomUUID()).toLowerCase()
+  const environmentId = input.environmentId?.toLowerCase()
+  const requestedBotId = input.botId?.toLowerCase()
+  const machine = normalizeMachine(input.machine)
+
+  if (machine?.kind === 'cloud' && machine.provider === 'cloudflare')
+    throw new InteropError('interop_invalid_request')
+
+  let botId: string
+  try {
+    botId = (await chatBotId(userId, requestedBotId, workspaceId)).toLowerCase()
+  } catch (error) {
+    mapStartThreadError(error)
+  }
 
   if (environmentId) {
     const environment = await workspacePool.query(
@@ -62,48 +96,48 @@ export async function createDirectThread(
   }
   if (machine?.kind === 'device') {
     const device = await pool.query(
-      `SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='local' AND d.enabled
+      `SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
         AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM agents a
           WHERE a.id=$3 AND a."deviceId"=d.id AND a."userId"=d."ownerId"))`,
       [machine.deviceId, userId, machine.agentId ?? null])
     if (!device.rowCount) throw new InteropError('interop_not_found')
   }
 
-  let recorded
+  // Fail closed on foreign/missing Bot or mismatched Environment before model resolution.
+  const owner = { ownerId: userId, workspaceId }
+  const bot = await readOwnedBotEnvironment(pool, owner, botId)
+  if (!bot) throw new InteropError('interop_not_found')
+  if (!bot.environmentId || (environmentId && environmentId !== bot.environmentId.toLowerCase()))
+    throw new InteropError('interop_invalid_request')
+
+  let started: { threadId: string; attemptId: string; duplicate: boolean }
   try {
-    await assertCredentialSafeChat(userId, message)
-    recorded = await db.transaction(async tx => {
-      // Personal submissions deduplicate per Bot. The request ID is account-wide.
-      if (input.requestId) {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'direct-thread:' + userId + ':' + requestId}, 0))`)
-        const previous = await tx.execute(sql`SELECT 1 FROM coordinator_events
-          WHERE "userId"=${userId} AND kind='user_message' AND payload->>'submissionId'=${requestId}
-            AND "botId" IS DISTINCT FROM ${botId}::uuid LIMIT 1`)
-        if (previous.rows.length) throw new InteropError('interop_invalid_request')
-      }
-      await lockBotChat(tx, { ownerId: userId, botId })
-      // The home writer locks the active, owned Bot in this Workspace until commit.
-      const home = await ensureBotHomeThread(tx, { workspaceId, ownerId: userId, botId })
-      if (!home) throw new InteropError('interop_not_found')
-      if (environmentId && environmentId !== home.environmentId) throw new InteropError('interop_invalid_request')
-      const submission = await recordPersonalSubmission(tx, userId, message, {
-        botId, submissionId: requestId, filesValidated: true, taskDestination: machine,
-        threadRunSettings: environmentId || model ? { ...(environmentId && { environmentId }), ...(model && { model }) } : undefined,
-      })
-      if (!submission.duplicate) await admitHostedBotMessage(tx, { ownerId: userId, workspaceId, botId }, submission.eventId, undefined, { message })
-      return submission
-    })
+    started = await startFactoryThreadWithAttempt(
+      owner,
+      {
+        expectedOwnerId: userId,
+        expectedWorkspaceId: workspaceId,
+        requestId,
+        botId,
+        environmentId: environmentId ?? null,
+        message,
+      },
+      machine || model ? { machine, model } : undefined,
+    )
   } catch (error) {
-    if (error instanceof SubmissionConflictError || error instanceof ActionFailureError || error instanceof ThreadInvariantError)
-      throw new InteropError('interop_invalid_request', { cause: error })
-    throw error
+    mapStartThreadError(error)
   }
-  if (!recorded.duplicate) {
-    const { wakeCoordinator } = await import('@/lib/coordinator/wake')
-    await wakeCoordinator(userId)
-  }
+
   return {
-    ...recorded, botId, workspaceId, requestId, status: 'accepted' as const,
-    environmentId: environmentId ?? null, model: model ?? null, machine: machine ?? null,
+    threadId: started.threadId,
+    eventId: started.attemptId,
+    duplicate: started.duplicate,
+    botId,
+    workspaceId,
+    requestId,
+    status: 'accepted' as const,
+    environmentId: environmentId ?? null,
+    model: model ?? null,
+    machine: machine ?? null,
   }
 }

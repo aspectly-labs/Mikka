@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 11,
+  "count": 10,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -12,7 +12,6 @@
     "export::lib/account/delete.ts::OWNER_COLUMNS",
     "export::lib/computer/e2b-provider.ts::computerWorkerSha",
     "export::lib/computer/e2b-provider.ts::killComputer",
-    "export::lib/computer/e2b-provider.ts::viewerGrant",
-    "export::lib/project-resources/contracts.ts::ENVIRONMENT_NETWORK_ACCESS"
+    "export::lib/computer/e2b-provider.ts::viewerGrant"
   ]
 }

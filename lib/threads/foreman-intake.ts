@@ -193,38 +193,66 @@ async function deliver(receipt: Receipt) {
       await (await import('./foreman-runtime')).failUnopenedForeman(receipt.input)
     }
   }
-  return { threadId: receipt.input.threadId, duplicate: receipt.duplicate }
+  return { threadId: receipt.input.threadId, attemptId: receipt.input.attemptId, duplicate: receipt.duplicate }
 }
 
-export async function startFactoryThread(
+const threadReceipt = ({ threadId, duplicate }: { threadId: string; duplicate: boolean }) => ({ threadId, duplicate })
+
+export async function startFactoryThreadWithAttempt(
   owner: Owner,
   input: unknown,
-  source?: NonNullable<ForemanSettings['reference']> & { sourceRunId: string; messageId: string | null },
-  automation?: ForemanSettings['automation'],
-  afterCommit?: (fn: () => Promise<void>) => void,
+  options?: {
+    reference?: NonNullable<ForemanSettings['reference']> & { sourceRunId: string; messageId: string | null }
+    machine?: ForemanSettings['machine']
+    model?: ForemanSettings['model']
+    automation?: ForemanSettings['automation']
+    afterCommit?: (fn: () => Promise<void>) => void
+  },
 ) {
   const parsed = factoryThreadStart.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { message, botId, environmentId, delivery, needsSpec, repositoryKey, foremanModel } = parsed.data
-  const parsedAutomation = automation ? foremanAutomation.parse(automation) : undefined
-  // Replay binds to the chosen source and automation trigger, even when two
-  // messages have the same text. A later reply cannot change a prior excerpt.
+  const source = options?.reference
+  const parsedMachine = options?.machine !== undefined ? foremanSettings.shape.machine.safeParse(options.machine) : undefined
+  const parsedModel = options?.model !== undefined ? foremanSettings.shape.model.safeParse(options.model) : undefined
+  if ((parsedMachine && !parsedMachine.success) || (parsedModel && !parsedModel.success))
+    throw new ActionFailureError('validationGeneric')
+  const machine = parsedMachine?.data
+  const model = parsedModel?.data
+  const parsedAutomation = options?.automation ? foremanAutomation.parse(options.automation) : undefined
+  // Replay binds to the chosen source, automation trigger, and authorized overrides, even when two messages have the same text.
   const data = {
-    ...(source ? { ...parsed.data, sourceRunId: source.sourceRunId, messageId: source.messageId, threadId: source.threadId } : parsed.data),
+    ...parsed.data,
+    ...(source ? { sourceRunId: source.sourceRunId, messageId: source.messageId, threadId: source.threadId } : {}),
+    ...(machine ? { machine } : {}),
+    ...(model ? { model } : {}),
     ...(parsedAutomation ? { automation: parsedAutomation } : {}),
   }
   const req = { ...request(owner, data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
   const existing = await replay(pool, req)
   const reference = source && { threadId: source.threadId, quote: source.quote }
-  const settings: ForemanSettings = { delivery, needsSpec, repositoryKey, foremanModel, reference, automation: parsedAutomation }
+  const settings: ForemanSettings = {
+    delivery, needsSpec, repositoryKey, foremanModel, reference,
+    ...(machine ? { machine } : {}),
+    ...(model ? { model } : {}),
+    ...(parsedAutomation ? { automation: parsedAutomation } : {}),
+  }
   const receipt = existing ?? await admit(req, settings, await prepare(req, botId, settings), {
     botId, environmentId, surface: parsed.data.surface, expectedQuestionId: parsed.data.expectedQuestionId,
   })
-  if (afterCommit) {
-    afterCommit(async () => { await deliver(receipt) })
-    return { threadId: receipt.input.threadId, duplicate: receipt.duplicate }
+  if (options?.afterCommit) {
+    options.afterCommit(async () => { await deliver(receipt) })
+    return { threadId: receipt.input.threadId, attemptId: receipt.input.attemptId, duplicate: receipt.duplicate }
   }
   return deliver(receipt)
+}
+
+export async function startFactoryThread(
+  owner: Owner,
+  input: unknown,
+  options?: Parameters<typeof startFactoryThreadWithAttempt>[2],
+) {
+  return threadReceipt(await startFactoryThreadWithAttempt(owner, input, options))
 }
 
 function carryAutomationPolicy(settings: ForemanSettings) {
@@ -257,16 +285,18 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
     requestId,threadId,runId,text,source:'queue' as const}
   const req = request(owner, input, text)
   const { existing, previous: prior } = await replySource(req,threadId,runId)
-  if (existing) return deliver(existing)
+  if (existing) return threadReceipt(await deliver(existing))
   if (prior.attemptId && (!prior.outcome || prior.outcome === 'question')) return null
   const settings = foremanSettings.parse(prior.settings)
   delete settings.workerModel
   carryAutomationPolicy(settings)
+  delete settings.machine
+  delete settings.model
   if (prior.attemptId && !settings.foremanModel) throw new ActionFailureError('threadModelUnavailable')
   const runtime = await prepare(req,prior.botId,settings,prior.host)
-  return deliver(await admit(req, settings, runtime, {
+  return threadReceipt(await deliver(await admit(req, settings, runtime, {
     threadId, expectedTurnId:prior.attemptId, expectedLatestRunId:runId, botId:prior.botId, environmentId:prior.environmentId,
-  }))
+  })))
 }
 
 async function assertWorkerOffer(owner:Owner, threadId:string, runId:string, choice:ThreadModelChoice) {
@@ -289,11 +319,15 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   const { threadId, expectedTurnId, expectedLatestRunId, text, foremanModel } = parsed.data
   const req = request(owner, parsed.data, text)
   const { existing, previous } = await replySource(req,threadId,expectedLatestRunId)
-  if (existing) return deliver(existing)
+  if (existing) return threadReceipt(await deliver(existing))
   if (previous.attemptId !== expectedTurnId) throw new ActionFailureError('threadReplaced')
   const settings = foremanSettings.parse(previous.settings)
   delete settings.reference
   carryAutomationPolicy(settings)
+  if (previous.outcome !== 'question') {
+    delete settings.machine
+    delete settings.model
+  }
   // The worker choice is private to this submission. No funding source is
   // handed to Eve, or copied to an unrelated answer or a later stage.
   settings.workerModel = parsed.data.workerModel
@@ -302,7 +336,7 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   if (foremanModel) settings.foremanModel = foremanModel
   if (previous.attemptId && !settings.foremanModel) throw new ActionFailureError('threadModelUnavailable')
   const runtime = await prepare(req, previous.botId, settings, previous.host)
-  return deliver(await admit(req, settings, runtime, {
+  return threadReceipt(await deliver(await admit(req, settings, runtime, {
     threadId, expectedTurnId, expectedLatestRunId, botId: previous.botId, environmentId: previous.environmentId,
-  }))
+  })))
 }
