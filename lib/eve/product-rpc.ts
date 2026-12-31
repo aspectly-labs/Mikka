@@ -1,5 +1,6 @@
 import { internalEveHeaders } from './auth'
 import type { EveScope } from './scope'
+import type { ThreadForemanOperation } from './foreman/contract'
 import type { HostedApiKeySnapshot, HostedRuntimeSnapshot } from '../hosted-model-selection'
 import type { TurnOutcome } from 'eve/events'
 import type { asSchema } from 'ai'
@@ -14,7 +15,7 @@ import { snapshotMailboxTools } from '../personal-mailbox-capability'
 
 export interface ProductCatalogueEntry { name:string; description:string; inputSchema:Awaited<ReturnType<typeof asSchema>['jsonSchema']>; needsApprovalReview?:boolean }
 export type ProductOperation = {operation:'approval'|'execute'|'finish';sessionId:string;turnId:string;executionId?:string;name?:string;input?:unknown;callId?:string;outcome?:TurnOutcome;messages?:unknown[];webSearchModel?:HostedApiKeySnapshot|null} | ProductCatalogueOperation
-  | z.input<typeof eveAttachmentOperation>
+  | z.input<typeof eveAttachmentOperation> | ThreadForemanOperation
 
 /** Business actions execute on the app host, whose Workflow World owns task jobs. */
 export async function productRpc<T>(scope:EveScope,operation:ProductOperation,signal?:AbortSignal):Promise<T> {

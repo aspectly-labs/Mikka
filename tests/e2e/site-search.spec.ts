@@ -342,7 +342,7 @@ test('searchable task grants no colleague thread content, old history or private
   // This is not an HTTP action claim and does not replace auth/permission implementations.
   const script = `
     import assert from 'node:assert/strict'
-    import { pollIssueThreads, getIssueThread, sendIssueThreadReply } from './app/actions/agents.ts'
+    import { pollIssueThreads, getIssueThread, replyToThread } from './app/actions/agents.ts'
     import { actAs } from './lib/acting-user.ts'
     import { eq } from 'drizzle-orm'
     import { db, pool as applicationPool } from './lib/db/index.ts'
@@ -363,10 +363,10 @@ test('searchable task grants no colleague thread content, old history or private
       assert.ok(!JSON.stringify(rows).includes('BOUNDARY_PRIVATE_'))
       const denied = error => error?.code === 'runNotFound'
       await assert.rejects(actAs(ownerReader, () => getIssueThread(boundary.issue, boundary.run)), denied)
-      assert.equal((await actAs(ownerReader, () => sendIssueThreadReply({ issueId: boundary.issue, runId: boundary.run, text: 'must not be written' }))).error, 'runNotFound')
+      const own = await actAs(outsiderReader, () => getIssueThread(boundary.issue, boundary.run))
+      assert.equal((await actAs(ownerReader, () => replyToThread({ threadId: own.thread.threadId, text: 'must not be written' }))).error, 'runNotFound')
       const messages = await db.select({ id: runMessages.id }).from(runMessages).where(eq(runMessages.runId, boundary.run)).limit(1)
       assert.deepEqual(messages, [])
-      const own = await actAs(outsiderReader, () => getIssueThread(boundary.issue, boundary.run))
       assert.equal(own.thread.prompt, 'BOUNDARY_PRIVATE_PROMPT')
       assert.ok(JSON.stringify(own.chunks).includes('BOUNDARY_PRIVATE_CHUNK'))
       console.log('search131 merged311 real actions: task owner sees metadata only; colleague read/send runNotFound; zero messages; thread owner reads real chunks')

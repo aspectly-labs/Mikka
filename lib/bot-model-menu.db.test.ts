@@ -31,6 +31,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
   try {
     await pool.query(`CREATE TABLE "user" (id text PRIMARY KEY); INSERT INTO "user" VALUES ('alice'),('bob');
       CREATE TABLE devices (id uuid PRIMARY KEY,"ownerId" text,kind text,"removedAt" timestamptz,"lastSeenAt" timestamptz,"sessionOpenedAt" timestamptz,"sessionClosedAt" timestamptz,enabled boolean,"deviceType" text,name text,harnesses jsonb,"createdAt" timestamptz DEFAULT now());
+      CREATE TABLE bot_device_models (device_id uuid REFERENCES devices(id) ON DELETE CASCADE);
       CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"createdAt" timestamptz DEFAULT now());
       CREATE TABLE mikka_workspaces (id uuid PRIMARY KEY,kind text NOT NULL DEFAULT 'team' CHECK (kind IN ('personal','team')),name text NOT NULL DEFAULT 'Team', "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
       CREATE TABLE mikka_workspace_members ("workspaceId" uuid,"userId" text,name text,status text);
@@ -39,6 +40,9 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     for (const file of ["20261101140000_coordinator_bots.sql", "20261030193000_device_enrollment_management.sql", "20261030200610_execution_rules.sql", "20261030233002_byos_model_catalog.sql", "20261101001200_bot_model_hosted_choice.sql", "20261101001200_bot_model_hosted_choice.sql", "20261101020201_workspace_personal_policies.sql", "20261101020202_bot_archive.sql", "20261101021000_model_api_keys.sql", "20261101021100_bot_api_key_choice.sql", "20261102120000_model_api_key_models_error.sql", "20261102190000_model_api_key_responses_api.sql", "20261115175552_bot_model_choices_credits_model.sql", "20261115204738_model_gateway_tokens.sql", "20261120044916_bot_settings.sql", "20261108120101_enabled_models.sql", "20261031050732_workspace_deletion_guards.sql", "20261125212629_bot_model_choices_service_tier.sql", "20261125234000_chat_model_modes_and_preferred_routes.sql"])
       await pool.query(await readFile(new URL(`../drizzle/${file}`, import.meta.url), "utf8"));
     await pool.query(await readFile(new URL("../drizzle/20261127230400_api_key_web_search_preference.sql", import.meta.url), "utf8"));
+    const preserveChoices = await readFile(new URL("../drizzle/20261230043322_preserve_bot_model_choices.sql", import.meta.url), "utf8");
+    await pool.query(preserveChoices);
+    await pool.query(preserveChoices);
     const daybreakSql = await readFile(new URL("../drizzle/20261126165656_daybreak_access_and_choice.sql", import.meta.url), "utf8");
     await pool.query(daybreakSql);
     await pool.query(daybreakSql);
@@ -62,15 +66,16 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     ];
     let readCatalogue = async () => catalogue;
     gatewayCatalog(t, () => readCatalogue());
-    // Points and their fallback have their own tests: here Mikka 额度 has points.
+    // Controls the balance and the default for a Bot without a saved choice.
     let hostedPoints = 98;
-    let pointsChoice: { kind: "api_key"; keyId: string; model: string } | null = null;
-    const pointsFallback = (await import("./points-fallback")).pointsFallback;
-    let readFallback: typeof pointsFallback = async () => pointsChoice;
-    mock.module(new URL("./points-fallback.ts", import.meta.url).href, { namedExports: { hostedPointsRefusal: async () => hostedPoints > 0 ? null : "points_exhausted", pointsFallback: (...args: Parameters<typeof pointsFallback>) => readFallback(...args), hostedPointsHere: async () => ({ points: hostedPoints }) } });
+    let hostedRefusal: import("./billing/hosted-usage").HostedRefusal | undefined;
+    let initialKey: { keyId: string; model: string } | null = null;
+    const initialBotKey = (await import("./points-fallback")).initialBotKey;
+    let readInitialKey: typeof initialBotKey = async () => initialKey;
+    mock.module(new URL("./points-fallback.ts", import.meta.url).href, { namedExports: { hostedPointsRefusal: async () => hostedRefusal ?? (hostedPoints > 0 ? null : "points_exhausted"), initialBotKey: (...args: Parameters<typeof initialBotKey>) => readInitialKey(...args), hostedPointsHere: async () => ({ points: hostedPoints, refusal: hostedRefusal }) } });
     const { ExecutionSettings } = await import("./execution-settings");
     const { botModelMenu } = await import("./bot-model-menu");
-    const { botModelPreference } = await import("./bot-model-choice");
+    const { botModelPreference, confirmBotModel } = await import("./bot-model-choice");
     const { creditsOptionId } = await import("./bot-model-menu-view");
     const CREDITS_MODEL = "anthropic/claude-sonnet-5.5", CREDITS = creditsOptionId(CREDITS_MODEL);
     const { freezeBotModel } = await import("./bot-model-selection");
@@ -100,9 +105,9 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     };
     const claude = await connection("alice", workspace, "claude", "connected", quota(0.2, FUTURE));
     const codex = await connection("alice", workspace, "codex");
-    await pool.query(`UPDATE byos_connections SET "accountLabel"='alice-claude@example.test' WHERE id=$1`, [claude]);
     const gone = await connection("alice", workspace, "claude", "disconnected");
     const bobs = await connection("bob", workspace, "claude");
+    await pool.query(`UPDATE byos_connections SET "accountLabel"='alice-claude@example.test' WHERE id IN ($1,$2)`, [claude, bobs]);
     const otherWs = await connection("alice", elsewhere, "claude");
     const sonnet = await binding("alice", workspace, claude, "claude-sonnet-fixture", "claude_cpa");
     const opus = await binding("alice", workspace, claude, "claude-opus-fixture", "claude_cpa");
@@ -136,13 +141,13 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.equal(calls.filter(([sql]) => typeof sql === "string" && /FROM bot_model_choices\b/.test(sql)).length, 1,
       "one menu reads the scoped preference row once");
     assert.deepEqual(Object.keys(menu).sort(), ["chat", "current", "groups", "models", "preferredRoutes"], "ordinary menu exposes additive picker fields without favorites");
-    await t.test("an empty menu reuses raw credential reads in the real points fallback", async () => {
+    await t.test("an empty menu reuses raw credential reads to derive the initial key", async () => {
       await pool.query(`CREATE TABLE model_order_settings ("ownerId" text,"workspaceId" uuid,location text,customized boolean,"preferredHarness" text,"autoModelRouting" boolean)`);
       await pool.query(`INSERT INTO "user" VALUES ('empty')`);
       const emptyScope = { ownerId: "empty", workspaceId: workspace };
       const reads: string[] = [];
       const snapshotPool = { query: new Proxy(pool.query, { apply(target, _receiver, args) { reads.push(String(args[0])); return Reflect.apply(target, pool, args) } }) } as Pool;
-      readFallback = pointsFallback;
+      readInitialKey = initialBotKey;
       try {
         const empty = await botModelMenu(snapshotPool, new ExecutionSettings(snapshotPool), emptyScope, null);
         assert.equal(empty.current.kind, "none");
@@ -152,7 +157,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         assert.equal(reads.filter(sql => /FROM model_api_keys\s+WHERE/.test(sql)).length, 1);
         assert.equal(reads.filter(sql => /model_api_key_shares/.test(sql)).length, 0);
         assert.equal(reads.filter(sql => /FROM model_order_settings/.test(sql)).length, 1);
-      } finally { readFallback = async () => pointsChoice; }
+      } finally { readInitialKey = async () => initialKey; }
     });
     await t.test("preference and credential reads finish while the hosted catalogue is pending", async () => {
       const preferenceRead = Promise.withResolvers<void>();
@@ -306,11 +311,11 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         }
         await restorePro();
         hostedPoints = 0;
-        readFallback = async () => ({ kind: "subscription", bindingId: gpt, model: "gpt-fixture" });
+        readInitialKey = async () => { throw new Error("an existing credits pick cannot select an initial key"); };
         await assert.rejects(freeze(), { code: "executionModelUnknown" });
       } finally {
         hostedPoints = 98;
-        readFallback = async () => pointsChoice;
+        readInitialKey = async () => initialKey;
         readCatalogue = async () => catalogue;
       }
       assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, true);
@@ -387,17 +392,40 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.equal(picked.current.id, optionFor(picked, "claude-opus-fixture"));
     assert.equal(picked.current.chosen, true);
 
-    // 5. A disappeared preference shows the same actual fallback the next run freezes.
+    await t.test("matching subscription names distinguish every route and the current account", async () => {
+      await pool.query(`UPDATE byos_connections SET "accountLabel"='alice-claude@example.test' WHERE id=$1`, [otherWs]);
+      try {
+        const { groups, current } = await botModelMenu(pool, settings, alice, botA);
+        const [first, second] = groups;
+        assert.notEqual(first.credentialLabel, second.credentialLabel);
+        for (const [group, id] of [[first, claude], [second, otherWs]] as const) {
+          assert.ok(group.credentialLabel?.startsWith("alice-claude@example.test …"));
+          assert.ok(group.credentialLabel?.endsWith(id.slice(-6)));
+          for (const option of group.options) assert.equal(option.route?.label, group.credentialLabel);
+        }
+        assert.equal(current.credentialLabel, first.credentialLabel);
+        assert.equal(current.route?.label, first.credentialLabel);
+        // A saved binding resolves independently even if no model from that connection is listed.
+        await pool.query(`UPDATE byos_connections SET "modelCatalog"='{"revision":"1","models":[]}' WHERE id=$1`, [claude]);
+        const unlisted = await botModelMenu(pool, settings, alice, botA);
+        assert.ok(!unlisted.groups.some(group => group.options.some(option => option.route?.connectionId === claude)));
+        assert.equal(unlisted.current.credentialLabel, first.credentialLabel);
+        assert.equal(unlisted.current.route?.label, first.credentialLabel);
+      } finally {
+        await pool.query('UPDATE byos_connections SET "modelCatalog"=NULL WHERE id=$1', [claude]);
+        await pool.query('UPDATE byos_connections SET "accountLabel"=NULL WHERE id=$1', [otherWs]);
+      }
+    });
+
+    // 5. A disconnected account remains selected until the owner picks another.
     await settings.setBotModel(alice, botB, gpt);
     const savedB = await botModelPreference(pool, alice, botB);
     await pool.query(`UPDATE byos_connections SET state='disconnected' WHERE id=$1`, [codex]);
     const lost = await botModelMenu(pool, settings, alice, botB);
-    const lostRun = await freezeBotModel({ ownerId: "alice", botId: botB, workspaceId: workspace }, dependencies);
-    assert.equal(lost.current.modelId, lostRun.model, "the chip must name the model the next run actually freezes");
-    assert.equal(lost.current.provider, "claude");
-    assert.equal(lost.current.chosen, false);
-    assert.equal(lost.current.fallback, "preference");
-    assert.deepEqual(await botModelPreference(pool, alice, botB), savedB, "a fallback never replaces the stored preference");
+    await assert.rejects(freezeBotModel({ ...alice, botId: botB }, dependencies), { code: "executionModelUnknown" });
+    assert.deepEqual([lost.current.kind, lost.current.chosen, lost.current.available], ["none", true, false]);
+    assert.ok(lost.groups.some(group => group.provider === "claude"));
+    assert.deepEqual(await botModelPreference(pool, alice, botB), savedB);
     assert.ok(!lost.groups.some((group) => group.provider === "codex"), "the gone account is no longer offered");
     // Out of quota: a fully used account window that has not reset.
     await pool.query(`UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1`, [claude, quota(1, FUTURE)]);
@@ -486,6 +514,31 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       harness: "ai_sdk", model: "deepseek-v4-pro",
       modelSelection: { consumerId: defaultBot, type: "api_key", keyId: key.id, ownerId: "alice", workspaceId: workspace, modelId: "deepseek-v4-pro" },
     });
+    await t.test("deleting an authorized subscription leaves no implicit replacement", async () => {
+      const botId = randomUUID();
+      const scope = { ...alice, botId };
+      await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)', [botId, alice.ownerId, workspace]);
+      await settings.setBotModel(alice, botId, opus);
+      const { selected } = await botModelPreference(pool, alice, botId);
+      assert.ok(selected && selected !== opus);
+      await pool.query('DELETE FROM byos_bindings WHERE id=$1', [selected]);
+      assert.equal((await botModelPreference(pool, alice, botId)).unavailable, true);
+      const menu = await botModelMenu(pool, settings, alice, botId);
+      assert.deepEqual([menu.current.kind, menu.current.chosen], ["none", true]);
+      await assert.rejects(freezeBotModel(scope, dependencies), { code: "account_unavailable" });
+      await chooseBotModel(pool, settings, alice, botId, keyOption);
+      await confirmBotModel(settings, scope, keyOption);
+    });
+    await t.test("shared Bot submissions pin the displayed account and reject a stale tab", async () => {
+      const scope = { ...alice, botId: defaultBot };
+      await confirmBotModel(settings, scope, keyOption);
+      await chooseBotModel(pool, settings, alice, defaultBot, CREDITS);
+      await assert.rejects(confirmBotModel(settings, scope, keyOption), { code: "threadModelUnavailable" });
+      await confirmBotModel(settings, scope, CREDITS);
+      assert.deepEqual(await freezeBotModel(scope, dependencies, { id: keyOption }), keyTurn,
+        "the previously admitted message keeps its authorized source");
+      await chooseBotModel(pool, settings, alice, defaultBot, keyOption);
+    });
     const { resolveFrozenHostedModel } = await import("./subscription-model-snapshot");
     for (const scope of [{ ...alice, botId: defaultBot, ownerId: "bob" }, { ...alice, botId: botA }])
       await assert.rejects(resolveFrozenHostedModel(scope, keyTurn, dependencies), { code: "binding_mismatch" });
@@ -514,6 +567,8 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
           assert.equal((await chooseBotModel(pool, settings, alice, botId, keyOption)).current.id, keyOption);
           continue;
         }
+        await assert.rejects(freezeBotModel({ ...alice, botId }, dependencies), { code: "threadModelUnavailable" });
+        await confirmBotModel(settings, { ...alice, botId }, id);
         const turn = await freezeBotModel({ ...alice, botId }, dependencies);
         assert.equal(turn.model, id === keyOption ? keyTurn.model : CREDITS_MODEL);
         assert.equal(turn.serviceTier, "standard");
@@ -544,24 +599,32 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     const noPoints = await botModelMenu(pool, settings, alice, defaultBot);
     assert.equal(noPoints.groups.some((group) => group.kind === "hosted"), true);
     assert.deepEqual([noPoints.current.id, noPoints.current.chosen, noPoints.current.available], [hostedChoice, true, false]);
-    pointsChoice = { kind: "api_key", keyId: key.id, model: "deepseek-v4-pro" };
+    initialKey = { keyId: key.id, model: "deepseek-v4-pro" };
     const pointsMenu = await botModelMenu(pool, settings, alice, defaultBot);
-    const pointsRun = await freezeBotModel({ ownerId: "alice", botId: null, workspaceId: workspace }, dependencies);
-    assert.equal(pointsMenu.current.modelId, pointsRun.model);
-    assert.equal(pointsMenu.current.fallback, "points");
-    assert.equal(pointsMenu.current.credentialLabel, `····${key.last4}`);
-    assert.equal((pointsRun.modelSelection as { afterPoints?: boolean })?.afterPoints, true);
-    pointsChoice = null;
+    assert.equal(pointsMenu.current.id, hostedChoice);
+    assert.deepEqual(pointsMenu.current.unavailable, { reason: "points" });
+    await assert.rejects(freezeBotModel({ ...alice, botId: null }, dependencies), { code: "threadModelUnavailable" });
+    initialKey = null;
     hostedPoints = 98;
+    for (const reason of ["usage_budget_exhausted", "platform_paused", "billing_authorization_revoked", "usage_cost_unavailable"] as const) {
+      hostedRefusal = reason;
+      const { current } = await botModelMenu(pool, settings, alice, defaultBot);
+      assert.deepEqual(current.unavailable, { reason });
+      assert.equal(current.available, false);
+      assert.equal(current.health, undefined);
+      const rejection = { code: "threadModelUnavailable", params: { reason } };
+      await assert.rejects(freezeBotModel({ ...alice, botId: null }, dependencies), rejection);
+      await assert.rejects(confirmBotModel(settings, { ...alice, botId: defaultBot }, hostedChoice), rejection);
+    }
+    hostedRefusal = undefined;
     // Picking the key again moves back to it.
     keyMenu = await chooseBotModel(pool, settings, alice, defaultBot, keyOption);
     assert.equal(keyMenu.current.id, keyOption);
-    // 订阅额度用完后，自动改用 API Key: bot A's Claude subscription is out of quota. The composer names the reset and
-    // the key the next turn moves to; that turn is frozen on Alice's own key, marked, and a frozen one never changes.
+    // An exhausted subscription cannot charge a different source, even for the same model.
     await pool.query(`UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1`, [claude, quota(1, FUTURE)]);
     const noSameModel = await botModelMenu(pool, settings, alice, botA);
     assert.equal(noSameModel.current.kind, "subscription", "an unrelated Key cannot replace the frozen subscription model");
-    assert.equal(noSameModel.current.quota?.fallback, null);
+    assert.deepEqual(noSameModel.current.unavailable, { reason: "quota", resetsAt: FUTURE });
     const rejectedFallback = await addApiKey(pool, "alice", { provider: "openai", apiKey: `fixture-rejected-${randomUUID()}` }, {
       env, fetch: (async () => Response.json({ data: [{ id: "claude-opus-fixture" }] })) as unknown as typeof fetch,
     });
@@ -572,57 +635,48 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     calls.length = 0;
     const out = await botModelMenu(countedPool, settings, alice, botA);
     assert.equal(calls.filter(([sql]) => /FROM model_api_keys\s+WHERE/.test(String(sql))).length, 1, "quota uses this menu's authorized key list");
-    // The chip names the key's model the next turn runs on.
-    assert.deepEqual([out.current.id, out.current.modelId, out.current.kind, out.current.available], [apiKeyOptionId(sameModelKey.id, "claude-opus-fixture"), "claude-opus-fixture", "apiKey", true]);
-    assert.deepEqual(out.current.quota, { subscription: "claude", plan: "Max", resetsAt: FUTURE, fallback: { keyProvider: "anthropic", keyName: null, model: "claude-opus-fixture" } });
-    const switched = await freezeBotModel({ ownerId: "alice", botId: botA, workspaceId: workspace }, dependencies);
-    assert.deepEqual(switched, {
-      harness: "ai_sdk", model: "claude-opus-fixture",
-      modelSelection: { consumerId: botA, type: "api_key", keyId: sameModelKey.id, ownerId: "alice", workspaceId: workspace, modelId: "claude-opus-fixture",
-        afterQuota: { subscription: "claude", plan: "Max", keyProvider: "anthropic", keyName: null } },
-    });
+    assert.deepEqual([out.current.modelId, out.current.kind, out.current.available], ["claude-opus-fixture", "subscription", false]);
+    assert.deepEqual(out.current.quota, { subscription: "claude", plan: "Max", resetsAt: FUTURE });
+    assert.deepEqual(out.current.health, { reason: "out_of_usage", resetsAt: FUTURE });
+    await assert.rejects(freezeBotModel({ ...alice, botId: botA }, dependencies), { code: "quota_exhausted" });
     await t.test("the first turn saves the selected subscription even when only the key has quota", async () => {
       const botId = randomUUID();
       await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)', [botId, alice.ownerId, workspace]);
       await pool.query('UPDATE byos_bindings SET "createdAt"=now() WHERE id=$1', [opus]);
       await setChatModelSettings(pool, alice, botId, { serviceTier: "standard" });
       const menu = await botModelMenu(pool, settings, alice, botId);
-      assert.equal(menu.current.fallback, "quota");
+      assert.deepEqual([menu.current.kind, menu.current.chosen, menu.current.available], ["subscription", false, false]);
       assert.equal((await botModelPreference(pool, alice, botId)).selected, undefined);
-      const first = await freezeBotModel({ ...alice, botId }, dependencies);
-      assert.deepEqual(first, { ...switched, serviceTier: "standard", modelSelection: { ...switched.modelSelection, consumerId: botId } });
+      await assert.rejects(freezeBotModel({ ...alice, botId }, dependencies), { code: "quota_exhausted" });
       const { selected } = await botModelPreference(pool, alice, botId);
       assert.ok(selected && selected !== opus);
       const saved = await settings.botBinding(alice, selected);
-      assert.deepEqual([saved.consumerId, saved.connectionId, saved.modelId], [botId, claude, switched.model]);
+      assert.deepEqual([saved.consumerId, saved.connectionId, saved.modelId], [botId, claude, "claude-opus-fixture"]);
+      const explicit = apiKeyOptionId(sameModelKey.id, saved.modelId);
+      await chooseBotModel(pool, settings, alice, botId, explicit);
+      const run = await freezeBotModel({ ...alice, botId }, dependencies);
+      assert.deepEqual(run.modelSelection, { consumerId: botId, type: "api_key", keyId: sameModelKey.id,
+        ownerId: "alice", workspaceId: workspace, modelId: saved.modelId });
     });
-    await t.test("quota fallback skips rejected keys and keeps the subscription when all matching keys are rejected", async () => {
+    await t.test("an exhausted subscription also refuses when every matching key is rejected", async () => {
       await pool.query('UPDATE model_api_keys SET "modelsError"=$2 WHERE id=$1', [sameModelKey.id, "invalid"]);
       try {
         const spent = await botModelMenu(pool, settings, alice, botA);
-        assert.equal(spent.current.quota?.fallback, null);
+        assert.equal(spent.current.entryId, out.current.entryId);
+        assert.deepEqual([spent.current.route?.connectionId, spent.current.modelId], [claude, "claude-opus-fixture"]);
         assert.deepEqual(spent.current.health, { reason: "out_of_usage", resetsAt: FUTURE });
-        assert.equal((await freezeBotModel({ ...alice, botId: botA }, dependencies)).modelSelection?.type, "subscription");
+        await assert.rejects(freezeBotModel({ ...alice, botId: botA }, dependencies), { code: "quota_exhausted" });
       } finally {
         await pool.query('UPDATE model_api_keys SET "modelsError"=NULL WHERE id=$1', [sameModelKey.id]);
       }
     });
-    // Turned off: the turn stays on the subscription and stops there; the composer offers 添加 API Key 继续 instead.
-    await pool.query(`UPDATE "user" SET "apiKeyAfterQuota"=false WHERE id='alice'`);
-    const off = await botModelMenu(pool, settings, alice, botA);
-    assert.deepEqual([off.current.modelId, off.current.available, off.current.quota?.fallback], ["claude-opus-fixture", false, null]);
-    const stays = await freezeBotModel({ ownerId: "alice", botId: botA, workspaceId: workspace }, dependencies);
-    assert.equal(stays.modelSelection?.type, "subscription");
-    // A workspace's key is never spent this way, and another member's personal key is never offered
-    // (decision 2026-11-27-1740): Bob sees the workspace's key, not Alice's; his exhausted subscription does not move to it.
-    await pool.query(`UPDATE "user" SET "apiKeyAfterQuota"=true`);
+    // A workspace's key cannot be used unless selected either.
     const { usableApiKeys, removeApiKey } = await import("./model-api-keys");
     const teamKey = await addApiKey(pool, { workspaceId: workspace }, { provider: "deepseek", name: "Team", apiKey: `test-team-${randomUUID()}` }, { env, fetch: listing, addedBy: "alice" });
     assert.deepEqual((await usableApiKeys(pool, "bob", workspace)).filter((row) => !row.mine).map((row) => [row.id, row.workspace]), [[teamKey.id, true]]);
     assert.ok(!(await usableApiKeys(pool, "bob", workspace)).some((row) => row.id === key.id), "Alice's own key is hers alone");
     await pool.query(`UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1`, [bobs, quota(1, FUTURE)]);
-    const bobsTurn = await freezeBotModel({ ownerId: "bob", botId: bobBot, workspaceId: workspace }, dependencies);
-    assert.notEqual(bobsTurn.modelSelection?.type, "api_key");
+    await assert.rejects(freezeBotModel({ ownerId: "bob", botId: bobBot, workspaceId: workspace }, dependencies), { code: "quota_exhausted" });
     // Fresh provider allowance after reset: the subscription runs again.
     await pool.query(`UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1`, [claude, quota(0.2, FUTURE)]);
     assert.equal((await freezeBotModel({ ownerId: "alice", botId: botA, workspaceId: workspace }, dependencies)).modelSelection?.type, "subscription");
@@ -635,20 +689,34 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     const pickedTeamKey = await botModelMenu(pool, settings, { ownerId: "bob", workspaceId: workspace }, bobBot);
     assert.equal(pickedTeamKey.current.credentialLabel, `Team · Team ····${teamKey.last4}`, "the current workspace credential identifies who pays");
     await removeApiKey(pool, { workspaceId: workspace }, teamKey.id);
-    assert.equal((await botModelMenu(pool, settings, { ownerId: "bob", workspaceId: workspace }, bobBot)).groups.some(group => group.kind === "shared"), false);
+    const removedTeam = await botModelMenu(pool, settings, { ownerId: "bob", workspaceId: workspace }, bobBot);
+    assert.equal(removedTeam.groups.some(group => group.kind === "shared"), false);
+    assert.deepEqual([removedTeam.current.kind, removedTeam.current.chosen, removedTeam.current.credentialLabel], ["none", true, undefined]);
+    assert.equal((await botModelPreference(pool, { ownerId: "bob", workspaceId: workspace }, bobBot)).key?.keyId, teamKey.id);
+    await assert.rejects(freezeBotModel({ ownerId: "bob", botId: bobBot, workspaceId: workspace }, dependencies), { code: "executionModelUnknown" });
     // Same model from two keys remains two identifiable credentials.
-    const secondKey = await addApiKey(pool, "alice", { provider: "kimi", apiKey: `test-second-${randomUUID()}` }, { env, fetch: listing });
+    const secondKey = await addApiKey(pool, "alice", { provider: "kimi", apiKey: `test-second-${randomUUID()}-${key.last4}` }, { env, fetch: listing });
     const twoKeys = (await botModelMenu(pool, settings, alice, defaultBot)).groups.filter(group => group.kind === "apiKey" && group.options.some(option => option.modelId === "deepseek-v4-pro"));
     assert.equal(twoKeys.length, 2);
     assert.deepEqual(new Set(twoKeys.map(group => group.options[0].modelKey)), new Set(["deepseek/deepseek-v4-pro", "moonshotai/deepseek-v4-pro"]));
-    assert.deepEqual(new Set(twoKeys.map(group => group.credentialLabel)), new Set([`····${key.last4}`, `····${secondKey.last4}`]));
-    // An invalid saved key follows the very same subscription fallback as reservation.
-    await chooseBotModel(pool, settings, alice, defaultBot, keyOption);
+    assert.notEqual(twoKeys[0].credentialLabel, twoKeys[1].credentialLabel);
+    for (const group of twoKeys) {
+      const route = group.options[0].route!;
+      assert.ok(group.credentialLabel?.startsWith(`····${key.last4} …`));
+      assert.ok(group.credentialLabel?.endsWith(route.connectionId!.slice(-6)));
+      assert.equal(route.label, group.credentialLabel);
+    }
+    // A saved key no longer offering this model blocks the turn, even with another matching key.
+    const { current } = await chooseBotModel(pool, settings, alice, defaultBot, keyOption);
+    assert.equal(current.credentialLabel, twoKeys.find(group => group.options[0].route?.connectionId === key.id)!.credentialLabel);
+    assert.equal(current.route?.label, current.credentialLabel);
     await pool.query(`UPDATE model_api_keys SET models='[]'::jsonb WHERE id=$1`, [key.id]);
     const lostKeyMenu = await botModelMenu(pool, settings, alice, defaultBot);
-    const lostKeyRun = await freezeBotModel({ ownerId: "alice", botId: null, workspaceId: workspace }, dependencies);
-    assert.equal(lostKeyMenu.current.modelId, lostKeyRun.model);
-    assert.equal(lostKeyMenu.current.fallback, "preference");
+    assert.deepEqual([lostKeyMenu.current.kind, lostKeyMenu.current.chosen, lostKeyMenu.current.available], ["none", true, false]);
+    await assert.rejects(freezeBotModel({ ...alice, botId: null }, dependencies), { code: "executionModelUnknown" });
+    await chooseBotModel(pool, settings, alice, defaultBot, apiKeyOptionId(secondKey.id, "deepseek-v4-pro"));
+    const selectedKey = (await freezeBotModel({ ...alice, botId: null }, dependencies)).modelSelection;
+    assert.equal(selectedKey?.type === "api_key" && selectedKey.keyId, secondKey.id);
 
     // A subscription serves its owner only (decision 2026-11-17): a teammate's is neither listed nor choosable.
     const bob = { ownerId: "bob", workspaceId: workspace };
@@ -665,13 +733,14 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       ON CONFLICT ("workspaceId") DO UPDATE SET subscriptions=false`, [workspace]);
     assert.deepEqual(await settings.botModels(alice), [], "off: no own subscription is a candidate here");
     calls.length = 0;
-    readFallback = pointsFallback;
+    readInitialKey = initialBotKey;
     const blocked = await botModelMenu(countedPool, settings, alice, botA);
     assert.equal(blocked.groups.some(group => group.kind === "subscription"), false);
     assert.equal(blocked.current.kind, "none");
-    assert.equal(calls.filter(([sql]) => /FROM model_order_settings/.test(String(sql))).length, 1, "a stale choice checks the preferred order once");
+    assert.equal(blocked.current.chosen, true);
+    assert.equal(calls.filter(([sql]) => /FROM model_order_settings/.test(String(sql))).length, 0, "a stale choice never consults other sources");
     await assert.rejects(freezeBotModel({ ...alice, botId: defaultBot }, dependencies), { code: "executionModelUnknown" });
-    readFallback = async () => pointsChoice;
+    readInitialKey = async () => initialKey;
     assert.ok((await settings.botModels({ ownerId: "alice", workspaceId: elsewhere })).length > 0, "another workspace keeps them");
     await pool.query('UPDATE workspace_personal_policies SET subscriptions=true WHERE "workspaceId"=$1', [workspace]);
     assert.ok((await settings.botModels(alice)).length > 0, "on: her own subscriptions serve again");
@@ -711,10 +780,19 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const frozenCodex = await freezeBotModel({ ...alice, botId: botA }, dependencies);
       assert.equal(frozenCodex.serviceTier, "fast");
       assert.equal(frozenCodex.cyberAccessProgram, "daybreak_blue");
+      await confirmBotModel(settings, { ...alice, botId: botA }, activeCodexMenu.current.id!);
+      const turnChosen = await freezeBotModel({ ...alice, botId: botA }, dependencies, { id: activeCodexMenu.current.id! });
+      assert.equal(turnChosen.cyberAccessProgram, "daybreak_blue");
+      assert.equal(turnChosen.serviceTier, "fast");
+      const { displayedForemanModel } = await import("./threads/foreman-model");
+      const historical = displayedForemanModel({ ...alice, botId: botA }, turnChosen, null, null);
+      assert.ok(historical && "entryId" in historical);
+      assert.equal(historical.entryId, activeCodexMenu.current.entryId);
+      assert.equal(displayedForemanModel({ ...alice, botId: botB }, turnChosen, null, null), null);
 
-      // Advancing connection epoch without refreshing catalogue revokes Daybreak on freeze.
+      // A stale connection epoch invalidates the whole binding.
       await pool.query(`UPDATE byos_connections SET epoch=2 WHERE id=$1`, [codex]);
-      assert.equal((await freezeBotModel({ ...alice, botId: botA }, dependencies)).cyberAccessProgram, undefined);
+      await assert.rejects(freezeBotModel({ ...alice, botId: botA }, dependencies), { code: "executionModelUnknown" });
       await pool.query(`UPDATE byos_connections SET epoch=1 WHERE id=$1`, [codex]);
 
       // OpenAI BYOK key with verified Daybreak red unlocks Daybreak and freezes daybreak_red,
@@ -751,20 +829,17 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const switchedModel = await chooseBotModel(pool, settings, alice, botA, `apikey:${openaiKey.id}:gpt-6-luna`);
       assert.equal(switchedModel.chat?.modes?.daybreak, false, "switching model on the same key clears Daybreak");
 
-      // Automatic quota fallback from Daybreak-enabled Codex subscription to a Daybreak-eligible OpenAI BYOK key
-      // must suppress Daybreak on the fallback run without erasing the subscription's opt-in once quota recovers.
+      // Exhaustion keeps the Daybreak subscription choice and refuses a different source.
       await chooseBotModel(pool, settings, alice, botA, luna);
       const readyCodexMenu = await botModelMenu(pool, settings, alice, botA);
       await setChatModelSettings(pool, alice, botA, { modes: { fast: false, ultrafast: false, pro: false, daybreak: true } }, readyCodexMenu.current.capabilities);
       assert.equal((await freezeBotModel({ ...alice, botId: botA }, dependencies)).cyberAccessProgram, "daybreak_blue");
       await pool.query(`UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1`, [codex, quota(1, FUTURE, "codex")]);
-      const fallbackMenu = await botModelMenu(pool, settings, alice, botA);
-      assert.equal(fallbackMenu.current.kind, "apiKey");
-      assert.equal(fallbackMenu.current.fallback, "quota");
-      assert.equal(fallbackMenu.chat?.modes?.daybreak, false, "quota fallback menu must not show Daybreak active for the fallback key");
-      const frozenFallback = await freezeBotModel({ ...alice, botId: botA }, dependencies);
-      assert.equal(frozenFallback.modelSelection?.type, "api_key");
-      assert.equal(frozenFallback.cyberAccessProgram, undefined, "quota fallback run must never inherit subscription Daybreak");
+      const spentMenu = await botModelMenu(pool, settings, alice, botA);
+      assert.equal(spentMenu.current.kind, "subscription");
+      assert.equal(spentMenu.current.available, false);
+      assert.equal(spentMenu.chat?.modes?.daybreak, true);
+      await assert.rejects(freezeBotModel({ ...alice, botId: botA }, dependencies), { code: "quota_exhausted" });
       await pool.query(`UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1`, [codex, quota(0.2, FUTURE, "codex")]);
       const recoveredMenu = await botModelMenu(pool, settings, alice, botA);
       assert.equal(recoveredMenu.current.kind, "subscription");

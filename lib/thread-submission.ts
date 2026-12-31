@@ -21,7 +21,7 @@ type Input = {
   previousRunId: string; issueId: string | null; botId: string | null; text: string; modelChoice?: ThreadModelChoice
   modelActor?: 'human'
   expectedCodexPlan?: boolean
-  delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version'
+  delivery?: 'queue' | 'steer' | 'afterRun'
   queueControl?: ThreadMessageControl
   codexGoal?: CodexGoalIntent
   mode: 'message' | 'continuation'
@@ -63,6 +63,16 @@ async function pendingStandaloneClaim(pool: Pool, input: Input, requestId: strin
   return claim?.text.trim() === input.text
 }
 
+function submissionBinding(input: Input, requestId: string) {
+  return {
+    requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan,
+    ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice), modelEffort: input.modelChoice.effort, modelActor: input.modelActor } : {}),
+    ...(input.delivery ? { delivery: input.delivery } : {}),
+    ...(input.delivery === 'queue' ? { queueControl: input.queueControl ?? null } : {}),
+    ...(input.codexGoal ? { codexGoal: { id: input.codexGoal.id, tokenBudget: input.codexGoal.tokenBudget, resume: input.codexGoal.resume } } : {}),
+  }
+}
+
 /** A client ID belongs to one owner and immutable thread/payload. Only
  * durable queue claims and the host's question adapter may retry admission. */
 export async function submitThreadOnce(pool: Pool, input: Input,
@@ -71,9 +81,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
 ): Promise<ThreadSubmissionResult> {
   const { requestId, dispatchId: id } = threadRequestIds(input.userId, z.uuid().parse(input.requestId))
   const kind = input.systemEvent ? 'thread_system_event' : 'user_message'
-  const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice), modelActor: input.modelActor } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
-    ...(input.delivery === 'queue' ? { queueControl: input.queueControl ?? null } : {}),
-    ...(input.codexGoal ? { codexGoal: { id: input.codexGoal.id, tokenBudget: input.codexGoal.tokenBudget, resume: input.codexGoal.resume } } : {}) }
+  const binding = submissionBinding(input, requestId)
   // Queue and immediate delivery share one client request namespace. Acquire
   // the lock before the receipt read so concurrent intents see the winner.
   const client = await pool.connect()
@@ -104,7 +112,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     || recorded?.delivery !== binding.delivery
     // Older continuation receipts predate the native/literal distinction.
     || (recorded?.queueControl !== undefined && !sameQueuedControl(recorded.queueControl ?? undefined, input.queueControl))
-    || recorded?.modelKey !== binding.modelKey
+    || recorded?.modelKey !== binding.modelKey || recorded?.modelEffort !== binding.modelEffort
     || recorded?.codexGoal?.id !== binding.codexGoal?.id || recorded?.codexGoal?.tokenBudget !== binding.codexGoal?.tokenBudget
     || recorded?.codexGoal?.resume !== binding.codexGoal?.resume
     || recorded?.expectedCodexPlan !== binding.expectedCodexPlan
@@ -191,7 +199,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     if (recorded.error === 'threadPlanChanged') throw new ActionFailureError('threadPlanChanged')
     const answer = recorded.mode === 'continuation' ? await recoverQuestion?.(id, previousRunId, false) : null
     if (answer) return saveResult(answer)
-    const standalone = input.delivery === 'afterRun' && input.issueId === null && input.botId === null && !input.orchestrated
+    const standalone = input.delivery === 'afterRun' && input.issueId === null && !input.orchestrated
     if ((standalone || input.systemEvent) && (recorded.mode !== 'continuation' || previousRunId !== input.previousRunId ||
       (standalone && input.requestedRunId !== previousRunId))) throw new ActionFailureError('threadReplaced')
     if (!input.systemEvent && (!standalone || input.mode !== 'continuation' || !await pendingStandaloneClaim(pool, input, requestId)))

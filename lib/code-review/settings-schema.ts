@@ -12,7 +12,7 @@ export const pullRequestDefaults = pgTable('pull_request_defaults', {
 
 export const workspaceCodeReviewConfiguration = pgTable('workspace_code_review_configuration', {
   workspaceId: uuid('workspaceId').primaryKey(),
-  model: text('model'), severity: text('severity'), ignoredPaths: text('ignoredPaths').array(), output: text('output'),
+  severity: text('severity'), ignoredPaths: text('ignoredPaths').array(), output: text('output'),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 })
 

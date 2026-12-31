@@ -401,7 +401,7 @@ test('workflow attests before OIDC and uploads only two explicit sanitized repor
   assert.ok(!workflow.includes('path: .cache'))
 })
 
-function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, paidFallback = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
+function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, invalidRecovery = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
   let tick = EPOCH, counter = 100, orderCounter = 500
   const ids = () => id(counter++)
   const sources = CASES.map((item, index) => ({
@@ -416,13 +416,13 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
     options: [{ id: source.connectionId, provider, modelId: model, route: { source: 'subscription', connectionId: source.connectionId } }] }))
   const menu = bot => ({ groups, current: bot?.chosen ? { ...groups.find(group => group.provider === bot.item.provider).options[0],
     chosen: true, kind: 'subscription', available: true } : null })
-  const botForRun = runId => bots.find(bot => [bot.runId, bot.reviewId, bot.verifyId].includes(runId))
+  const botForRun = runId => bots.find(bot => [bot.runId, bot.reviewId].includes(runId))
   const task = bot => ({
     task: { id: bot.taskId, issueId: bot.issueId, userId: OWNER, botId: bot.id, revision: 1, sourceEventId: id(90),
       status: bot.cancelled ? 'cancelled' : bot.steered ? 'completed' : 'running', candidateId: bot.steered ? bot.candidateId : null },
     attempts: [
       { stage: 'execute', runId: bot.runId, status: bot.steered ? 'passed' : 'running' },
-      ...(bot.steered ? ['review', 'verify'].map(stage => ({ stage, runId: bot[stage + 'Id'], status: 'passed',
+      ...(bot.steered ? ['review'].map(stage => ({ stage, runId: bot[stage + 'Id'], status: 'passed',
         candidateId: bot.candidateId, output: { requestEpoch: id(90) } })) : []),
     ], candidates: bot.steered ? [{ id: bot.candidateId, runId: bot.runId }] : [],
   })
@@ -479,7 +479,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
       if (reads.includes(body.action)) {
         assert.deepEqual(args, [WS])
         if (body.action === 'model-order.getModelOrder') return rpc(order())
-        if (body.action === 'model-api-keys.getApiKeys') return rpc({ apiKeyAfterQuota: paidFallback })
+        if (body.action === 'model-api-keys.getApiKeys') return rpc({ quotaRecovery: invalidRecovery ? 'unknown' : 'owner_choice' })
         return rpc({ bots: [{ status: 'idle', runningThreads: 0 }] })
       }
       assert.ok(active || ['getBotModelMenu', 'pollThreads'].includes(name), 'preflight must not mutate')
@@ -535,7 +535,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
         const working = !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped
         assert.equal(args[0], bot.issueId)
         return rpc({ thread: { issueId: bot.issueId, threadId: bot.threadId, ownedByCurrentUser: true,
-          rootRunId: bot.runId, latestRunId: args[1], status: working ? 'running' : 'succeeded', modelFallback: [] }, chunks: [] })
+          rootRunId: bot.runId, latestRunId: args[1], status: working ? 'running' : 'succeeded' }, chunks: [] })
       }
       if (name === 'replyToThread') {
         const bot = bots.find(row => row.threadId === value.threadId)
@@ -572,7 +572,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
     if (path === '/api/bots' && method === 'POST') {
       const item = CASES.find(item => body.name.endsWith(item.id)), issue = issues.at(-1), project = projects.at(-1)
       const bot = { ...body, id: ids(), ownerId: OWNER, workspaceId: WS, item, issueId: issue.id, projectId: project.id,
-        taskId: ids(), runId: ids(), threadId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
+        taskId: ids(), runId: ids(), threadId: ids(), reviewId: ids(), candidateId: ids(), artifactId: ids(),
         chooseId: ids(), redirectId: ids(), sourceRef: ids(), botDecisionId: ids() }
       bots.push(bot); return Response.json(bot)
     }
@@ -679,7 +679,7 @@ test('active subscriptions need working-time steering, same-run decisions, one B
     assert.equal(result.midRun.observedWorking, true)
     assert.deepEqual(result.decisions.map(decision => decision.kind), ['choose', 'redirect'])
     assert.equal(result.decisions[1].source.id, result.runId)
-    assert.equal(result.checks.length, 2)
+    assert.equal(result.checks.length, 1)
     assert.equal(result.cleanup.state, 'stopped_evidence_retained')
     assert.equal(result.cleanup.orderRestored, true)
   }
@@ -700,7 +700,7 @@ for (const [missing, status, code] of [
     if (!bot?.steered) return response
     if (!redirectReads && url.pathname.endsWith('/tasks/' + bot.taskId)) {
       const state = await response.json()
-      state.attempts.find(attempt => attempt.stage === 'verify').status = 'running'
+      state.attempts.find(attempt => attempt.stage === 'review').status = 'running'
       return Response.json(state)
     }
     if (!url.pathname.endsWith('/' + bot.projectId + '/decisions')) return response
@@ -816,10 +816,12 @@ test('chat reader accepts only its normal route and shape while preserving live 
 })
 
 
-test('the driver refuses a paid fallback before model selection or dispatch', async () => {
-  const f = fixture({ active: true, paidFallback: true })
+test('the driver requires the owner-choice capability before model selection or dispatch', async () => {
+  const f = fixture({ active: true, invalidRecovery: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
-  assert.deepEqual(report.cases.map(item => item.code), ['paid_fallback_enabled', 'paid_fallback_enabled'])
+  assert.deepEqual(report.cases.map(item => item.code), ['quota_recovery_unverified'])
+  assert.equal(f.calls.filter(call => call.action === 'model-api-keys.getApiKeys').length, 1)
+  assert.equal(report.sessionClosed, true)
   assert.equal(f.bots.length, 0)
   assert.equal(f.calls.some(call => call.action === refs.changeModelOrder || call.action === refs.chooseBotModel), false)
 })

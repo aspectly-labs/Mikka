@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { arch, platform, tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -59,12 +59,34 @@ describe("device harness inventory", () => {
     expect(install).not.toHaveBeenCalled()
   })
 
-  it("probes newly offered CLIs even when redetect overlaps a scheduled probe of an empty list", async () => {
-    const device = await inventory({ harnesses: [], modelProbe: true, harnessBinaries: { codex: "fixture", claude_code: "fixture" } })
-    vi.spyOn(probe, "probeHarnessModels").mockImplementation(async harness => harness === "codex"
-      ? probe.parseCodexModelList({ data: [{ id: "fresh" }] }) : null)
-    await Promise.all([device.refresh("scheduled"), device.refresh("redetect")])
-    expect(device.harnesses.find(info => info.harness === "codex")?.models).toEqual(["fresh"])
+  it("reports a new installation during overlapping refreshes without launching the CLI", async () => {
+    const read = vi.spyOn(probe, "probeHarnessModels")
+    const install = vi.spyOn(installer, "ensureHarness")
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0)
+    const device = await inventory({ modelProbe: true, harnessBinaries: { codex: "fixture", claude_code: "fixture" } })
+    const reports = vi.spyOn(installer, "managedHarnessReport")
+      .mockReturnValueOnce([{ harness: "codex", state: "installed", version: "old" }])
+      .mockReturnValue([{ harness: "codex", state: "installed", version: "new" }])
+    // Complete the older Docker check last. Neither its install list nor its
+    // availability result may replace the manual refresh.
+    const release = join(root, "release")
+    vi.stubEnv("PATH", root)
+    writeFileSync(join(root, "docker"), `#!/bin/sh\nwhile [ ! -f "${release}" ]; do /bin/sleep 0.01; done\nexit 0\n`, { mode: 0o755 })
+    clock.mockReturnValue(5 * 60_000)
+    const scheduled = device.refresh("scheduled")
+    try {
+      expect(scheduled).toBeInstanceOf(Promise)
+      vi.stubEnv("PATH", join(root, "empty"))
+      await device.refresh("redetect")
+      expect(reports).toHaveBeenCalledTimes(2)
+      expect(device.harnesses[0]?.version).toBe("new")
+    } finally { writeFileSync(release, "") }
+    expect(await scheduled).toBe(false)
+    expect(device.runner?.docker).toBe(false)
+    expect(device.harnesses).toMatchObject([{ harness: "codex", installed: true, version: "new" }])
+    expect(device.harnesses[0]?.models).toBeUndefined()
+    expect(read).not.toHaveBeenCalled()
+    expect(install).not.toHaveBeenCalled()
   })
 
   it("checks installations every five minutes and only rechecks Docker when they change", async () => {
@@ -85,24 +107,20 @@ describe("device harness inventory", () => {
     expect(device.harnesses).toMatchObject([{ harness: "codex", version: "new" }])
   })
 
-  it("joins overlapping refreshes and keeps each CLI's last success when the other probe fails", async () => {
-    const device = await inventory({ modelProbe: true, harnessBinaries: { codex: "codex", claude_code: "claude" } })
+  it("cannot run a local model probe on startup, redetection or the next scheduled scan", async () => {
+    const binary = join(root, "test-cli")
+    const marker = join(root, "started")
+    writeFileSync(binary, `#!/bin/sh\necho started > "${marker}"\n`, { mode: 0o755 })
+    const read = vi.spyOn(probe, "probeHarnessModels")
     const started = Date.now()
     const clock = vi.spyOn(Date, "now").mockReturnValue(started)
-    let failing = "codex"
-    const read = vi.spyOn(probe, "probeHarnessModels").mockImplementation(async harness => {
-      if (harness === failing) throw new Error("probe failed")
-      return { models: [harness], modelSlots: [{ slot: harness, model: harness, name: harness }] }
-    })
+    const device = await inventory({ modelProbe: true, harnessBinaries: { codex: binary, claude_code: binary } })
     await Promise.all([device.refresh("scheduled"), device.refresh("redetect")])
-    expect(read).toHaveBeenCalledTimes(2)
-    expect(device.harnesses.map(info => info.models)).toEqual([["claude_code"], undefined])
-    failing = "claude_code"
-    clock.mockReturnValue(started + 6 * 3600_000 - 1)
-    await device.refresh("scheduled")
-    expect(read).toHaveBeenCalledTimes(2)
     clock.mockReturnValue(started + 6 * 3600_000)
     await device.refresh("scheduled")
-    expect(device.harnesses.map(info => info.models)).toEqual([["claude_code"], ["codex"]])
+    expect(device.harnesses.map(info => info.harness)).toEqual(["claude_code", "codex"])
+    expect(device.harnesses.map(info => info.models)).toEqual([undefined, undefined])
+    expect(read).not.toHaveBeenCalled()
+    expect(existsSync(marker)).toBe(false)
   })
 })

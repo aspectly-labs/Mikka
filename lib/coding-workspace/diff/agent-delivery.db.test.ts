@@ -8,7 +8,7 @@ import test, { mock } from 'node:test'
 import { promisify } from 'node:util'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
-import { runAssignmentSchema } from '@mikka/protocol'
+import { deviceClaimSchema, runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, workspaceReadReceipt, type RunWorktreeIdentity, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
 import { WorkspaceReviewError, type DiffFileMetadata, type DiffFilePatch,
@@ -92,8 +92,12 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
     const { resolveReviewScope, withReviewTransaction } = await import('./authority')
     const { readDiffSnapshot, readStoredDiffFile, retainDiffFilePatch } = await import('./store')
     const { validateReviewAnchor } = await import('./patch')
-    const { reviewFeedbackText } = await import('./feedback')
+    const { deviceWork } = await import('../../device-link')
     const { deliverAgentReview, readAgentReviewBatch } = await import('./agent-delivery')
+    const { factoryRuntimeForBot } = await import('../../factory/runtime')
+    const { authorizeBlueprintWorker } = await import('../../factory/blueprint-authority')
+    const { factoryBinding } = await import('../../factory/contract')
+    const { currentReviewFactory } = await import('./feedback-factory')
     const { createThread } = await import('../../threads/store')
     const db = drizzle(pool)
     appPool = (await import('../../db')).pool; workspacePool = (await import('../../workspace-db')).workspacePool
@@ -123,10 +127,10 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
       await pool.query('INSERT INTO mikka_team_members("teamId","userId",role) VALUES($1,$2,\'owner\')', [teamId, owner.id])
       return { id, teamId }
     }
-    async function fixture(options: { count?: number; body?: string } = {}) {
+    async function fixture(options: { count?: number; body?: string; role?: 'execute' | 'spec' | 'detached' } = {}) {
       const owner = await user(), member = await user(), outsider = await user()
       const where = await workspace(owner, member), elsewhere = await workspace(owner, member), who = actor(owner, where.id)
-      const runId = randomUUID(), repoId = randomUUID(), taskId = randomUUID(), deviceId = randomUUID(),
+      const runId = randomUUID(), repoId = randomUUID(), issueId = randomUUID(), deviceId = randomUUID(),
         tokenId = randomUUID(), agentId = randomUUID(), botId = randomUUID()
       const repository = join(directory, runId, 'repository'), worktree = join(directory, runId, 'checkout')
       await mkdir(repository, { recursive: true })
@@ -138,10 +142,10 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
       const targetBranch = 'mikka/agent-review-1'
       await git(repository, 'worktree', 'add', '-q', '-b', targetBranch, worktree, 'HEAD')
       const baseSha = await git(worktree, 'rev-parse', 'HEAD')
-      await pool.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority,scope)
-        VALUES($1,$2,$3,'Agent feedback task','{"type":"doc","content":[]}','doing','normal','workspace')`, [taskId, owner.id, where.id])
+      await pool.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority,scope,"ownershipState")
+        VALUES($1,$2,$3,'Agent feedback task','{"type":"doc","content":[]}','doing','normal','workspace','bound')`, [issueId, owner.id, where.id])
       await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)',
-        [taskId, where.teamId, where.id, owner.id])
+        [issueId, where.teamId, where.id, owner.id])
       await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Agent feedback fixture\')', [botId, where.id, owner.id])
       await pool.query('INSERT INTO devices(id,"ownerId",name,kind) VALUES($1,$2,\'Agent feedback fixture\',\'local\')', [deviceId, owner.id])
       await pool.query('INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,$2,\'Agent feedback fixture\',\'codex\',$3)', [agentId, owner.id, deviceId])
@@ -149,24 +153,48 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
         [repoId, owner.id, deviceId, repositoryKey, remote])
       await pool.query(`INSERT INTO device_tokens(id,"userId","tokenHash","expiresAt","boundDeviceId","boundWorkspaceId")
         VALUES($1,$2,$3,now()+interval '1 hour',$4,$5)`, [tokenId, owner.id, digest(randomUUID()), deviceId, where.id])
-      const admission = admitRepositoryTask({ userId: owner.id, issueId: taskId, deviceId, agentId,
+      const admission = admitRepositoryTask({ userId: owner.id, issueId, deviceId, agentId,
         remoteKey: repositoryKey, remoteUrl: remote, targetBranch, workspaceId: where.id, now: new Date() })
       assert.ok(admission, 'the run-message path validates a complete owner-credential repository admission')
       const definition = { executionIdentity: { workspaceId: where.id }, repositoryAdmission: admission }
-      const { id: threadId } = await createThread(db, { workspaceId: where.id, ownerId: owner.id, issueId: taskId })
+      const role = options.role ?? 'execute', kind = role === 'spec' ? 'plan' : 'implement'
+      const store = factoryRuntimeForBot(botId).store
+      async function route() {
+        const sourceEventId = randomUUID()
+        await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
+          VALUES($1::uuid,$2,$3,$4,'user_message',$1::text,'{"text":"Implement the original task."}')`,
+        [sourceEventId, owner.id, botId, issueId])
+        const { task } = await store.route(owner.id, { issueId, sourceEventId, eventId: randomUUID(),
+          needsSpec: role === 'spec', rationale: 'Implement the reviewed repository change.' })
+        assert.equal(task.stage, role)
+        return task
+      }
+      const pending = role === 'detached' ? undefined : await route()
+      const { id: threadId } = await createThread(db, { workspaceId: where.id, ownerId: owner.id, issueId })
       await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId","deviceTokenId",
         status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind,thread_id,"workspaceId")
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'Implement the original task.','implement',$11,$12)`,
-      [runId, owner.id, taskId, botId, agentId, deviceId, repoId, tokenId, worktree, definition, threadId, where.id])
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'Implement the original task.',$11,$12,$13)`,
+      [runId, owner.id, issueId, botId, agentId, deviceId, repoId, tokenId, worktree, definition, kind, threadId, where.id])
+      if (pending) await store.apply(owner.id, factoryBinding(pending), randomUUID(), { action: 'bind_run', runId })
+      const blueprint = await authorizeBlueprintWorker(pool, { userId: owner.id, workspaceId: where.id, deviceId, runId })
+      assert.equal(blueprint?.attemptId, pending?.attemptId)
+      assert.equal(blueprint?.stage, pending?.stage)
+      const reviewFactory = () => withReviewTransaction(pool, pool, who, runId, repoId, currentReviewFactory)
       const identity = (await resolveRunWorktree(pool, pool, who, runId, repoId)).identity
-      const entry: JournalEntry = { assignment: runAssignmentSchema.parse({ runId, issueId: taskId, repoId, deviceId,
-        remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Implement the original task.', kind: 'implement' }),
+      // Only the detached negative fixtures represent a journal with no live grant.
+      const assignment = pending ? deviceClaimSchema : runAssignmentSchema
+      const entry: JournalEntry = { assignment: assignment.parse({ runId, threadId, issueId, repoId, deviceId, blueprint: blueprint ?? undefined,
+        ...(pending && { modelCredential: { kind: 'provider', protocol: 'openai',
+          baseUrl: 'https://fixture.invalid/api/model-gateway/openai/v1', key: 'mkg_' + 'a'.repeat(43) } }),
+        remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Implement the original task.', kind }),
       state: 'running', sessionId: null, worktree, baseCommit: baseSha, lastSeq: 0, error: null, updatedAt: new Date().toISOString() }
       const source: Source = { identity, entry, repository, reads: 0 }
       sources.set(runId, source)
       const write = (path: string, text: string) => writeFile(join(worktree, path), text)
       for (const path of ['alpha.txt', 'beta.txt']) await write(path, `after ${path}\nstable\n`)
       let snapshot = await captureDiffSnapshot(deps, who, runId, repoId, { source: 'working' })
+      const factory = await reviewFactory()
+      assert.equal(factory?.attemptId, blueprint?.attemptId)
       const scope = await resolveReviewScope(pool, pool, who, runId, repoId)
       const mask = await secretMaskerFor({ workspaceId: where.id, ownerId: owner.id })
       const files = (await pool.query<{ metadata: DiffFileMetadata }>('SELECT metadata FROM coding_workspace_snapshot_files WHERE "snapshotId"=$1 ORDER BY position', [snapshot.id])).rows.map(row => row.metadata)
@@ -204,7 +232,7 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
       const input = async (change: Partial<ReviewBatchRequest> = {}): Promise<ReviewBatchRequest> => ({
         requestId: randomUUID(), batchId: randomUUID(), expectedRevision: await boardRevision(), snapshotId: snapshot.id,
         sourceVersion: snapshot.revision.version, commentIds: comments.filter(comment => comment.userId === owner.id).map(comment => comment.id),
-        note: '', failedCheckRefs: [], ...change,
+        note: '', failedCheckRefs: [], ...(factory ? { factory } : {}), ...change,
       })
       const deliver = (value: ReviewBatchRequest, person = who, signal?: AbortSignal) => deliverAgentReview(deps, person, runId, repoId, value, signal)
       const read = (batchId: string, person = who) => readAgentReviewBatch(deps, person, runId, repoId, batchId)
@@ -213,8 +241,8 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
         batches: (await pool.query('SELECT * FROM coding_workspace_review_batches WHERE "boardId"=$1 ORDER BY id', [scope.boardId])).rows,
         comments: (await pool.query('SELECT id,draft FROM coding_workspace_review_comments WHERE "boardId"=$1 ORDER BY id', [scope.boardId])).rows,
       })
-      return { owner, member, outsider, where, elsewhere, who, runId, threadId, repoId, taskId, botId, deviceId, agentId,
-        tokenId, definition, snapshot, scope, source, worktree, comments, addComment, input, deliver, read, rows, write, boardRevision }
+      return { owner, member, outsider, where, elsewhere, who, runId, threadId, repoId, issueId, botId, deviceId, agentId,
+        tokenId, definition, reviewFactory, snapshot, scope, source, worktree, comments, addComment, input, deliver, read, rows, write, boardRevision }
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>
     async function unchanged(f: Fixture) {
@@ -234,19 +262,77 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
       const f = await fixture(), input = await f.input(), receipt = await f.deliver(input), rows = await f.rows()
       assert.equal(receipt.state, 'accepted'); assert.equal(receipt.destination, 'agent')
       assert.equal(receipt.delivery?.kind, 'run_message'); assert.equal(receipt.delivery?.runId, f.runId)
+      assert.ok(input.factory)
+      assert.deepEqual(await f.reviewFactory(), input.factory)
       assert.equal(rows.messages.length, 1); assert.equal(rows.batches.length, 1)
       assert.equal(rows.messages[0].id, receipt.delivery!.id); assert.equal(rows.messages[0].userId, f.owner.id)
       assert.equal(rows.messages[0].origin, 'owner'); assert.equal(rows.messages[0].mailboxWakeDepth, -1)
       assert.equal(rows.batches[0].state, 'accepted'); assert.equal(rows.batches[0].receipt.delivery.id, rows.messages[0].id)
       assert.ok(rows.comments.every(row => !row.draft)); assert.ok(f.source.reads >= 2, 'delivery recaptures the actual source')
       const text = String(rows.messages[0].text)
-      for (const comment of f.comments) {
-        assert.ok(text.includes(comment.id)); assert.ok(text.includes(comment.body))
-        assert.ok(text.includes(JSON.stringify(comment.anchor)))
-      }
-      for (const expected of [f.runId, f.repoId, f.snapshot.id, f.snapshot.revision.version, repositoryKey]) assert.ok(text.includes(expected))
-      for (const privateKey of ['maskPolicy', 'sourcePolicy', 'base64', 'blobs']) assert.ok(!text.includes(`"${privateKey}":`))
+      assert.ok(!('text' in rows.batches[0].input.agent))
+      assert.doesNotMatch(text, /Apply this workspace review|hunkFingerprint/)
+      for (const comment of f.comments) assert.ok(text.includes(comment.body) && text.includes(comment.anchor.path))
+      const { commands } = await deviceWork(f.deviceId, [])
+      const command = commands[0]
+      assert.equal(commands.length, 1); assert.ok(command?.kind === 'input' && command.inputContext)
+      assert.equal(command.messageId, receipt.delivery!.id)
+      assert.match(command.text, /^Apply this workspace review/)
+      assert.equal(command.inputContext[0]!.kind, 'instructions')
+      assert.ok(command.inputContext.slice(1).every(block => block.kind === 'evidence'))
+      const [source, ...comments] = command.inputContext.slice(1).map(block => JSON.parse(block.text))
+      assert.deepEqual(comments, rows.batches[0].input.agent.comments)
+      assert.deepEqual(source, { version: 1, runId: f.runId, repoId: f.repoId, snapshotId: f.snapshot.id,
+        repositoryKey, sourceVersion: f.snapshot.revision.version, source: f.snapshot.revision.source,
+        baseSha: f.snapshot.revision.baseSha, headSha: f.snapshot.revision.headSha, treeSha: f.snapshot.revision.treeSha })
+      assert.doesNotMatch(JSON.stringify(command), /mikka_task_message_source|maskPolicy|sourcePolicy|base64|blobs/)
+      assert.deepEqual((await deviceWork(f.deviceId, [])).commands, commands)
       assert.deepEqual(await f.read(receipt.batchId), receipt)
+    })
+
+    for (const status of ['running', 'succeeded'] as const)
+      await t.test(`an unbound ${status} Run cannot receive messages or start a repair`, async () => {
+        const f = await fixture({ role: 'detached' }), input = await f.input()
+        assert.equal(input.factory, undefined)
+        if (status === 'succeeded') await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [f.runId])
+        const refused = await f.deliver(input)
+        assert.equal(refused.state, 'rejected'); assert.equal(refused.reason, 'target_unavailable'); assert.equal(refused.delivery, null)
+        assert.deepEqual(await f.deliver(input), refused)
+        assert.ok(f.source.reads >= 2, 'the reviewed source is still available')
+        await unchanged(f)
+        assert.deepEqual((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rows, [{ id: f.runId }])
+      })
+
+    await t.test('a live planner grant cannot accept implementation feedback', async () => {
+      const f = await fixture({ role: 'spec' }), input = await f.input()
+      assert.ok(input.factory)
+      const receipt = await f.deliver(input)
+      assert.equal(receipt.state, 'rejected'); assert.equal(receipt.reason, 'source_changed'); assert.equal(receipt.delivery, null)
+      await unchanged(f)
+    })
+
+    await t.test('the owner cannot omit the current Factory attempt from a bound Run', async () => {
+      const f = await fixture(), input = await f.input({ factory: undefined })
+      await assert.rejects(() => f.deliver(input), code('workspace_snapshot_outdated'))
+      await unchanged(f)
+    })
+
+    await t.test('archiving the Bot in flight invalidates a still-running execute grant', async () => {
+      const f = await fixture(), input = await f.input()
+      f.source.afterRead = async () => {
+        await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [f.botId])
+      }
+      const receipt = await f.deliver(input)
+      assert.equal(receipt.state, 'rejected'); assert.equal(receipt.reason, 'source_changed'); assert.equal(receipt.delivery, null)
+      assert.deepEqual(await f.reviewFactory(), input.factory)
+      await unchanged(f)
+    })
+
+    await t.test('cancelling a send while reading the reviewed source leaves the drafts unsent', async () => {
+      const f = await fixture(), input = await f.input(), request = new AbortController()
+      f.source.afterRead = async () => { request.abort() }
+      await assert.rejects(() => f.deliver(input, f.who, request.signal), code('workspace_review_delivery_uncertain'))
+      await unchanged(f)
     })
 
     await t.test('exact retries and new request IDs for the same frozen semantics reuse the one accepted message', async () => {
@@ -400,30 +486,32 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
       await unchanged(f)
     })
 
-    for (const bound of ['10K characters', '32 KiB UTF-8'] as const)
-      await t.test(`feedback above ${bound} rejects the whole selection without partial messages or accepted drafts`, async () => {
-        const f = await fixture(bound === '10K characters' ? { count: 4, body: 'x'.repeat(3000) } : { count: 4, body: '界'.repeat(1250) })
-        const selected = f.comments.map(comment => comment.body).join('')
-        if (bound === '10K characters') assert.ok(selected.length > 10_000)
-        else {
-          const comments = f.comments.map(({ id, anchor, body }) => ({ id, anchor, body })).sort((a, b) => a.id.localeCompare(b.id))
-          const text = reviewFeedbackText(f.snapshot, comments, '', [])
-          assert.ok(text.length < 10_000, 'the UTF-8 case must pass the independent text length limit')
-          const frozen = { version: 1, sourceVersion: f.snapshot.revision.version, runId: f.runId, repoId: f.repoId,
-            commentIds: comments.map(comment => comment.id), agent: { text, comments, note: '', failedCheckRefs: [] } }
-          const bytes = Number((await pool.query('SELECT octet_length($1::jsonb::text) AS bytes', [JSON.stringify(frozen)])).rows[0].bytes)
-          assert.ok(bytes > 32_768, 'real PostgreSQL JSONB bytes exceed the immutable batch limit')
-        }
-        await assert.rejects(async () => f.deliver(await f.input()), code('workspace_limit_exceeded'))
-        await unchanged(f)
-      })
+    await t.test('reviews above 10K characters retain every complete comment in the live turn', async () => {
+      const f = await fixture({ count: 4, body: 'x'.repeat(3000) }), note = 'Keep every finding.'
+      const receipt = await f.deliver(await f.input({ note })), rows = await f.rows()
+      assert.equal(receipt.state, 'accepted')
+      assert.ok(rows.messages[0].text.length > 10_000)
+      const { commands: [command] } = await deviceWork(f.deviceId, [])
+      assert.ok(command?.kind === 'input' && command.inputContext)
+      assert.equal(command.text, note)
+      const evidence = command.inputContext.filter(block => block.kind === 'evidence').map(block => JSON.parse(block.text))
+      assert.deepEqual(evidence.filter(item => item.anchor), rows.batches[0].input.agent.comments)
+      assert.equal(evidence.at(-1).authorKind, 'human')
+    })
+
+    await t.test('feedback above 32 KiB UTF-8 rejects the whole selection without partial messages or accepted drafts', async () => {
+      const f = await fixture({ count: 4, body: '界'.repeat(3000) })
+      assert.ok(Buffer.byteLength(f.comments.map(comment => comment.body).join('')) > 32_768)
+      await assert.rejects(async () => f.deliver(await f.input()), code('workspace_limit_exceeded'))
+      await unchanged(f)
+    })
 
     await t.test('a newer successor Run rejects the old source review instead of redirecting its message', async () => {
       const f = await fixture(), successor = randomUUID()
       await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId","deviceTokenId",
         status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind,"retryOf",thread_id,"workspaceId")
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'A newer successor task.','implement',$11,$12,$13)`,
-      [successor, f.owner.id, f.taskId, f.botId, f.agentId, f.deviceId, f.repoId, f.tokenId, f.worktree, f.definition, f.runId, f.threadId, f.where.id])
+      [successor, f.owner.id, f.issueId, f.botId, f.agentId, f.deviceId, f.repoId, f.tokenId, f.worktree, f.definition, f.runId, f.threadId, f.where.id])
       const receipt = await f.deliver(await f.input())
       assert.equal(receipt.state, 'rejected'); assert.equal(receipt.reason, 'source_changed'); assert.equal(receipt.delivery, null)
       await unchanged(f)

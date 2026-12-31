@@ -372,7 +372,7 @@ test('released real FFmpeg processing is byte-deterministic for the native expec
 
 function blockedState() {
   const task = { id: id(8), issueId: id(5), botId: scope.botId, sourceEventId: id(9), stage: 'execute', status: 'blocked',
-    candidateId: id(10), attemptId: id(11), revision: 4, route: { flowVersion: 2 } }
+    candidateId: id(10), attemptId: id(11), revision: 4, route: {} }
   return { task, candidates: [{ id: id(10), taskId: task.id, runId: id(4), kind: 'deliverable', sha: null,
     repository: `/home/user/.mikka/bot-workspaces/${scope.botId}`, scope: `issue:${task.issueId}` }], attempts: [
     { id: id(11), stage: 'execute', status: 'blocked', candidateId: id(10), runId: id(4), output: { requestEpoch: id(9),

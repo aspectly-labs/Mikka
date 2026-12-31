@@ -106,8 +106,8 @@ Deployment requirement: the GitHub App that signs people in must grant
 `contents: write` and `pull_requests: write`, or GitHub refuses the merge
 (`githubMergeForbidden`).
 
-The public v2 task flow and report/deliverable acceptance receipts are described
-in [the flow contract](1276-flow-v2.md). The browser merge restriction here
+The public task flow and report/deliverable acceptance receipts are described
+in [the flow contract](flow.md). The browser merge restriction here
 applies to the in-product Factory API. Repository issue owners follow the
 separate [development workflow](../dev-workflow.md).
 

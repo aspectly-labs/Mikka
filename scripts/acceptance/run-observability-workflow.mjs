@@ -38,9 +38,11 @@ export function browserReadyComment(value, { revision, item, timeoutMs, now = Da
   check(CASES.includes(item) && /^[0-9a-f]{40}$/.test(revision ?? '') && value && typeof value === 'object', 'progress_invalid')
   const fixture = fixtureTask(revision, item), expires = Date.parse(value.expiresAt)
   check(typeof value.workspaceId === 'string' && UUID.test(value.workspaceId) && typeof value.botId === 'string' && UUID.test(value.botId)
+    && typeof value.profileId === 'string' && UUID.test(value.profileId)
+    && ![value.workspaceId, value.botId, fixture.requestId].includes(value.profileId)
     && Number.isFinite(expires) && value.expiresAt === new Date(expires).toISOString() && expires > now + 10_000 && expires <= now + timeoutMs, 'progress_invalid')
   const safe = { type: READY, version: 1, revision, case: item.id, workspaceId: value.workspaceId, botId: value.botId,
-    profileId: fixture.profileId, marker: fixture.marker, harness: item.harness,
+    profileId: value.profileId, marker: fixture.marker, harness: item.harness,
     destination: 'cloud', input: fixture.input, artifact: { title: fixture.title, content: fixture.content }, expiresAt: value.expiresAt }
   check(isDeepStrictEqual(value, safe), 'progress_invalid')
   return [
@@ -52,7 +54,7 @@ export function browserReadyComment(value, { revision, item, timeoutMs, now = Da
     '',
     '| 字段 | 值 |', '| --- | --- |',
     ...Object.entries({ revision, case: item.id, workspaceId: safe.workspaceId, botId: safe.botId,
-      profileId: fixture.profileId, marker: fixture.marker, harness: item.harness, expiresAt: safe.expiresAt })
+      profileId: value.profileId, marker: fixture.marker, harness: item.harness, expiresAt: safe.expiresAt })
       .map(([key, text]) => '| ' + key + ' | `' + text + '` |'),
     '',
     ...(runner ? [

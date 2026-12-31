@@ -7,7 +7,7 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 import { recordPushGrant } from './support/github-app-stub'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { measured } from './helpers/read-metrics'
-import { seedAllowedModel } from './support/allowed-model'
+import { authorizeFactoryDevice } from './helpers/factory-resource-boundary'
 import { overrideDeploymentSwitch } from '../lib/deployment-switches'
 
 const connection = process.env.E2E_DATABASE_URL
@@ -247,14 +247,14 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     // The real dispatch still executes the ordinary admission transaction.
     // An installation row an earlier build recorded; admission no longer reads it (decision 2026-11-02-1600).
     await recordPushGrant(pool, owner, repository.key)
-    // The Factory picks the run's model from 优先使用的模型, in the Coordinator bot's workspace.
+    // The workspace owner assigns the Worker before the Bot dispatches.
     process.env.MIKKA_BYOS_ENABLED = '1'
     const botWorkspace = (await pool.query('SELECT "workspaceId" FROM bots WHERE id=$1', [coordinator])).rows[0].workspaceId
-    await seedAllowedModel(pool, owner, { workspaceId: botWorkspace, deviceIds: [device] })
+    await authorizeFactoryDevice(pool, owner, botWorkspace, device, worker)
     const lifecycleTools=coordinatorTools(owner,coordinator)
     const first=routed[0];assert.ok('binding' in first)
     const dispatch=lifecycleTools.dispatch_factory_task!.execute! as unknown as (input:unknown,options:{toolCallId:string;messages:never[];context:object})=>Promise<Receipt|{error:string}>
-    const dispatchInput={binding:first.binding,agentId:worker,deviceRepoId:repo}
+    const dispatchInput={binding:first.binding,deviceRepoId:repo}
     const executions=await settledValues(Array.from({length:10},(_,n)=>dispatch(dispatchInput,{toolCallId:`dispatch-${n}`,messages:[],context:{}})))
     for(const execution of executions){
       assert.ok('runId' in execution,JSON.stringify(execution));assert.equal(execution.contractVersion,2)

@@ -4,7 +4,7 @@ A live browser or native [human session](../design/decisions/2026-11-09-1155-fac
 can approve the exact candidate for `activate_skill` on `mikka-builtin:run-report`
 in `preview` or `production`. Other publication targets receive HTTP 409
 `factoryPublicationUnavailable`. Code candidates use [PR merge acceptance](warp-aligned-factory.md#acceptance-is-the-merge-528).
-Reports follow [deliverable acceptance](1276-flow-v2.md).
+Reports follow [deliverable acceptance](flow.md).
 
 ## Transaction and execution
 

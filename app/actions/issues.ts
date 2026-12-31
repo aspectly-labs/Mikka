@@ -21,9 +21,6 @@ import { readListPositions, type ListPosition } from '@/lib/list-poll'
 import { accessibleProjects, projectViewsForTasks } from '@/lib/project-access'
 import { effectiveRequestWorkspace } from '@/lib/request-workspace'
 import type { BlockFlag } from '@/lib/task-blocked'
-import type { CreateOnlyCommand, DispatchReceiptInput } from '@/lib/task-create-command'
-import { createUnstartedTask } from '@/lib/task-create-only'
-import { readTaskDispatchReceipt } from '@/lib/task-dispatch-receipt'
 import { nextTaskListCursor, taskListPageInput, type TaskListPageInput } from '@/lib/task-list-page'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { promoteExistingIssueForUser } from '@/lib/team-issue-promotion'
@@ -108,7 +105,7 @@ export async function listWorkspaceTaskPage(input: TaskListPageInput) {
 }
 
 /** A missing, deleted or inaccessible task is an expected answer, not a server error. */
-export async function getIssue(id: string): Promise<ActionResult<{ issue: IssueView }>> {
+export async function getIssue(id: string): Promise<ActionResult<{ issue: IssueView & { botIds: string[] } }>> {
   return runAction(async () => ({ issue: await readIssue(id) }))
 }
 
@@ -120,14 +117,6 @@ export async function pollIssue(id: string, known?: string): Promise<ActionResul
 
 export async function saveIssue(input: SaveIssueInput) {
   return persistIssue(input)
-}
-
-export async function createTaskOnly(input: CreateOnlyCommand) {
-  return runAction(() => createUnstartedTask(input))
-}
-
-export async function getDispatchedTaskReceipt(input: DispatchReceiptInput) {
-  return readTaskDispatchReceipt(input)
 }
 
 /** Attach an existing task to a team in the task's immutable workspace. */

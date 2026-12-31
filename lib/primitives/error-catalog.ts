@@ -26,7 +26,7 @@ export const errorCatalog = {
     actions: ['add_credits', 'open_billing', 'upgrade_plan', 'switch_model', 'connect_subscription'],
     retryable: false,
     sources: [
-      'points_exhausted', 'free_allowance_used', 'verification_required', 'usageCreditsExhausted',
+      'points_exhausted', 'free_allowance_used', 'usageCreditsExhausted',
       'cloud_quota_exhausted', 'cloud_machine_unfunded', 'insufficient_quota', 'quota_exceeded',
       'payment_required', 'billing_not_active', 'billing_error',
     ],
@@ -296,7 +296,7 @@ register([
   'account_unavailable', 'unavailable', 'billing_unverified',
   'apiKeyNotFound', 'run_api_key_invalid', 'invalid_api_key',
 ], { code: 'SUBSCRIPTION_REFUSED', action: 'connect_subscription' })
-register(['billing_authorization_revoked', 'billing_scope_missing', 'billing_owner_missing'], {
+register(['verification_required', 'billing_authorization_revoked', 'billing_scope_missing', 'billing_owner_missing'], {
   code: 'WORKSPACE_ACCESS_DENIED', action: 'open_billing',
 })
 register(['EMAIL_ALREADY_REGISTERED', 'USER_ALREADY_EXISTS', 'emailRegistered'], {

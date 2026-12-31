@@ -28,7 +28,7 @@ function inputs() {
     MIKKA_OBSERVABILITY_MODEL_CASE: item.id, ACME_DEMO_EMAIL: EMAIL, ACME_DEMO_PASSWORD: PASSWORD,
     PATH: '/usr/bin', HOME: '/synthetic-home', GITHUB_TOKEN: 'SYNTHETIC_GITHUB_TOKEN', PROVIDER_KEY: 'SYNTHETIC_PROVIDER_KEY' }
   const ready = { type: 'mikka_observability_browser_ready', version: 1, revision, case: item.id, workspaceId, botId,
-    profileId: fixture.profileId, marker: fixture.marker, harness: item.harness, destination: 'cloud',
+    profileId: '10000000-0000-5000-8000-000000000023', marker: fixture.marker, harness: item.harness, destination: 'cloud',
     input: fixture.input, artifact: { title: fixture.title, content: fixture.content }, expiresAt: new Date(time + 480_000).toISOString() }
   return { ready, env, signal: controller.signal, controller, now: () => time, expire: () => { time += 480_001 } }
 }
@@ -53,6 +53,12 @@ function browserFixture(input, options = {}) {
       assert.equal(config.maxRedirects, 0)
       assert.equal(new URL(url).origin, ORIGIN)
       assert.equal(Object.keys(config.headers).some(key => /cookie|authorization|posthog|traceparent/i.test(key)), false)
+      if (path === '/mikka/api/factory/workers/' + input.ready.profileId) {
+        assert.equal(new URL(url).searchParams.get('workspaceId'), workspaceId)
+        return response(url, { worker: { id: input.ready.profileId, name: options.changedWorker ? 'Other' : input.ready.marker,
+          enabled: true, version: 1, kind: 'custom', capabilityRole: 'implementer',
+          routing: { place: 'cloud', harness: input.ready.harness, source: { kind: 'subscription' } } } })
+      }
       if (path.endsWith('/api/version')) {
         state.versions++
         return response(url, { build: options.buildChange && state.versions > 1 ? 'b'.repeat(40) : revision })
@@ -615,6 +621,7 @@ for (const [kind, options] of [
   ['missing Profile row', { missingHostedProfileRow: true }],
   ['ambiguous Profile row', { ambiguousHostedProfileRow: true }],
   ['ambiguous Profile choice', { ambiguousProfile: true }],
+  ['changed server Worker selection', { changedWorker: true }],
   ['missing Cloud choice', { missingHostedChoice: 'machine' }],
   ['missing fixture Profile choice', { missingHostedChoice: 'profile' }],
   ['unapplied Bot choice', { hostedChoiceNotApplied: 'bot' }],

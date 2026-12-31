@@ -6,6 +6,8 @@
 // DNS-to-loopback exists only in the injected TLS transport below, after
 // production public-address validation. Claim authorization is not mocked.
 import assert from 'node:assert/strict'
+import { gatewayCatalog } from './support/gateway-catalog'
+import { seedLocalRunKey, seedNativeSubscription } from './support/local-run-fixture'
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -74,9 +76,18 @@ const childScript = `
 `
 
 test('local task Secret claim, child egress, recovery and withdrawal use the real HTTP control plane', { skip: !dbUrl, timeout: 60_000 }, async t => {
-  const savedEnv = { WORKSPACE_SECRETS_KEY: process.env.WORKSPACE_SECRETS_KEY, BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET }
+  gatewayCatalog(t)
+  const savedEnv = { BETTER_AUTH_URL: process.env.BETTER_AUTH_URL, MIKKA_BYOS_ENABLED: process.env.MIKKA_BYOS_ENABLED,
+    WORKSPACE_SECRETS_KEY: process.env.WORKSPACE_SECRETS_KEY, BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET }
+  process.env.MIKKA_BYOS_ENABLED = '1'
   process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
   process.env.BETTER_AUTH_SECRET = randomBytes(32).toString('hex')
+  // Better Auth captures its origin when the routes load. Use the same
+  // loopback origin for sign-in and the daemon's scoped model grant.
+  const application = createServer()
+  await new Promise<void>(resolve => application.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${(application.address() as AddressInfo).port}`
+  process.env.BETTER_AUTH_URL = base
   const next = await import('@/lib/server-runtime/server')
   mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest: next.RouteRequest, RouteResponse: next.RouteResponse, after: () => {} } })
   // Use the same request adapters as the standalone API. Neither session nor
@@ -111,7 +122,7 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
   const directory = await mkdtemp(join(tmpdir(), 'mikka-secret-local-'))
   const github = githubAppStub()
   const bridges: TaskSecretBridge[] = [], controllers: AbortController[] = []
-  const servers: Array<ReturnType<typeof createServer> | ReturnType<typeof createTlsServer>> = []
+  const servers: Array<ReturnType<typeof createServer> | ReturnType<typeof createTlsServer>> = [application]
   const owners: string[] = [], ownedWorkspaces: string[] = []
   t.after(async () => {
     try {
@@ -127,6 +138,8 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
       }
       for (const owner of owners) {
         await pool.query('DELETE FROM coordinator_events WHERE "userId"=$1', [owner])
+        await pool.query('DELETE FROM model_api_key_runs WHERE "keyId" IN (SELECT id FROM model_api_keys WHERE "ownerId"=$1)', [owner])
+        await pool.query('DELETE FROM model_api_keys WHERE "ownerId"=$1', [owner])
         await pool.query('DELETE FROM run_tokens t USING agent_runs r WHERE r.id=t."runId" AND r."userId"=$1', [owner])
         for (const table of ['artifacts', 'run_captures', 'agent_runs', 'agents', 'device_repos', 'device_tokens', 'user_secrets', 'repository_settings', 'issues'])
           await pool.query(`DELETE FROM ${table} WHERE "userId"=$1`, [owner])
@@ -186,8 +199,7 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
     })
   }
   const routeErrors: string[] = [], objectRequests: string[] = []
-  let base = ''
-  const application = createServer((incoming, outgoing) => {
+  application.on('request', (incoming, outgoing) => {
     void (async () => {
       const body = await bytes(incoming)
       const headers = new Headers()
@@ -222,9 +234,6 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
       outgoing.writeHead(500, { 'content-type': 'application/json' }); outgoing.end('{"error":"fixture_route_failed"}')
     })
   })
-  servers.push(application)
-  await new Promise<void>(resolve => application.listen(0, '127.0.0.1', resolve))
-  base = `http://127.0.0.1:${(application.address() as AddressInfo).port}`
   const owner = await seedUser(pool, 'secret-local-owner'), outsider = await seedUser(pool, 'secret-local-outsider')
   owners.push(owner, outsider)
   const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
@@ -264,7 +273,8 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
   const saved = await personal.createUserSecret(owner, { name: 'LOCAL_PROTECTED_TOKEN', kind: 'secret', value: protectedValue,
     delivery: { mode: 'protected', http: { origin: providerOrigin, header: 'authorization', prefix: 'Bearer ', rules: [{ method: 'GET', path: '/v1/items', match: 'exact' }] } } }, {})
   await personal.createUserSecret(owner, { name: 'LOCAL_FIXTURE_MODE', kind: 'env', value: 'ordinary-env' }, {})
-  const { runId } = await queueRun(owner, { issueId, agentId: a.agentId, repo: remote, model: 'fixture-model',
+  const modelKey = await seedLocalRunKey(pool, owner, 'anthropic', ['fixture-model'])
+  const { runId } = await queueRun(owner, { issueId, agentId: a.agentId, repo: remote, model: 'fixture-model', apiKeyId: modelKey.id,
     modelDispatch: { mode: 'preference', routing: { version: 1, difficulty: 'hard', model: 'fixture-model', harness: 'claude_code', tier: 'standard', effort: 'high', reason: 'difficulty_fit' } } }, botId)
   const claimStatus = async (token: string, deviceId: string) => {
     const response = await fetch(`${base}/v1/devices/${deviceId}/runs/${runId}/claim`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-mikka-device-session': '1', [CLIENT_VERSION_HEADER]: MIN_DAEMON_VERSION } })
@@ -373,10 +383,11 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
   // Every stage is a new normal admission and HTTP claim on the existing Bot's
   // workspace. No run identity, Secret grant or capability is patched by SQL.
   let taskNumber = 1
-  const freshQueuedRun = async () => {
+  const freshQueuedRun = async (subscriptionBindingId?: string) => {
     const taskId = await seedIssue(pool, owner, workspace.id)
     await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [taskId, JSON.stringify({ type: 'doc', attrs: { mikka: { number: ++taskNumber } } })])
     return queueRun(owner, { issueId: taskId, agentId: b.agentId, repo: remote, model: 'fixture-model',
+      ...(subscriptionBindingId ? { subscriptionBindingId } : { apiKeyId: modelKey.id }),
       modelDispatch: { mode: 'preference', routing: { version: 1, difficulty: 'hard', model: 'fixture-model', harness: 'claude_code', tier: 'standard', effort: 'high', reason: 'difficulty_fit' } } }, botId)
   }
   const freshClaim = async () => {
@@ -555,12 +566,8 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
   })
   await t.test('a subscription-pinned claim is requeued without its pin, and the same device claims it again', async () => {
     const { claimLocalRun, requeueLocalClaim } = await import('../lib/computer/claim')
-    const connection = randomUUID(), binding = randomUUID()
-    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
-      VALUES ($1,$2,$3,'claude','connected',1,('synthetic-'||$1::uuid::text),$4,'synthetic-subject','{"revision":"1","models":[]}','{}')`, [connection, owner, workspace.id, 'a'.repeat(64)])
-    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
-      VALUES ($1,$2,$3,'catalogue',$4,1,'claude_cpa','fixture-model')`, [binding, owner, workspace.id, connection])
-    const { runId } = await freshQueuedRun()
+    const { binding } = await seedNativeSubscription(pool, owner, workspace.id, b.agentId, 'claude_code', 'fixture-model')
+    const { runId } = await freshQueuedRun(binding)
     const leases = [new Date(Date.now() + 60_000), new Date(Date.now() + 120_000)]
     assert.equal(await claimLocalRun(appPool, runId, b.id, leases[0], binding), 'claimed')
     assert.equal((await pool.query('SELECT 1 FROM byos_native_runs WHERE "runId"=$1', [runId])).rowCount, 1)

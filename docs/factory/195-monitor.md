@@ -1,6 +1,6 @@
 # Factory monitor consumer (#195)
 
-> Historical design. Factory retired monitor execution. See the [current flow contract](1276-flow-v2.md#historical-monitor-attempts) for retained operations.
+> Historical design. Factory retired monitor execution. See the [current flow contract](flow.md#historical-monitor-attempts) for retained operations.
 
 This independent candidate composes the frozen common issue-query baseline `87696d6344f65a6369117e8145759462f0e59ef7`, monitor-cycle increment `6509bf19fc2043b990026f0aced8098a5e40a5b2`, #193 checks `750dcd07f44fe840edd006578ce04bfca42dc0bc` and #194 publication receipt `2df5354753be0cf5ce10218237ec13bdf23a7d01`. It originally branched from PR #197 `605bf086d4371e19f2df2e2857a487f1decd649d`. Query and monitor HTTP commands, documents and tests remain available. Read the full [issue](https://github.com/alexj11324/Mikka/issues/195), `AGENTS.md`, `192-contract-v1.md`, `contract.ts` and the frozen [publication handoff](194-195-publication-handoff.md). Neither the checkout nor the frozen tree contains `.agents/skills`.
 

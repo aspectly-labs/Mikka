@@ -1,7 +1,7 @@
 import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
 import { builtinGateway } from '../builtin-gateway/runtime';
-import { claimFixtureFactoryCheck, createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
+import { claimFixtureFactoryCheck } from '../../tests/helpers/factory-check';
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
 import { codexWithModel } from '../../tests/support/allowed-model';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
@@ -15,7 +15,7 @@ import test from "node:test";
 import { Pool } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { FactoryError, factoryBinding as binding } from "./contract";
-import { type FactoryTask } from "./store";
+import { createFactoryStore, type FactoryTask } from "./store";
 import { createFactoryDispatch as rawDispatch } from "./dispatch";
 import { observeFactoryCheckDispatch } from "./check-dispatch";
 import { createFactoryCheckRecovery } from "./check-recovery";
@@ -46,7 +46,7 @@ const rejects = (fn: () => Promise<unknown>, code: string) =>
   );
 
 test(
-  "PG17 check integration: atomic dispatch, frozen commands, independent provenance, repair/new SHA, restart and closed downstream gates (fixture run reports)",
+  "PG17 check integration: atomic dispatch, read-only review, independent provenance, repair/new SHA, restart and closed downstream gates (fixture run reports)",
   { skip: !dbURL, timeout: 120000 },
   async (t) => {
     const previousWake = coordinatorWakeTransport.wake;
@@ -85,8 +85,7 @@ test(
         user === "owner" && issue === issueId;
       const store = createFactoryStore(pool, authorize, factoryCheckGates);
       const dispatcher = observeFactoryCheckDispatch(store, createFactoryDispatch(pool, store, queueFactoryRun));
-      const reconcile = createFactoryReconciler(pool, store, undefined, { review: reconcileFactoryCheck, verify: reconcileFactoryCheck });
-      let syntheticChoice: "repair_code" | "retry_check" = "repair_code";
+      const reconcile = createFactoryReconciler(pool, store, undefined, { review: reconcileFactoryCheck });
       let syntheticModelCalls = 0;
       const recoverCheck = createFactoryCheckRecovery(pool, store, {
         // Explicit synthetic decision transport for this PG contract suite.
@@ -104,7 +103,7 @@ test(
           syntheticModelCalls++;
           const observedAt = new Date().toISOString();
           return {
-            answers: new Map([["recovery", { type: "choice" as const, name: "recovery", choice: syntheticChoice }]]),
+            answers: new Map([["recovery", { type: "choice" as const, name: "recovery", choice: "repair_code" }]]),
             execution: {
               executionId: randomUUID(), modelId: DECISION_MODEL,
               providerGenerationId: `synthetic_contract_${syntheticModelCalls}`,
@@ -115,8 +114,7 @@ test(
           };
         },
       });
-      const recover = async (state: Awaited<ReturnType<typeof store.read>>, choice: typeof syntheticChoice) => {
-        syntheticChoice = choice;
+      const recover = async (state: Awaited<ReturnType<typeof store.read>>) => {
         const calls = syntheticModelCalls;
         const original = state.attempts.find(attempt => attempt.id === state.task.attemptId)!;
         const result = await recoverCheck("owner", { binding: binding(state.task) }, "synthetic_pg_contract_context");
@@ -152,10 +150,10 @@ test(
           sessionId?: string;
           checkSha?: string;
           selfReport?: boolean;
-          command?: string;
+          changedFiles?: boolean;
           noCriteria?: boolean;
           timeout?: boolean;
-          noRuntime?: boolean;
+          noEvidence?: boolean;
           finding?: boolean;
           noTimes?: boolean;
         } = {},
@@ -165,18 +163,12 @@ test(
         ).rows[0];
         const report = {
           summary: "Explicit fixture report; not real Harness acceptance",
-          filesChanged: [],
+          filesChanged: options.changedFiles ? ["unapproved.ts"] : [],
           openQuestions: [],
           nextStep: null,
-          verify: {
-            status: options.failed ? "failed" : "passed",
-            command: options.command ?? "node acceptance.mjs",
-            output: options.failed
-              ? "AssertionError: expected 2, received 1 (fixture)"
-              : "fixture command passed",
-            exitCode: options.failed ? 1 : 0,
-            signal: null,
-            timedOut: false,
+          verify: run.kind === "acceptance" ? { status: "not_run" } : {
+            status: "passed", command: "node acceptance.mjs", output: "Fixture command passed",
+            exitCode: 0, signal: null, timedOut: false,
           },
           ...(run.kind === "acceptance"
             ? options.selfReport
@@ -186,7 +178,7 @@ test(
                 publish: {
                   commit: sha,
                   branch: "fixture",
-                  pushed: false,
+                  pushed: true,
                   remote: null,
                 },
               }),
@@ -195,8 +187,8 @@ test(
             : [
                 {
                   text: "Expected response",
-                  passed: !options.finding,
-                  evidence: options.finding
+                  passed: !(options.finding || options.failed),
+                  evidence: options.noEvidence ? "" : options.failed ? "AssertionError: expected 2, received 1 (fixture)" : options.finding
                     ? "ORIGINAL_REVIEW_EVIDENCE: missing owner check at fixture.ts:7"
                     : "Fixture observation",
                 },
@@ -205,12 +197,11 @@ test(
         const sessionId =
           options.sessionId ?? `fixture-session-${randomUUID()}`;
         // Command telemetry belongs inside the actual recorded run window.
-        // A receipt created after finishedAt must not count as verifier evidence.
         await pool.query(
           `UPDATE agent_runs SET "startedAt"=CASE WHEN $2 THEN NULL ELSE coalesce("startedAt",clock_timestamp()) END WHERE id=$1`,
           [runId, options.noTimes ?? false],
         );
-        if (run.kind === "acceptance" && !options.noRuntime) {
+        if (run.kind === "implement") {
           const toolCallId = randomUUID();
           await pool.query(
             `INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3),($4,$2,2,$5)`,
@@ -228,7 +219,7 @@ test(
                 type: "tool-output-available",
                 toolCallId,
                 output: {
-                  exitCode: options.failed ? 1 : 0,
+                  exitCode: 0,
                   output: "Explicit fixture runtime observation",
                 },
               }),
@@ -257,6 +248,7 @@ test(
       await reconcile("owner");
       let state = await store.read("owner", initial.task.id);
       assert.equal(state.task.stage, "review");
+      await addFactoryPublicationEvidence(pool, state.task.id);
       const reviewBinding = binding(state.task);
       const reviews = await Promise.all(
         Array.from({ length: 10 }, () => dispatch(state.task)),
@@ -292,11 +284,9 @@ test(
         `UPDATE device_repos SET "verifyCommand"='mutated command' WHERE id=$1`,
         [repoId],
       );
-      assert.equal(
-        (await factoryCheckAssignment(pool, "owner", review.runId))
-          .verifyCommand,
-        "node acceptance.mjs",
-      );
+      assert.deepEqual(await factoryCheckAssignment(pool, "owner", review.runId), assignment);
+      assert.deepEqual(assignment.factoryCheck, { stage: "review", inferCommand: false, reportOnly: true });
+      assert.equal("verifyCommand" in assignment, false);
       await pool.query(
         `UPDATE device_repos SET "verifyCommand"='node acceptance.mjs' WHERE id=$1`,
         [repoId],
@@ -312,7 +302,7 @@ test(
       assert.deepEqual(await store.read("owner", state.task.id), before);
       await reconcile("owner");
       state = await store.read("owner", state.task.id);
-      assert.equal(state.task.stage, "verify");
+      assert.equal(state.task.stage, "approval");
       const passed = state.attempts.find(a => a.runId === review.runId)!;
       assert.equal(passed.status, "passed");
       assert.equal(passed.sessionId, sessionId);
@@ -328,24 +318,29 @@ test(
           }),
         "factoryStale",
       );
-      const verify = await dispatch(state.task);
-      await complete(verify.runId, sha1, { failed: true });
+      const failedTask = await route();
+      const failedImpl = await dispatch(failedTask.task);
+      await complete(failedImpl.runId, sha1);
+      await reconcile("owner");
+      state = await store.read("owner", failedTask.task.id);
+      const failedReview = await dispatch(state.task);
+      await complete(failedReview.runId, sha1, { failed: true });
       // Fresh reconciler simulates process restart reading durable run state.
       await createFactoryReconciler(
         pool,
         createFactoryStore(pool, authorize, factoryCheckGates),
-        undefined, { review: reconcileFactoryCheck, verify: reconcileFactoryCheck },
+        undefined, { review: reconcileFactoryCheck },
       )("owner");
       state = await store.read("owner", state.task.id);
-      assert.equal(state.task.stage, "verify");
+      assert.equal(state.task.stage, "review");
       assert.equal(state.task.status, "failed", "reconciliation records failure without choosing a repair strategy");
-      state = await recover(state, "repair_code");
+      state = await recover(state);
       assert.equal(state.task.stage, "execute");
       assert.equal(state.task.candidateId, null);
-      const failure = state.attempts.find((a) => a.stage === "verify")!;
+      const failure = state.attempts.find((a) => a.stage === "review")!;
       assert.equal(failure.status, "failed");
-      assert.equal((failure.output.completion as any).verify.exitCode, 1);
-      assert.equal(failure.evidence.length, 3);
+      assert.deepEqual((failure.output.completion as any).verify, { status: "not_run" });
+      assert.deepEqual(failure.evidence.map(e => e.artifact), [`run-report:${failedReview.runId}`]);
       const repair = await dispatch(state.task);
       const repairRun = (
         await pool.query(`SELECT prompt FROM agent_runs WHERE id=$1`, [
@@ -353,24 +348,16 @@ test(
         ])
       ).rows[0];
       assert.match(repairRun.prompt, /AssertionError: expected 2/);
-      assert.match(repairRun.prompt, new RegExp(verify.runId));
+      assert.match(repairRun.prompt, new RegExp(failedReview.runId));
       await complete(repair.runId, sha2);
       await reconcile("owner");
       state = await store.read("owner", state.task.id);
-      assert.equal(state.task.stage, "review");
-      assert.notEqual(state.task.candidateId, review.task.candidateId);
+      assert.notEqual(state.task.candidateId, failedReview.task.candidateId);
       await addFactoryPublicationEvidence(pool, state.task.id);
-      for (const stage of ["review", "verify"]) {
-        assert.equal(state.task.stage, stage);
-        const check = await dispatch(state.task);
-        assert.equal(
-          (await factoryCheckAssignment(pool, "owner", check.runId)).baseBranch,
-          sha2,
-        );
-        await complete(check.runId, sha2);
-        await reconcile("owner");
-        state = await store.read("owner", state.task.id);
-      }
+      await store.resumeEvidenceHandoff("owner", repair.runId);
+      state = await store.read("owner", state.task.id);
+      assert.equal(state.candidates.find(c => c.id === state.task.candidateId)?.sha, sha2);
+      assert.deepEqual(state.attempts.filter(a => a.stage === "review"), [failure]);
       assert.equal(state.task.stage, "approval");
       assert.equal(state.task.status, "pending");
       await rejects(
@@ -396,7 +383,8 @@ test(
         { checkSha: sha2 },
         { selfReport: true },
         { sessionId: "reused" },
-        { command: "different" },
+        { changedFiles: true },
+        { noEvidence: true },
         { noCriteria: true },
         { timeout: true },
         { noTimes: true },
@@ -418,35 +406,7 @@ test(
           blocked.attempts.length,
         );
       }
-      // Explicit model-selected repairs still obey the existing shared budget.
-      const bounded = await route();
-      let boundedState = bounded;
-      for (let round = 0; round < 4; round++) {
-        const sha = String(round + 4).repeat(40);
-        const execute = await dispatch(boundedState.task);
-        await complete(execute.runId, sha);
-        await reconcile("owner");
-        boundedState = await store.read("owner", bounded.task.id);
-        const check = await dispatch(boundedState.task);
-        await complete(check.runId, sha, { failed: true });
-        await reconcile("owner");
-        boundedState = await store.read("owner", bounded.task.id);
-        assert.equal(boundedState.task.stage, "review");
-        assert.equal(boundedState.task.status, "failed");
-        if (round < 3) boundedState = await recover(boundedState, "repair_code");
-        else {
-          await rejects(() => recover(boundedState, "repair_code"), "factoryRecoveryBudgetExceeded");
-          assert.deepEqual(await store.read("owner", bounded.task.id), boundedState);
-        }
-        assert.equal(boundedState.task.stage, round < 3 ? "execute" : "review");
-      }
-      assert.equal(boundedState.task.status, "failed");
-      assert.match(
-        boundedState.task.reason,
-        /Independent review failed/,
-      );
-      // The model may retry the same SHA, but the old failed check cannot serve
-      // as fresh evidence or be changed into a pass.
+      // A second worker must not overturn a submitted verdict on the same candidate.
       const unchanged = await route();
       let same = unchanged;
       const firstExecute = await dispatch(same.task);
@@ -459,17 +419,12 @@ test(
       same = await store.read("owner", same.task.id);
       const originalFailure = same.attempts.find(attempt => attempt.id === same.task.attemptId)!;
       const originalCandidate = same.task.candidateId;
-      same = await recover(same, "retry_check");
-      assert.equal(same.task.stage, "review");
-      assert.equal(same.task.candidateId, originalCandidate);
-      const independentRetry = await dispatch(same.task);
-      assert.notEqual(independentRetry.runId, bad.runId);
-      assert.equal((await factoryCheckAssignment(pool, "owner", independentRetry.runId)).baseBranch, sha1);
-      await complete(independentRetry.runId, sha1);
-      await reconcile("owner");
+      await rejects(() => store.apply("owner", binding(same.task), randomUUID(), {
+        action: "retry", reason: "Repeat the independent review",
+      }), "factoryTransition");
       same = await store.read("owner", same.task.id);
-      assert.equal(same.task.stage, "verify");
-      assert.equal(same.task.status, "pending");
+      assert.equal(same.task.stage, "review");
+      assert.equal(same.task.status, "failed");
       assert.equal(same.task.candidateId, originalCandidate);
       assert.deepEqual(same.attempts.find(attempt => attempt.id === originalFailure.id), originalFailure);
 
@@ -484,7 +439,7 @@ test(
       found = await store.read("owner", found.task.id);
       assert.equal(found.task.stage, "review");
       assert.equal(found.task.status, "failed");
-      found = await recover(found, "repair_code");
+      found = await recover(found);
       assert.equal(found.task.stage, "execute");
       const findingRepair = await dispatch(found.task);
       assert.match(
@@ -548,22 +503,6 @@ test(
         cancelledCheck.runId,
       ]);
 
-      const inspectionOnly = await route();
-      const inspectImpl = await dispatch(inspectionOnly.task);
-      await complete(inspectImpl.runId, sha1);
-      await reconcile("owner");
-      let inspected = await store.read("owner", inspectionOnly.task.id);
-      const inspectReview = await dispatch(inspected.task);
-      await complete(inspectReview.runId, sha1);
-      await reconcile("owner");
-      inspected = await store.read("owner", inspected.task.id);
-      const inspection = await dispatch(inspected.task);
-      await complete(inspection.runId, sha1, { noRuntime: true });
-      await reconcile("owner");
-      inspected = await store.read("owner", inspected.task.id);
-      assert.equal(inspected.task.stage, "verify");
-      assert.equal(inspected.task.status, "blocked");
-
       const noHarness = await route();
       const harnessImpl = await dispatch(noHarness.task);
       await complete(harnessImpl.runId, sha1);
@@ -602,8 +541,8 @@ test(
         `UPDATE device_repos SET "verifyCommand"=NULL WHERE id=$1`,
         [repoId],
       );
-      const inferred = await dispatch(pending.task);
-      assert.ok(inferred.runId, "missing command still permits independent review");
+      const inspection = await dispatch(pending.task);
+      assert.ok(inspection.runId, "missing command still permits independent review");
       assert.equal(
         (await store.read("owner", pending.task.id)).task.status,
         "running",
@@ -638,7 +577,7 @@ test(
                 runId: a.runId,
                 sessionId: a.sessionId,
               })),
-              failedCommand: failure.output,
+              failedReview: failure.output,
               preview: "deployment denied/pending; no retry",
               finalAcceptance: false,
             },

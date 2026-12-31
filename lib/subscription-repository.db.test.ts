@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { Pool } from 'pg'
 import { disposableDatabase } from '../tests/helpers/e2e-target.mjs'
@@ -8,6 +9,72 @@ import { SubscriptionRepository } from './subscription-repository'
 const databaseURL = process.env.E2E_DATABASE_URL
 const disposable = disposableDatabase(process.env, databaseURL)
 if (process.env.REQUIRE_DB === '1' && !disposable) throw new Error('Subscription selection tests require an isolated local database')
+
+test('reconnect reserves one new account without retargeting existing native worker bindings', { skip: !disposable }, async () => {
+  const admin = new Pool({ connectionString: databaseURL })
+  const schema = 'subscription_reconnect_' + randomUUID().replaceAll('-', '')
+  await admin.query(`CREATE SCHEMA ${schema}`)
+  const pool = new Pool({ connectionString: databaseURL, options: `-c search_path=${schema}` })
+  try {
+    for (const file of [
+      '20261027164503_byos_credential_publications.sql', '20261027164504_byos_bindings_oauth.sql',
+      '20261029043631_byos_account_label.sql', '20261029043633_byos_connection_removed.sql',
+      '20261030233002_byos_model_catalog.sql', '20261101120000_byos_connection_paused.sql',
+    ]) await pool.query(await readFile(new URL(`../drizzle/${file}`, import.meta.url), 'utf8'))
+    await pool.query(`CREATE TABLE agents(id uuid PRIMARY KEY,"userId" text);
+      CREATE TABLE workspace_personal_policies ("workspaceId" uuid PRIMARY KEY,subscriptions boolean);
+      CREATE TABLE byos_enrollment_transfers ("connectionId" uuid PRIMARY KEY,epoch bigint,"operationId" uuid)`)
+    const repo = new SubscriptionRepository(pool)
+    const workspace = randomUUID(), agent = randomUUID(), owner = 'alice'
+    await pool.query('INSERT INTO agents VALUES($1,$2)', [agent, owner])
+    const initial = await repo.create(owner, workspace, 'codex')
+    const publish = (id: string, account: string) => pool.query(`UPDATE byos_connections
+      SET state='connected',epoch=2,"credentialVersion"=1,"secretName"=$2,"secretDigest"=$3,"providerSubject"=$2,
+        "accountLabel"=$2||'@fixture.invalid',"operationId"=NULL,"operationKind"=NULL,"operationDeadline"=NULL WHERE id=$1`,
+    [id, account, 'f'.repeat(64)])
+    await publish(initial, 'initial')
+    const pin = await repo.bind(owner, workspace, agent, initial, 2, 'codex_cli', 'fixture-model')
+    const current = (id: string) => repo.nativeBinding(owner, agent, 'codex', id, workspace, { currentConnection: true })
+    await pool.query('UPDATE byos_connections SET "credentialVersion"="credentialVersion"+1 WHERE id=$1', [initial])
+    assert.equal((await current(pin))?.connectionId, initial, 'same-account credential refresh preserves the binding')
+    const original = await repo.connection(owner, initial)
+    await assert.rejects(repo.replacement(original, 2), { code: 'stale_binding' }, 'revocation is required first')
+    const sibling = await repo.acquire(owner, workspace, 'codex')
+    // The custody worker has completed disconnect, incremented the epoch and cleared its references.
+    await pool.query(`UPDATE byos_connections SET state='disconnected',epoch=epoch+1,
+      "secretName"=NULL,"secretDigest"=NULL,"providerSubject"=NULL WHERE id=$1`, [initial])
+    for (const patch of [{ ownerId: 'bob' }, { workspaceId: randomUUID() }, { provider: 'claude' as const }]) {
+      await assert.rejects(repo.replacement({ ...original, ...patch }, 2), { code: 'stale_binding' })
+    }
+    await assert.rejects(repo.replacement(original, 1), { code: 'stale_binding' })
+    const attempts = await Promise.allSettled(Array.from({ length: 5 }, () => repo.replacement(original, 2)))
+    const successes = attempts.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+    assert.equal(successes.length, 1)
+    for (const attempt of attempts) if (attempt.status === 'rejected') assert.equal(attempt.reason.code, 'stale_binding')
+    const [next] = successes
+    assert.notEqual(next.id, initial)
+    assert.notEqual(next.id, sibling.connectionId)
+    assert.equal(next.accountLabel, null)
+    assert.equal(next.epoch, '1')
+    assert.equal(next.state, 'pending')
+    const retired = await repo.connection(owner, initial)
+    assert.ok(retired.removedAt)
+    assert.equal(retired.accountLabel, 'initial@fixture.invalid')
+    assert.equal((await repo.replacement(retired, 2)).id, next.id)
+    assert.equal((await repo.connection(owner, sibling.connectionId)).state, 'pending')
+    await publish(next.id, 'different-account')
+    await assert.rejects(repo.replacement(retired, 2), { code: 'stale_binding' })
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM byos_connections')).rows[0].count, 3)
+    const newPin = await repo.bind(owner, workspace, agent, next.id, 2, 'codex_cli', 'fixture-model')
+    assert.equal((await current(newPin))?.connectionId, next.id)
+    assert.equal(await current(pin), null)
+    assert.equal((await repo.bindingConnection(owner, pin)).binding.connectionId, initial)
+  } finally {
+    await pool.end()
+    await admin.query(`DROP SCHEMA ${schema} CASCADE`)
+    await admin.end()
+  }
+})
 
 test('native execution checks the selected owner binding and connection in one snapshot', { skip: !disposable }, async t => {
   const admin = new Pool({ connectionString: databaseURL })

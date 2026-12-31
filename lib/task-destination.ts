@@ -12,6 +12,6 @@ export type TaskDestination = z.infer<typeof taskDestinationSchema>
 export function taskDestinationPrompt(destination: TaskDestination): string {
   if(destination.kind==='cloud'&&destination.provider==='cloudflare') return 'The person selected a Mikka-sponsored Cloudflare Linux coding machine. Keep this task, repository and payer fixed.'
   return destination.kind === 'cloud'
-    ? 'The person selected Mikka Cloud (their own cloud computer) in the task dialog. Keep that destination; do not dispatch to a local device.'
-    : `The person selected device ${destination.deviceId}${destination.agentId ? ` and its Agent ${destination.agentId}` : ''} in the task dialog. Use a local execution identity on exactly this device; do not substitute another device or Mikka Cloud.`
+    ? 'The person selected Mikka Cloud (their own cloud computer). Keep that destination; do not dispatch to a local device.'
+    : `The person selected device ${destination.deviceId}${destination.agentId ? ` and its Agent ${destination.agentId}` : ''}. Use a local execution identity on exactly this device; do not substitute another device or Mikka Cloud.`
 }

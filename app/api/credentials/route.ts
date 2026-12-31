@@ -5,7 +5,7 @@ import { credentialActor, credentialStore } from '@/lib/credentials/runtime'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
-const MAX_BODY_BYTES = 12_288
+const MAX_CANONICAL_BODY_BYTES = 12_288
 const MAX_ORIGIN_LENGTH = 2048
 const deleteCredentialSchema = z.object({
   origin: z.string().max(MAX_ORIGIN_LENGTH).transform((value, ctx) => {
@@ -66,7 +66,7 @@ export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string
     workspace: 'pat-scoped',
     freshSession: true,
     idempotency: 'optional',
-    maxBodyBytes: MAX_BODY_BYTES,
+    maxBodyBytes: 12_288,
     bodySchema: deleteCredentialSchema,
     onOriginFailure: credentialCsrfRejected,
     onAuthFailure: credentialAuthRequired,
@@ -86,7 +86,7 @@ export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string
       }
       const actor = await credentialActor(session, requestedWorkspaceId)
       // IDNA can expand the origin. Bound the canonical payload as well as the wire bytes.
-      if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) throw new CredentialError('credential_body_too_large', 413)
+      if (Buffer.byteLength(JSON.stringify(body)) > MAX_CANONICAL_BODY_BYTES) throw new CredentialError('credential_body_too_large', 413)
       if (body.origin.length > MAX_ORIGIN_LENGTH) throw new CredentialError('credential_submission_invalid', 400)
       return Response.json(await credentialStore.remove(actor, body.origin, body.username), { headers: privateHeaders })
     } catch (error) {

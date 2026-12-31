@@ -10,6 +10,13 @@ import {
   type Occurrence, type Schedule, type StoreHost, type WorkspaceAccess,
 } from './store-types'
 
+// Page dispatches report to the same Bot checked by permission(). Chat
+// commands keep their source conversation. Unassigned schedules retain
+// their workspace default without acquiring a Factory assignment.
+function pageBot(def: Definition, fallback: string | null) {
+  return def.task.kind === 'dispatch_task' ? def.task.botId ?? fallback : fallback
+}
+
 export async function createSchedule(
   host: StoreHost,
   tx: PoolClient,
@@ -30,7 +37,8 @@ export async function createSchedule(
   }
   await host.permission(tx, actor.ownerId, actor.botId, actor.workspaceId, def)
   const next = nextTime(def, host.clock(), true)
-  const { rows } = await tx.query<Schedule>(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,visibility,source_event_id,request_id,definition,request_definition,status,next_at,request_origin) VALUES($1,$2,$3,$4,'workspace',$5,$6,$7,$7,'active',$8,$9) RETURNING ${SCHEDULE_COLUMNS}`, [randomUUID(), actor.ownerId, actor.workspaceId, actor.botId, actor.direct ? null : actor.sourceEventId, cmd.requestId, def, next, origin])
+  const botId = actor.direct ? pageBot(def, actor.botId) : actor.botId
+  const { rows } = await tx.query<Schedule>(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,visibility,source_event_id,request_id,definition,request_definition,status,next_at,request_origin) VALUES($1,$2,$3,$4,'workspace',$5,$6,$7,$7,'active',$8,$9) RETURNING ${SCHEDULE_COLUMNS}`, [randomUUID(), actor.ownerId, actor.workspaceId, botId, actor.direct ? null : actor.sourceEventId, cmd.requestId, def, next, origin])
   await host.listChanged(tx, actor.workspaceId)
   return { schedule: rows[0], replayed: false }
 }
@@ -149,18 +157,32 @@ export async function mutateScheduleState(
   let def = row.definition
   let status = row.status
   let next = row.next_at
-  let runAs = row.run_as_user_id ?? null
+  let reportBot = row.bot_id
+  let metadataOnly = false
   if (cmd.action === 'update') {
     def = cmd.definition
     def.timezone = timezone(def.timezone)
-    // A change by anyone but the run-as person returns the automation to its creator: that person agreed to run
-    // what they saw, not what someone else writes after.
-    if (runAs && runAs !== actor.ownerId) runAs = null
-    const runner = await host.runner(access, { ...row, run_as_user_id: runAs }, def)
+    const { title: _title, description: _description, ...before } = row.definition
+    const { title: _nextTitle, description: _nextDescription, ...after } = def
+    metadataOnly = isDeepStrictEqual(before, after)
+    // Only the explicit Run as command may change who executes and pays.
+    // The runner consented to these instructions, timing and destinations.
+    if (row.run_as_user_id && row.run_as_user_id !== actor.ownerId &&
+        (!metadataOnly || def.notify?.slack.postAsRunner && def.title !== row.definition.title))
+      throw new ScheduleError('scheduleRunAsConsentRequired', 403)
+    const runner = await host.runner(access, row, def)
     host.postAsConsented(actor, row, def, runner)
     await host.permission(tx, runner, row.bot_id, row.workspace_id, def)
-    next = nextTime(def, host.clock(), true)
-    if (status === 'completed') status = 'active'
+    if (def.task.kind === 'dispatch_task' && actor.direct && !row.source_event_id && row.visibility === 'workspace' && runner === row.owner_id) {
+      reportBot = pageBot(def, actor.ownerId === runner ? actor.botId : row.bot_id)
+    }
+    if (!isDeepStrictEqual(def.timing, row.definition.timing) || def.timezone !== row.definition.timezone) {
+      const current = row.definition.timing
+      const sameStart = current.kind === 'interval' && def.timing.kind === 'interval' && Date.parse(current.start) === Date.parse(def.timing.start)
+      const due = nextTime(def, host.clock(), !sameStart)
+      next = status === 'paused' ? null : due
+      if (status === 'completed') status = 'active'
+    }
   } else if (cmd.action === 'pause') {
     status = 'paused'; next = null
   } else if (cmd.action === 'cancel' || cmd.action === 'delete') {
@@ -172,9 +194,12 @@ export async function mutateScheduleState(
     next = nextTime(def, host.clock())
     status = next || !runsOnSchedule(def) ? 'active' : 'completed'
   }
-  await host.cancelPendingOccurrences(tx, row)
-  const updated = (await tx.query<Schedule>(`UPDATE user_schedules SET definition=$2,status=$3,next_at=$4,version=version+1,updated_at=$5,status_before_delete=CASE WHEN $6 THEN status END,disabled_reason=CASE WHEN $3='paused' OR $6 THEN disabled_reason END,run_as_user_id=$7,
-    webhook_key_hash=CASE WHEN run_as_user_id IS DISTINCT FROM $7 THEN NULL ELSE webhook_key_hash END WHERE id=$1 RETURNING ${SCHEDULE_COLUMNS}`, [row.id, def, status, next, host.clock(), cmd.action === 'delete', runAs])).rows[0]
+  if (metadataOnly) {
+    // Renaming a schedule must not cancel a claimed or pending occurrence.
+    await tx.query(`UPDATE schedule_occurrences SET version=$2 WHERE schedule_id=$1 AND version=$3 AND status IN ('pending','running')`,
+      [row.id, row.version + 1, row.version])
+  } else await host.cancelPendingOccurrences(tx, row)
+  const updated = (await tx.query<Schedule>(`UPDATE user_schedules SET definition=$2,status=$3,next_at=$4,version=version+1,updated_at=$5,bot_id=$7,status_before_delete=CASE WHEN $6 THEN status END,disabled_reason=CASE WHEN $3='paused' OR $6 THEN disabled_reason END WHERE id=$1 RETURNING ${SCHEDULE_COLUMNS}`, [row.id, def, status, next, host.clock(), cmd.action === 'delete', reportBot])).rows[0]
   await host.listChanged(tx, row.workspace_id)
   return { schedule: updated }
 }
@@ -195,7 +220,7 @@ export async function duplicateSchedule(host: StoreHost, actor: Actor, cmd: Extr
     return row
   }))
   return host.workspace(actor.ownerId, cmd.targetWorkspaceId, () => host.transaction(async tx => {
-    // The copy reports to the person's Coordinator chat in the target workspace, like one made on its page.
+    // Check the destination workspace before fitting the copy to its available Bots.
     const target: Actor = { ownerId: actor.ownerId, workspaceId: cmd.targetWorkspaceId, botId: await host.automation.chat?.(actor.ownerId, cmd.targetWorkspaceId) ?? null, direct: true }
     await host.conversation(tx, target)
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['schedule', actor.ownerId, 'page', cmd.requestId])])
@@ -209,7 +234,7 @@ export async function duplicateSchedule(host: StoreHost, actor: Actor, cmd: Extr
     const next = paused ? null : nextTime(definition, host.clock(), true)
     const { rows } = await tx.query<Schedule>(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,visibility,source_event_id,request_id,definition,request_definition,status,next_at,request_origin,folder,tags)
       VALUES($1,$2,$3,$10,'workspace',NULL,$4,$5,$5,$6,$7,'page',$8,$9) RETURNING ${SCHEDULE_COLUMNS}`,
-      [randomUUID(), actor.ownerId, target.workspaceId, cmd.requestId, definition, paused || (!next && runsOnSchedule(definition)) ? 'paused' : 'active', next, source.folder, source.tags, target.botId])
+      [randomUUID(), actor.ownerId, target.workspaceId, cmd.requestId, definition, paused || (!next && runsOnSchedule(definition)) ? 'paused' : 'active', next, source.folder, source.tags, pageBot(definition, target.botId)])
     await host.listChanged(tx, target.workspaceId)
     return { schedule: rows[0], cleared, replayed: false }
   }))
@@ -231,8 +256,6 @@ async function fitDefinition(host: StoreHost, tx: PoolClient, actor: Actor, orig
       const task: DispatchTask = definition.task
       const field = ({
         scheduleBotUnavailable: () => task.botId ? (definition = { ...definition, task: { ...task, botId: null } }, 'bot') : null,
-        scheduleDeviceUnavailable: () => task.destination ? (definition = { ...definition, task: { ...task, destination: undefined } }, 'machine') : null,
-        scheduleProfileUnavailable: () => task.profileId ? (definition = { ...definition, task: { ...task, profileId: undefined } }, 'profile') : null,
         scheduleEnvironmentUnavailable: () => { const { environmentId: _id, ...rest } = definition; definition = rest; return 'environment' },
         scheduleThreadUnavailable: () => { const { singleThreadId: _id, ...rest } = definition; definition = { ...rest, eachRun: 'new_task' }; return 'thread' },
         scheduleLinearUnavailable: () => (drop('linear'), 'linear'),
@@ -310,7 +333,7 @@ export async function takeOverSchedule(host: StoreHost, tx: PoolClient, actor: A
  */
 export async function runNowSchedule(host: StoreHost, tx: PoolClient, row: Schedule, requestId: string, access: WorkspaceAccess) {
   const operation = scheduleOperationId(row.id, requestId)
-  const prior = (await tx.query<Occurrence>('SELECT * FROM schedule_occurrences WHERE operation_id=$1 AND schedule_id=$2', [operation, row.id])).rows[0]
+  const prior = (await tx.query<Pick<Occurrence,'id'|'status'>>('SELECT id,status FROM schedule_occurrences WHERE operation_id=$1 AND schedule_id=$2', [operation, row.id])).rows[0]
   if (prior) return { schedule: scheduleView(row), occurrence: prior, replayed: true }
   if (row.status !== 'active') throw new ScheduleError('scheduleNotActive')
   await host.permission(tx, await host.runner(access, row, row.definition), row.bot_id, row.workspace_id, row.definition)
@@ -318,8 +341,8 @@ export async function runNowSchedule(host: StoreHost, tx: PoolClient, row: Sched
   if (busy.n >= (row.definition.maxConcurrent ?? 1)) throw new ScheduleError('scheduleConcurrencyLimit')
   if (await host.dailyFull(tx, row)) throw new ScheduleError('scheduleDailyRunLimit')
   const now = host.clock()
-  const { rows: [occurrence] } = await tx.query<Occurrence>(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,operation_id,next_retry_at,execution_decision)
-    VALUES($1,$2,$3,$4,$5,'pending',$6,$4,'execute') ON CONFLICT DO NOTHING RETURNING *`, [randomUUID(), row.id, row.version, now, row.definition, operation])
+  const { rows: [occurrence] } = await tx.query<Pick<Occurrence,'id'|'status'>>(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,operation_id,next_retry_at,execution_decision)
+    VALUES($1,$2,$3,$4,$5,'pending',$6,$4,'execute') ON CONFLICT DO NOTHING RETURNING id,status`, [randomUUID(), row.id, row.version, now, row.definition, operation])
   if (!occurrence) throw new ScheduleError('scheduleRunConflict')
   await host.listChanged(tx, row.workspace_id)
   return { schedule: scheduleView(row), occurrence, replayed: false }

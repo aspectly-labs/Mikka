@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { ownSubscription } from './model-order-cases.mjs'
 import { observeEveSession, submitEveMessage } from './eve-session.mjs'
 /** #1712: normal smoke-owner native Git/gh and both official subscriptions.
@@ -32,7 +33,7 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const check = (ok, code) => { if (!ok) throw Error(`task_secrets_${code}`) }
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
 const FAILURE_CODES = new Set(['configuration', 'main_workflow_required', 'build_mismatch', 'source_mismatch', 'worker_pin',
-  'sign_in', 'identity', 'owner_busy', 'response', 'paid_fallback_enabled', 'github_unavailable', 'subscription_unavailable',
+  'sign_in', 'identity', 'owner_busy', 'response', 'quota_recovery_unverified', 'github_unavailable', 'subscription_unavailable',
   'profile', 'bot', 'issue', 'dispatch', 'multiple_dispatches', 'thread', 'receipt', 'canary_visible', 'runtime',
   'fixture', 'cleanup', 'production_canary_requires_review', 'failed',
   'canary_window', 'canary_database_unavailable', 'canary_scope', 'canary_idle_unverified',
@@ -275,7 +276,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
     ])
     check(Array.isArray(threads?.items) && Array.isArray(tasks?.items), 'response')
     check([...threads.items, ...tasks.items].every(item => TERMINAL.has(item.status)), 'owner_busy')
-    check(keys.apiKeyAfterQuota === false, 'paid_fallback_enabled')
+    check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
     check(github.viewerId === ownerId && github.connected === true
       && github.repositories?.some(repository => repository.fullName === REPOSITORY), 'github_unavailable')
     // Reuse the bounded normal issue cursor, not a new timer/polling loop.
@@ -286,7 +287,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
       if (candidate) chosen.set(item.harness, candidate)
       else report.cases.push({ harness: item.harness, status: 'blocked', failure: 'task_secrets_subscription_unavailable' })
     }
-    report.preflight = { ownerVisibleRunsIdle: true, fallbackDisabled: true, githubRepositoryVisible: true, existingPreferencesChanged: false }
+    report.preflight = { ownerVisibleRunsIdle: true, quotaRecovery: 'owner_choice', githubRepositoryVisible: true, existingPreferencesChanged: false }
     if (!options.execute) { report.status = report.cases.length ? 'blocked' : 'preflight_passed'; return report }
     if (!chosen.size) { report.status = 'blocked'; return report }
     if (options.productionCanary) {
@@ -332,6 +333,9 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
       budget.phase('execution'); check(budget.remaining('execution', 120_000) === 120_000, 'budget')
       const candidate = chosen.get(item.harness)
       if (!candidate) continue
+      // Loss of the server guarantee stops the whole acceptance run.
+      await pin()
+      check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]))?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
       const caseId = randomUUID(), record = { caseId, sampleId: caseId, botId, harness: item.harness, requestedModel: candidate.model,
         title: `测试 1712 ${caseId} ${item.harness}`, sourceCommit: options.sourceCommit, workerSha: options.workerSha,
         workerSourceCommit: options.workerSourceCommit, requireReply: true, minToolCalls: 1, requireReplyAfterTool: true,
@@ -352,9 +356,6 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
       let fixtureCaseCreated = false
       try {
         await pin()
-        // Read the existing preference again at each independent dispatch;
-        // never mutate a shared account preference to make an acceptance pass.
-        check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])).apiKeyAfterQuota === false, 'paid_fallback_enabled')
         if (canary && !revocation) check(rotations.has(item.harness), 'canary_revocation')
         const state = canary ? await canary.prepareCase(fixture, caseId, item.phase) : await fixture.createCase(caseId)
         fixtureCaseCreated = true
@@ -370,20 +371,18 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
         const command = nativeCommand(config, bundles.client.sha256)
         record.commandSha256 = hash(command)
         record.profileName = `测试1712 ${caseId} ${item.harness}`
-        const created = await secretMutation(record, 'profile_create', () => client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: randomUUID(), profile: {
-          name: record.profileName, description: 'Disposable Secret/Git acceptance', enabled: true,
-          harness: item.harness, model: { mode: 'fixed', harness: item.harness, model: candidate.model, source: candidate.source }, effort: 'low', roles: [], skills: [],
+        const routing = subscriptionRouting(candidate)
+        const created = await secretMutation(record, 'profile_create', () => client.json(workerPath(scope.workspaceId), post({
+          name: record.profileName, description: 'Disposable Secret/Git acceptance', enabled: true, requestId: randomUUID(), routing,
           instructions: revocation
             ? 'Run only the exact #1712 revocation verification command, once. Make no Git or PR write. Wait for the owner to rotate its synthetic Secret and stop the task; do not retry or replace the stopped command. Do not inspect unrelated credentials, change settings, use paid fallback, submit to Factory, or spawn agents.'
             : 'Run only the exact #1712 verification command from this task, once. It owns one disposable branch and draft PR, closes/deletes those in finally, and never merges or pushes a default branch. Do not inspect unrelated credentials, change settings, use paid fallback, submit to Factory, or spawn agents.',
-        } })), value => {
-          check(UUID.test(value?.profile?.id ?? '') && Number.isSafeInteger(value.profile.version) && value.profile.version > 0, 'profile')
-          record.profileId = value.profile.id; record.profileVersion = value.profile.version
+        })), value => {
+          check(UUID.test(value?.worker?.id ?? '') && value.worker.version === 1, 'profile')
+          record.profileId = value.worker.id; record.profileVersion = value.worker.version
         }, checkpoint, now)
-        const profile = created.profile
-        check(UUID.test(profile?.id ?? '') && DIGEST.test(profile.digest ?? '') && profile.harness === item.harness
-          && profile.model?.mode === 'fixed' && profile.model.model === candidate.model && profile.model.source?.kind === 'subscription'
-          && profile.model.source.connectionId === candidate.source.connectionId, 'profile')
+        const profile = created.worker
+        check(DIGEST.test(profile.digest ?? '') && profile.name === record.profileName && matchesWorker(profile, routing), 'profile')
         profiles.push(profile); record.profileId = profile.id
         await chooseOwnChatModel(client, botId, item.harness, candidate)
         const taskScope = canary ? revocation
@@ -542,7 +541,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
     if (fixture) try { report.fixture.cleanup = await fixture.close() } catch { report.cleanup.errors.push({ step: 'fixture_vm', code: 'task_secrets_cleanup' }) }
     if (loggedIn) {
       for (const profile of profiles) try {
-        await client.json(`/api/factory/agent-profiles/${profile.id}`, { ...post({ workspaceId: scope.workspaceId, version: profile.version }), method: 'DELETE' })
+        await client.json(workerPath(scope.workspaceId, profile.id), { ...post({ version: profile.version }), method: 'DELETE' })
         const record = report.cases.find(item => item.profileId === profile.id)
         if (record) record.profileArchived = true
         await cleanupCheckpoint()

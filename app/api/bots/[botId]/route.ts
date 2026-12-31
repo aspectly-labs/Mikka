@@ -16,6 +16,7 @@ import { workspaceIdQuery } from '@/lib/workspace-selection'
 
 const patchSchema = z.object({
   name: z.string().trim().min(1).max(BOT_NAME_MAX).optional(),
+  factoryName: z.string().trim().min(1).max(BOT_NAME_MAX).nullable().optional(),
   color: z.string().refine(isStoredBotColor).optional(),
   shape: z.enum(ACCEPTED_BOT_SHAPES).optional(),
   publicRole: z.string().trim().max(2000).optional(),
@@ -24,6 +25,7 @@ const patchSchema = z.object({
   crewTarget: taskDestinationSchema.nullable().optional(),
   defaultAgent: z.enum(BOT_DEFAULT_AGENTS).nullable().optional(),
   defaultProfileId: z.uuid().nullable().optional(),
+  defaultPlannerId: z.uuid().nullable().optional(),
   runsOn: botRunsOnSchema.nullable().optional(),
   effort: z.enum(MODEL_ROUTING_EFFORTS).nullable().optional(),
   visibility: z.enum(['shared', 'private']).optional(),
@@ -59,7 +61,7 @@ async function handle({ request, requestId, params: { botId }, user, workspace, 
         if (subscribers) await access.setBotSubscribers(actor, botId, subscribers)
       })))
     }
-    const [bot] = await db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, publicRole: bots.publicRole }).from(bots)
+    const [bot] = await db.select({ id: bots.id, name: bots.name, factoryName: bots.factoryName, color: bots.color, shape: bots.shape, publicRole: bots.publicRole }).from(bots)
       .where(and(eq(bots.id, botId), eq(bots.ownerId, userId), eq(bots.workspaceId, workspaceId))).limit(1)
     const settings = bot ? await store.readOwnedBotSettings(pool, owner, botId) : null
     if (!bot || !settings) throw new ActionFailureError('botNotFound')

@@ -86,6 +86,8 @@ let chatUpdateCalls: unknown[][] = []
 let messagesError: unknown = null
 let currentChatVersion = 'v1-abc'
 let currentChatWorking = true
+let currentChatFactoryFlow: Record<string, unknown> | undefined
+let currentChatBodyFactoryFlow: Record<string, unknown> | null | undefined
 let currentCoordinatorEnabled = true
 
 // Coordinator attention state
@@ -323,14 +325,28 @@ before(async () => {
   })
   mock.module('@/lib/coordinator/store', {
     namedExports: {
-      chatVersion: async () => ({ version: currentChatVersion, working: currentChatWorking }),
+      chatVersion: async () => ({
+        version: currentChatVersion,
+        working: currentChatWorking,
+        ...(currentChatFactoryFlow ? { factoryFlow: currentChatFactoryFlow } : {}),
+      }),
       chatView: async (...args: unknown[]) => {
         chatViewCalls.push(args)
-        return { messages: [{ id: 'm1', role: 'assistant', text: 'ready' }] }
+        const flow = currentChatBodyFactoryFlow === undefined ? currentChatFactoryFlow : currentChatBodyFactoryFlow
+        return {
+          working: flow?.workStatus === 'working', version: currentChatBodyFactoryFlow === undefined ? currentChatVersion : 'v2-new',
+          messages: [{ id: 'm1', role: 'assistant', text: 'ready' }],
+          ...(flow ? { factoryFlow: flow } : {}),
+        }
       },
       chatUpdate: async (...args: unknown[]) => {
         chatUpdateCalls.push(args)
-        return { messages: [{ id: 'm2', role: 'assistant', text: 'delta' }] }
+        const flow = currentChatBodyFactoryFlow === undefined ? currentChatFactoryFlow : currentChatBodyFactoryFlow
+        return {
+          working: flow?.workStatus === 'working', version: currentChatBodyFactoryFlow === undefined ? currentChatVersion : 'v2-new',
+          messages: [{ id: 'm2', role: 'assistant', text: 'delta' }],
+          ...(flow ? { factoryFlow: flow } : {}),
+        }
       },
     },
   })
@@ -410,6 +426,8 @@ beforeEach(() => {
   messagesError = null
   currentChatVersion = 'v1-abc'
   currentChatWorking = true
+  currentChatFactoryFlow = undefined
+  currentChatBodyFactoryFlow = undefined
   currentCoordinatorEnabled = true
   attentionBudgetCalls = []
   setAttentionCalls = []
@@ -730,6 +748,9 @@ test('credentials route: enforces auth, CSRF, HTTPS origin validation, query blo
   await assertStripeErrorEnvelope(badIdem, 400, 'VALIDATION_ERROR', IDEMPOTENCY_KEY_HEADER)
 
   assert.equal(credentialActors.length, 1)
+  const oversized = await credentialsRoute.DELETE(makeDelete('https://example.test', 'x'.repeat(12_288)))
+  await assertStripeErrorEnvelope(oversized, 413, 'MESSAGE_TOO_LONG', 'body')
+  assert.equal(credentialActors.length, 1)
   // IDNA expands these inputs only after the raw body has passed validation.
   const longOrigin = await credentialsRoute.DELETE(makeDelete('https://' + 'é.'.repeat(300) + 'example', 'alice'))
   assert.equal(longOrigin.status, 400)
@@ -873,12 +894,14 @@ test('coordinator/messages GET & POST: fail-fast cursor validation before DB, ET
   assert.equal(openBotCalls.length, 0)
 
   // Full view returns ETag, Vary, Cache-Control, and Stripe headers
+  currentChatFactoryFlow = { stage: 'triage', stages: ['triage'], workStatus: 'working' }
   const full = await coordinatorMessagesRoute.GET(new Request(`${ORIGIN}/api/coordinator/messages`))
   assert.equal(full.status, 200)
   assertStripeHeaders(full)
   const etag = full.headers.get('etag')
   assert.ok(etag)
   assert.equal(full.headers.get('vary'), 'Cookie, Authorization')
+  assert.deepEqual((await full.json()).factoryFlow, currentChatFactoryFlow)
   assert.equal(chatViewCalls.length, 1)
 
   // If-None-Match returns 304 without loading messages
@@ -889,18 +912,55 @@ test('coordinator/messages GET & POST: fail-fast cursor validation before DB, ET
   assertStripeHeaders(notModified)
   assert.equal(chatViewCalls.length, 1)
 
-  // ?known=<currentVersion> returns unchanged without loading messages
+  // ?known=<currentVersion> returns unchanged with coherent factoryFlow without loading messages
   const unchanged = await coordinatorMessagesRoute.GET(new Request(`${ORIGIN}/api/coordinator/messages?known=${currentChatVersion}`))
   assert.equal(unchanged.status, 200)
-  assert.equal((await unchanged.json()).unchanged, true)
+  const unchangedBody = await unchanged.json() as { unchanged: boolean; factoryFlow?: unknown }
+  assert.equal(unchangedBody.unchanged, true)
+  assert.deepEqual(unchangedBody.factoryFlow, currentChatFactoryFlow)
   assert.equal(chatViewCalls.length, 1)
+
+  // Changing factoryFlow (e.g. turn completes) rotates ETag so stale 304 is never served
+  currentChatWorking = false
+  currentChatFactoryFlow = { stage: 'completed', stages: ['triage', 'completed'], completion: 'answered', workStatus: 'done' }
+  const completedRes = await coordinatorMessagesRoute.GET(new Request(`${ORIGIN}/api/coordinator/messages?known=${currentChatVersion}`, {
+    headers: { 'if-none-match': etag },
+  }))
+  assert.equal(completedRes.status, 200)
+  assert.notEqual(completedRes.headers.get('etag'), etag)
+  assert.deepEqual((await completedRes.json()).factoryFlow, currentChatFactoryFlow)
 
   // Valid cursor triad invokes chatUpdate
   const delta = await coordinatorMessagesRoute.GET(
     new Request(`${ORIGIN}/api/coordinator/messages?after=1&cursor=2&prefix=${PREFIX_HEX}`),
   )
   assert.equal(delta.status, 200)
+  assert.deepEqual((await delta.json()).factoryFlow, currentChatFactoryFlow)
   assert.equal(chatUpdateCalls.length, 1)
+
+  // The conditional read was for the previous turn. Body, live state and validators all come from the later snapshot.
+  currentChatFactoryFlow = undefined
+  currentChatBodyFactoryFlow = { stage: 'triage', stages: ['triage'], workStatus: 'working' }
+  const racedRes = await coordinatorMessagesRoute.GET(new Request(`${ORIGIN}/api/coordinator/messages?known=previous`))
+  assert.equal(racedRes.status, 200)
+  const racedBody = await racedRes.json() as Record<string, unknown>
+  assert.deepEqual(racedBody.factoryFlow, currentChatBodyFactoryFlow)
+  assert.equal(racedBody.working, true)
+  assert.equal(racedBody.version, 'v2-new')
+  const newTag = racedRes.headers.get('etag')
+  assert.ok(newTag && newTag !== etag)
+  currentChatFactoryFlow = currentChatBodyFactoryFlow
+  currentChatVersion = 'v2-new'
+  currentChatWorking = true
+  const stable = await coordinatorMessagesRoute.GET(new Request(`${ORIGIN}/api/coordinator/messages`, { headers: { 'If-None-Match': newTag } }))
+  assert.equal(stable.status, 304)
+  currentChatBodyFactoryFlow = null
+  const idle = await coordinatorMessagesRoute.GET(new Request(`${ORIGIN}/api/coordinator/messages?known=earlier&after=1&cursor=2&prefix=${PREFIX_HEX}`))
+  const idleBody = await idle.json()
+  assert.equal('factoryFlow' in idleBody, false)
+  assert.equal(idleBody.working, false)
+  assert.notEqual(idle.headers.get('etag'), newTag)
+  currentChatBodyFactoryFlow = undefined
 
   // Error boundaries map cleanly without leaking secrets
   messagesError = Object.assign(new Error('workspaceAccessDenied'), { code: 'workspaceAccessDenied' })

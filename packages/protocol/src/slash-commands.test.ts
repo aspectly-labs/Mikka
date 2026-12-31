@@ -176,7 +176,7 @@ describe('slash-commands protocol contract', () => {
   it('omits noisy host/Eve commands, aliases /clear to /new, and gates /stop on canStop === true', () => {
     const codingIdle = mikkaHostCommands({ threadSurface: 'coding', hasTask: true })
     const codingNames = codingIdle.map(c => c.name)
-    expect(codingNames).toEqual(['new', 'fork', 'fork-summary', 'side', 'model', 'machine', 'tags', 'folder'])
+    expect(codingNames).toEqual(['new', 'side', 'model', 'machine', 'tags', 'folder'])
     expect(codingIdle.find(c => c.name === 'new')?._meta.aliases).toEqual(['clear'])
     expect(codingNames).not.toContain('stop')
     expect(codingNames).not.toContain('help')

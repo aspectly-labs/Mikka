@@ -1,5 +1,5 @@
-// Item 11 uses the ordinary browser session, RPC and HTTP routes. Only an
-// already-delivered source message is seeded for the non-LLM Factory route.
+// The signed-in browser selects the Workspace and Bot. Route a delivered Bot
+// event through the Coordinator store without starting a model or daemon.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { decode, encode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
@@ -12,7 +12,7 @@ export async function verifyWorkspaceGovernance({ accounts, pool, progress, sign
     const response = await account.request(path, { signal, ...(body === undefined ? {} : {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     }) })
-    const endpoint = /^\/api\/factory\/tasks\/[a-f0-9-]{36}$/.test(path) ? 'factory-detail' : path.startsWith('/api/factory/tasks?') ? 'factory-list' : path === '/api/factory/tasks/route' ? 'factory-route' : 'ordinary-route'
+    const endpoint = /^\/api\/factory\/tasks\/[a-f0-9-]{36}$/.test(path) ? 'factory-detail' : path.startsWith('/api/factory/tasks?') ? 'factory-list' : 'ordinary-route'
     assert.equal(response.status, expected, `governance HTTP ${body === undefined ? 'GET' : 'POST'} ${endpoint} failed`)
     return response.json()
   }
@@ -74,37 +74,46 @@ export async function verifyWorkspaceGovernance({ accounts, pool, progress, sign
     (SELECT count(*)::int FROM factory_events e WHERE e."taskId"=t.id) AS events,
     (SELECT count(*)::int FROM factory_attempts a WHERE a."taskId"=t.id) AS attempts
     FROM factory_tasks t WHERE t.id=$1`, [taskId]))[0]
+  // Load the server only after the local runner has selected its disposable DB.
+  const { factoryForBot } = await import('../../lib/factory/server.ts')
+  const selectedBot = async account => {
+    const bot = (await rpc(account, 'bots.listBots')).find(item => item.coordinator)
+    assert.ok(bot?.id && bot.environmentId, 'expected an active Bot with an Environment in the selected workspace')
+    return bot.id
+  }
   const routeFactory = async (account, issue, workspaceId) => {
     const sourceEventId = randomUUID()
     await accounts.assertActive()
-    // Delivered background messages cannot wake a real model. The issue and
-    // user came from the real RPC above; Factory still validates the source.
-    await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey","issueId",payload,tier,"deliveredAt")
-      VALUES ($1::uuid,$2,'user_message',$1::text,$3,$4,'background',now())`, [sourceEventId,account.userId,issue.id,{ text: marker }])
-    const body = { issueId: issue.id, sourceEventId, eventId: randomUUID(), rationale: 'Workspace governance acceptance', missingInformation: ['Acceptance intentionally waits for clarification'] }
-    const routed = await request(account, '/api/factory/tasks/route', body)
-    assert.equal(routed.stage, 'clarify')
-    assert.equal(routed.status, 'waiting')
-    assert.equal(routed.task.workspaceId, workspaceId)
-    const beforeReplay = await factoryState(routed.taskId)
-    assert.equal((await request(account, '/api/factory/tasks/route', body)).taskId, routed.taskId)
-    assert.deepEqual(await factoryState(routed.taskId), beforeReplay, 'same-tenant replay must not duplicate Factory effects')
-    assert.equal((await request(account, `/api/factory/tasks/${routed.taskId}`)).task.id, routed.taskId)
-    assert.ok((await request(account, `/api/factory/tasks?issueId=${issue.id}`)).tasks.some(task => task.id === routed.taskId))
-    return { ...routed, request: body }
+    const botId = await selectedBot(account)
+    await pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId",payload,tier,"deliveredAt")
+      VALUES ($1::uuid,$2,$3,'user_message',$1::text,$4,$5,'background',now())`, [sourceEventId,account.userId,botId,issue.id,{ text: marker }])
+    const input = { issueId: issue.id, sourceEventId, eventId: randomUUID(), rationale: 'Workspace governance acceptance', missingInformation: ['Acceptance intentionally waits for clarification'] }
+    const store = factoryForBot(botId)
+    const { task } = await store.route(account.userId, input)
+    assert.equal(task.stage, 'clarify')
+    assert.equal(task.status, 'waiting')
+    assert.equal(task.workspaceId, workspaceId)
+    assert.equal(task.botId, botId)
+    const beforeReplay = await factoryState(task.id)
+    assert.equal((await store.route(account.userId, input)).task.id, task.id)
+    assert.deepEqual(await factoryState(task.id), beforeReplay, 'same-tenant replay must not duplicate Factory effects')
+    assert.equal((await request(account, `/api/factory/tasks/${task.id}`)).task.id, task.id)
+    assert.ok((await request(account, `/api/factory/tasks?issueId=${issue.id}`)).tasks.some(item => item.id === task.id))
+    return { task, input }
   }
-  const denyFactory = async (account, routed) => {
+  const denyFactory = async (account, { task, input }) => {
     const selected = (await request(account, '/api/workspace')).workspace.id
-    assert.notEqual(selected, routed.task.workspaceId, 'Factory denial must run outside the task workspace')
-    const before = await factoryState(routed.taskId)
-    for (const path of [`/api/factory/tasks/${routed.taskId}`, `/api/factory/tasks?issueId=${routed.task.issueId}`]) {
+    assert.notEqual(selected, task.workspaceId, 'Factory denial must run outside the task workspace')
+    const before = await factoryState(task.id)
+    for (const path of [`/api/factory/tasks/${task.id}`, `/api/factory/tasks?issueId=${task.issueId}`]) {
       assert.equal((await request(account, path, undefined, 404)).error, 'factoryNotFound')
     }
-    assert.equal((await request(account, '/api/factory/tasks/route', routed.request, 404)).error, 'factoryNotFound')
-    assert.equal((await request(account, `/api/factory/tasks/${routed.taskId}`, {
-      binding: { taskId: routed.taskId, revision: routed.binding.revision }, eventId: randomUUID(), action: 'cancel', reason: 'Forbidden cross-workspace mutation',
+    const otherBot = await selectedBot(account)
+    await assert.rejects(factoryForBot(otherBot).route(account.userId, input), { code: 'factoryNotFound' })
+    assert.equal((await request(account, `/api/factory/tasks/${task.id}`, {
+      binding: { taskId: task.id, revision: task.revision }, eventId: randomUUID(), action: 'cancel', reason: 'Forbidden cross-workspace mutation',
     }, 404)).error, 'factoryNotFound')
-    assert.deepEqual(await factoryState(routed.taskId), before, 'denied Factory reads/replays/controls must have no side effects')
+    assert.deepEqual(await factoryState(task.id), before, 'denied Factory reads/replays/controls must have no side effects')
   }
 
   const personal = (await request(accounts.owner, '/api/workspace')).choices.find(choice => choice.kind === 'personal')
@@ -151,7 +160,7 @@ export async function verifyWorkspaceGovernance({ accounts, pool, progress, sign
   await switchTo(accounts.owner, b.workspaceId)
   await denyFactory(accounts.owner, factoryA)
   await switchTo(accounts.owner, a.workspaceId)
-  assert.equal((await request(accounts.owner, `/api/factory/tasks/${factoryA.taskId}`)).task.id, factoryA.taskId)
+  assert.equal((await request(accounts.owner, `/api/factory/tasks/${factoryA.task.id}`)).task.id, factoryA.task.id)
   await progress('item11-workspace-governance', 'evidence', 'Real invitation and acceptance; Factory same-tenant replay succeeds and another selected workspace cannot read or mutate it')
 
   await workspaceAction(accounts.owner, 'updateWorkspaceMember', { workspaceId: a.workspaceId, userId: accounts.peer.userId, role: 'member', status: 'suspended' })
@@ -163,7 +172,7 @@ export async function verifyWorkspaceGovernance({ accounts, pool, progress, sign
   await workspaceAction(accounts.owner, 'updateWorkspaceMember', { workspaceId: a.workspaceId, userId: accounts.peer.userId, role: 'member', status: 'active' })
   await switchTo(accounts.peer, a.workspaceId)
   await views(accounts.peer, [taskA, peerTask], [personalTask, taskB])
-  assert.equal((await request(accounts.peer, `/api/factory/tasks/${peerFactory.taskId}`)).task.id, peerFactory.taskId)
+  assert.equal((await request(accounts.peer, `/api/factory/tasks/${peerFactory.task.id}`)).task.id, peerFactory.task.id)
   const [runs] = await query('SELECT count(*)::int AS count FROM agent_runs WHERE "issueId"=ANY($1::uuid[])', [[personalTask.id, taskA.id, taskB.id, peerTask.id]])
   assert.equal(runs.count, 0, 'governance acceptance must not dispatch a model or daemon run')
   await progress('item11-workspace-governance', 'evidence', 'Suspension rejects the creator’s task and Factory access without side effects; explicit reactivation restores access; no Agent runs dispatched')

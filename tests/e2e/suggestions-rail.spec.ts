@@ -4,7 +4,7 @@ import { suggestionMessage } from '../../lib/suggestions/card'
 import { test, expect, register, rail, seedSuggestion, app } from './fixtures'
 
 // Writes one Coordinator message straight into CI's isolated disposable database: what a tapped card leaves in the chat.
-async function seedSentCard(email: string, message: string, position = 1, role: 'user' | 'assistant' = 'user') {
+async function seedSentCard(email: string, message: string | ReturnType<typeof suggestionMessage>, position = 1, role: 'user' | 'assistant' = 'user') {
   const connectionString = process.env.E2E_DATABASE_URL
   if (!connectionString) throw new Error('This test requires an isolated E2E_DATABASE_URL')
   const target = new URL(connectionString)
@@ -12,7 +12,10 @@ async function seedSentCard(email: string, message: string, position = 1, role: 
   const pool = new Pool({ connectionString, max: 1 })
   try {
     const { rows: [user] } = await pool.query<{ id: string }>('SELECT id FROM "user" WHERE email = $1', [email])
-    await pool.query('INSERT INTO coordinator_messages (id, "userId", "botId", position, message) VALUES ($1, $2, (SELECT "botId" FROM coordinator_bots WHERE "ownerId" = $2), $4, $3)', [randomUUID(), user.id, JSON.stringify(role === 'user' ? { role, content: message } : { role, content: [{ type: 'text', text: message }] }), position])
+    const stored = typeof message === 'string'
+      ? { role, content: role === 'user' ? message : [{ type: 'text', text: message }] }
+      : { role, content: message.text, mikkaDisplay: { version: 1, kind: 'person', ...message } }
+    await pool.query('INSERT INTO coordinator_messages (id, "userId", "botId", position, message) VALUES ($1, $2, (SELECT "botId" FROM coordinator_bots WHERE "ownerId" = $2), $4, $3)', [randomUUID(), user.id, JSON.stringify(stored), position])
   } finally { await pool.end() }
 }
 
@@ -77,8 +80,7 @@ test('建议：一条以前存下的 GitHub 原文卡片发进 Coordinator 对�
   // Made-up hidden metadata in the shape a deploy bot leaves, stored raw as older rows were.
   const metadata = `[pv]: #${randomUUID().replaceAll('-', '')}${'QUJDREVGR0hJSktMTU5PUA'.repeat(6)}=:${'eyJmYWtlIjp0cnVlfQ'.repeat(6)}`
   const url = 'https://github.com/alexj11324/Mikka/pull/1#issuecomment-2'
-  // The message as it was written before this fix: the raw title inside the card.
-  await seedSentCard(email, `<suggestion source="github" action="reply" title="「${metadata}」" actor="「deploy-preview[bot]」" url="「${url}」"></suggestion>`)
+  await seedSentCard(email, suggestionMessage({source:'github', action:'reply', title:metadata, actor:'deploy-preview[bot]', url, actionTitle:null}))
   await seedSentCard(email, suggestionMessage({ source: 'github', action: 'reply', title: '#### ⚠️ Scanner found **1** secret', actionTitle: null, actor: 'scanner[bot]', url: null }), 2)
 
   await rail(page, '建议').click()

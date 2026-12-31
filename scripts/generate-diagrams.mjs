@@ -32,7 +32,7 @@ const ARCH_BOXES = {
   daemon: [C3, 520, 60, false],
   worker: [C4, 70, 60, true],
   linear: [C4, 190, 48, false],
-  monitor: [C4, 270, 60, false],
+  github: [C4, 270, 60, false],
   cloud: [C4, 380, 60, false],
   agents: [[1000, 1165], 520, 60, false],
   vault: [C4, 680, 60, true],
@@ -47,7 +47,7 @@ const ARCH_TEXT = {
     db: ['Postgres', 'Neon'], factory: ['Factory stages', 'checks, acceptance'],
     coord: ['Coordinator', 'workflow, triage'], daemon: ['Your computer or', 'SSH host · daemon'],
     worker: ['Linear sync Worker', 'off by default'], linear: ['Linear'],
-    monitor: ['Monitoring', 'incidents to issues'], cloud: ['Mikka Cloud', 'bot desktops / task VMs'],
+    github: ['GitHub webhooks', 'PR head and merge'], cloud: ['Mikka Cloud', 'bot desktops / task VMs'],
     agents: ['Agent CLI', 'isolated worktrees'], vault: ['Credential vault', 'KMS, login broker'],
     tWebhook: 'webhook', tNotify: 'webhooks, triggers', tMcp: 'MCP', tDb: 'reads, writes',
     tEvents: 'events', tDispatch: 'runs', tTools: 'report, ask, blocked', tLinear: 'webhooks, API',
@@ -62,7 +62,7 @@ const ARCH_TEXT = {
     db: ['Postgres', 'Neon'], factory: ['Factory 阶段', '检查、验收'],
     coord: ['Coordinator', 'workflow、分诊'], daemon: ['你的电脑或 SSH 主机', 'Mikka daemon'],
     worker: ['Linear 同步 Worker', '默认关闭'], linear: ['Linear'],
-    monitor: ['监控', '故障回流为 issue'], cloud: ['Mikka Cloud', 'Bot 桌面 / 任务机器'],
+    github: ['GitHub 事件', 'PR 提交与合并回执'], cloud: ['Mikka Cloud', 'Bot 桌面 / 任务机器'],
     agents: ['Agent CLI', '隔离的 worktree'], vault: ['凭据保管库', 'KMS、登录 broker'],
     tWebhook: 'webhook', tNotify: 'webhook、触发器', tMcp: 'MCP', tDb: '读写',
     tEvents: '事件', tDispatch: '派发运行', tTools: '汇报、提问、阻塞', tLinear: 'webhook、API',
@@ -99,7 +99,7 @@ function archFlows(t, p) {
     // Due timers wake work; the Worker reconciles and sends scheduled briefings.
     ...line([[C1[1], 432], [BUS2, 432]], p), ...chevron(BUS2 - 14, 432, 'right', p),
     ...tag(300, 432, t.tWake, p),
-    // Factory stages sit above the Coordinator and receive monitoring events.
+    // Factory stages sit above the Coordinator and reconcile GitHub merge receipts.
     ...line([[830, 288], [830, 350]], p), ...chevron(830, 300, 'up', p), ...chevron(830, 340, 'down', p),
     ...line([[C4[0], 270], [C3[1], 270]], p), ...chevron(932, 270, 'left', p),
     // The Coordinator can wake the configured bot desktop.
@@ -143,7 +143,9 @@ const FLOW_BOXES = {
   agent: [X4, 230, 60, false],
   asks: [X4, 70, 60, false],
   answer: [X3, 70, 60, false],
-  details: [[440, 620], 390, 48, false],
+  details: [[440, 620], 350, 48, false],
+  direct: [X4, 385, 60, false],
+  repair: [X3, 410, 48, false],
   review: [X4, 520, 60, false],
   approve: [[430, 610], 520, 60, false],
   ship: [X1, 520, 60, false],
@@ -152,24 +154,26 @@ const FLOW_BOXES = {
 const FLOW_TEXT = {
   en: {
     request: ['New request', 'chat, Telegram,', 'Slack, MCP'], triage: ['Coordinator triages'],
-    dispatch: ['Dispatch run'], agent: ['Agent runs'],
+    dispatch: ['Plan if needed', 'then dispatch'], agent: ['Agent works'],
     asks: ['Coordinator asks', 'for clarification'], answer: ['Human provides input'],
-    details: ['Human adds details'], review: ['Independent review', 'checks as required'],
-    approve: ['Acceptance', 'and release'], ship: ['Ship and monitor'],
-    clear: ['Clear?'], passes: ['Ready', 'to ship?'],
+    details: ['Human adds details'], review: ['Independent review', 'of this candidate'],
+    direct: ['Answer or deliver', 'in the thread'], repair: ['Apply the fix', 'and recheck'],
+    approve: ['Handoff', 'accept or merge'], ship: ['Accepted or merged', 'receipt recorded'],
+    clear: ['Clear?'], passes: ['Clear', 'fix?'],
     tClear: 'Clear', tUnclear: 'Needs clarification', tAsks: 'Asks, blocked', tAnswer: 'Answer to the run',
-    pFinished: 'Finished', pFix: 'Needs a fix', pPasses: 'Ready', pIncident: 'New issue',
+    pFinished: 'Review', pFix: 'Yes', pPasses: 'No',
     title: 'How a task moves through Mikka',
   },
   zh: {
     request: ['新请求', '线程、Telegram、', 'Slack、MCP'], triage: ['Coordinator 分诊'],
-    dispatch: ['派发运行'], agent: ['Agent 运行'],
+    dispatch: ['按需规划并派发'], agent: ['Agent 执行'],
     asks: ['Coordinator', '请求澄清'], answer: ['人工提供输入'],
-    details: ['人工补充细节'], review: ['独立审查', '按需执行检查'],
-    approve: ['验收与发布'], ship: ['上线并监控'],
-    clear: ['是否清楚？'], passes: ['是否可以', '上线？'],
+    details: ['人工补充细节'], review: ['独立审阅', '核对本次变更'],
+    direct: ['在线程中直接回答', '或交付文件'], repair: ['修复并重新检查'],
+    approve: ['交给用户', '验收或合并'], ship: ['已验收或已合并', '保留回执'],
+    clear: ['是否清楚？'], passes: ['有明确的', '修复项？'],
     tClear: '清楚', tUnclear: '需要澄清', tAsks: '提问、阻塞', tAnswer: '答案送回运行',
-    pFinished: '完成', pFix: '需要修复', pPasses: '可以上线', pIncident: '新 issue',
+    pFinished: '需审阅', pFix: '是', pPasses: '否',
     title: '任务在 Mikka 中的流转',
   },
 }
@@ -182,21 +186,22 @@ function flowEdges(t, p) {
     ...line([[590, 230], [X3[0], 230]], p), ...chevron(672, 230, 'right', p), ...tag(628, 230, t.tClear, p),
     ...line([[X3[1], 230], [X4[0], 230]], p), ...chevron(922, 230, 'right', p),
     // Clarification before dispatch sends an unclear request back to the person.
-    ...line([[530, 290], [530, 366]], p), ...chevron(530, 358, 'down', p), ...tag(530, 328, t.tUnclear, p),
-    ...line([[440, 390], [340, 390], [340, 254]], p), ...chevron(340, 264, 'up', p),
+    ...line([[530, 290], [530, 326]], p), ...chevron(530, 318, 'down', p), ...tag(530, 302, t.tUnclear, p),
+    ...line([[440, 350], [340, 350], [340, 254]], p), ...chevron(340, 264, 'up', p),
     // Clarification during a run: the agent asks, the person answers, the answer goes back.
     ...line([[1060, 200], [1060, 100]], p), ...chevron(1060, 110, 'up', p), ...tag(1060, 150, t.tAsks, p),
     ...line([[X4[0], 70], [X3[1], 70]], p), ...chevron(868, 70, 'left', p),
     ...line([[770, 100], [770, 150], [970, 150], [970, 200]], p), ...chevron(970, 192, 'down', p),
     ...tag(870, 150, t.tAnswer, p),
-    // Factory routes through required review, fixes, acceptance and monitoring.
+    // Simple turns finish directly. A repaired candidate goes to handoff after one review.
+    ...line([[1030, 260], [1030, 355]], p), ...chevron(1030, 347, 'down', p),
     ...line([[X4[1], 230], [RAIL, 230], [RAIL, 520], [X4[1], 520]], p),
     ...chevron(RAIL, 300, 'down', p), ...chevron(1140, 520, 'left', p), ...tag(RAIL, 375, t.pFinished, p),
     ...line([[X4[0], 520], [826, 520]], p), ...chevron(834, 520, 'left', p),
-    ...line([[770, 464], [770, 254]], p), ...chevron(770, 262, 'up', p), ...tag(770, 360, t.pFix, p),
+    ...line([[770, 464], [770, 434]], p), ...chevron(770, 442, 'up', p), ...tag(812, 449, t.pFix, p),
+    ...line([[680, 410], [520, 410], [520, 490]], p), ...chevron(520, 482, 'down', p),
     ...line([[714, 520], [610, 520]], p), ...chevron(618, 520, 'left', p), ...tag(662, 520, t.pPasses, p),
     ...line([[430, 520], [X1[1], 520]], p), ...chevron(208, 520, 'left', p),
-    ...line([[110, 490], [110, 254]], p), ...chevron(110, 262, 'up', p), ...tag(110, 380, t.pIncident, p),
   ]
 }
 

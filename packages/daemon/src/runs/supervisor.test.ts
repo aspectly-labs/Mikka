@@ -43,6 +43,29 @@ async function fixture(exit: Omit<ExitEvent, "type">, overrides: Partial<Supervi
   resources.push({ supervisor, outbox })
   return { root, server, link, log, runId, assignment, supervisor, adapter, journal, outbox, outboxDir, worktrees }
 }
+it('delivers user attachments and Drive guidance in separate blocks without reinterpreting plan text', async () => {
+  const id = '10000000-0000-4000-8000-000000000001'
+  const file = { id, name: 'scope.md', mediaType: 'text/markdown', size: 4, expired: true as const, text: 'read' }
+  const downloadChatFile = vi.fn(async () => file)
+  const f = await fixture({ outcome: 'succeeded' }, {
+    downloadChatFile,
+    prepareRunDrive: async () => ({ folders: [{ scope: 'thread', path: 'fixture-drive', write: false }],
+      pull: async () => true, push: async () => true }),
+  })
+  const text = `Check [mikka-file:${id}:scope.md]`
+  f.supervisor.start({ ...f.assignment, inputContext: [{ kind: 'request', text }, { kind: 'plan', text }] })
+  await f.supervisor.idle()
+  expect(downloadChatFile).toHaveBeenCalledOnce()
+  const [start] = vi.mocked(f.adapter.start).mock.calls[0]
+  expect(start.prompt).toBe(f.assignment.prompt)
+  expect(start.inputContext).toEqual([
+    { kind: 'request', text: expect.stringContaining(`${id}.extracted.txt`) },
+    { kind: 'plan', text },
+    { kind: 'instructions', text: expect.stringContaining('fixture-drive') },
+  ])
+  expect(f.journal.get(f.runId)?.assignment.inputContext?.[0].text).toBe(text)
+})
+
 it('a held run survives a session drop shorter than the local grace and stops as device_lost after it', async () => {
   let ended!: () => void
   const f = await fixture({ outcome: 'succeeded' }, { stallMs: 24 * 60 * 60_000 })
@@ -133,6 +156,17 @@ describe("supervisor structured terminal failures", () => {
     const replay = new Outbox(f.outboxDir, f.link, f.log)
     try { await replay.flushAll() } finally { await replay.close() }
     expect(f.server.runs.get(f.runId)?.completion?.failureDetails).toMatchObject({ category: "quota", status: 429, occurredAt: failure.occurredAt, providerMessage: expect.stringContaining("Account exhausted") })
+  })
+  it("removes provider echoes of earlier user blocks before publishing failure details", async () => {
+    const echoed = "Private Calico acquisition dossier remains confidential."
+    const f = await fixture({ outcome: "failed", error: "Provider failed",
+      failureDetails: { ...failure, providerMessage: "Request rejected: Calico acquisition dossier" } })
+    f.supervisor.start({ ...f.assignment, inputContext: [{ kind: 'plan', text: echoed }] })
+    await f.supervisor.idle()
+    await f.outbox.flushAll()
+    const details = f.server.runs.get(f.runId)?.completion?.failureDetails
+    expect(details?.code).toBe(failure.code)
+    expect(details?.providerMessage).toBeUndefined()
   })
   it("retains captured startup details through a cause wrapper", async () => {
     const f = await fixture({ outcome: "succeeded" })

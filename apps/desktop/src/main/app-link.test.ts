@@ -4,7 +4,6 @@ import { randomBytes } from 'node:crypto'
 
 import { AppLinks, appLinkFromArgv, appLinkScheme } from './app-link'
 import { startBundledLoopback } from './bundled-loopback'
-import { startLoopbackAuth } from './loopback'
 
 test('each flavor has its own scheme, never the internal renderer scheme', () => {
   assert.equal(appLinkScheme('prod'), 'mikka-auth')
@@ -94,12 +93,13 @@ test('the callback page opens the app link, then offers it as a button under a n
   assert.deepEqual(received, [code])
 })
 
-test('the hosted callback page carries the same link in English', async t => {
-  const state = 'b'.repeat(32)
+test('the bundled callback page carries the same link in English', async t => {
+  const state = randomBytes(32).toString('base64url')
+  const code = randomBytes(32).toString('base64url')
   const link = new AppLinks('mikka-auth').issue()
-  const listener = await startLoopbackAuth({ state, appUrl: 'https://app.aspectlylabs.com/mikka', link, onFinish: () => {} })
+  const listener = await startBundledLoopback(state, () => {}, link)
   t.after(() => listener.close())
-  const response = await fetch(`${listener.callback}?${new URLSearchParams({ code: 'a'.repeat(32), state, next: '/' })}`, { headers: { 'Accept-Language': 'en-US' } })
+  const response = await fetch(`${listener.callback}?${new URLSearchParams({ code, state })}`, { headers: { 'Accept-Language': 'en-US' } })
   const html = await response.text()
   assert.ok(html.includes(`href="${link}" hidden>Open Mikka</a>`))
   assert.ok(html.includes('"Signed in. You can close this page."'))

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { Daemon } from '../src/main'
 
-type RegistrationHarness = { register(credential: string): Promise<void>; device: { deviceId: string; workspaceId: string; credential: string }; stopped: boolean; registered: boolean }
+type RegistrationHarness = { register(credential: string): Promise<void>; device: { deviceId: string; workspaceId: string; credential: string; ownerId?: string }; stopped: boolean; registered: boolean }
 function harness(directory: string, registerDevice: () => Promise<{deviceId: string}>, cloud = true) {
   const daemon = Object.assign(Object.create(Daemon.prototype), {
     options: { hostedSubscriptions: cloud, e2bContainerRuntime: cloud, link: { registerDevice } },
@@ -39,20 +39,43 @@ it('writes only after the actual link registration succeeds with the current ins
     tokenSha256:createHash('sha256').update(daemon.device.credential).digest('hex')
   })
 }))
-for (const changed of ['credential','workspaceId'] as const) it('late registration cannot notify after '+changed+' changes', async()=>temporary(async directory=>{
-  let complete!:(value:{deviceId:string})=>void
-  const linked=new Promise<{deviceId:string}>(resolve=>{complete=resolve})
-  const daemon=harness(directory,()=>linked)
-  const pending=daemon.register(daemon.device.credential)
-  daemon.device[changed]='replaced'; complete({deviceId:'device-a'})
-  await expect(pending).rejects.toThrow('Device session changed during registration')
-  await expect(readFile(join(directory,'registration.json'))).rejects.toMatchObject({code:'ENOENT'})
-}))
+function gate() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+for (const changed of ['credential','workspaceId','deviceId','ownerId'] as const) {
+  it('does not register a replaced '+changed+' while closing the previous Foreman', async()=>temporary(async directory=>{
+    const register = vi.fn(async()=>({deviceId:'device-a'}))
+    const daemon = harness(directory, register)
+    const closing = gate()
+    Object.assign(daemon,{ closingForeman: closing.promise })
+    const pending = daemon.register(daemon.device.credential)
+    daemon.device[changed]='replaced'
+    closing.resolve()
+    await expect(pending).rejects.toThrow('Device session changed before registration')
+    expect(register).not.toHaveBeenCalled()
+  }))
+  it('late registration cannot notify after '+changed+' changes', async()=>temporary(async directory=>{
+    let complete!:(value:{deviceId:string})=>void
+    const linked=new Promise<{deviceId:string}>(resolve=>{complete=resolve})
+    const started = gate()
+    const daemon=harness(directory,()=>{ started.resolve(); return linked })
+    const pending=daemon.register(daemon.device.credential)
+    await started.promise
+    daemon.device[changed]='replaced'; complete({deviceId:'device-a'})
+    await expect(pending).rejects.toThrow('Device session changed during registration')
+    await expect(readFile(join(directory,'registration.json'))).rejects.toMatchObject({code:'ENOENT'})
+  }))
+}
 it('failed, stopped and ordinary desktop registrations never publish a cloud receipt',async()=>temporary(async directory=>{
   const failed=harness(directory,async()=>{throw new Error('fixture registration refused')})
   await expect(failed.register(failed.device.credential)).rejects.toThrow('fixture registration refused')
-  const stopped=harness(directory,async()=>({deviceId:'device-a'}));stopped.stopped=true
-  await stopped.register(stopped.device.credential)
+  const register = vi.fn(async()=>({deviceId:'device-a'}))
+  const stopped=harness(directory,register);stopped.stopped=true
+  await expect(stopped.register(stopped.device.credential)).rejects.toThrow('Device session changed before registration')
+  expect(register).not.toHaveBeenCalled()
   const desktop=harness(directory,async()=>({deviceId:'device-a'}),false)
   await desktop.register(desktop.device.credential)
   await expect(readFile(join(directory,'registration.json'))).rejects.toMatchObject({code:'ENOENT'})

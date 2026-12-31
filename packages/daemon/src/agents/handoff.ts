@@ -74,10 +74,6 @@ export function decodeAgentReport(
   if (typeof raw.blockedOn === "string") report.blockedOn = raw.blockedOn.slice(0, 500)
   const preview = reportText(raw.previewDatabaseBranch, 500)
   if (preview) report.previewDatabaseBranch = preview
-  const verification = fields(raw.verificationCommand)
-  const command = reportText(verification.command)
-  const basis = reportText(verification.basis)
-  if (command && basis) report.verificationCommand = { command, basis }
   if (Array.isArray(raw.criteria)) report.criteria = criteriaFromHandoff(raw.criteria)
 
   // A cancelled mock replay retains its observation. Only a blocked stop

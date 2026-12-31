@@ -31,7 +31,7 @@ function peer() {
   return { socket, messages, closes }
 }
 
-test('community signs its own base-path sockets and an explicit Worker remains authoritative', () => {
+test('community signs its own base-path sockets even if worker variables were inherited', () => {
   assert.equal(config.url, 'https://self.example/mikka')
   assert.notEqual(config.secret, env.BETTER_AUTH_SECRET)
   assert.equal(gatewayConfig({ ...env, BETTER_AUTH_URL: 'https://self.example/mikka' }), null)
@@ -40,8 +40,16 @@ test('community signs its own base-path sockets and an explicit Worker remains a
   }, 'Docker first boot generates a local gateway key without a Worker URL')
   assert.equal(gatewayConfig({ ...env, MIKKA_EDITION: 'cloud' }), null)
   assert.equal(gatewayConfig({ ...env, VERCEL: '1' }), null)
-  assert.equal(gatewayConfig({ ...env, DEVICE_GATEWAY_URL: 'https://worker.example' }), null)
-  assert.deepEqual(gatewayConfig({ ...env, DEVICE_GATEWAY_URL: 'https://worker.example/discarded', DEVICE_GATEWAY_PUSH_SECRET: 'worker-secret' }), {
+  assert.deepEqual(gatewayConfig({ ...env, DEVICE_GATEWAY_URL: 'https://worker.example' }), config)
+  for (const override of ['https://app.aspectlylabs.com', 'https://worker.example', 'https://self.example/mikka']) {
+    const selected = gatewayConfig({ ...env, MIKKA_EDITION: 'community', DEVICE_GATEWAY_URL: override, DEVICE_GATEWAY_PUSH_SECRET: 'local-push-secret' })
+    assert.deepEqual(selected, { mode: 'builtin', url: 'https://self.example/mikka', secret: 'local-push-secret' })
+  }
+  assert.equal(gatewayConfig({ ...env, BETTER_AUTH_URL: 'http://self.example' }), null)
+  assert.equal(gatewayConfig({ DEVICE_GATEWAY_URL: 'https://worker.example', DEVICE_GATEWAY_PUSH_SECRET: 'worker-secret' }), null)
+  assert.equal(gatewayConfig({ ...env, BETTER_AUTH_URL: 'http://localhost:3100' })?.url, 'http://localhost:3100/mikka')
+  assert.equal(gatewayConfig({ DEVICE_GATEWAY_URL: 'http://127.0.0.1:4200', DEVICE_GATEWAY_PUSH_SECRET: 'local' })?.mode, 'worker')
+  assert.deepEqual(gatewayConfig({ ...env, MIKKA_EDITION: 'cloud', DEVICE_GATEWAY_URL: 'https://worker.example/discarded', DEVICE_GATEWAY_PUSH_SECRET: 'worker-secret' }), {
     mode: 'worker', url: 'https://worker.example', secret: 'worker-secret',
   })
   const ticket = liveTicket(scope, config, Date.now(), 'gateway-test-session')

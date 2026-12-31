@@ -55,12 +55,20 @@ rows and `suggestionCount` for suggestions. Both exclude snoozed entries and
 respect the same workspace and source permissions as the pending list. The
 sidebar displays `count`. Each pending Factory question counts once.
 
-`type` is `task`, `conversation`, or `suggestion`. A standalone conversation uses its run UUID and has no `issueId`. A task's `id` and `issueId` are its task UUID;
+`type` is `task`, `conversation`, or `suggestion`. A standalone Worker conversation uses its run UUID and has no `issueId`. A task's `id` and `issueId` are its task UUID;
 `runId` identifies its latest attempt. Suggestions use their existing suggestion
 UUID. Task `source` is `agent`; suggestion `source` is its connected app. Task
 `reason` identifies a question (`needsReply`), approval (`confirm`), review, offline device, quota, subscription, API key, access denial, blocked run, or failure. Suggestions have no reason.
 `pending` describes the underlying source; `status` describes this tab's item.
 Timestamps are UTC ISO 8601 strings. Nullable fields remain present as null.
+
+A work-thread clarification can arrive before the first Worker or during a follow-up on delivered work. It has `type=conversation`, `source=foreman`, `reason=needsReply`, and its `id` is the current question turn UUID. `threadId` opens the work thread. `runId`, `issueId` and `factoryTaskId` are null. Keep this interaction independent of any earlier delivery, review and approval. Only the thread owner sees this item. Snoozing or dismissing it changes only that question. Bot home questions stay in the ongoing Bot conversation.
+
+Pending and completed Foreman rows carry the exact clarification in `question` and its work thread name in `title`. Show the question first and the name as context. A rename changes the label for the owner only. The title of a potentially shared issue stays independent of the owner's private work thread.
+
+After a reply, Done retains the personal dismissal (if any) and the answer as separate, read-only receipts. Each row uses the question turn as its item ID. The server binds the question to a particular reply under the thread lock.
+
+For the owner's answered Foreman question, `completion.id` identifies the admitted reply turn and `completion.answer` contains the text the owner sent in that turn. Render the text as plain text with line breaks. The owner can use `open` to return to the thread. The original question stays closed. A dismissal of that same question and shared task receipts omit the private answer. Never fill a missing answer from the latest thread message.
 
 A done item additionally contains:
 
@@ -68,9 +76,9 @@ A done item additionally contains:
 {"completion":{"id":"receipt-uuid","action":"answered","actorId":"user-id","at":"2026-11-09T13:05:00.000Z","runId":"attempt-uuid"}}
 ```
 
-Completion actions are `answered`, `approved`, `merged`, `accepted`, and
+Completion actions are `answered`, `approved`, `merged`, `accepted`, `dismissed`, and
 `rejected`. Each receipt remains after undoing a rejection. Multiple handling
-actions can refer to one task; use `completion.id` as the done row's React key.
+actions can refer to one task. Use `completion.id` as the done row's React key.
 History follows current source access: removing workspace membership or deleting
 the source removes its visibility. A teammate can read a shared task's receipts,
 but cannot read another user's suggestions or acquire thread execution rights.
@@ -83,8 +91,8 @@ Render only actions present in `actions`:
 
 | Action | Operation |
 | --- | --- |
-| `open` | Open `issueId` using existing task navigation. |
-| `reply` | Use the existing thread reply flow for `runId`; only its owner receives this action. |
+| `open` | Open the conversation at `threadId` or navigate to the task via `issueId`. |
+| `reply` | For `foreman`, verify the current thread turn is this question, then send `expectedTurnId` equal to the item ID and `expectedLatestRunId` when the thread has one. Worker replies use their own `runId`. Only the owner receives this action. |
 | `accept` | Call existing `sendSuggestion(id)`; its existing idempotent submission contract is unchanged. |
 | `reject` | POST the command below. Only suggestion owners receive it. |
 | `undo_reject` | POST the command below from the done tab. |

@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import { artifactQuoteSchema } from '../artifacts/quote'
+import { suggestionCardSchema } from '../suggestions/card'
+import { browserNotesSchema } from '../browser/note'
 import { eventLine, type EventLine } from './event-line'
 
 const lineSchema = z.object({
@@ -9,7 +12,8 @@ const lineSchema = z.object({
 })
 /** Host-owned presentation, separate from the execution/model body. */
 const messageDisplaySchema = z.discriminatedUnion('kind', [
-  z.object({ version: z.literal(1), kind: z.literal('person'), text: z.string() }),
+  z.object({ version: z.literal(1), kind: z.literal('person'), text: z.string(),
+    suggestion: suggestionCardSchema.optional(), quote: artifactQuoteSchema.optional(), notes: browserNotesSchema.optional() }),
   z.object({ version: z.literal(1), kind: z.literal('welcome') }),
   z.object({ version: z.literal(1), kind: z.literal('hidden') }),
   z.object({ version: z.literal(1), kind: z.literal('event'), line: lineSchema, artifacts: z.array(z.uuid()).optional() }),

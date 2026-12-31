@@ -20,16 +20,16 @@ test('independent delivery prompt carries host execution observations and usable
       assert.deepEqual(args, ['agent', 'repo', 'bot', 'owner', 'workspace'])
       return { rows: [{ deviceId: 'device', harness: 'claude_code' }] }
     }
-    if (sql.includes(`p."questionContinuation"->>'questionId' IS NOT NULL`)) proofReads++
+    if (sql.includes(`producer."questionContinuation"->>'questionId' IS NOT NULL`)) proofReads++
     if (sql.startsWith('SELECT c.id,c.kind')) return { rows: [{ id: 'candidate', kind: 'deliverable', reportedSha: sha }] }
-    if (sql.includes('FROM run_chunks i JOIN run_chunks o')) {
-      assert.deepEqual(args, ['producer', 'native-session', 'owner', 'issue', 'candidate', 'task'])
+    if (sql.includes('i.id AS "inputChunkId",o.id AS "outputChunkId"')) {
+      assert.deepEqual(args, ['producer', 'native-session', 'owner', 'issue', 'candidate', 'task', 'owner', 'issue'])
       return { rows: [{ inputChunkId: 'input-id', outputChunkId: 'output-id', seq: 1, toolName: 'bash', inputJson: JSON.stringify({ command: 'git diff --check && git status --short' }), outputType: 'tool-output-available', outputJson: JSON.stringify({ exitCode: 0, output: ' M DELIVERY.txt' }), inputTruncated: false, outputTruncated: false }] }
     }
     if (sql.includes("UPDATE agent_runs SET kind='acceptance'")) prompt = args[2] as string
     return { rows: [], rowCount: 1 }
   } } as unknown as PoolClient
-  await configureFactoryCheck(tx, { stage: 'verify', status: 'pending', candidateId: 'candidate', id: 'task', userId: 'owner', issueId: 'issue', attemptId: 'attempt' } as FactoryTask, 'check-run')
+  await configureFactoryCheck(tx, { stage: 'review', status: 'pending', candidateId: 'candidate', id: 'task', userId: 'owner', issueId: 'issue', attemptId: 'attempt' } as FactoryTask, 'check-run')
   assert.equal(proofReads, 1, 'command and execution observations share the same continuation check')
   assert.match(prompt, /Persisted producer command observations/)
   assert.match(prompt, /git diff --check/)
@@ -42,10 +42,8 @@ test('independent delivery prompt carries host execution observations and usable
   assert.match(prompt, /sourceCommit/)
   assert.match(prompt, /truncated/)
   assert.match(prompt, /Keep each original acceptance criterion distinct/)
-  assert.match(prompt, /Host-recorded prior review artifact observations for this same fixed candidate/)
-  assert.match(prompt, /does not replace your own new independent artifact and repository inspections/)
-  assert.match(prompt, /prior_review_missing/)
-  assert.match(prompt, /independent observations from the granted artifact or computer tools/)
+  assert.match(prompt, /single review/)
+  assert.match(prompt, /status:"unverified", passed:false and a concrete reason/)
   assert.doesNotMatch(prompt, /using real commands and observations/)
   assert.match(prompt, /If a criterion explicitly requires independent command execution, report the missing capability/)
   assert.match(prompt, /contentUtf8/)

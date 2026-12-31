@@ -440,10 +440,10 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
           const row=envelope.executions.find(execution=>execution.attemptId===attemptId)
           assert.ok(row)
           assert.equal(row.runUnavailable,true)
-          assert.deepEqual([row.runId,row.threadId,row.persistentThreadId,row.model,row.agent,row.device],Array(6).fill(null))
+          assert.deepEqual([row.runId,row.threadId,row.model,row.agent,row.device],Array(5).fill(null))
           assert.deepEqual([row.timers.runQueuedAt,row.timers.runStartedAt,row.timers.runFinishedAt],[null,null,null])
           assert.deepEqual(row.cost,{source:'unavailable',computeSeconds:null})
-          assert.equal(row.routeSource,'recorded');assert.deepEqual(row.route,frozenRoute)
+          assert.deepEqual(row.route,frozenRoute)
           assert.deepEqual(row.artifacts,[{ref:frozenArtifact,kind:'report'}])
         }
         for(const privateValue of [hiddenProducer,hiddenReviewer,hiddenPr])assert.ok(!JSON.stringify(envelope).includes(privateValue))

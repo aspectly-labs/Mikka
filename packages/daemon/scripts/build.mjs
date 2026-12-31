@@ -22,7 +22,7 @@ const { build } = await import('esbuild')
 const bundled = new Set(['@mikka/protocol', '@modelcontextprotocol/sdk'])
 const dependencies = Object.fromEntries(Object.entries(source.dependencies).filter(([name]) => !bundled.has(name)))
 const entryPoints = {
-  mikka: 'bin/mikka.ts', main: 'src/main.ts', cli: 'src/cli.ts',
+  mikka: 'bin/mikka.ts', main: 'src/main.ts', cli: 'src/cli.ts', 'local-cli': 'src/local-cli.ts',
   client: 'src/rpc/client.ts', env: 'src/env.ts', paths: 'src/paths.ts',
   'http-link': 'src/server-link-http.ts', login: 'src/login.ts', log: 'src/log.ts',
   'device-status': 'src/device-status.ts',
@@ -116,5 +116,9 @@ await writeFile(resolve(out, 'package.json'), `${JSON.stringify({
   publishConfig: { access: 'public', provenance: true }, dependencies,
 }, null, 2)}\n`)
 await chmod(resolve(out, 'mikka.js'), 0o755)
+if (process.argv.includes('--local')) {
+  const { packageLocal } = await import('./package-local.mjs')
+  await packageLocal(out)
+}
 console.log(`Built ${packageName}@${source.version} in ${out}`)
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `package-directory=${out}\n`)

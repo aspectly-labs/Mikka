@@ -145,9 +145,11 @@ admin membership, reads back the ordinary Workspace cookie and session, and
 restores the original selection before signing out. It reads subscription/model
 and local device/Agent metadata. It creates no Bot, profile, task, machine or
 provider lease. `ready_for_attempt` always carries `executionVerified: false`.
-It requires the existing `apiKeyAfterQuota` policy to be explicitly false and
-rechecks it before task creation; the driver preserves the setting. Enabled or
-unavailable policy metadata blocks the subscription attempt.
+The read-only `model-api-keys.getApiKeys` response must declare
+`quotaRecovery: 'owner_choice'`. This means the owner decides whether to
+continue on a different account. The driver checks this capability again
+before task creation and stops if it is absent, different or unreadable.
+It never changes how an account pays for model calls.
 The report contains closed status/error codes rather than account labels,
 credentials, device names or Agent instructions.
 

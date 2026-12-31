@@ -1,13 +1,7 @@
 import { z } from 'zod'
 import { SCHEDULE_READ_TOOL_IDS } from '@/lib/coordinator/scheduled-read-tools'
-import { taskDestinationSchema } from '@/lib/task-destination'
-import { taskAgentSchema } from '@/lib/task-create-command'
 import { slackUserId } from '@/lib/slack/user-id'
 import { taskTitleInputSchema } from '@/lib/task-title-input'
-import { agentProfileReferenceSchema } from '@/lib/factory/agent-profile-reference'
-import { FACTORY_OUTCOMES } from '@/lib/factory/contract'
-import { MACHINE_SIZES, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
-import { MODEL_ROUTING_EFFORTS } from '@/lib/model-routing'
 
 export class ScheduleError extends Error {
   constructor(public code: string, public status = 409, options?: ErrorOptions) { super(code, options); this.name = 'ScheduleError' }
@@ -25,13 +19,10 @@ export const taskSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reminder'), text: z.string().trim().min(1).max(4000) }).strict(),
   z.object({ kind: z.literal('issue_snapshot'), issueId: z.uuid() }).strict(),
   z.object({ kind: z.literal('agent_read'), prompt: z.string().trim().min(1).max(8000), allowedActions: z.array(z.enum(READ_ACTIONS)).min(1).max(READ_ACTIONS.length) }).strict(),
-  // 交给 a Bot (null: the Coordinator) the request, as 新建任务's 创建并派发 does, as the schedule's creator.
+  // The runner's Factory owns execution settings for every trigger.
   z.object({
     kind: z.literal('dispatch_task'), botId: z.uuid().nullable(), prompt: z.string().trim().min(1).max(8000),
-    title: taskTitleInputSchema.optional(), destination: taskDestinationSchema.optional(), profileId: agentProfileReferenceSchema.optional(),
-    outcome: z.enum(FACTORY_OUTCOMES).optional(),
-    // The Agent each run's task runs on (decision 2026-11-17-1800). A schedule without one is refused at dispatch (agentRequired).
-    agent: taskAgentSchema.optional(),
+    title: taskTitleInputSchema.optional(),
   }).strict(),
 ])
 export type DispatchTask = Extract<z.infer<typeof taskSchema>, { kind: 'dispatch_task' }>
@@ -85,12 +76,6 @@ const eventTriggerSchema = z.discriminatedUnion('source', [
 ]).refine(value => value.source !== 'github' || !value.pullAuthors?.length || supportsPullAuthors(value.event))
 export type EventTrigger = z.infer<typeof eventTriggerSchema>
 export type GitHubEventTrigger = Extract<EventTrigger, { source: 'github' }>
-/** Reasoning effort a run asks its model for; the model's own default when absent. */
-const AUTOMATION_EFFORTS = MODEL_ROUTING_EFFORTS
-const machineSizeSchema = z.enum(Object.keys(MACHINE_SIZES) as [MachineSize, ...MachineSize[]])
-/** Organize: applied to the thread each run starts, for the automation's creator. Threads have no folders or tags yet. */
-const runsOrganizeSchema = z.object({ pin: z.literal(true).optional() }).strict()
-const DISPATCH_ONLY = ['environmentId', 'singleThreadId', 'model', 'machineSize', 'runs'] as const
 export const MAX_AUTOMATION_EVENT_TRIGGERS = 20
 export const definitionSchema = z.object({
   title: z.string().trim().min(1).max(200), timezone: z.string().min(1).max(100), timing: timingSchema, task: taskSchema,
@@ -98,19 +83,14 @@ export const definitionSchema = z.object({
   description: z.string().trim().min(1).max(2000).optional(),
   /** The workspace Environment (repositories, setup, variables) each run uses. */
   environmentId: z.uuid().optional(),
-  /** eachRun 'existing_thread': the thread (its root run) every run is sent to as a follow-up. */
+  /** The Factory work thread that every occurrence follows up on. */
   singleThreadId: z.uuid().optional(),
-  /** The model each run's task asks for, and its reasoning effort; the Agent's default when absent. */
-  model: z.object({ id: z.string().trim().min(1).max(200), effort: z.enum(AUTOMATION_EFFORTS).optional() }).strict().optional(),
-  /** The size of the Cloudflare machine each run gets; the Environment's default, else Mikka's, when absent. */
-  machineSize: machineSizeSchema.optional(),
-  runs: runsOrganizeSchema.optional(),
   misfire: z.enum(['skip', 'catch_up_once']), maxLatenessMinutes: z.number().int().min(1).max(10080),
   maxConcurrent: z.number().int().min(1).max(5).optional(),
   /** Runs started on one day in the automation's time zone; past it, timed and event runs are skipped and 立即运行 refused. */
   maxRunsPerDay: z.number().int().min(1).max(500).optional(),
-  /** dispatch_task: 'new_task' makes a task at every run; 'same_task' makes one and sends each later run to it as a
-   * follow-up; 'existing_thread' sends every run to `singleThreadId`. */
+  /** Timed and manual instructions start or continue a Factory thread.
+   * External events have a separate source and must start new work. */
   eachRun: z.enum(['new_task', 'same_task', 'existing_thread']).optional(),
   /** 满足任一条件就运行: event triggers beside the timing. Only an automation that hands a Bot a task has them. */
   events: z.array(eventTriggerSchema).min(1).max(MAX_AUTOMATION_EVENT_TRIGGERS).optional(),
@@ -125,14 +105,20 @@ export const definitionSchema = z.object({
     quiet: z.boolean().optional(),
   }).strict() }).strict().optional(),
 }).strict()
-  .refine(value => value.task.kind === 'dispatch_task' || DISPATCH_ONLY.every(key => value[key] === undefined), { message: 'eventTriggersNeedDispatchTask', path: ['task'] })
+  .refine(value => value.task.kind === 'dispatch_task' || (!value.environmentId && !value.singleThreadId), { message: 'eventTriggersNeedDispatchTask', path: ['task'] })
   .refine(value => (value.eachRun === 'existing_thread') === (value.singleThreadId !== undefined), { message: 'singleThreadRequired', path: ['singleThreadId'] })
+  .refine(value => value.eachRun !== 'same_task' || (value.maxConcurrent ?? 1) === 1,
+    { message: 'singleThreadConcurrency', path: ['maxConcurrent'] })
+  .refine(value => !(value.events || value.webhook) || !value.eachRun || value.eachRun === 'new_task',
+    { message: 'eventTriggersNeedNewTask', path: ['eachRun'] })
   .refine(value => !value.events || value.task.kind === 'dispatch_task', { message: 'eventTriggersNeedDispatchTask', path: ['events'] })
   .refine(value => !value.webhook || value.task.kind === 'dispatch_task', { message: 'eventTriggersNeedDispatchTask', path: ['webhook'] })
   .refine(value => !value.notify || value.task.kind === 'dispatch_task', { message: 'eventTriggersNeedDispatchTask', path: ['notify'] })
 export const SCHEDULE_PAGE_MAX = 100
 const scheduleCursor = z.templateLiteral([z.iso.datetime({ precision: 6 }), '/', z.uuid()])
 export const scheduleListInput = z.object({
+  /** Only automations explicitly assigned to this Factory. */
+  botId: z.uuid().optional(),
   scheduleId: z.uuid().optional(),
   deleted: z.boolean().optional(),
   /** 我的自动化: only those the reader created. */

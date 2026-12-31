@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { cloudReviewer, matchesRunProfile, matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { entryKey, modelId, ownRunIdentity, runStatuses } from './model-order-cases.mjs'
 import { actionsMikkaRepository } from '../cloudflare-source.mjs'
 import { observeEveSession, submitEveMessage } from './eve-session.mjs'
@@ -30,7 +31,7 @@ const SUCCESS = new Set(['succeeded', 'completed'])
 const codes = new Set(['target_refused', 'inputs_conflict', 'mode_invalid', 'scope_invalid', 'scope_required', 'timeout_invalid', 'build_changed',
   'response_invalid', 'http_refused', 'rpc_refused', 'login_failed', 'identity_failed', 'workspace_mismatch',
   'repository_denied', 'environment_missing', 'environment_incompatible', 'bot_missing', 'bot_busy',
-  'chat_model_unbounded', 'paid_fallback_enabled', 'review_model_unbounded', 'profile_inventory_truncated', 'source_missing',
+  'chat_model_unbounded', 'quota_recovery_unverified', 'review_model_unbounded', 'profile_inventory_truncated', 'source_missing',
   'source_unavailable', 'profile_invalid', 'profile_unavailable', 'case_already_exists', 'task_scan_incomplete',
   'task_invalid', 'task_scope_mismatch', 'dispatch_refused', 'dispatch_missing', 'dispatch_multiple', 'stream_invalid',
   'run_scope_mismatch', 'run_model_mismatch', 'run_failed', 'report_missing', 'factory_blocked', 'attempt_budget_exceeded',
@@ -122,50 +123,45 @@ export function domainClient(fetchImpl = fetch) {
 }
 
 async function inventory(client, shared) {
-  const [bots, resources, github, management, order, keys] = await Promise.all([
+  const [bots, resources, github, { workers }, { catalog }, order, keys] = await Promise.all([
     client.rpc('bots.listBots', []),
     client.rpc('project-resources.listProjectResources', [shared.workspaceId]), client.json('/api/integrations/github'),
+    client.json(workerPath(shared.workspaceId)),
     client.json('/api/factory/agent-profiles?workspaceId=' + shared.workspaceId + '&location=cloud'),
-    client.rpc('model-order.getModelOrder', [shared.workspaceId]), client.rpc('model-api-keys.getApiKeys', [shared.workspaceId]),
+    client.rpc('model-order.getModelOrder', [shared.workspaceId]),
+    client.rpc('model-api-keys.getApiKeys', [shared.workspaceId]).catch(() => { throw new DomainError('quota_recovery_unverified') }),
   ])
   check(Array.isArray(bots) && Array.isArray(resources.environments)
-    && Array.isArray(github.repositories) && github.viewerId === shared.ownerId && Array.isArray(management.profiles)
-    && Array.isArray(management.catalog?.models) && Array.isArray(order.candidates) && Array.isArray(order.entries), 'response_invalid')
-  chatFallback(keys)
-  check(management.profiles.length < 101, 'profile_inventory_truncated')
+    && Array.isArray(github.repositories) && github.viewerId === shared.ownerId && Array.isArray(workers)
+    && Array.isArray(catalog?.models) && Array.isArray(order.candidates) && Array.isArray(order.entries), 'response_invalid')
+  checkKeyPage(keys)
+  check(workers.filter(worker => worker.kind === 'custom').length < 101, 'profile_inventory_truncated')
   const sources = order.candidates.filter(row => row.source?.kind === 'subscription' && uuid(row.source.connectionId)
     && row.credentialOwnerId === shared.ownerId && modelId(row.model) && CASES.some(item => row.harness === item.harness))
   const sharedEnvironments = resources.environments.filter(row => row.scope === 'workspace')
-  return { bots, resources: { ...resources, environments: sharedEnvironments }, github, management, sources, entries: order.entries, keys }
+  return { bots, resources: { ...resources, environments: sharedEnvironments }, github, workers, catalog, sources, entries: order.entries, keys }
 }
 const sameSource = (row, item, connectionId) => row?.harness === item.harness && row?.model === item.model
   && row.source?.kind === 'subscription' && row.source.connectionId === connectionId
 
-/** listApiKeys exposes only the actor's public catalog. Match the existing
- * quotaFallbackKey/apiKeyChatBaseUrl contract: the fallback flag alone cannot
- * move a fixed Profile Run; a chat needs an owner key serving that exact model.
- * A teammate's shared key is not part of this catalog or that fallback path. */
-function chatFallback(keys, models = []) {
-  check(typeof keys?.apiKeyAfterQuota === 'boolean' && Array.isArray(keys.keys), 'response_invalid', 'api_key_catalog')
+/** Require a positive server capability before using any subscription. */
+function checkKeyPage(keys) {
+  check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
+  check(Array.isArray(keys.keys), 'response_invalid', 'api_key_catalog')
   for (const key of keys.keys) check(uuid(key?.id) && ['anthropic', 'openai', 'deepseek', 'kimi', 'custom'].includes(key.provider)
-    && ['anthropic', 'openai'].includes(key.protocol) && (key.baseUrl === null || typeof key.baseUrl === 'string')
+    && ['anthropic', 'openai', 'openai_responses', 'gemini'].includes(key.protocol) && (key.baseUrl === null || typeof key.baseUrl === 'string')
     && (key.provider !== 'custom' || typeof key.baseUrl === 'string' && URL.canParse(key.baseUrl)
       && ['https:', 'http:'].includes(new URL(key.baseUrl).protocol))
     && Array.isArray(key.models) && key.models.every(model => typeof model === 'string' && model.length > 0), 'response_invalid', 'api_key_catalog')
-  return { enabled: keys.apiKeyAfterQuota, reachable: keys.apiKeyAfterQuota && keys.keys.some(key =>
-    (key.provider !== 'custom' || key.protocol === 'openai') && models.some(model => key.models.includes(model))) }
 }
 
-/** Automatic review selects among all enabled Profiles, not the producer's pin.
- * Require a closed set of fixed owner subscriptions before any paid submission.
- * Fixed Profiles also refuse provider fallback; inherited/default routing cannot
- * prove this boundary from the ordinary API and is therefore blocked here. */
-export function reviewGuard(state, scope, chatModelId) {
-  check(!chatFallback(state.keys, chatModelId ? [chatModelId] : scope.cases.map(item => item.model)).reachable, 'paid_fallback_enabled')
-  for (const profile of state.management.profiles.filter(row => row.enabled && !row.archivedAt)) {
-    check(profile.model?.mode === 'fixed' && scope.cases.some(item => modelId(item.model) && sameSource(profile.model, item, scope.models[item.id].connectionId))
-      && (profile.harness === 'auto' || profile.harness === profile.model.harness), 'review_model_unbounded')
-  }
+/** Only the Blueprint reviewer can receive the independent review. Check
+ * its configured account against the explicitly authorized subscriptions. */
+export function reviewGuard(state, scope) {
+  checkKeyPage(state.keys)
+  const reviewer = cloudReviewer(state.workers)
+  check(reviewer && scope.cases.some(item => modelId(item.model)
+    && sameSource(reviewer.routing, item, scope.models[item.id].connectionId)), 'review_model_unbounded')
 }
 
 async function basicScope(client, shared, state, scope) {
@@ -181,7 +177,7 @@ async function basicScope(client, shared, state, scope) {
     && scope.cases.some(item => item.id === current.provider && modelId(item.model) && item.model === current.modelId
       && scope.models[item.id].connectionId === current.route.connectionId)
     && (current.available === true || current.availability === 'checking'), 'chat_model_unbounded')
-  reviewGuard(state, scope, menu.current.modelId)
+  reviewGuard(state, scope)
   return menu.current.modelId
 }
 
@@ -236,29 +232,29 @@ async function refuseDuplicate(client, shared, item, fingerprint) {
 async function profileFor(client, state, scope, item, fingerprint, record) {
   const source = scope.models[item.id]
   modelReady(state, scope, item)
-  let profile = source.profileId ? state.management.profiles.find(row => row.id === source.profileId) : null
+  let profile = source.profileId ? state.workers.find(row => row.id === source.profileId) : null
   if (!source.profileId) {
-    const id = stableUuid('profile:' + fingerprint)
+    const requestId = stableUuid('profile:' + fingerprint)
+    const routing = subscriptionRouting(state.sources.find(row => sameSource(row, item, source.connectionId)))
     const definition = { name: '领域模型审阅 · ' + item.id,
-      description: 'Epic #1687 的一次正式只读报告；完成后归档此专用 Profile。', enabled: true,
-      harness: item.harness, model: { mode: 'fixed', harness: item.harness, model: item.model,
-        source: { kind: 'subscription', connectionId: source.connectionId } }, effort: 'low', roles: [], skills: [],
+      description: 'Epic #1687 的一次正式只读报告，完成后归档此专用 Worker。', enabled: true, routing, skills: [],
       instructions: '只读审阅实际仓库并交付有依据的报告。不修改代码、发布、发送外部消息、查看凭据或派生其他 Agent。' }
-    record.createdProfile = { id, version: 1, confirmed: false }
-    const confirm = value => {
-      validProfile(value, item, source.connectionId)
-      check(value.id === id && value.version === 1
-        && isDeepStrictEqual(Object.fromEntries(Object.keys(definition).map(key => [key, value[key]])), definition), 'profile_invalid')
-      return value
-    }
-    try { profile = confirm((await client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: id, profile: definition }))).profile) }
+    record.createdProfile = { requestId, confirmed: false }
+    const create = () => client.json(workerPath(scope.workspaceId), post({ requestId, ...definition }))
+    let result
+    try { result = await create() }
     catch (error) {
+      if (error?.message !== 'startup_request_failed') throw error
       try {
-        profile = confirm((await client.json('/api/factory/agent-profiles/' + id + '?workspaceId=' + scope.workspaceId)).profile)
+        result = await create()
         record.profileCreateRecovered = true
       } catch { throw error }
     }
-    record.createdProfile.confirmed = true
+    profile = result.worker
+    validProfile(profile, item, source.connectionId)
+    check(profile.version === 1 && matchesWorker(profile, routing)
+      && isDeepStrictEqual(Object.fromEntries(Object.keys(definition).map(key => [key, profile[key]])), definition), 'profile_invalid')
+    Object.assign(record.createdProfile, { id: profile.id, version: profile.version, confirmed: true })
   }
   validProfile(profile, item, source.connectionId)
   Object.assign(record, { profileId: profile.id, profileVersion: profile.version, profileDigest: profile.digest })
@@ -267,15 +263,15 @@ async function profileFor(client, state, scope, item, fingerprint, record) {
 
 function validProfile(profile, item, connectionId) {
   check(profile?.enabled === true && !profile.archivedAt && uuid(profile.id) && Number.isInteger(profile.version) && profile.version > 0
-    && /^[a-f0-9]{64}$/.test(profile.digest ?? '') && profile.model?.mode === 'fixed'
-    && ['auto', item.harness].includes(profile.harness) && sameSource(profile.model, item, connectionId), 'profile_invalid')
+    && /^[a-f0-9]{64}$/.test(profile.digest ?? '') && profile.kind === 'custom' && profile.capabilityRole === 'implementer'
+    && profile.routing?.place === 'cloud' && sameSource(profile.routing, item, connectionId), 'profile_invalid')
 }
 function modelSource(state, scope, item) {
   const source = scope.models[item.id]
   check(state.sources.some(row => sameSource(row, item, source.connectionId)), 'source_missing')
-  const candidate = state.management.catalog.models.find(row => sameSource(row, item, source.connectionId))
+  const candidate = state.catalog.models.find(row => sameSource(row, item, source.connectionId))
   check(candidate && typeof candidate.available === 'boolean', 'source_unavailable')
-  if (source.profileId) validProfile(state.management.profiles.find(row => row.id === source.profileId), item, source.connectionId)
+  if (source.profileId) validProfile(state.workers.find(row => row.id === source.profileId), item, source.connectionId)
   return candidate
 }
 function modelReady(state, scope, item) { check(modelSource(state, scope, item).available === true, 'source_unavailable') }
@@ -346,13 +342,13 @@ async function factoryState(client, record, shared) {
   return [snapshot]
 }
 
-export function runReceipt(evidence, shared, scope, issueId) {
+export function runReceipt(evidence, shared, scope, issueId, stage = 'execute') {
   const run = evidence?.run, identity = run?.executionIdentity
   const item = scope.cases.find(value => value.harness === run?.harness && modelId(value.model) && value.model === run?.model)
   const subscriptions = identity?.resourceBindings?.filter(row => row.kind === 'subscription') ?? []
   const device = identity?.resourceBindings?.find(row => row.kind === 'device')
   check(uuid(run?.id) && run.issueId === issueId && item && run.credentialType === 'subscription'
-    && (runStatuses.has(run.status) || run.status === 'completed') && uuid(run.agentProfile?.profileId)
+    && (runStatuses.has(run.status) || run.status === 'completed') && (stage === 'review' ? matchesRunProfile(run.agentProfile, null, stage) : uuid(run.agentProfile?.profileId))
     && run.subscriptionRoute === (item.harness === 'codex' ? 'codex_cli' : 'claude_code_cli'), 'run_model_mismatch')
   check(ownRunIdentity(identity, { ownerId: shared.ownerId, botId: shared.botId, workspaceId: scope.workspaceId }) && uuid(device?.id) && device.ownerId === shared.ownerId && device.access === 'owner'
     && subscriptions.length === 1 && subscriptions[0].ownerId === shared.ownerId && subscriptions[0].access === 'owner'
@@ -391,14 +387,14 @@ async function observeCase(client, record, shared, options, profile, deps) {
       check(ids.size <= 3, 'attempt_budget_exceeded')
       for (const id of ids) {
         const evidence = await client.json('/api/runs/' + id + '/evidence')
-        const receipt = runReceipt(evidence, shared, options.scope, record.issueId)
+        const attempt = snapshots.flatMap(snapshot => snapshot.attempts).find(row => row.runId === id)
+        const receipt = runReceipt(evidence, shared, options.scope, record.issueId, attempt?.stage)
         check(receipt.runId === id, 'run_scope_mismatch'); receipts.set(id, receipt)
       }
       record.runs = [...receipts.values()]
       record.factory = snapshots.map(({ task }) => ({ id: task.id, stage: task.stage, status: task.status }))
       for (const snapshot of snapshots) check(!['failed', 'blocked', 'cancelled', 'revoked'].includes(snapshot.task.status), 'factory_blocked')
-      const settled = snapshots.every(({ task }) => task.stage === 'approval' && ['pending', 'waiting', 'passed'].includes(task.status)
-        || task.stage === 'monitor' && task.status === 'passed')
+      const settled = snapshots.every(({ task }) => task.stage === 'approval' && ['pending', 'waiting', 'passed'].includes(task.status))
       if (!SUCCESS.has(record.lastStatus) || !settled || !record.runs.every(run => SUCCESS.has(run.status))) return false
       check(record.toolObserved && record.repositoryObserved && record.reportObserved, 'report_missing')
       await subscriptionProof(client, record, shared, profile)
@@ -450,9 +446,9 @@ async function cleanupCase(client, record, shared) {
     cleanup.status = 'failed'; cleanup.errors.push({ step: 'own_profile_create', code: 'profile_cleanup_failed', detail: 'create_receipt_unknown' })
   }
   if (record.createdProfile?.confirmed && cleanup.status === 'passed') await step('own_profile_archive', async () => {
-    const result = await client.json('/api/factory/agent-profiles/' + record.createdProfile.id,
-      { ...post({ workspaceId: shared.workspaceId, version: record.createdProfile.version }), method: 'DELETE' })
-    check(result.profile?.id === record.createdProfile.id && result.profile.archivedAt, 'profile_cleanup_failed')
+    const result = await client.json(workerPath(shared.workspaceId, record.createdProfile.id),
+      { ...post({ version: record.createdProfile.version }), method: 'DELETE' })
+    check(result.worker?.id === record.createdProfile.id && result.worker.archivedAt, 'profile_cleanup_failed')
     cleanup.profileArchived = true
   })
   record.runIds = [...runIds]
@@ -538,7 +534,7 @@ async function preflightSummary(client, shared, state, options) {
   const summary = { workspaceId: shared.workspaceId, workspaceRole: context.role,
     selectionRequired: !options.scope?.environmentId,
     counts: { bots: state.bots.length, environments: state.resources.environments.length,
-      profiles: state.management.profiles.length, ownSubscriptionSources: state.sources.length, authorizedRepositories: state.github.repositories.length },
+      profiles: state.workers.filter(row => row.kind === 'custom').length, ownSubscriptionSources: state.sources.length, authorizedRepositories: state.github.repositories.length },
     authorizedRepositoryKeys: state.github.repositories.map(row => 'v2/github.com/' + row.fullName?.toLowerCase()).filter(key => REPOSITORY.test(key)).sort().slice(0, 25),
     authorizedRepositoriesTruncated: state.github.repositories.length > 25,
     botIds: state.bots.map(row => row.id).filter(uuid).sort().slice(0, 25),
@@ -547,16 +543,14 @@ async function preflightSummary(client, shared, state, options) {
       scope: row.scope, runtime: row.configuration.runtime, harness: row.configuration.harness, repositoryCount: row.repositories.length,
       repositories: row.repositories.map(({ key, baseBranch, primary, clone }) => ({ repositoryKey: key, baseBranch, primary, clone })) })),
     sources: state.sources.map(row => ({ harness: row.harness, model: row.model, connectionId: row.source.connectionId,
-      cloudAvailable: state.management.catalog.models.some(model => sameSource(model, row, row.source.connectionId) && model.available === true) })),
-    profiles: state.management.profiles.map(row => ({ profileId: row.id, version: row.version, enabled: row.enabled,
-      fixed: row.model?.mode === 'fixed', permittedSubscription: state.sources.some(item => sameSource(row.model, item, item.source.connectionId)) })),
-    apiKeyFallbackDisabled: state.keys.apiKeyAfterQuota === false,
-    ownChatKeyFallbackReachable: chatFallback(state.keys, state.sources.map(row => row.model)).reachable }
+      cloudAvailable: state.catalog.models.some(model => sameSource(model, row, row.source.connectionId) && model.available === true) })),
+    profiles: state.workers.filter(row => row.kind === 'custom').map(row => ({ profileId: row.id, version: row.version, enabled: row.enabled,
+      fixed: row.routing?.place === 'cloud', permittedSubscription: state.sources.some(item => sameSource(row.routing, item, item.source.connectionId)) })),
+    quotaRecovery: state.keys.quotaRecovery }
   if (options.scope?.environmentId) {
     try {
       const selected = await selectedScope(client, shared, state, options.scope)
       summary.selection = selected.summary; summary.activeScopeVerified = true
-      summary.ownChatKeyFallbackReachable = chatFallback(state.keys, [selected.summary.coordinatorModel]).reachable
       summary.models = options.scope.cases.map(item => {
         try {
           check(['any', item.harness].includes(selected.environment.configuration.harness), 'environment_incompatible')
@@ -604,7 +598,7 @@ export async function runDomainAcceptance({ env = process.env, fetchImpl = fetch
     const state = await inventory(client, shared)
     if (options.scope) options.scope.cases = CASES.map(item => {
       const { connectionId, profileId } = options.scope.models[item.id]
-      const fixed = state.management.profiles.find(profile => profile.id === profileId)?.model
+      const fixed = state.workers.find(profile => profile.id === profileId)?.routing
       const choices = state.sources.filter(row => row.harness === item.harness && row.source.connectionId === connectionId
         && (!profileId || fixed?.model === row.model))
       const selected = choices.length === 1 ? choices[0]
@@ -618,7 +612,9 @@ export async function runDomainAcceptance({ env = process.env, fetchImpl = fetch
       const deps = { WebSocketImpl, now, signal, observe, cleanupClient, workDeadline }
       for (const item of options.scope.cases) {
         if (signal?.aborted) throw new DomainError('interrupted')
-        report.cases.push(await runCase(client, shared, options, item, deps, pin))
+        const result = await runCase(client, shared, options, item, deps, pin)
+        report.cases.push(result)
+        if (result.failure?.code === 'quota_recovery_unverified' || result.failure?.detail === 'api_key_catalog') break
       }
       report.status = report.cases.every(row => row.status === 'execution_observed' && row.cleanup.status === 'passed')
         ? 'execution_observed_pending_snapshot_review' : 'partial_or_blocked'

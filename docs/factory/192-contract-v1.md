@@ -1,7 +1,7 @@
 # Factory state contract v1 (issue #192)
 
 > Historical v1 contract and integration evidence. Public v2 stages, operation
-> bindings and completion receipts are described in [the flow contract](1276-flow-v2.md).
+> bindings and completion receipts are described in [the flow contract](flow.md).
 > Skill approval follows [#494](494-approve-and-publish.md), and code acceptance
 > follows [the merge contract](warp-aligned-factory.md#acceptance-is-the-merge-528).
 

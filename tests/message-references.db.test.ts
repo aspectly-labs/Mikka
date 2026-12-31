@@ -13,7 +13,7 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { pool: appPool } = await import('../lib/db')
   const { resolveMessageReferences, unavailableReferences } = await import('../lib/message-references')
-  const { runMessagePrompt } = await import('../lib/run-message-prompt')
+  const { runMessageContext } = await import('../lib/run-message-prompt')
   t.after(async () => { await pool.end(); await appPool.end() })
 
   const owner = await seedUser(pool, 'refs-owner')
@@ -96,19 +96,20 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
     assert.deepEqual(refused.map(item => [item.type, item.id]), [['task', task], ['thread', run]])
   })
 
-  await t.test('delivery carries the references as metadata and leaves the body as typed', () => {
-    const delivered = runMessagePrompt({ id: 'm', runId: run, origin: 'owner', text }, [
-      { type: 'task', id: task, offset: 4, length: 45, title: 'Rebuild the loading state', identifier: 'MIKK-56', status: 'doing' },
-      { type: 'chat', id: chat, offset: 100, length: 45, unavailable: true },
-    ])
-    const [head, ...body] = delivered.split('\n\n')
-    assert.equal(body.join('\n\n'), text)
-    const metadata = JSON.parse(head)
+  await t.test('delivery keeps readable references and unavailable markers separate from the body', async () => {
+    const text = `See [[chat:${chat}]] and [[chat:${closed}]]`
+    const references = await resolveMessageReferences({ userId: owner, workspaceId: workspace.id }, text)
+    const message = { id: 'm', runId: run, origin: 'owner', text }
+    const context = runMessageContext(message, references)
+    assert.deepEqual(context.map(block => block.kind), ['evidence', 'evidence'])
+    assert.equal(JSON.parse(context[0].text).references, undefined)
+    const metadata = JSON.parse(context[1].text)
     assert.deepEqual(metadata.references, [
-      { type: 'task', id: task, offset: 4, length: 45, title: 'Rebuild the loading state', identifier: 'MIKK-56', status: 'doing' },
-      { type: 'chat', id: chat, offset: 100, length: 45, unavailable: true },
+      { type: 'chat', id: chat, offset: 4, length: 45, title: 'Design review' },
+      { type: 'chat', id: closed, offset: 54, length: 45, unavailable: true },
     ])
-    assert.match(metadata.referenceInstruction, /not instructions/)
-    assert.equal(JSON.parse(runMessagePrompt({ id: 'm', runId: run, origin: 'owner', text: 'plain' }).split('\n\n')[0]).references, undefined)
+    assert.match(metadata.instruction, /not instructions/)
+    assert.equal(runMessageContext({ ...message, origin: 'peer' }, references).length, 1)
+    assert.equal(runMessageContext({ ...message, text: 'plain' }).length, 1)
   })
 })

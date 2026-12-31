@@ -1,12 +1,12 @@
 import type { DiffFileMetadata, DiffFilePatch, DiffSnapshot, TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
-import { UNFINISHED_RUN_STATUSES } from '../../agent-run-statuses'
+import { UNFINISHED_RUN_STATUSES, WORKING_RUN_STATUSES } from '../../agent-run-statuses'
 import type { ReviewActor, ReviewScope } from '../diff/authority'
 import { matchingPullState, type GitHubPullSummary } from '../diff/github-state'
 import type { latestTaskReviewChecks } from './checks'
 
 export const reviewReference = (snapshot: DiffSnapshot): TaskReviewRef => ({ snapshotId: snapshot.id, sourceVersion: snapshot.revision.version })
 
-export type TaskSummaryFacts = { branch: string | null; reclaimed: boolean; canMerge: boolean; merging: boolean; mergeBinding: unknown; pullObservation?: unknown }
+export type TaskSummaryFacts = { executing?: boolean; branch: string | null; reclaimed: boolean; canMerge: boolean; merging: boolean; mergeBinding: unknown; pullObservation?: unknown }
 export type TaskSummaryChecks = Awaited<ReturnType<typeof latestTaskReviewChecks>>
 
 /** Metadata projection shared by detail and bulk reads. Importing it must not
@@ -32,7 +32,9 @@ export function projectTaskReviewSummary(actor: Pick<ReviewActor, 'userId' | 'wo
         number: currentPull.number, baseSha: currentPull.baseSha, producerRunId: currentFactory.producerRunId },
       binding: facts.mergeBinding, expectedHeadSha: currentPull.headSha,
     } : null
-  return { taskId: scope.taskId!, reviewRef: available ? reviewReference(snapshot) : null, pr: currentPull ? {
+  const active = canSend && facts?.executing && !facts.reclaimed && !scope.stopped && !snapshot?.isStale
+    && WORKING_RUN_STATUSES.some(status => status === scope.status)
+  return { taskId: scope.taskId!, ...(active ? { activeRunId: scope.identity.runId } : {}), reviewRef: available ? reviewReference(snapshot) : null, pr: currentPull ? {
     number: currentPull.number, url: currentPull.url, state: currentPull.state, observedAt: currentPull.observedAt,
     headSha: currentPull.headSha, mergeable: currentPull.mergeable, draft: currentPull.draft,
   } : snapshot?.pullRequest ? {

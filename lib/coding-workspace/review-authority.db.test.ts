@@ -509,7 +509,8 @@ test('task review: current owner, session, tenant and immutable physical checkou
     assert.equal(reviewJobs.length, 1, 'one exact-run wake follows the committed binding')
     await reviewJobs.shift()!()
   }
-  const checkerBinding = async (f: Fixture, stage: 'review' | 'verify') => {
+  const checkerBinding = async (f: Fixture) => {
+    const stage = 'review'
     const taskId = randomUUID(), attemptId = randomUUID(), eventId = randomUUID(), client = await pool.connect()
     try {
       await client.query('BEGIN')
@@ -518,8 +519,8 @@ test('task review: current owner, session, tenant and immutable physical checkou
       await client.query(`INSERT INTO factory_tasks(id,"userId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason,"scopeVersion")
         SELECT $1,$2,$3,id,$4,'{}',$5,'pending',$6,'Review binding fixture',"scopeVersion" FROM issues WHERE id=$7`,
       [taskId, f.userId, f.botId, eventId, stage, attemptId, f.taskId])
-      await client.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason)
-        VALUES($1,$2,$3,1,1,'pending','Review binding fixture')`, [attemptId, taskId, stage])
+      await client.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason,output)
+        VALUES($1,$2,$3,1,1,'pending','Review binding fixture',$4)`, [attemptId, taskId, stage, { requestEpoch: eventId }])
       await client.query('COMMIT')
     } finally { await client.query('ROLLBACK'); client.release() }
     // Like the normal dispatch Store, opt into lifecycle transitions. Omitting
@@ -531,7 +532,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   await leaseTest('late Store.bind_run fences only its checker and schedules close outside APP and Workspace locks', async () => {
     const f = await fixture(), unrelated = await fixture()
     await pool.query('UPDATE agent_runs SET kind=\'acceptance\' WHERE id=$1', [f.runId])
-    const current = await grant(f, 'preview'), other = await grant(unrelated, 'preview'), binding = await checkerBinding(f, 'review')
+    const current = await grant(f, 'preview'), other = await grant(unrelated, 'preview'), binding = await checkerBinding(f)
     const reader = { id: f.userId, [tokenWorkspace]: f.workspaceId }
     reviewJobs.length = 0
     let appXid: string, workspaceXid: string
@@ -550,7 +551,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
         appXid = (await client.query('SELECT pg_current_xact_id()::text AS id')).rows[0].id
         workspaceXid = (await workspacePool!.query('SELECT pg_current_xact_id()::text AS id')).rows[0].id
         assert.deepEqual(await statuses(), { app: 'in progress', workspace: 'in progress' })
-        await client.query('UPDATE factory_attempts SET output=\'{"ordinary":"progress"}\',status=\'running\' WHERE id=$1', [binding.attemptId])
+        await client.query('UPDATE factory_attempts SET output=output||\'{"ordinary":"progress"}\'::jsonb,status=\'running\' WHERE id=$1', [binding.attemptId])
         assert.equal((await leaseRow(current.lease.id)).revokedAt, null, 'ordinary checker progress adds no source fence')
         const result = await binding.bind(client)
         assert.equal(result.task.status, 'running')
@@ -574,7 +575,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   await leaseTest('a rolled-back late Store binding retains the lease and emits no close', async () => {
     const f = await fixture()
     await pool.query('UPDATE agent_runs SET kind=\'acceptance\' WHERE id=$1', [f.runId])
-    const current = await grant(f, 'preview'), binding = await checkerBinding(f, 'verify'), client = await pool.connect()
+    const current = await grant(f, 'preview'), binding = await checkerBinding(f), client = await pool.connect()
     reviewJobs.length = 0
     try {
       await client.query('BEGIN'); await binding.bind(client)
@@ -590,7 +591,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   await leaseTest('an outer Workspace rollback leaves a committed checker fence for the existing due owner', async () => {
     const f = await fixture()
     await pool.query('UPDATE agent_runs SET kind=\'acceptance\' WHERE id=$1', [f.runId])
-    const current = await grant(f, 'preview'), binding = await checkerBinding(f, 'review'), failure = new Error('fixture outer rollback')
+    const current = await grant(f, 'preview'), binding = await checkerBinding(f), failure = new Error('fixture outer rollback')
     reviewJobs.length = 0
     await assert.rejects(withTaskWorkspace({ id: f.userId, [tokenWorkspace]: f.workspaceId }, f.workspaceId, async () => {
       const client = await pool.connect()
@@ -608,7 +609,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   await leaseTest('late binding waits for a real concurrent grant then fences that committed capability', async () => {
     const f = await fixture()
     await pool.query('UPDATE agent_runs SET kind=\'acceptance\' WHERE id=$1', [f.runId])
-    const binding = await checkerBinding(f, 'verify'), entered = Promise.withResolvers<number>(), finish = Promise.withResolvers<void>()
+    const binding = await checkerBinding(f), entered = Promise.withResolvers<number>(), finish = Promise.withResolvers<void>()
     reviewJobs.length = 0
     const granting = resolve(pool, pool, f.session, f.taskId, {}, async (authority, client) => {
       entered.resolve((await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid)
@@ -641,7 +642,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   await leaseTest('a reader waiting on Run SHARE rechecks a committed late checker binding after the lock', async () => {
     const f = await fixture()
     await pool.query('UPDATE agent_runs SET kind=\'acceptance\' WHERE id=$1', [f.runId])
-    const binding = await checkerBinding(f, 'review'), writer = await pool.connect()
+    const binding = await checkerBinding(f), writer = await pool.connect()
     let pending: Promise<PromiseSettledResult<Awaited<ReturnType<typeof read>>>[]> | undefined
     reviewJobs.length = 0
     try {

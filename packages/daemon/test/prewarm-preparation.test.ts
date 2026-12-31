@@ -21,7 +21,7 @@ import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { runDiagnosticsEnabled } from '../src/run-runtime-timing'
 import { runIdHash } from '../src/tracing'
 import { WorktreeManager } from '../src/worktrees'
-import { cleanupTempDirs, loseDeviceSession, makeRepo, tempDir } from './helpers'
+import { blueprintGrant, cleanupTempDirs, loseDeviceSession, makeRepo, tempDir } from './helpers'
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void
@@ -39,7 +39,7 @@ async function fixture(options: { cloneFailure?: boolean; legacyCatalogue?: bool
   const journal = new RunJournal(join(root, 'journal.json'))
   const endpoint = new URL('https://mikka.invalid/api/mcp')
   const assignment: RunAssignment = { runId: randomUUID(), issueId: randomUUID(), deviceId: randomUUID(), repoId: randomUUID(),
-    harness: 'claude_code', model: 'claude-haiku-5-5', prompt: 'Complete anonymous task', remoteUrl: remote, baseBranch: 'main',
+    harness: 'claude_code', blueprint: blueprintGrant(), model: 'claude-haiku-5-5', prompt: 'Complete anonymous task', remoteUrl: remote, baseBranch: 'main',
     leaseExpiresAt: new Date(Date.now() + 600_000).toISOString(),
     ...(options.diagnostics === 'task' ? { taskEnv: { CLOUD_STARTUP_TIMING: '1' } } : {}),
     subscriptionBinding: { bindingId: randomUUID(), ownerId: randomUUID(), workspaceId: randomUUID(), consumerId: randomUUID(), route: 'claude_code_cli' },

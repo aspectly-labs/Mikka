@@ -31,7 +31,8 @@ function readsCommands(fetchCommands: ServerLink['fetchCommands']) {
   // Isolate the read from RPC, filesystem and agent processes.
   Reflect.set(daemon, 'device', { deviceId: 'device-1', credential: 'fixture' })
   Reflect.set(daemon, 'registered', true)
-  Reflect.set(daemon, 'journal', { get: () => ({ state: 'running' }) })
+  const entry = { state: 'running' }
+  Reflect.set(daemon, 'journal', { get: () => entry, update: (_runId: string, patch: object) => Object.assign(entry, patch) })
   Reflect.set(daemon, 'supervisor', { send, notifyMailbox, stop: async () => {}, activeRunIds: () => [] })
   daemons.push(daemon)
   /** What the session does on a push: one read. */
@@ -58,14 +59,16 @@ it('reads with wait 0 and the release this daemon knows: it never long-polls', a
   expect(urls[0]!.searchParams.get('daemonLatest')).toBe(DAEMON_VERSION)
 })
 
-it('delivers and acknowledges a message on the read; a lost acknowledgement is sent again on the next read, without redelivery', async () => {
+it.each(['input', 'steer'] as const)('delivers %s and its context once even after a lost acknowledgement', async kind => {
+  const inputContext = [{ kind: 'evidence' as const, text: 'Source' }]
+  const text = '  /compact\n\nKeep the body intact.  '
   const fetch = vi.fn<ServerLink['fetchCommands']>().mockResolvedValue({
-    commands: [{ kind: 'input', runId: 'run-1', messageId: 'message-1', text: 'hello' }],
+    commands: [{ kind, runId: 'run-1', messageId: 'message-1', text, inputContext }],
   })
   const { read, send, ackCommands } = readsCommands(fetch)
   ackCommands.mockRejectedValueOnce(new ServerUnreachableError('offline'))
   await expect(read()).rejects.toBeInstanceOf(ServerUnreachableError)
-  expect(send).toHaveBeenCalledOnce()
+  expect(send).toHaveBeenCalledWith('run-1', text, kind === 'steer' ? { mode: 'steer', inputContext } : { inputContext })
   await read()
   expect(send).toHaveBeenCalledOnce()
   expect(ackCommands).toHaveBeenCalledTimes(2)

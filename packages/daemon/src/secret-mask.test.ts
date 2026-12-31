@@ -31,6 +31,17 @@ function stream(pieces: string[], end: RunChunk | null, m = masker()) {
 }
 
 describe("daemon secret masking (before upload)", () => {
+  it("masks proposed plans across chunks before the final item starts", () => {
+    const m = masker()
+    const id = "plan"
+    const draft = ["review " + SECRET.slice(0, 12), SECRET.slice(12) + " today"]
+      .flatMap(data => m.chunk({ type: "data-plan-delta", data, id, transient: true }))
+    draft.push(...m.chunk({ type: "text-start", id }))
+    expect(draft.flatMap(c => c.type === "data-plan-delta" ? [c.data] : []).join("")).toEqual(m.text("review " + SECRET + " today"))
+    expect(draft.at(-1)).toEqual({ type: "text-start", id })
+    expect(m.flush()).toEqual([])
+  })
+
   it('masks old, new and unregistered capability generations after 100 renewals', () => {
     const capability = (index: number) => `${TASK_SECRET_CAPABILITY_PREFIX}${Buffer.from(`synthetic-opaque-generation-${index}-${'x'.repeat(60)}`).toString('base64url')}`
     const m = createRunMasker([{ name: 'EGRESS', value: capability(0) }])!

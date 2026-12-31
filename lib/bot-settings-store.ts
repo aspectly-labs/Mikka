@@ -1,11 +1,14 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { factoryAgentProfiles } from '@/lib/db/agent-profile-schema'
+import type { MainTransaction } from '@/lib/workspace-admin/general'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
+import { readOwnedBotConfiguration } from './tenant-data/bot-ownership'
 import { assertBotEnvironment } from '@/lib/bot-environment'
 import { assertCaptainOnlyBotInput, projectOwnedBotSettings } from '@/lib/bot-projection'
-import { botEffortSchema, botSettingsSchema, type BotDispatchDefaults, type BotRunsOn, type BotSettings, type BotSettingsInput } from '@/lib/bot-settings'
-import type { TaskDestination } from '@/lib/task-destination'
+import { botEffortSchema, botSettingsSchema, type BotSettings, type BotSettingsInput } from '@/lib/bot-settings'
 
 type Query = Pick<Pool, 'query'>
 export interface BotOwnerScope { ownerId: string; workspaceId: string }
@@ -33,33 +36,43 @@ async function ownDevice(query: Query, owner: BotOwnerScope, deviceId: string, a
   if (!rowCount) return false
   const { workspaceDb } = await import('@/lib/workspace-db')
   const { workspaceMembers } = await import('@/lib/db/workspace-schema')
-  const { and, eq } = await import('drizzle-orm')
   const [member] = await workspaceDb.select({ id: workspaceMembers.userId }).from(workspaceMembers)
     .where(and(eq(workspaceMembers.workspaceId, owner.workspaceId), eq(workspaceMembers.userId, owner.ownerId), eq(workspaceMembers.status, 'active'))).limit(1)
   return Boolean(member)
 }
 
 /**
- * Every reference a setting names must belong to the Bot's owner in this
- * workspace: the Environment is live here, a device and its Agent are the
- * owner's, the Agent profile is the owner's and enabled. The client's choice
- * is never trusted.
+ * The Environment is live here and the device and its Agent are the owner's.
+ * Check Worker assignments under the same lock as the Bot write below.
  */
 export async function assertBotSettings(query: Query, owner: BotOwnerScope, settings: BotSettings): Promise<void> {
   if (settings.environmentId) await assertBotEnvironment(owner.ownerId, owner.workspaceId, settings.environmentId)
   const target = settings.crewTarget
   if (target?.kind === 'device' && !await ownDevice(query, owner, target.deviceId, target.agentId)) throw new ActionFailureError('botTargetUnavailable')
   if (settings.runsOn?.kind === 'device' && !await ownDevice(query, owner, settings.runsOn.deviceId)) throw new ActionFailureError('botTargetUnavailable')
-  if (settings.defaultProfileId) {
-    const { readProfileRow } = await import('@/lib/factory/agent-profile-store')
-    const profile = await readProfileRow(query, owner, settings.defaultProfileId).catch(() => null)
-    if (!profile || profile.archivedAt || !profile.definition?.enabled) throw new ActionFailureError('botTargetUnavailable')
+}
+
+/** Lock both referenced Workers until commit so a concurrent disable or archive
+ * cannot leave a new assignment pointing at an already unavailable Worker. */
+export async function assertBotWorkerDefaults(tx: MainTransaction, owner: BotOwnerScope, settings: BotSettings) {
+  const choices = [[settings.defaultPlannerId, 'analyst'], [settings.defaultProfileId, 'implementer']] as const
+  const ids = choices.flatMap(([id]) => id ? [id] : [])
+  if (!ids.length) return
+  const { agentProfileDefinitionSchema, profileWorkerRole } = await import('@/lib/factory/agent-profile-definition')
+  const profiles = factoryAgentProfiles
+  const rows = await tx.select({ id: profiles.id, definition: profiles.definition }).from(profiles)
+    .where(and(eq(profiles.ownerId, owner.ownerId), eq(profiles.workspaceId, owner.workspaceId),
+      isNull(profiles.archivedAt), inArray(profiles.id, ids))).for('share')
+  for (const [id, role] of choices) {
+    if (!id) continue
+    const saved = rows.find(row => row.id === id.toLowerCase())?.definition
+    const profile = agentProfileDefinitionSchema.safeParse(saved)
+    if (!saved?.enabled || !profile.success || profileWorkerRole(profile.data) !== role) throw new ActionFailureError('botTargetUnavailable')
   }
 }
 
 /** The columns a parsed setting writes; undefined fields are left out. */
-export function botSettingsColumns(settings: BotSettings): Partial<{ alias: string | null; environmentId: string | null; crewTarget: TaskDestination | null;
-  defaultAgent: 'claude_code' | 'codex' | null; defaultProfileId: string | null; runsOn: BotRunsOn | null; instructions: string }> {
+export function botSettingsColumns(settings: BotSettings): BotSettings {
   return Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined))
 }
 
@@ -72,25 +85,13 @@ export function botConflict(error: unknown) {
   if (failure.code === '23505' || failure.cause?.code === '23505') return new ActionFailureError('botDuplicateName', undefined, undefined, { cause: error })
 }
 
-/** The Bot's own dispatch defaults, read by the dispatcher (workflows/coordinator/steps.ts). Null for a Bot that does not exist. */
-export async function botDispatchDefaults(query: Query, botId: string): Promise<BotDispatchDefaults | null> {
-  const { rows: [row] } = await query.query<BotDispatchDefaults & { workspaceId: string; environmentId: string | null; legacyRepository: string | null }>(
-    `SELECT "workspaceId","environmentId",repository AS "legacyRepository","crewTarget","defaultAgent","defaultProfileId" FROM bots WHERE id=$1`, [botId])
-  if (!row) return null
-  const { botRepository } = await import('@/lib/bot-environment')
-  return { crewTarget: row.crewTarget ?? null, defaultAgent: row.defaultAgent ?? null, defaultProfileId: row.defaultProfileId ?? null,
-    repository: await botRepository({ workspaceId: row.workspaceId, environmentId: row.environmentId, repository: row.legacyRepository }) }
-}
-
 /** The Bot Profile's settings, for its owner. */
 export type OwnedBotSettings = ReturnType<typeof projectOwnedBotSettings>
 
 /** Null for a Bot that is not the owner's here. */
 export async function readOwnedBotSettings(query: Query, owner: BotOwnerScope, botId: string): Promise<OwnedBotSettings | null> {
   if (!z.uuid().safeParse(botId).success) return null
-  const { rows: [row] } = await query.query<OwnedBotSettings>(`SELECT b.alias,b."environmentId",b."crewTarget",b."defaultAgent",b."defaultProfileId",b."runsOn",b.instructions,c.effort
-    FROM bots b LEFT JOIN bot_model_choices c ON c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."botKey"=b.id::text
-    WHERE b.id=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3`, [botId, owner.ownerId, owner.workspaceId])
+  const row = await readOwnedBotConfiguration(query, owner, botId)
   if (!row) return null
   return projectOwnedBotSettings(row)
 }

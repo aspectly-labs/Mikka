@@ -17,7 +17,7 @@ function ready(item = CASES[0]) {
   const fixture = fixtureTask(revision, item)
   return { type: 'mikka_observability_browser_ready', version: 1, revision, case: item.id,
     workspaceId: '10000000-0000-4000-8000-000000000001', botId: '10000000-0000-4000-8000-000000000002',
-    profileId: fixture.profileId, marker: fixture.marker, harness: item.harness, destination: 'cloud',
+    profileId: '10000000-0000-5000-8000-000000000023', marker: fixture.marker, harness: item.harness, destination: 'cloud',
     input: fixture.input, artifact: { title: fixture.title, content: fixture.content }, expiresAt: new Date(now + 480_000).toISOString() }
 }
 function harness(options = {}) {
@@ -92,6 +92,7 @@ test('modified or expanded readiness never becomes an external comment or consol
     value => ({ ...value, input: value.input + ' PRIVATE_ACCOUNT_MESSAGE' }),
     value => ({ ...value, repository: 'foreign/repo', body: 'PRIVATE_ACCOUNT_MESSAGE' }),
     value => ({ ...value, profileId: value.workspaceId }),
+    value => ({ ...value, profileId: fixtureTask(revision, CASES[0]).requestId }),
     value => ({ ...value, revision: 'b'.repeat(40) }),
     value => ({ ...value, model: 'PRIVATE_MODEL_NAME' }),
     value => ({ ...value, artifact: { ...value.artifact, content: 'PRIVATE_ACCOUNT_FILE' } }),

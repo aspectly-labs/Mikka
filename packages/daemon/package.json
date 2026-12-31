@@ -11,6 +11,7 @@
   "exports": {
     ".": "./src/main.ts",
     "./cli": "./src/cli.ts",
+    "./local-cli": "./src/local-cli.ts",
     "./client": "./src/rpc/client.ts",
     "./checkpoint": "./src/agents/checkpoint.ts",
     "./env": "./src/env.ts",
@@ -74,6 +75,8 @@
     "test:real": "MIKKA_REAL_AGENTS=${MIKKA_REAL_AGENTS:-claude_code,codex,cursor} vitest run test/real-agents.test.ts",
     "test:changed": "vitest run --changed origin/main --passWithNoTests",
     "build": "node scripts/build.mjs",
+    "build:local": "pnpm --workspace-root run build:device-eve && node scripts/build.mjs --local",
+    "test:local": "node --test test/local-package.node-test.mjs",
     "test:package": "node --test test/package.test.mjs",
     "test:repository-identity": "node --experimental-strip-types --test test/repository-identity-pure.node-test.ts",
     "test:github-credentials": "node --test test/github-credentials.node-test.mjs",

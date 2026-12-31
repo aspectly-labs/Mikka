@@ -41,9 +41,10 @@ lines.on("line", async (line) => {
     const direct = process.env.FIXTURE_MACHINE_AUTH && key === 'fixture-direct-provider-key'
     const prefix = 'model_providers.mikka.base_url='
     const baseUrl = JSON.parse(process.argv.find(value => value.startsWith(prefix)).slice(prefix.length))
+    const sessionGateway = /^http:\/\/127\.0\.0\.1:\d+\/api\/model-gateway\/openai\/v1$/.test(baseUrl)
     if (!process.argv.includes('model_provider="mikka"') || !process.argv.includes('model_providers.mikka.env_key="MIKKA_MODEL_API_KEY"') ||
       (direct ? baseUrl !== 'https://provider.example/v1' :
-        !/^mkg_[A-Za-z0-9_-]{43}$/.test(key ?? '') || baseUrl !== 'https://mikka.test/api/model-gateway/openai/v1') ||
+        !/^mkg_[A-Za-z0-9_-]{43}$/.test(key ?? '') || (baseUrl !== 'https://mikka.test/api/model-gateway/openai/v1' && !sessionGateway)) ||
       (!process.env.FIXTURE_MACHINE_AUTH && (existsSync(join(process.env.CODEX_HOME, 'auth.json')) || process.env.OPENAI_API_KEY))) process.exit(2)
     writeFileSync(join(process.env.CODEX_HOME, 'fixture-auth.json'), JSON.stringify({
       tokenSha: createHash('sha256').update(key).digest('hex'), baseUrl,
@@ -73,6 +74,16 @@ lines.on("line", async (line) => {
         value: process.env.FIXTURE_MACHINE_VALUE, git: execFileSync('git', ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim() }))
       execFileSync('git', ['config', 'mikka.machineProbe', 'actual-directory'])
     }
+    if (prompt === 'PROBE_GATEWAY') {
+      const prefix = 'model_providers.mikka.base_url='
+      const url = JSON.parse(process.argv.find(value => value.startsWith(prefix)).slice(prefix.length))
+      const res = await fetch(`${url}/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.MIKKA_MODEL_API_KEY}` },
+        body: JSON.stringify({ probe: true }),
+      })
+      if (!res.ok) process.exit(2)
+    }
     if (diagnostic) {
       if(diagnostic.rateLimits) send({method:'account/rateLimits/updated',params:{rateLimits:diagnostic.rateLimits}})
       if(diagnostic.notification) send({method:'error',params:{threadId:'fixture-subscription-thread',turnId,error:diagnostic.notification,willRetry:diagnostic.willRetry===true}})
@@ -85,7 +96,7 @@ lines.on("line", async (line) => {
     }
     if (prompt === 'ORIGINAL_QUESTION') {
       const args = JSON.parse(process.argv.find(value => value.startsWith('mcp_servers.mikka.args=')).slice('mcp_servers.mikka.args='.length))
-      execFileSync(process.execPath, args, { input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_human', arguments: { question: 'Please provide the owner answer', kind: 'external' } } }) + '\n', stdio: ['pipe', 'pipe', 'pipe'] })
+      execFileSync(process.execPath, args, { input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_human', arguments: { question: 'Please provide the owner answer' } } }) + '\n', stdio: ['pipe', 'pipe', 'pipe'] })
     }
     const fullComputer = prompt === 'FULL_COMPUTER' || prompt.startsWith('# FULL_COMPUTER\n')
     if (prompt === 'COMPUTER' || fullComputer) {

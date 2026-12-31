@@ -3,7 +3,7 @@
 interface PublicAgentProfileSkill { id: string; name: string; description: string; source: 'official' | 'personal' | 'workspace' | 'repository' }
 /** What the Coordinator sees to name a Profile: its content summary only. */
 export interface PublicAgentProfile {
-  id: string; name: string; description: string
+  id: string; name: string; description: string; stage: 'spec' | 'execute'
   /** Bounded metadata. Never a Skill body, private path, source revision or credential. */
   skills?: PublicAgentProfileSkill[]
 }

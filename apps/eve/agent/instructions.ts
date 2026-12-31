@@ -7,9 +7,8 @@ export default defineDynamic(async ctx => {
   const content = await instructionsForSession(ctx)
   if (subscriptionCommand(ctx.session.auth.current) || !eveEventSubscriptionsEnabled()) return defineInstructions({ content })
   const { evaluationBindingId } = await import('../../../lib/eve/evaluation-context')
-  const { eveFactorySessionAuth } = await import('../../../lib/eve/factory/session')
   const auth = ctx.session.auth.current
-  if (ctx.session.parent || evaluationBindingId(auth) || eveFactorySessionAuth(auth) || auth?.authenticator !== 'mikka') {
+  if (ctx.session.parent || evaluationBindingId(auth) || auth?.authenticator !== 'mikka') {
     return defineInstructions({ content })
   }
   const { turnRequest } = await import('../../../lib/eve/runtime')

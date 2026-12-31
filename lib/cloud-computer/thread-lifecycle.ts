@@ -2,6 +2,9 @@ import 'server-only'
 import { allocatedTaskProvider } from './task-compute-provider'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns, issues, runCheckpoints } from '@/lib/db/schema'
 import { withPoolTransaction } from '../db/pool-transaction'
 import type { ThreadMachineFence } from './thread-machines'
 import { threadLifecycleProvider, threadSnapshotsEnabled } from './thread-lifecycle-provider'
@@ -10,6 +13,7 @@ import { logThreadLifecycle, threadLifecycleErrorKind } from './thread-lifecycle
 import { taskActivityChanged } from '../factory/activity-live'
 import { deviceSessionOpenSql } from '../device-presence'
 import { jsonbSafeBigIntSql, jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
+import { safePointSettledSql } from '../run-safe-point'
 import {
   isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
   type E2bProviderInfo, type ParkThreadMachineResult,
@@ -239,22 +243,22 @@ async function applyLifecycleDecision(ctx: ReconcileCtx, provider: E2bProviderIn
  * timer. Every I/O attempt has a committed claim/deadline before it starts. */
 export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: string, overrides: Partial<Dependencies> = {}): Promise<false | number> {
   const deps = { ...runtime, ...overrides }, now = deps.now()
-  const row = (await pool.query<ThreadLifecycleRow>(`SELECT m.*,m."lifecycleAt"::text AS "lifecycleAtVersion",r.status,r."stopRequestedAt",r."stopReason",r."leaseExpiresAt",r."pauseReason",
+  const row = (await drizzle(pool).execute<ThreadLifecycleRow>(sql`SELECT m.*,m."lifecycleAt"::text AS "lifecycleAtVersion",r.status,r."stopRequestedAt",r."stopReason",r."leaseExpiresAt",r."pauseReason",
       (SELECT max(s."expiresAt") FROM coding_review_sessions s WHERE s."runId"=m."runId" AND s."ownerId"=m."ownerId"
         AND s."workspaceId"=m."workspaceId" AND s."sandboxId"=m."sandboxId" AND s."machineEpoch"=m.epoch
         AND s."machineOperationId"=m."operationId" AND s."deviceId"=m."deviceId" AND s."taskId"=m."issueId"
         AND s."revokedAt" IS NULL AND s."expiresAt">clock_timestamp()) AS "reviewExpiresAt",
-      COALESCE(r.report->'safePoint'->>'session'='exited',false) AS "safeExit",
+      COALESCE(${safePointSettledSql('r')},false) AS "safeExit",
       (m."issueId" IS NOT NULL AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate')
         OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)) AS "taskClosed",
-      COALESCE(r.report->'safePoint'->>'session'='exited' AND r.report->'safePoint'->>'checkpoint'='ready'
+      COALESCE(${safePointSettledSql('r')} AND r.report->'safePoint'->>'checkpoint'='ready'
         AND c."unavailableReason" IS NULL
         AND r.report->'safePoint'->>'checkpointTakenAt'=to_char(c."takenAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         AND r.report->'safePoint'->>'observedAt'>=r.report->'safePoint'->>'checkpointTakenAt'
         AND r.report->'safePoint'->>'observedAt'<=to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),false) AS "checkpointReady"
-    FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
-    LEFT JOIN issues i ON i.id=m."issueId" LEFT JOIN run_checkpoints c ON c."runId"=r.id AND c."userId"=r."userId"
-    WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
+    FROM thread_machines m JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+    LEFT JOIN ${issues} i ON i.id=m."issueId" LEFT JOIN ${runCheckpoints} c ON c."runId"=r.id AND c."userId"=r."userId"
+    WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}`)).rows[0]
   if (!row || (row.state === 'ended' && !row.sandboxId && row.lifecycle.phase === 'transferred')) return false
   // A replay of the legacy monitor is not new task demand. Share the stored
   // deadline with recovery so two sequential callbacks cannot both renew a

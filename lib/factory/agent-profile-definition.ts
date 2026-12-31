@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
 import type { ProfileDecisionFailure } from './agent-profile-decision'
 import { digest } from '@/lib/agent-kit/definition'
-import type { OrderEntry } from '@/lib/model-order-plan'
+import type { DispatchEntry } from '@/lib/model-order-plan'
 import type { DecisionExecution } from '@/lib/coordinator/decide'
 import { BUILTIN_AGENT_PROFILE_ID } from './agent-profile-reference'
 import type { ProfileMarkValue } from './agent-profile-mark'
@@ -41,11 +41,29 @@ export const agentProfileDefinitionSchema = z.strictObject({
   effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
   instructions: z.string().max(24_000).default(''),
   skills: z.array(z.string().max(160).regex(AGENT_PROFILE_SKILL_ID)).max(12).default([]),
+  conversationMode: z.enum(['isolated', 'persistent']).optional(),
 }).superRefine((value, ctx) => {
   if (value.model.mode === 'fixed' && value.harness !== 'auto' && value.model.harness !== value.harness) ctx.addIssue({ code: 'custom', path: ['model', 'harness'], message: 'Profile harness and fixed model must agree' })
   for (const field of ['skills', 'roles'] as const) if (new Set(value[field]).size !== value[field].length) ctx.addIssue({ code: 'custom', path: [field], message: 'Duplicate reference' })
 })
 export type AgentProfileDefinition = z.infer<typeof agentProfileDefinitionSchema>
+
+/** Legacy profile tags are read here only. Worker writes use a single canonical role. */
+export function profileWorkerRole({ roles }: Pick<AgentProfileDefinition, 'roles'>) {
+  const lowered = new Set(roles.map(role => role.trim().toLowerCase()))
+  if (lowered.has('reviewer') || lowered.has('review')) return 'reviewer'
+  if (lowered.has('analyst') || lowered.has('planner') || lowered.has('spec') || lowered.has('research')) return 'analyst'
+  if (lowered.has('classifier') || lowered.has('triage') || lowered.has('triager')) return 'classifier'
+  return 'implementer'
+}
+
+export function profileStage(definition: Pick<AgentProfileDefinition, 'roles'>): 'spec' | 'execute' {
+  const role = profileWorkerRole(definition)
+  if (role === 'analyst') return 'spec'
+  if (role === 'implementer') return 'execute'
+  throw new AgentProfileError('agentProfileUnavailable')
+}
+
 export type AgentProfileSkillSource = 'official' | 'personal' | 'workspace' | 'repository'
 export interface AgentProfileSkill {
   id: string; name: string; description: string; version: number; digest: string; content: string
@@ -69,7 +87,7 @@ export interface AgentProfileSelection {
    * Skill bodies live in `skills` and are served on demand by `load_skill`. */
   instructions: string
   effort?: AgentProfileDefinition['effort']
-  targetEntry: OrderEntry
+  targetEntry: DispatchEntry
   decision?: DecisionExecution
   /** Set on every selection made since 2026-11-15 (decision 1630): the Profile
    * is content only, so a stored model, harness or effort is ignored and the
@@ -94,10 +112,17 @@ export function profileHarness(selection: Pick<AgentProfileSelection, 'definitio
   return selection && !selection.contentOnly && selection.definition.harness !== 'auto' ? selection.definition.harness : undefined
 }
 /** What a person saves: the name, description, instructions and Skills. The
- * model fields stay in the schema only so older stored rows still parse. */
-export function contentOnlyAgentProfile(definition: AgentProfileDefinition): AgentProfileDefinition {
-  const { effort: _effort, ...rest } = definition
-  return { ...rest, roles: [], harness: 'auto', model: { mode: 'inherit' } }
+ * model fields stay in the schema only so older stored rows still parse.
+ * Only the Worker service may assign a stage on creation. */
+export function contentOnlyAgentProfile(definition: AgentProfileDefinition, stage: 'spec' | 'execute' = 'execute'): AgentProfileDefinition {
+  const { effort: _effort, conversationMode, ...rest } = definition
+  return {
+    ...rest,
+    roles: stage === 'spec' ? ['planner'] : [],
+    harness: 'auto',
+    model: { mode: 'inherit' },
+    ...(conversationMode === 'persistent' ? { conversationMode } : {}),
+  }
 }
 export type AgentProfileErrorDetail = ProfileDecisionFailure
   | 'checking' | 'quota' | 'expired' | 'paused' | 'missing' | 'removed' | 'model_gone' | 'key_refused' | 'balance' | 'provider_unavailable'
@@ -134,19 +159,13 @@ export function agentProfileInstructions(definition: AgentProfileDefinition, ski
   ].filter(Boolean).join('\n\n')
 }
 
-/** The brief shape used before progressive disclosure. Only an already frozen
- * selection may still carry it; new selections never produce it. */
-export function agentProfileLegacyInstructions(definition: AgentProfileDefinition, skills: readonly AgentProfileSkill[]) {
-  return [definition.instructions.trim(), ...skills.map(skill => `Skill: ${skill.name} (${skill.id}, version ${skill.version}, digest ${skill.digest})\n${skill.content}`)].filter(Boolean).join('\n\n')
-}
-
 /** This immutable receipt documents the zero-configuration route; it grants no
  * capabilities and does not create a mutable profile row. */
 export const BUILTIN_AGENT_PROFILE_VERSION = 1
 export function builtinAgentProfileDefinition(): AgentProfileDefinition {
   return parseAgentProfile({ name: 'Default Agent', description: '', roles: [], enabled: true, harness: 'auto', model: { mode: 'inherit' }, instructions: '', skills: [] })
 }
-export function builtinAgentProfileSelection(scope: AgentProfileScope, targetEntry: OrderEntry): AgentProfileSelection {
+export function builtinAgentProfileSelection(scope: AgentProfileScope, targetEntry: DispatchEntry): AgentProfileSelection {
   const definition = builtinAgentProfileDefinition(), skills: AgentProfileSkill[] = []
   return { profileId: BUILTIN_AGENT_PROFILE_ID, version: BUILTIN_AGENT_PROFILE_VERSION, digest: agentProfileDigest(definition, skills), name: definition.name, source: 'default', reason: 'default', scope: { ownerId: scope.ownerId, workspaceId: scope.workspaceId }, definition, skills, instructions: '', targetEntry }
 }

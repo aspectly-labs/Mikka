@@ -7,6 +7,7 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 import type { RunPolicy } from '@mikka/protocol/agent-policy'
 import { dbUrl, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
+import { seedWorkerAssignments } from './support/worker-routing'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 
 mock.module(new URL('../lib/coordinator/decide.ts', import.meta.url).href, {
@@ -67,7 +68,7 @@ test('a local Factory question preserves the original Profile, worker definition
   await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
     VALUES ($1,$2,$3,'codex','connected',1,$4,$5,'synthetic-subject',$6,$7)`,
   [connectionId, owner, workspace.id, `synthetic-${connectionId}`, 'a'.repeat(64),
-    JSON.stringify({ revision: '1', models: [model] }),
+    JSON.stringify({ revision: '1', models: [model], effortSupport: { [model]: ['low', 'medium', 'high'] } }),
     JSON.stringify({ vendor: 'codex', source: 'official', status: 'ok', plan: 'Pro', observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: null }] })])
   await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
     VALUES ($1,$2,$3,$4,$5,1,'codex_cli',$6)`, [bindingId, owner, workspace.id, agentId, connectionId, model])
@@ -84,6 +85,9 @@ test('a local Factory question preserves the original Profile, worker definition
     model: { mode: 'fixed', harness: 'codex', model, source: { kind: 'subscription', connectionId } },
     instructions: 'Version one: preserve the original task constraints.', skills: [], effort: 'low',
   })
+  await seedWorkerAssignments(pool, profileScope, {
+    place: 'device', deviceId, agentId, harness: 'codex', model, effort: 'low', source: { kind: 'subscription', connectionId },
+  }, [profile.id, 'implementer'])
   const selection = await resolveAgentProfileDispatch(pool, profileScope, {
     issueId, profileId: profile.id, stage: 'execute', location: 'local', deviceId,
   })
@@ -209,7 +213,8 @@ test('a local Factory question preserves the original Profile, worker definition
     'the durable question proof does not add a new JSON origin grant')
   assert.equal(next.agentDefinition.harness, original.agentDefinition.harness)
   assert.equal(next.agentDefinition.model, original.agentDefinition.model)
-  assert.ok(next.prompt.includes(text), 'the continuation prompt contains the authenticated answer')
+  assert.equal(next.questionContinuation.followUp, text)
+  assert.equal(next.prompt, original.prompt, 'answering does not rewrite the original task')
   // Worker digests hash canonical JSON; a string is encoded by JSON.stringify.
   assert.equal(next.agentDefinition.promptDigest, createHash('sha256').update(JSON.stringify(next.prompt)).digest('hex'))
   const { acceptedAt: originalAdmissionAt, ...originalAdmission } = original.agentDefinition.repositoryAdmission
@@ -324,31 +329,30 @@ test('a local Factory question preserves the original Profile, worker definition
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2',
       [owner, scopedIssueId])).rows[0].n, 2, 'one original and one continuation')
 
-    await botTest.test('a successful strict continuation accepts new work and ordinary Retry keeps that Thread', async () => {
+    await botTest.test('a successful continuation routes its next message through the Foreman in the same thread', async () => {
       const { threadActionSession } = await import('./support/thread-action-request')
-      const { sendIssueThreadReply } = await import('../app/actions/agents')
+      const { replyToThread } = await import('../app/actions/agents')
       const session = await threadActionSession(owner, workspace.id)
-      let previous = child.id
-      for (const [status, text, retryOriginalSession] of [['succeeded', 'Add the next requirement.', undefined], ['failed', 'Retry', true]] as const) {
-        await pool.query(`UPDATE agent_runs SET status=$2,"sessionId"=$3,"finishedAt"=now() WHERE id=$1`, [previous, status, sid])
-        if (previous === child.id) await questions.settle(owner, previous)
-        const send = () => session.run(() => sendIssueThreadReply({ issueId: scopedIssueId, runId: source.id, text, retryOriginalSession }))
-        if (retryOriginalSession) {
-          // Hold admission constant while the latest attempt is a Goal.
-          const goal = { id: randomUUID(), objective: 'Finish the work', tokenBudget: null }
-          await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{codexGoal}',$2) WHERE id=$1`, [previous, goal])
-          assert.equal((await send()).error, 'threadCannotContinue')
-          await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'codexGoal' WHERE id=$1`, [previous])
-        }
-        const reply = await send()
-        assert.equal(reply.error, undefined)
-        assert.ok(reply.sent && reply.continued)
-        assert.deepEqual((await pool.query(`SELECT r.thread_id,r."continuesRunId",r.status,r."questionContinuation",m.text,m.origin,m."userId"
-          FROM agent_runs r JOIN run_messages m ON m."runId"=r.id WHERE r.id=$1`, [reply.runId])).rows, [{
-          thread_id: source.thread_id, continuesRunId: previous, status: 'queued', questionContinuation: null, text, origin: 'owner', userId: owner,
-        }])
-        previous = reply.runId
-      }
+      const text = 'Why did you make this change?'
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`, [child.id, sid])
+      await questions.settle(owner, child.id)
+      const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
+      const actor = {ownerId:owner,deviceId,tokenId:randomUUID()}
+      await relayForeman(actor,{action:'configure',model:'device-eve'})
+      const threadId = source.thread_id
+      const request = { threadId, text, requestId: randomUUID(), expectedLatestRunId: child.id, expectedTurnId: null,
+        expectedOwnerId: owner, expectedWorkspaceId: workspace.id, foremanModel: {id:'device:'+deviceId+':device-eve'} }
+      const reply = await session.run(() => replyToThread(request))
+      assert.equal(reply.error, undefined)
+      assert.partialDeepStrictEqual(reply, { sent:true, threadId, duplicate:false })
+      assert.partialDeepStrictEqual(await session.run(() => replyToThread(request)), { sent:true, threadId, duplicate:true })
+      const command = await readDeviceForemanCommand(actor)
+      assert.ok(command)
+      assert.equal(command.threadId, threadId)
+      assert.equal(command.message, text)
+      assert.deepEqual(await relayForeman(actor, {action:'finish',attemptId:command.attemptId,
+        result:{kind:'answer', text:'To preserve the public API.'}}), {accepted:true})
+      assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[threadId])).rowCount, 2)
     })
   })
 

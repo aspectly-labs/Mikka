@@ -1,5 +1,6 @@
 import 'server-only'
 import { actAs } from '@/lib/acting-user'
+import { AgentProfileError } from './agent-profile-definition'
 import { FactoryError } from './contract'
 import { withFactoryMembership, withFactoryWorkspace } from './workspace-reader'
 
@@ -9,6 +10,11 @@ async function factoryResponse(userId: string, work: () => Promise<Response>, ad
   try {
     return await admit(userId, work)
   } catch (error) {
+    // A retry or a question answer can dispatch the next Blueprint worker.
+    if (error instanceof AgentProfileError &&
+        (error.code === 'workerSetupRequired' || error.code === 'executionReviewDeviceMismatch')) {
+      return Response.json({ error: error.code }, { status: error.status, headers: { 'Cache-Control': 'private, no-store' } })
+    }
     if (error instanceof FactoryError && error.code === 'factoryNotFound') {
       return Response.json({ error: 'factoryNotFound' }, { status: 404, headers: { 'Cache-Control': 'private, no-store' } })
     }

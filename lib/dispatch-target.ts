@@ -43,12 +43,6 @@ export async function runPlacement(query: Query, userId: string, runId: string):
   return row.deviceId && row.name ? { kind: 'device', deviceId: row.deviceId, name: row.name } : null
 }
 
-/** Whether `target` names another place than where `placement` is; no target never moves a thread. */
-export function movesThread(target: DispatchTarget | undefined, placement: RunPlacement | null): boolean {
-  if (!target || !placement) return false
-  return target === 'cloud' ? placement.kind !== 'cloud' : placement.kind !== 'device' || placement.deviceId !== target.deviceId
-}
-
 /** A named Agent must match the model. Without either choice, only a single harness is unambiguous. */
 export function chooseDeviceAgent(agents: readonly DeviceAgent[], agentId?: string, harness?: string):
   { id: string } | { error: 'agentRequired' | 'agentHarnessMissing' } {

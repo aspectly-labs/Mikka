@@ -29,7 +29,7 @@ if (url) {
   assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
 } else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("thread filesystem snapshots park once and restore only the same task machine", { skip: !url, timeout: 180000 }, async (t) => {
+test("thread filesystem snapshots and worker claims stay with the assigned task machine", { skip: !url, timeout: 180000 }, async (t) => {
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `thr_snap_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');
@@ -74,6 +74,10 @@ test("thread filesystem snapshots park once and restore only the same task machi
       const runId = randomUUID();
       await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","botId","issueId","deviceId","deviceRepoId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Fixture')`, [runId, owner, agentId, botId, issueId, botDevice, repoId, status]);
       await pool.query(`INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)`, [runId, botId, workspaceId, owner]);
+      if (issueId && status === 'queued') {
+        const { bindCloudWorkerFixture } = await import('../../tests/support/cloud-worker-admission')
+        await bindCloudWorkerFixture(pool, { userId: owner, issueId, botId, runId })
+      }
       return runId;
     };
     const machine = async (runId: string) => (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
@@ -130,14 +134,14 @@ test("thread filesystem snapshots park once and restore only the same task machi
         const leaseId = randomUUID()
         await pool.query('UPDATE thread_machines SET "workerLeaseId"=$2 WHERE "runId"=$1', [row.runId, leaseId])
         await pool.query(`INSERT INTO e2b_resource_accounts (kind,id,"ownerId",scope) VALUES ('snapshot',$1,$2,'team:fixture')`, [snapshotId, owner])
-        const { provider, calls } = fakeProvider()
-        await assert.rejects(restoreThreadMachineFromSnapshot(pool, actor, row.runId, leaseId, { sandboxId: null }, 'codex', provider),
+        const createSpy = t.mock.method(threadMachineProvider, 'create', async () => { throw new Error('snapshot restore must not fall back to template') })
+        await assert.rejects(restoreThreadMachineFromSnapshot(pool, actor, row.runId, leaseId, { sandboxId: null }, 'codex'),
           { code: 'e2b_template_unavailable', detail: 'E2B snapshot has no verified compute record' })
         const retained = await machine(row.runId)
         assert.equal(retained.filesystemSnapshotId, snapshotId)
         assert.equal(retained.snapshotState, 'ready')
         assert.equal(retained.sandboxId, null)
-        assert.deepEqual(calls, [])
+        assert.equal(createSpy.mock.callCount(), 0)
       } finally {
         for (const [name, value] of Object.entries(prior)) {
           if (value === undefined) delete process.env[name]
@@ -305,8 +309,8 @@ test("thread filesystem snapshots park once and restore only the same task machi
       // A snapshot belongs to the machine row's task; a different issue on the
       // run must not restore it and must fall back to the official template.
       const otherIssue = await task(), runIssue = await task();
-      const foreign = await seeded(otherIssue, { sandboxId: 'gone-vm', snapshotId: 'snap-foreign', snapshotState: 'ready', status: 'queued' });
-      await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=$1', [foreign.runId, runIssue]);
+      const foreign = await seeded(runIssue, { sandboxId: 'gone-vm', snapshotId: 'snap-foreign', snapshotState: 'ready', status: 'queued' });
+      await pool.query('UPDATE thread_machines SET "issueId"=$2 WHERE "runId"=$1', [foreign.runId, otherIssue]);
       const created: string[] = [];
       const { provider } = fakeProvider({ connect: async () => { throw { status: 404 }; },
         create: async (template: string) => { created.push(template); throw new Error('fixture template sandbox'); } });
@@ -317,6 +321,31 @@ test("thread filesystem snapshots park once and restore only the same task machi
       const issueId = await task(), mismatch = await seeded(issueId, { sandboxId: 'gone-vm', snapshotId: 'snap-template', snapshotState: 'ready', templateKind: 'claude', status: 'queued' });
       await assert.rejects(ensureThreadMachine(pool, actor, mismatch.runId, provider), /Retained task machine unavailable/);
       assert.deepEqual(restored, [], 'a different harness template must not restore');
+    });
+
+    await t.test('an unusable snapshot fails closed, releases its lease, and never creates a blank sandbox on retry', async () => {
+      const issueId = await task(), seededRun = await seeded(issueId, { sandboxId: 'gone-vm-unusable', snapshotId: 'snap-missing', snapshotState: 'ready', status: 'queued' });
+      const created: string[] = [];
+      t.mock.method(threadLifecycleProvider, 'createFromSnapshot', async () => { throw { status: 404 }; });
+      t.mock.method(threadLifecycleProvider, 'deleteSnapshot', async () => undefined);
+      const { provider } = fakeProvider({
+        connect: async () => { throw { status: 404 }; },
+        create: async (template: string) => { created.push(template); return markTokenUsed('blank-vm') as never; },
+      });
+      await assert.rejects(ensureThreadMachine(pool, actor, seededRun.runId, provider), /Retained task machine unavailable/);
+      assert.deepEqual(created, [], 'unusable snapshot must never silently boot a blank template');
+      const row = await machine(seededRun.runId);
+      assert.equal(row.snapshotState, 'unavailable');
+      assert.equal(row.sandboxId, null);
+      assert.equal(row.state, 'error');
+      assert.equal(row.workerLeaseId, null, 'deferFailedStart must release workerLeaseId even after restore cleared sandboxId');
+      // A subsequent retry with sandboxId=NULL and snapshotState=unavailable must also fail closed, not allocate a blank template.
+      await assert.rejects(ensureThreadMachine(pool, actor, seededRun.runId, provider), /Retained task machine unavailable/);
+      assert.deepEqual(created, [], 'retry after unusable snapshot must still refuse blank template fallback');
+      const afterRetry = await machine(seededRun.runId);
+      assert.equal(afterRetry.snapshotState, 'unavailable');
+      assert.equal(afterRetry.state, 'error');
+      assert.equal(afterRetry.workerLeaseId, null);
     });
 
     await t.test('a paused sandbox the provider still has resumes without restoring', async () => {
@@ -331,6 +360,48 @@ test("thread filesystem snapshots park once and restore only the same task machi
       assert.equal(running.snapshotState, 'failed', 'a resumed VM makes its parked image stale');
       assert.equal(running.filesystemSnapshotId, 'snap-live');
       assert.deepEqual(calls, ['connect:live-vm']); assert.deepEqual(restored, []);
+    });
+
+    // Cloud claims need a complete Factory schema and real task admissions.
+    await t.test('each admitted worker claims only its own machine once, under current membership and policy', async () => {
+      const { claimCloudRun } = await import('../computer/claim');
+      const connectionId = randomUUID(), bindingId = randomUUID();
+      await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject")
+        VALUES($1,$2,$3,'codex','connected',1,$4,$5,$6)`,
+      [connectionId, owner, workspaceId, 'fixture-subscription', 'a'.repeat(64), 'fixture-subject']);
+      await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+        VALUES($1,$2,$3,$4,$5,1,'codex_cli','gpt-6-luna')`, [bindingId, owner, workspaceId, agentId, connectionId]);
+      const assigned = async () => {
+        const entry = await seeded(await task(), { state: 'running', status: 'queued' });
+        await pool.query('UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3 WHERE id=$1', [entry.runId, entry.device, entry.machineRepo]);
+        return entry;
+      };
+      const a = await assigned(), b = await assigned(), revoked = await assigned();
+      const expires = new Date(Date.now() + 90_000);
+      const claim = (entry = a) => claimCloudRun(pool, actor, entry.runId, entry.device, expires, bindingId);
+      assert.equal(await claimCloudRun(pool, actor, a.runId, botDevice, expires, bindingId), null, 'Bot worker cannot claim a thread');
+      assert.equal(await claimCloudRun(pool, actor, a.runId, b.device, expires, bindingId), null, 'another thread cannot claim it');
+      assert.equal(await claimCloudRun(pool, { ...actor, userId: 'bob' }, a.runId, a.device, expires, bindingId), null, 'another owner cannot claim it');
+      assert.equal(await claimCloudRun(pool, { ...actor, workspaceId: randomUUID() }, a.runId, a.device, expires, bindingId), null, 'another workspace cannot claim it');
+      assert.equal(await claimCloudRun(pool, actor, a.runId, a.device, expires, randomUUID()), null, 'unbound subscription denied');
+      await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspaceId, owner]);
+      try {
+        assert.equal(await claim(), null, 'membership revocation denies a correctly bound cloud run');
+        assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [a.runId])).rows[0].status, 'queued');
+        assert.equal((await pool.query('SELECT 1 FROM byos_native_runs WHERE "runId"=$1', [a.runId])).rowCount, 0);
+      } finally {
+        await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspaceId, owner]);
+      }
+      await pool.query(`INSERT INTO workspace_computer_policies("workspaceId",permission,version) VALUES ($1,'deny',1)`, [workspaceId]);
+      assert.equal(await claim(), null);
+      await pool.query('DELETE FROM workspace_computer_policies WHERE "workspaceId"=$1', [workspaceId]);
+      await pool.query(`UPDATE factory_tasks SET status='revoked' WHERE "attemptId" IN
+        (SELECT id FROM factory_attempts WHERE "runId"=$1)`, [revoked.runId]);
+      assert.equal(await claim(revoked), null, 'a revoked Blueprint grant blocks a correctly placed worker');
+      assert.equal((await pool.query('SELECT 1 FROM byos_native_runs WHERE "runId"=$1', [revoked.runId])).rowCount, 0);
+      assert.equal((await claim())?.display, ':1');
+      assert.equal((await claim(b))?.botId, botId);
+      assert.equal(await claim(), null, 'one claim only');
     });
   } finally {
     try { await dropTestDatabase(admin, database, pool, appPool) }

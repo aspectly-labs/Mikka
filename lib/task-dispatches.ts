@@ -1,7 +1,17 @@
 import 'server-only'
 import { and, desc, eq, exists, inArray, sql } from 'drizzle-orm'
 import { db } from './db'
-import { agentRuns, agents, bots, issues } from './db/schema'
+import { agentRuns, agents, bots, factoryTasks, issues } from './db/schema'
+
+/** The reader's Factory bindings for an already authorized issue. These exist
+ * from intake, even if no Worker ran. A shared issue grants no access to the
+ * other member's Bots. All reads must also apply the issue visibility policy. */
+export function taskFactories(userId: string, botId?: string) {
+  return db.selectDistinct({ id: bots.id }).from(factoryTasks)
+    .innerJoin(bots, and(eq(bots.id, factoryTasks.botId), eq(bots.ownerId, userId), eq(bots.workspaceId, factoryTasks.workspaceId)))
+    .where(and(eq(factoryTasks.userId, userId), eq(factoryTasks.issueId, issues.id),
+      eq(factoryTasks.workspaceId, issues.workspaceId), botId ? eq(bots.id, botId) : undefined))
+}
 
 /** A Task is dispatched only by the reader's Bot in its actual workspace.
  * A later Run by another Bot never erases the original relationship. */

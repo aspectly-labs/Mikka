@@ -486,6 +486,28 @@ dbTest('captures stay with their run\'s owner, uploads are checked, and recordin
           ? new Response(new Uint8Array(bytes.subarray(0, upper + 1)), { status: 206 })
           : new Response(new Uint8Array(bytes))
       }
+      await t.test('buffered self-hosted capture upload and resume stay on the authenticated API', async () => {
+        await pool.query('INSERT INTO device_tokens (id,"userId",name,"tokenHash") VALUES ($1,$2,$3,$4)', [tokenId, alice, 'relay', hashDeviceToken(token)])
+        const captureId = randomUUID()
+        try {
+          const url = `http://localhost/v1/runs/${localRun}/captures`
+          const headers = { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${token}` }
+          const params = Promise.resolve({ runId: localRun, captureId })
+          const begin = (size: number) => beginRoute(new Request(url + '?transfer=buffered', { method: 'POST', headers,
+            body: JSON.stringify({ title: 'Relay', contentType: 'image/png', size, sha256: sha(PNG), captureId }) }), { params })
+          assert.equal((await begin(store.INLINE_UPLOAD_MAX_BYTES + 1)).status, 413)
+          const expected = { captureId, upload: { target: 'server' } }
+          assert.deepEqual(await (await begin(PNG.length)).json(), expected)
+          const target = `${url}/${captureId}?transfer=buffered`
+          assert.deepEqual(await (await resumeRoute(new Request(target, { method: 'POST', headers }), { params })).json(), expected)
+          assert.equal((await uploadRoute(new Request(target, { method: 'PUT', headers, body: PNG }), { params })).status, 204)
+          assert.equal((await completeRoute(new Request(`${url}/${captureId}/complete`, { method: 'POST', headers }), { params })).status, 200)
+          assert.deepEqual((await store.readCapture(alice, captureId))?.bytes, PNG)
+        } finally {
+          await pool.query('DELETE FROM run_captures WHERE id=$1', [captureId])
+          await pool.query('DELETE FROM device_tokens WHERE id=$1', [tokenId])
+        }
+      })
       const r2 = await store.beginUpload(local, { title: 'R2', contentType: 'image/png', size: PNG.length, sha256: sha(PNG) })
       assert.ok(!('error' in r2) && r2.upload.target === 'storage')
       const { captureFailure } = await import('./device')

@@ -22,6 +22,9 @@ test('eve scheduled turns retain the persisted read-only authority and original 
     await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,'Eve schedule test')`, [botId, ownerId, workspaceId])
     const creditsModel = 'fixture/credits'
     gatewayCatalog(t, [creditsModel])
+    // The fixture selects a metered model. New workspaces have no free trial.
+    await pool.query(`INSERT INTO workspace_credit_grants (id,"workspaceId",points,bucket,reason,"externalId")
+      VALUES ($1,$2,100,'purchased','fixture',$3)`, [randomUUID(), workspaceId, randomUUID()])
     await pool.query(`INSERT INTO bot_model_choices("ownerId","workspaceId","botKey","creditsModel") VALUES($1,$2,$3,$4)`, [ownerId, workspaceId, botId, creditsModel])
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$5,$4,'attention')`, [eventId, ownerId, botId, { source: 'schedule_due', allowedActions: ['dispatch_run'], text: 'Forged payload is not authority' }, eventId])
     await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,source_event_id,request_id,definition,request_definition,status) VALUES($1,$2,$3,$4,$5,$7,$6,$6,'active')`, [scheduleId, ownerId, workspaceId, botId, eventId, definition, scheduleId])
@@ -104,6 +107,7 @@ test('eve scheduled turns retain the persisted read-only authority and original 
       assert.equal(result[0].message.content, 'There are three tasks.')
     })
   } finally {
+    await pool.query('DELETE FROM workspace_credit_grants WHERE "workspaceId"=$1', [workspaceId])
     await pool.query('DELETE FROM user_schedules WHERE id=$1', [scheduleId])
     await pool.query('DELETE FROM bots WHERE id=$1 AND "ownerId"=$2', [botId, ownerId])
     await pool.query('DELETE FROM mikka_workspaces WHERE id=$1 AND "userId"=$2', [workspaceId, ownerId])

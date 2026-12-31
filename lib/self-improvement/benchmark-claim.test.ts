@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { runInNewContext } from 'node:vm'
@@ -16,6 +17,10 @@ import * as slashCommandsProtocol from '@mikka/protocol/slash-commands'
 import * as subscriptionProtocol from '@mikka/protocol/subscription'
 import * as taskSecretsProtocol from '@mikka/protocol/task-secrets'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
+import { z } from 'zod'
+import * as blueprintSpec from '../factory/blueprint-spec'
+import * as blueprintEngine from '../factory/blueprint-engine'
+import * as profileNativeSession from '../factory/profile-native-session'
 import { constrainedAssignmentPolicy, intersectRunPolicy } from '../run-assignment-policy'
 import { serverRunFailure } from '../run-failure-details'
 import { ModelAdmissionError } from '../model-admission/contract'
@@ -24,7 +29,6 @@ import { PublicationError } from '../run-publication-result'
 import * as startupRepositories from '../project-resources/startup-repositories'
 import * as startupTracing from '../computer/startup-tracing'
 import * as startupDiagnostics from '../computer/startup-diagnostics'
-import * as questionDeliveryContext from '../factory/questions/continuation-delivery-context'
 import * as decisionMcpTool from '../project-map/mcp-tool'
 import * as pluginContracts from '../plugins/contracts'
 import { issueTaskSecretAccess } from '../secrets/task-access'
@@ -33,7 +37,7 @@ import messages from '@/messages/zh-CN.json'
 const fixtureEnv={MIKKA_BYOS_ENABLED:'0',MIKKA_FACTORY_ROUTING_ENABLED:'1',MIKKA_FACTORY_LIFECYCLE_ENABLED:'1'}
 
 // Execute the actual route in memory, with its database/auth boundaries replaced.
-async function routeFixture(unavailable=false,stopped=false,modelDenied=false,issueDenied=false,projectDenied=false,options:{cloud?:boolean;finalDenied?:boolean;finalState?:Record<string,unknown>;settings?:unknown}={}) {
+async function routeFixture(unavailable=false,stopped=false,modelDenied=false,issueDenied=false,projectDenied=false,options:{cloud?:boolean;finalDenied?:boolean;source?:'retry'|'continuation'|'session';settings?:unknown}={}) {
   const env={...fixtureEnv,MIKKA_BYOS_ENABLED:options.cloud?'1':'0'}
   const repositoryReads:unknown[][]=[];let selectionsRead=0,responseCalls=0
   const calls:string[]=[]
@@ -42,12 +46,18 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const projectLease={active:false,guards:0,releases:0}
   const resourceFenceChecks:boolean[]=[]
   const workspaceIds=['bot-workspace','task-workspace']
-  const run={id:'run',threadId:'thread',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,agentDefinition:undefined as {agentProfile?:unknown}|undefined}
+  const subscription = options.cloud ? { bindingId:'subscription', modelId:'native-default', route:'codex_cli' } : undefined
+  const run={id:'run',threadId:'thread',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:options.source==='retry'?2:1,
+    ...(options.source==='retry'?{retryOf:'prior'}:options.source==='continuation'?{continuesRunId:'prior'}:options.source==='session'?{sessionId:'prior'}:{}),
+    agentDefinition:{harness:'codex',inputDigest:'a'.repeat(64),subscription,credits:subscription ? undefined : {model:'actual-observed-model'}}}
+  const {stage,transitionIds}=blueprintEngine.resolveBlueprintIntake(blueprintSpec.CORE_FACTORY_BLUEPRINT,{needsSpec:false})
+  const binding={runId:run.id,userId:run.userId,workspaceId:run.workspaceId,deviceId:run.deviceId}
+  const attempt={taskId:randomUUID(),attemptId:randomUUID(),stage,blueprint:{digest:blueprintSpec.blueprintDigest(blueprintSpec.CORE_FACTORY_BLUEPRINT),transitionIds}}
   const agent={id:'agent',userId:'owner',harness:'codex'},repo={id:'repo',userId:'owner',deviceId:'device',repoPath:'v2/github.com/mikka-ci/benchmark-claim',remoteUrl:'https://github.com/mikka-ci/benchmark-claim.git',verifyCommand:'mutable-repo-command'}
   const selections=[run,agent,repo]
   // This benchmark fixture has no Profile. Real Profile admission and native
   // continuation use PostgreSQL coverage; never silently admit one here.
-  const assertNoProfile=(definition:{agentProfile?:unknown}|null|undefined)=>{
+  const assertNoProfile=(definition:{harness:string;agentProfile?:unknown})=>{
     assert.equal(definition?.agentProfile,undefined,'benchmark fixture does not authorize Agent Profiles')
   }
   class ImprovementError extends Error {constructor(public code:string){super(code)}}
@@ -55,6 +65,12 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const db={select:()=>{selectionsRead++;return {from:()=>({where:()=>({limit:async()=>[selections.shift()]})})}},update:()=>({set:(values:object)=>({where:()=>({returning:async()=>{calls.push('block');Object.assign(run,values);return [{id:run.id}]}})})})}
   const benchmark={harness:'codex',model:'actual-observed-model',verifyCommand:'git diff --exit-code HEAD --',policy:{readOnly:true,networkAllow:[],permissions:{install_dependency:'deny',write_outside_repo:'deny',git_push:'deny',network:'allow'}},benchmark:{caseId:'case',benchmarkDigest:'digest',sourceCommit:'frozen-sha'}}
   const modules:Record<string,unknown>={
+    'server-only':{},'zod':{z},'./blueprint-spec':blueprintSpec,'./blueprint-engine':blueprintEngine,'./contract':{FactoryError},
+    '../tenant-data/blueprint-grants':{lockedWorkerRuns:async(_tx:unknown,input:object,use:string)=>{
+      assert.deepEqual({...input},binding)
+      assert.equal(use,'launch')
+      return [attempt]
+    }},
     'node:util':{ isDeepStrictEqual },
     '@mikka/protocol':mikkaProtocol,
     '@/lib/db/commit-effects':{captureDatabaseQuery:(tx:unknown)=>tx},
@@ -108,9 +124,9 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/live/panels':{runChanged:async(_executor:unknown,id:string)=>{assert.equal(id,'run');assert.equal(run.status,'failed')}},
     '@/lib/agent-tool-approval/policy-store':{readCliRunPolicy:async()=>({policy:defaultRunPolicy(),revision:'synthetic-current-policy',workspaceIds})},
     '@/lib/model-admission/contract':{ModelAdmissionError},
-    '@/lib/model-admission/runtime':{assertUnmanagedModelTransport:async(scope:{workspaceId:string;ownerId:string},model:string)=>{
+    '@/lib/model-admission/runtime':{assertLiteLLMModelTransport:async(scope:{workspaceId:string;ownerId:string},model:string)=>{
       assert.deepEqual(Object.keys(scope).sort(),['ownerId','workspaceId'])
-      assert.equal(scope.ownerId,'owner');assert.ok(workspaceIds.includes(scope.workspaceId));assert.equal(model,'native-default')
+      assert.equal(scope.ownerId,'owner');assert.ok(workspaceIds.includes(scope.workspaceId));assert.equal(model,subscription?.modelId ?? benchmark.model)
       admissionScopes.push(scope.workspaceId)
       // These ordinary benchmark namespaces have no organization model rule.
       // The explicit rejection case proves the route still consults both scopes.
@@ -118,13 +134,13 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     }},
     '@/lib/run-assignment-policy':{constrainedAssignmentPolicy,intersectRunPolicy},
     '@/lib/run-failure-details':{serverRunFailure},
-    '@/lib/run-claim-response':{authorizedClaimResponse:async(_user:string,_run:unknown,_lease:string,respond:(current:typeof run)=>Response,authorizeResources:(current:typeof run,tx:typeof db)=>Promise<boolean>)=>{
+    '@/lib/run-claim-response':{authorizedClaimResponse:async(_user:string,_run:unknown,_lease:string,respond:(current:typeof run)=>Response,authorizeResources:(current:typeof run,tx:typeof db,grant:unknown)=>Promise<boolean>)=>{
       assert.equal(projectLease.active,true,'the Project resource lease covers the final Secret fence')
       responseCalls++
       assert.equal(typeof authorizeResources,'function','the actual claim must supply its final resource fence')
       if(options.finalDenied)return null
-      const current={...run,...options.finalState}
-      const allowed=await authorizeResources(current,db)
+      const current={...run}
+      const allowed=await authorizeResources(current,db,await authority.authorizeBlueprintWorker(db,binding))
       resourceFenceChecks.push(allowed)
       return allowed?respond(current):null
     }},
@@ -138,28 +154,33 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/db':{db,pool:{},withDatabaseClient:async(_tx:unknown,fn:()=>Promise<unknown>)=>fn()},'@/lib/db/schema':{agentRuns:{},agents:{},deviceRepos:{}},
     '@/lib/device-link':{authenticateDevice:async()=>({userId:'owner',tokenId:'synthetic-device-token',...(options.cloud?{scopeDeviceId:'device',scopeWorkspaceId:'task-workspace'}:{})}),ownedDevice:async()=>({enabled:true,kind:options.cloud?'cloud':'local',protocolVersion:daemonProtocol.DAEMON_PROTOCOL_VERSION,harnesses:[{harness:'codex',installed:true,toolApproval:true,subscriptionBroker:true}]}),ownedDeviceWithReport:async()=>({enabled:true,sessionOpenedAt:new Date(),sessionClosedAt:null,kind:options.cloud?'cloud':'local',protocolVersion:daemonProtocol.DAEMON_PROTOCOL_VERSION,harnesses:[{harness:'codex',installed:true,toolApproval:true,subscriptionBroker:true}]})},
     '@/lib/base-path':{withBasePath:(path:string)=>path},'@/lib/mcp/resource':{},
-    // These HTTPS benchmark runs carry no API-key or credits model source.
-    '@/lib/model-gateway/litellm-client':{},'@/lib/auth-config':{},'@/lib/loopback':{},
+    '@/lib/model-gateway/litellm-client':{liteLLMBaseUrl:()=> 'https://fixture.invalid'},'@/lib/auth-config':{},'@/lib/loopback':{},
+    '@/lib/model-api-keys':{},'@/lib/workspace-error':{},
     '@/lib/mcp/worker':{issueRunToken:async()=>{assert.equal(projectLease.active,true);calls.push('token');return {token:'synthetic-test-token'}},revokeRunTokens:async()=>{calls.push('revoke')}},
     '@/lib/device-gateway-notify':{notifyDeviceWork:async()=>{}},
     // This fixture has no connected apps; retain the actual canonical MCP metadata.
     '@/lib/app-tools-server':{runAppToolkits:async()=>[]},
-    '@/lib/run-leases':{failRunForDaemonUpgrade:async()=>{throw Error('The fixture advertises its supported claim protocol')},failQueuedSubscriptionRuntime:async()=>{throw Error('A benchmark without subscriptions must not fail a subscription runtime')}},'@/lib/daemon-release':{daemonTooOld:()=>false},'@/lib/run-retry':{},
-    '@/lib/thread-continuation':{continuationFollowUp:()=>null},
+    '@/lib/run-leases':{failRunForDaemonUpgrade:async()=>{throw Error('The fixture advertises its supported claim protocol')},failQueuedSubscriptionRuntime:async()=>{throw Error('A benchmark without subscriptions must not fail a subscription runtime')}},'@/lib/daemon-release':{daemonTooOld:()=>false},'@/lib/run-retry':{recoveryNote:()=> 'Check the existing workspace.'},
+    '@/lib/factory/worker-input':{readFactoryInput:(_tx:unknown,taskId:string,hash:string)=>{
+      assert.equal(taskId,attempt.taskId)
+      assert.equal(hash,run.agentDefinition.inputDigest)
+      return {prompt:'frozen task',inputContext:[]}
+    }},
     '@/lib/thread-goal-device':{
       acceptsClaudeGoal:()=>assert.fail('Benchmark claims in this fixture do not use Claude Goal'),
       matchesClaudeGoalModel:()=>assert.fail('Benchmark claims in this fixture do not use Claude Goal'),
     },
     '@/lib/run-completion-effects':{afterRunEnded:async()=>{calls.push('runEnded');return 0}},
     '@/lib/factory/profile-admission':{AgentProfileAdmissionError:class extends Error {},refreshProfileQuota:async()=>{}},
+    '@/lib/factory/profile-native-session':profileNativeSession,
     '@/lib/factory/runtime':{guardFactoryClaim:async()=>{calls.push('guard');if(stopped)throw new FactoryError('stopped');return {preserveQuestionWorktree:true}}},
     '@mikka/protocol/agent-policy':{defaultRunPolicy},
     '@/lib/computer/local-authority':{localComputerAuthority:async()=>null},
     '@/lib/computer/claim-continuation':{
-      readClaimContinuation:()=>{assert.ok(!('continuesRunId' in run));return {}},
-      readClaimRetry:()=>{assert.ok(!('retryOf' in run));return {}},
+      readClaimContinuation:()=>options.source==='continuation'?{earlier:{id:'prior'}}:{},
+      readClaimRetry:()=>options.source==='retry'?{lost:{id:'prior',stopReason:'lost'}}:{},
     },
-    '@/lib/computer/claim':{claimLocalRun:async(_pool:unknown,_runId:string,_deviceId:string,_lease:Date,_subscription:unknown,guard:(tx:object)=>Promise<boolean>,after:(tx:object)=>Promise<void>)=>{
+    '@/lib/computer/claim':{claimLocalRun:async(_pool:unknown,_runId:string,_deviceId:string,_lease:Date,_subscription:unknown,guard:(tx:object,grant:unknown)=>Promise<boolean>,after:(tx:object)=>Promise<void>)=>{
       assert.equal(projectLease.active,true)
       assertNoProfile(run.agentDefinition)
       const tx={query:async(statement:string,args:unknown[])=>{
@@ -177,7 +198,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
         assert.deepEqual(Array.from(args),['run','synthetic-device-token','owner',options.cloud===true])
         run.deviceTokenId=String(args[1]);return {rows:[],rowCount:1}
       }}
-      if(!await guard(tx))return 'unavailable';calls.push('claim');run.status='preparing';await after(tx);return 'claimed'
+      if(!await guard(tx,await authority.authorizeBlueprintWorker(tx,binding)))return 'unavailable';calls.push('claim');run.status='preparing';await after(tx);return 'claimed'
     }},
     '@/lib/subscription-runtime':{subscriptionRuntime:()=>({
       nativeRun:async()=>({runId:'run'}),
@@ -185,7 +206,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     })},
     '@/lib/subscription-native-device':{leaseDevice:()=>options.cloud===true},
     '@/lib/model-gateway/config':{gatewayLiteLlm:()=>({url:'https://fixture.invalid',masterKey:'fixture'}),GATEWAY_PATHS:{openai:'/api/model-gateway/openai/v1'}},
-    '@/lib/model-gateway/token':{mintGatewayToken:async()=>({token:'mkg_'+'a'.repeat(43)})},
+    '@/lib/model-gateway/token':{mintGatewayToken:async()=>({token:'mkg_'+'a'.repeat(43)}),hashGatewayToken:()=> 'a'.repeat(64)},
     // The real switch, read against this fixture's environment rather than the test process's.
     '@/lib/deployment-switches':{deploymentSwitch:(name:DeploymentSwitch)=>deploymentSwitch(name,env)},
     '@/lib/eve/subscription-release':{eveEventSubscriptionsEnabled:()=>false},
@@ -210,8 +231,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/threads/read':{readThreadRootRunId:async()=>run.id},
     '@/lib/execution-identity':{executionMembersActive:async()=>{throw Error('This benchmark fixture has no frozen workspace Secret authority')}},
     '@/lib/personal-mailbox-config':{personalMailboxEnabled:()=>false},
-    '@/lib/factory/questions/continuation-delivery-context':questionDeliveryContext,
-    '@/lib/factory/questions/retry':{},'@mikka/protocol/skill':{SKILL_ARTIFACT_HEADER:'x-mikka-skill-artifacts'},
+    '@/lib/factory/questions/retry':{blockQuestionRetry:async()=>false},'@mikka/protocol/skill':{SKILL_ARTIFACT_HEADER:'x-mikka-skill-artifacts'},
     // This fixture's runs carry no Profile, so an empty assignment is exact.
     '@/lib/factory/agent-profile-skills':{profileSkillRunAssignment:()=>({})},
     '@/lib/self-improvement/contract':{ImprovementError},'@/lib/factory/contract':{FactoryError},
@@ -220,8 +240,8 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
       claimBenchmarkAssignment:async()=>{calls.push('benchmark');assert.equal(run.status,'preparing');if(unavailable)throw new ImprovementError('runUnavailable');return benchmark},
     },
   }
-  const admission=modules['@/lib/model-admission/runtime'] as {assertUnmanagedModelTransport:(scope:{workspaceId:string;ownerId:string},model:string)=>Promise<void>;assertSubscriptionModelTransport?:unknown}
-  admission.assertSubscriptionModelTransport=admission.assertUnmanagedModelTransport
+  const admission=modules['@/lib/model-admission/runtime'] as {assertLiteLLMModelTransport:(scope:{workspaceId:string;ownerId:string},model:string)=>Promise<void>;assertSubscriptionModelTransport?:unknown}
+  admission.assertSubscriptionModelTransport=admission.assertLiteLLMModelTransport
   const claims=modules['@/lib/computer/claim'] as {claimLocalRun:(...args:unknown[])=>Promise<string>;claimCloudRun?:unknown}
   claims.claimCloudRun=async(_pool:unknown,_scope:unknown,runId:unknown,deviceId:unknown,lease:unknown,binding:unknown,guard:unknown,after:unknown)=>
     await claims.claimLocalRun(_pool,runId,deviceId,lease,binding,guard,after)==='claimed'?{}:null
@@ -236,13 +256,15 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
       { exports, require, Response, URL, Date, process: { env } })
     return exports
   }
+  const authority = await evaluate('../factory/blueprint-authority.ts') as {authorizeBlueprintWorker(tx:unknown,input:object):Promise<unknown>}
+  modules['@/lib/factory/blueprint-authority'] = authority
   modules['@/lib/computer/claim-admission'] = await evaluate('../computer/claim-admission.ts')
   const exports = await evaluate('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts')
   return {calls,credentialChecks,admissionScopes,projectLease,resourceFenceChecks,run,benchmark,repositoryReads,selectCount:()=>selectionsRead,finalResponseCalls:()=>responseCalls,post:exports.POST as (request:Request,context:{params:Promise<{deviceId:string;runId:string}>})=>Promise<Response>}
 }
 
 const gatewayHeaders = { [deviceProtocol.RUN_CREDENTIALS_HEADER]: '1', [subscriptionProtocol.SUBSCRIPTION_GATEWAY_HEADER]: '1' }
-const claimRequest=()=>new Request('https://fixture.invalid/v1/claim',{headers:{[deviceProtocol.REPO_ORIGIN_HEADER]:'1','x-mikka-skill-artifacts':'1'}})
+const claimRequest=()=>new Request('https://fixture.invalid/v1/claim',{headers:{[deviceProtocol.REPO_ORIGIN_HEADER]:'1',[deviceProtocol.RUN_INPUT_CONTEXT_HEADER]:'1',[deviceProtocol.MODEL_CREDENTIAL_HEADER]:'1','x-mikka-skill-artifacts':'1'}})
 
 test('actual claim route resolves frozen benchmark exactly once after claim and receipt and overrides mutable config',async()=>{
   const {post,calls,credentialChecks,admissionScopes,projectLease,resourceFenceChecks,benchmark,run}=await routeFixture()
@@ -253,8 +275,10 @@ test('actual claim route resolves frozen benchmark exactly once after claim and 
   assert.deepEqual(admissionScopes,['bot-workspace','task-workspace'])
   assert.equal(assignment.verifyCommand,benchmark.verifyCommand)
   assert.equal(assignment.model,benchmark.model)
+  assert.ok(deviceProtocol.isSubscriptionGatewayCredential(assignment.modelCredential, 'openai'))
   assert.equal(assignment.remoteUrl,'https://github.com/mikka-ci/benchmark-claim.git')
   assert.equal(assignment.expectedRepoRemote,assignment.remoteUrl)
+  assert.equal(deviceProtocol.blueprintWorkerGrantSchema.parse(assignment.blueprint).stage,'execute')
   assert.deepEqual(assignment.mcp.decisionCatalogue,decisionMcpTool.RUN_DECISION_CATALOGUE)
   assert.equal(assignment.policyRevision,'synthetic-current-policy')
   assert.deepEqual(assignment.benchmark,benchmark.benchmark)
@@ -292,10 +316,11 @@ test('benchmark claim cannot bypass its task workspace model rule through the Bo
   const {post,calls,credentialChecks,admissionScopes,run}=await routeFixture(false,false,true)
   const response=await post(claimRequest(),{params:Promise.resolve({deviceId:'device',runId:'run'})})
   assert.equal(response.status,409)
-  assert.deepEqual(await response.json(),{error:'modelRouteDenied'})
+  assert.deepEqual(await response.json(),{error:'modelRouteDenied',code:'modelRouteDenied'})
   assert.deepEqual(admissionScopes,['bot-workspace','task-workspace'])
-  assert.deepEqual(calls,['preflight'])
-  assert.equal(run.status,'queued')
+  assert.deepEqual(calls,['preflight','block','listChanged','runEnded'])
+  assert.equal(run.status,'failed')
+  assert.equal(run.deviceTokenId,null)
   assert.deepEqual(credentialChecks,[])
 })
 
@@ -337,7 +362,7 @@ test('an unbound legacy Run cannot bypass Project admission or receive benchmark
 test('initial cloud repository projection reuses the existing read after the final response fence',async()=>{
   const settings={verifyCommand:'git diff --exit-code',setup:{approved:true,copyFiles:['.env.local'],command:'npm ci'},networkAllow:['registry.npmjs.org']}
   const f=await routeFixture(false,false,false,false,false,{cloud:true,settings})
-  const response=await f.post(new Request('https://fixture.invalid/v1/claim',{headers:{[deviceProtocol.REPO_ORIGIN_HEADER]:'1','x-mikka-skill-artifacts':'1','x-mikka-initial-repository':'1',...gatewayHeaders}}),{params:Promise.resolve({deviceId:'device',runId:'run'})})
+  const response=await f.post(new Request('https://fixture.invalid/v1/claim',{headers:{[deviceProtocol.REPO_ORIGIN_HEADER]:'1',[deviceProtocol.RUN_INPUT_CONTEXT_HEADER]:'1','x-mikka-skill-artifacts':'1','x-mikka-initial-repository':'1',...gatewayHeaders}}),{params:Promise.resolve({deviceId:'device',runId:'run'})})
   assert.equal(response.status,200,await response.clone().text())
   const assignment=await response.json()
   assert.deepEqual(assignment.repo,{repoId:'repo',name:'benchmark-claim',path:'v2/github.com/mikka-ci/benchmark-claim',remoteUrl:'https://github.com/mikka-ci/benchmark-claim.git',setup:settings.setup,networkAllow:settings.networkAllow})
@@ -349,14 +374,16 @@ test('initial cloud repository projection reuses the existing read after the fin
 test('claim repository projection is optional, cloud-only and evaluated inside the final fresh response',async t=>{
   for(const mode of ['old-client','local','final-denied','retry','continuation','session','malformed','missing'] as const)await t.test(mode,async()=>{
     const f=await routeFixture(false,false,false,false,false,{cloud:mode!=='local',finalDenied:mode==='final-denied',
-      finalState:mode==='retry'?{retryOf:'prior'}:mode==='continuation'?{continuesRunId:'prior'}:mode==='session'?{sessionId:'prior'}:{},
+      source:mode==='retry'||mode==='continuation'||mode==='session'?mode:undefined,
       settings:mode==='malformed'?{setup:{approved:'invalid'}}:mode==='missing'?null:{setup:{approved:false,copyFiles:[]},networkAllow:[]}})
-    const headers:Record<string,string>={[deviceProtocol.REPO_ORIGIN_HEADER]:'1','x-mikka-skill-artifacts':'1'}
+    const headers:Record<string,string>={[deviceProtocol.REPO_ORIGIN_HEADER]:'1',[deviceProtocol.RUN_INPUT_CONTEXT_HEADER]:'1','x-mikka-skill-artifacts':'1'}
     if(mode!=='local')Object.assign(headers,gatewayHeaders)
+    else headers[deviceProtocol.MODEL_CREDENTIAL_HEADER]='1'
     if(mode!=='old-client')headers['x-mikka-initial-repository']='1'
     const response=await f.post(new Request('https://fixture.invalid/v1/claim',{headers}),{params:Promise.resolve({deviceId:'device',runId:'run'})})
     assert.equal(response.status,mode==='final-denied'?409:200,await response.clone().text())
     const assignment=await response.json()
+    if(mode==='retry')assert.equal(assignment.continuesRunId, 'prior')
     if(mode==='missing')assert.deepEqual(assignment.repo,{repoId:'repo',name:'benchmark-claim',path:'v2/github.com/mikka-ci/benchmark-claim',remoteUrl:'https://github.com/mikka-ci/benchmark-claim.git'})
     else assert.equal(assignment.repo,undefined)
     assert.equal(f.repositoryReads.length,1)

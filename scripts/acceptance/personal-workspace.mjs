@@ -8,7 +8,7 @@ export const PERSONAL_FAILURE_CODES = Object.freeze([
   'subscription_metadata_unavailable', 'subscription_missing', 'subscription_not_ready', 'subscription_identity_mismatch', 'model_metadata_unavailable',
   'model_missing_or_ambiguous', 'device_metadata_unavailable', 'device_required', 'device_unavailable',
   'native_runtime_unavailable', 'agent_metadata_unavailable', 'agent_unavailable', 'readiness_blocked', 'options_invalid',
-  'fallback_metadata_unavailable', 'fallback_policy_unavailable', 'paid_fallback_enabled',
+  'quota_recovery_unavailable', 'quota_recovery_unverified',
 ].map(code => `startup_personal_${code}`))
 const check = (ok, code) => { if (!ok) throw new Error(`startup_personal_${code}`) }
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -19,12 +19,12 @@ const ownMembership = (value, ownerId) => Array.isArray(value.members)
   && value.members.every(member => member.userId === ownerId || member.status !== 'active')
 
 /** Match the existing subscription-only acceptance policy without changing it. */
-export async function personalFallbackPolicy(client, workspaceId) {
+export async function personalQuotaRecovery(client, workspaceId) {
   let value
   try { value = await client.rpc('model-api-keys.getApiKeys', [workspaceId]) }
-  catch { return { code: 'startup_personal_fallback_metadata_unavailable' } }
-  return value?.apiKeyAfterQuota === false ? { apiKeyAfterQuota: false }
-    : { code: value?.apiKeyAfterQuota === true ? 'startup_personal_paid_fallback_enabled' : 'startup_personal_fallback_policy_unavailable' }
+  catch { return { code: 'startup_personal_quota_recovery_unavailable' } }
+  return value?.quotaRecovery === 'owner_choice' ? { quotaRecovery: value.quotaRecovery }
+    : { code: 'startup_personal_quota_recovery_unverified' }
 }
 
 /** Select one explicit, authorized personal Workspace through the normal cookie/RPC path.
@@ -69,17 +69,17 @@ export async function personalReadiness(client, scope, { harness = 'both', devic
   const read = async (operation, code) => {
     try { return { value: await operation() } } catch { return { code: `startup_personal_${code}` } }
   }
-  const [subscriptions, devices, agents, fallback] = await Promise.all([
+  const [subscriptions, devices, agents, recovery] = await Promise.all([
     read(() => client.json('/api/subscriptions?workspace=' + scope.workspaceId), 'subscription_metadata_unavailable'),
     read(() => client.rpc('agents.listDevices', []), 'device_metadata_unavailable'),
     read(() => client.rpc('agents.listAgents', []), 'agent_metadata_unavailable'),
-    personalFallbackPolicy(client, scope.workspaceId),
+    personalQuotaRecovery(client, scope.workspaceId),
   ])
   const order = subscriptions.value?.enabled === true
     ? await read(() => client.rpc('model-order.getModelOrder', [scope.workspaceId]), 'model_metadata_unavailable') : {}
   const checks = SUBSCRIPTION_CASES.filter(item => harness === 'both' || item.harness === harness).map(({ harness: kind, provider }) => {
     const codes = []
-    for (const result of [subscriptions, devices, agents, order, fallback]) if (result.code) codes.push(result.code)
+    for (const result of [subscriptions, devices, agents, order, recovery]) if (result.code) codes.push(result.code)
     let model
     if (subscriptions.value) {
       if (subscriptions.value.enabled !== true) codes.push('startup_personal_runtime_unavailable')

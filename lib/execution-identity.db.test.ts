@@ -282,7 +282,7 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
         await pool.query('UPDATE agent_runs SET status=\'paused\',"pauseReason"=\'quota_exhausted\',"stopReason"=\'quota_exhausted\',"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1', [source.runId])
         const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [source.runId])).rows[0]
         assert.equal(original.agentDefinition.executionIdentity.resourceBindings[0].id, originalChild.deviceId)
-        const resume = () => resumeQuotaPausedRunOnApiKey(requester, source.runId)
+        const resume = () => resumeQuotaPausedRunOnApiKey(requester, source.runId, ownKey)
         // The key's catalogue refresh listed a new model. It remains disabled until the owner enables it.
         await assert.rejects(resume(), { code: 'apiKeyNotFound' })
         await (await import('./enabled-models')).changeEnabledModels(pool, { ownerId: requester, workspaceId: workspace }, ownKey,

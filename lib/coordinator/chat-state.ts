@@ -30,6 +30,19 @@ function causeOf(session: Session | undefined, event: WaitingEvent): string | un
   return session.lastError
 }
 
+/** The waiting inbox row whose wake failure currently governs the chat, if any. */
+export function failedWaitingEvent<T extends WaitingEvent>(waiting: readonly T[], now = new Date(), last?: LastMessage): T | undefined {
+  const pending = waiting.filter(event => event.tier !== 'background' && event.kind !== 'matter_handoff')
+  if (pending.some(event => event.wakeAttempts === 0 || (event.wakeAttempts === 1 && event.wakeLeaseUntil && event.wakeLeaseUntil > now))) {
+    return undefined
+  }
+  // A reply stored after a waiting row answered the chat since: that row's failed wakes are not the chat's
+  // current state. An untriaged runtime row (tier null, not the person's) is never taken by a turn
+  // (store.wakingEvent), so once its wakes ran out it would otherwise read 回复重试已停止 for good.
+  const current = pending.filter(event => !(last?.role === 'assistant' && last.createdAt && event.createdAt && last.createdAt > event.createdAt))
+  return current.find(event => event.wakeAttempts < MAX_WAKE_ATTEMPTS || (event.wakeLeaseUntil && event.wakeLeaseUntil > now)) ?? current[0]
+}
+
 /** A wake lease acknowledges inbox delivery, not the duration of a model turn. */
 export function coordinatorChatState(session: Session | undefined, waiting: readonly WaitingEvent[], now = new Date(), last?: LastMessage): CoordinatorChatState {
   if(session?.nativePending)return {working:true,error:null}
@@ -38,11 +51,7 @@ export function coordinatorChatState(session: Session | undefined, waiting: read
   if (pending.some(event => event.wakeAttempts === 0 || (event.wakeAttempts === 1 && event.wakeLeaseUntil && event.wakeLeaseUntil > now))) {
     return { working: true, error: session?.lastError ?? null }
   }
-  // A reply stored after a waiting row answered the chat since: that row's failed wakes are not the chat's
-  // current state. An untriaged runtime row (tier null, not the person's) is never taken by a turn
-  // (store.wakingEvent), so once its wakes ran out it would otherwise read 回复重试已停止 for good.
-  const current = pending.filter(event => !(last?.role === 'assistant' && last.createdAt && event.createdAt && last.createdAt > event.createdAt))
-  const failed = current.find(event => event.wakeAttempts < MAX_WAKE_ATTEMPTS || (event.wakeLeaseUntil && event.wakeLeaseUntil > now)) ?? current[0]
+  const failed = failedWaitingEvent(waiting, now, last)
   const details = session?.lastError ? readRunFailure(session.lastFailure) : null
   if (!failed) return { working: false, error: session?.lastError ?? null, ...(details ? { failureDetails: details } : {}) }
   const exhausted = failed.wakeAttempts >= MAX_WAKE_ATTEMPTS && (!failed.wakeLeaseUntil || failed.wakeLeaseUntil <= now)

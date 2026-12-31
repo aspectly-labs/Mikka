@@ -91,9 +91,10 @@ export async function documentLiveWorkspace(database: Database, workspaceDatabas
   return targets.find(target => target.scope.ownerId === viewerId)?.scope.workspaceId ?? null
 }
 
-export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, kind: 'run' | 'thread') {
+export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, change: 'run' | 'thread' | 'title') {
+  const kind = change === 'run' ? 'run' : 'thread'
   // Only the unique dispatcher of a child thread may cross tasks.
-  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",t.id AS "threadId",
+  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",r."issueId",t.id AS "threadId",
       ARRAY(SELECT p.id FROM ${agentRuns} p
         WHERE ${kind === 'run'} AND coalesce(r."retryOf",r."continuesRunId",q.origin,r."parentRunId") IS NOT NULL
           AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId" AND p.id<>r.id AND (
@@ -107,7 +108,7 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
       ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
     CROSS JOIN LATERAL (SELECT ${jsonbSafeUuid(sql`r."questionContinuation"`, 'originRunId')} AS origin) q
     WHERE r.id=${runId}`)
-  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; threadId: string | null; parents: string[] }>(
+  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; issueId: string | null; threadId: string | null; parents: string[] }>(
     source.sql, source.params,
   )
   if (!run) return []
@@ -125,6 +126,10 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
     // different attempt also needs the change on its durable key.
     if (kind === 'thread' && run.threadId && run.threadId !== reference.id && run.workspaceId === reference.workspaceId)
       target.events.push({ kind, id: run.threadId })
+    if (change === 'title') {
+      target.events.push({ kind: 'thread_list', id: reference.workspaceId })
+      if (run.issueId) target.events.push({ kind: 'task_run_list', id: reference.workspaceId })
+    }
   }
   return [...targets.values()]
 }
@@ -152,7 +157,7 @@ export const documentChanged = (executor: object, issueId: string) => {
   armDueTimerAfterCommit(executor, 'run-recovery')
   return issueChanged(executor, 'issue_document', issueId)
 }
-/** An issue's thread list changed (for example, a thread was linked, moved or unlinked). */
+/** An issue's thread list changed (for example, a thread was linked, moved or unlinked). @internal */
 export const issueThreadsChanged = (executor: object, issueId: string) => issueChanged(executor, 'issue_threads', issueId)
 /** A semantic run write also wakes the already mounted immediate parent of a new continuation,
  * and its issue's thread list for every member who can see the issue. */
@@ -164,6 +169,10 @@ export const runChanged = (executor: object, runId: string) => {
   armDueTimerAfterCommit(executor, 'run-recovery')
   return publishLiveTargets(executor, `run:${runId}`, (database, workspace) => runChangeTargets(database, workspace, runId))
 }
+/** Private titles update the owner's open detail and lists in one delivery. */
+export const threadTitleChanged = (executor: object, runId: string) =>
+  publishLiveTargets(executor, `thread-title:${runId}`, (database, workspace) => runLiveTargets(database, workspace, runId, 'title'))
+
 /** Stream chunks use a separate key so one final state change need not wait for the text cadence. */
 export async function threadChanged(executor: object, runId: string) {
   if (!liveGatewayConfig(runtimeEnv())) return

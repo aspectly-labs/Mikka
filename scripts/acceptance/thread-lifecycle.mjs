@@ -9,6 +9,7 @@
  * remains untested. A passed question/resume scope never completes the issue;
  * a prompt or a cancellation race is not an automatic-stage admission gate.
  */
+import { matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { SUBSCRIPTION_CASES, ownSubscription } from './model-order-cases.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -397,7 +398,7 @@ export async function runLifecycleCase({ client, botId, profile, scope, harness,
   WebSocketImpl = globalThis.WebSocket, now = Date.now, signal, wait = watchRun }) {
   assert(SUBSCRIPTION_CASES.some(item => item.harness === harness) && UUID.test(caseId) && SHA.test(sourceCommit), 'case_invalid')
   const markerBody = JSON.stringify({ caseId, sourceCommit, markerValue }) + '\n'
-  const record = { caseId, harness, model: profile.model.model, sourceCommit, botId, profileId: profile.id, startedAt: iso(now()),
+  const record = { caseId, harness, model: profile.routing.model, sourceCommit, botId, profileId: profile.id, startedAt: iso(now()),
     status: 'running', issueAcceptance: 'incomplete', phase: 'preflight', markerValue, markerSha256: sha(markerBody), markerBytes: Buffer.byteLength(markerBody),
     provider: {}, correlation: {}, terminal: { origin: null, continuation: null }, placement: { kind: 'cloud' },
     limits: ['automatic_next_stage_profile_not_pinned', 'markdown_download_not_tested'] }
@@ -415,12 +416,22 @@ export async function runLifecycleCase({ client, botId, profile, scope, harness,
       content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: promptFor(record, source) }] }] } }])
     assert(UUID.test(created.issue?.id ?? ''), 'issue_create_failed')
     record.issueId = created.issue.id
+    await client.rpc('bots.updateBot', [{ botId, defaultProfileId: profile.id }, scope.workspaceId])
     await fence()
     record.dispatchAttempted = true
-    const dispatch = await client.json(`/api/bots/${botId}/computer/runs`, post({ issueId: record.issueId, harness, profileId: profile.id,
-      needsSpec: false, note: 'Complete the exact #1593 review/decision task in this issue. Keep both native decision boundaries; do not submit or start any additional stage.' }), 120000)
-    assert(dispatch.thread === 'new' && UUID.test(dispatch.runId ?? ''), 'dispatch_not_new')
-    record.runId = dispatch.runId
+    const started = await client.rpc('agents.startThread', [{
+      expectedOwnerId: scope.ownerId,
+      expectedWorkspaceId: scope.workspaceId,
+      requestId: randomUUID(),
+      botId,
+      message: `${promptFor(record, source)}\n\nComplete the exact #1593 review/decision task. Keep both native decision boundaries; do not submit or start any additional stage.`,
+    }])
+    assert(UUID.test(started?.threadId ?? ''), 'dispatch_not_new')
+    record.threadId = started.threadId
+    const discovered = await client.rpc('agents.getIssueThread', [record.issueId, started.threadId])
+    const admittedRunId = discovered?.latestRunId ?? discovered?.thread?.id ?? (await client.rpc('agents.pollIssueThreads', [record.issueId]))?.threads?.[0]?.id
+    assert(UUID.test(admittedRunId ?? ''), 'dispatch_not_new')
+    record.runId = admittedRunId
     record.correlation.runHash = lifecycleHash('run', record.runId)
     noAbort(signal)
     record.phase = 'waiting_for_native_question'
@@ -534,20 +545,10 @@ export async function runLifecycleCase({ client, botId, profile, scope, harness,
 
 async function archiveOwnedProfile(client, receipt, workspaceId) {
   if (receipt.cleaned) return
-  if (!receipt.version) {
-    // The normal idempotent create contract makes profile.id=requestId. A
-    // lost POST response therefore has one exact owned identifier to recover.
-    const response = await client.request(`/api/factory/agent-profiles/${receipt.id}?workspaceId=${workspaceId}`)
-    if (response.status === 404) { receipt.cleaned = true; return }
-    assert(response.ok, 'profile_cleanup_read_failed')
-    const value = await response.json()
-    assert(value.profile?.id === receipt.id && Number.isSafeInteger(value.profile.version) && value.profile.version > 0, 'profile_cleanup_scope_invalid')
-    if (value.profile.archivedAt) { receipt.cleaned = true; return }
-    receipt.version = value.profile.version
-  }
-  const archived = await client.json(`/api/factory/agent-profiles/${receipt.id}`, {
-    ...post({ workspaceId, version: receipt.version }), method: 'DELETE' })
-  assert(archived.profile?.id === receipt.id && Number.isFinite(Date.parse(archived.profile.archivedAt ?? '')), 'profile_archive_receipt_invalid')
+  assert(UUID.test(receipt.id ?? '') && receipt.version === 1, 'profile_cleanup_scope_invalid')
+  const archived = await client.json(workerPath(workspaceId, receipt.id), {
+    ...post({ version: receipt.version }), method: 'DELETE' })
+  assert(archived.worker?.id === receipt.id && Number.isFinite(Date.parse(archived.worker.archivedAt ?? '')), 'profile_archive_receipt_invalid')
   receipt.cleaned = true
 }
 
@@ -635,19 +636,30 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
         await pin()
         setupPhase = 'profile_create'
         phase = 'profile_create'
-        profileReceipt = { id: randomUUID(), version: null, cleaned: false }
+        profileReceipt = { cleaned: false }
         profiles.push(profileReceipt)
-        const created = await client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: profileReceipt.id, profile: {
+        const routing = subscriptionRouting(candidate)
+        const input = {
+          requestId: randomUUID(), routing,
           name: `测试1593 ${report.fixtureId.slice(0, 8)} ${harness}`, description: 'Issue 1593 lifecycle review; native decision boundaries; no final automatic stages.', enabled: true,
-          harness, model: { mode: 'fixed', harness, model, source: candidate.source }, effort: 'low', roles: [], skills: [],
-          instructions: 'Use only this fixed official subscription for the assigned lifecycle review. Do not submit: final submission selects an unpinned independent Profile. Complete the two actual decision boundaries and retain the useful report in the canonical workspace. No extra agents, credentials, configuration changes, remote repos, commits or PRs.',
-        } }))
+          instructions: 'Use only this fixed official subscription for the assigned lifecycle review. Stop before final submission to independent review. Complete the two actual decision boundaries and retain the useful report in the canonical workspace. No extra agents, credentials, configuration changes, remote repos, commits or PRs.',
+        }
+        const create = () => client.json(workerPath(scope.workspaceId), post(input))
+        let created, lost
+        try { created = await create() }
+        catch (error) {
+          if (error?.message !== 'startup_request_failed') throw error
+          // The request key is scoped by the server. Replay exactly once to
+          // recover its receipt for cleanup, without dispatching this leg.
+          lost = error
+          created = await create()
+        }
         phase = 'profile_validation'
-        const profile = created.profile
-        if (profile?.id === profileReceipt.id && Number.isSafeInteger(profile.version) && profile.version > 0) profileReceipt.version = profile.version
-        assert(profile?.id === profileReceipt.id && Number.isSafeInteger(profile.version) && profile.version > 0 && DIGEST.test(profile.digest ?? '')
-          && profile.harness === harness && profile.model?.mode === 'fixed' && profile.model.harness === harness && profile.model.model === model
-          && profile.model.source?.kind === 'subscription' && profile.model.source.connectionId === candidate.source.connectionId, 'profile_source_mismatch')
+        const profile = created.worker
+        assert(UUID.test(profile?.id ?? '') && profile.version === 1 && DIGEST.test(profile.digest ?? '')
+          && profile.name === input.name && matchesWorker(profile, routing), 'profile_source_mismatch')
+        Object.assign(profileReceipt, { id: profile.id, version: profile.version })
+        if (lost) throw lost
         setupPhase = 'run_case'
         phase = 'run_case'
         caseReport = await runCase({ client, botId: fixture.botId, profile, scope: caseScope, harness, sourceCommit: options.sourceCommit, source,

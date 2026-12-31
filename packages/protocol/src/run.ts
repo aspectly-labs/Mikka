@@ -12,6 +12,13 @@ import { providerFailureSchema } from "./provider-failure"
 import { runFailureSchema } from "./run-failure"
 import { isClaudeGoalControl } from "./slash-commands"
 
+/**
+ * What an agent run is for (ADR 0012, ADR ORV-205). Must match `RUN_KINDS` in
+ * packages/db, which owns the column.
+ */
+export const RUN_KINDS = ["implement", "acceptance", "fix", "plan"] as const
+export type RunKind = (typeof RUN_KINDS)[number]
+
 export type ThreadGoalDefinition = {
   harness?: string
   followUpControl?: { kind: string; name?: string }
@@ -226,19 +233,24 @@ export type RunCriterion = z.infer<typeof runCriterion>
 export const criterionVerificationStatus = (criterion: RunCriterion): CriterionStatus =>
   criterion.status ?? (criterion.passed ? "passed" : "failed")
 
-/** Host-observed session exit and the final authenticated workspace upload. */
-const exitedSafePoint = z.object({
+/** Host-observed session exit or clean idle turn end and the final authenticated workspace upload. */
+const settledSafePointBase = {
   observedAt: z.iso.datetime({ offset: true }),
-  session: z.literal('exited'),
   checkpoint: z.enum(['ready', 'unavailable']),
   checkpointTakenAt: z.iso.datetime({ offset: true }).optional(),
-}).strict().refine(value => value.checkpoint === 'ready'
-  ? value.checkpointTakenAt !== undefined && Date.parse(value.observedAt) >= Date.parse(value.checkpointTakenAt)
-  : value.checkpointTakenAt === undefined, { message: 'A ready final checkpoint requires its acknowledged snapshot time' })
+}
+const hasValidSafePointCheckpoint = (value: { observedAt: string; checkpoint: 'ready' | 'unavailable'; checkpointTakenAt?: string }) =>
+  value.checkpoint === 'ready'
+    ? value.checkpointTakenAt !== undefined && Date.parse(value.observedAt) >= Date.parse(value.checkpointTakenAt)
+    : value.checkpointTakenAt === undefined
+const exitedSafePoint = z.object({ ...settledSafePointBase, session: z.literal('exited') }).strict()
+  .refine(hasValidSafePointCheckpoint, { message: 'A ready final checkpoint requires its acknowledged snapshot time' })
+const idleSafePoint = z.object({ ...settledSafePointBase, session: z.literal('idle') }).strict()
+  .refine(hasValidSafePointCheckpoint, { message: 'A ready final checkpoint requires its acknowledged snapshot time' })
 
 /** #4072, ADR 2026-12-06-1325. A drained preparation can release the
  * original machine. It proves neither a process exit nor a portable upload. */
-export const runSafePoint = z.discriminatedUnion('session', [exitedSafePoint, z.strictObject({
+export const runSafePoint = z.discriminatedUnion('session', [exitedSafePoint, idleSafePoint, z.strictObject({
   observedAt: z.iso.datetime({ offset: true }),
   session: z.literal('not_started'),
   workspace: z.enum(['absent', 'ready']),
@@ -283,15 +295,12 @@ export const runReport = z.object({
   runtime: runRuntime.optional(),
   /** What was done, in a few sentences. Empty when the run crashed early. */
   summary: z.string().max(10_000),
-  /** A verify Agent's proposed command and repository evidence; the daemon executes it. */
-  verificationCommand: z.object({ command: z.string().trim().min(1).max(2_000), basis: z.string().trim().min(1).max(2_000) }).strict().optional(),
   /** Paths relative to the worktree root (from `git status`). */
   filesChanged: shortList,
   /** The daemon's run of the issue's verify command after a submit. */
   verify: z.object({
     status: verifyStatus,
     command: z.string().max(2_000).optional(),
-    inferredFrom: z.string().max(2_000).optional(),
     /** Actual process outcome from the daemon, never the agent. */
     exitCode: z.number().int().nullable().optional(),
     signal: z.string().max(100).nullable().optional(),

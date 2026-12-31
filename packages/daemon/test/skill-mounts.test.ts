@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import type { RunModelCredential } from '@mikka/protocol/device'
 import { skillMarkdown, type SkillAssignmentReceipt } from '@mikka/protocol/skill'
 import { defaultRunPolicy, runPolicyDigestInput } from '@mikka/protocol/agent-policy'
 import { emptyRunReport, type RunCompletion } from '@mikka/protocol/run'
@@ -13,19 +14,23 @@ import { createLogger } from '../src/log'
 import { RunJournal, type JournalEntry } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { BASELINE_ARTIFACT, BASELINE_SKILL } from './fixture-skill'
-import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
+import { blueprintGrant, cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
 
 afterEach(cleanupTempDirs)
 
-async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' | 'wrong-receipt' | 'cached-handoff' | 'wrong-fixture' | 'delayed-handoff' | 'ordinary' | 'old-server' = 'valid', resumed = false, benchmark = false, observedModel: string | null = 'observed-model', questionContinuation?: 'valid' | 'expired' | 'wrong-device' | 'missing-worktree', team?: 'approved' | 'withdrawn') {
+type RestoredRun = { modelCredential: RunModelCredential; state?: 'running' | 'finishing' }
+
+async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' | 'wrong-receipt' | 'cached-handoff' | 'wrong-fixture' | 'dirty-fixture' | 'delayed-handoff' | 'ordinary' | 'old-server' = 'valid', resumed: boolean | RestoredRun = false, benchmark = false, observedModel: string | null = 'observed-model', questionContinuation?: 'valid' | 'expired' | 'wrong-device' | 'missing-worktree', team?: 'approved' | 'withdrawn') {
   const root = tempDir(), repo = await makeRepo(), runId = randomUUID(), worktree = join(root, 'worktree')
   execFileSync('git', ['worktree', 'add', '--detach', worktree, 'HEAD'], { cwd: repo, stdio: 'ignore' })
   const receipt: SkillAssignmentReceipt = { id: randomUUID(), runId, issueId: randomUUID(), agentId: randomUUID(), repoId: randomUUID(),
     deviceId: randomUUID(), assignedAt: new Date().toISOString(), leaseExpiresAt: new Date(Date.now() + 60000).toISOString(), artifact: team ? {...BASELINE_ARTIFACT,registryId:'mikka-team'} : BASELINE_ARTIFACT }
   const benchmarkPolicy = { ...defaultRunPolicy(), readOnly: true }
   const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim()
+  // Only Cursor can resume from disk without a fresh gateway credential.
+  const harness = resumed === true || mode === 'delayed-handoff' ? 'cursor' as const : 'codex' as const
   const assignment = { runId, issueId: receipt.issueId, repoId: receipt.repoId, deviceId: receipt.deviceId,
-    baseBranch: 'main', harness: 'codex' as const, prompt: 'synthetic boundary test', ...(mode === 'ordinary' ? { acceptsModelObservations: true as const } :
+    baseBranch: 'main', blueprint: blueprintGrant(), harness, modelCredential: harness === 'codex' ? gateway : undefined, prompt: 'synthetic boundary test', ...(mode === 'ordinary' ? { acceptsModelObservations: true as const } :
       mode === 'old-server' ? {} : { skills: [BASELINE_SKILL], skillReceipt: receipt }),
     leaseExpiresAt: receipt.leaseExpiresAt,
     ...(benchmark ? { policy: benchmarkPolicy, model: 'requested-model', verifyCommand: 'node verify-report.mjs', benchmark: {
@@ -39,7 +44,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
   let journal = new RunJournal(journalFile), cancelled = false
   const priorMount = { receiptId: receipt.id, versionId: receipt.artifact.versionId, sha256: receipt.artifact.sha256,
     sessionId: 'actual-session', mountedAt: receipt.assignedAt }
-  const priorExecution = assignment.benchmark ? { ...assignment.benchmark, harness: 'codex' as const,
+  const priorExecution = assignment.benchmark ? { ...assignment.benchmark, harness,
     requestedModel: assignment.model!, observedModel: 'durably-observed-model', verifyCommand: assignment.verifyCommand! } : undefined
   const parentRunId = randomUUID(), parentReceipt = { ...receipt, id: randomUUID(), runId: parentRunId }
   let firstMounted: JournalEntry | undefined, runningPatch: unknown
@@ -63,18 +68,21 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
   }
   if (mode === 'wrong-receipt') priorMount.receiptId = randomUUID()
   if (resumed) {
-    journal.put({ assignment, state: 'running', worktree, baseCommit: assignment.benchmark?.sourceCommit ?? 'b'.repeat(40), execution: priorExecution, sessionId: 'actual-session', skillMount: priorMount,
+    const restored = typeof resumed === 'object' ? resumed : undefined
+    journal.put({ assignment: { ...assignment, modelCredential: restored?.modelCredential }, state: restored?.state ?? 'running', worktree, baseCommit: assignment.benchmark?.sourceCommit ?? 'b'.repeat(40), execution: priorExecution, sessionId: 'actual-session', skillMount: priorMount,
       lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
     journal = new RunJournal(journalFile)
   }
   let delayedObserved = false, replaying = false
   let releaseAfterCrash: () => void = () => {}
   const delayedGate = new Promise<void>(resolve => { releaseAfterCrash = resolve })
+  let opened = false
   const open = async (options: SessionOptions) => {
+    opened = true
     // The base was durably recorded before any adapter/model execution.
     expect(journal.get(runId)?.baseCommit).toMatch(/^[a-f0-9]{40}$/)
     if (mode !== 'missing' && mode !== 'ordinary' && mode !== 'old-server') {
-      const context = new RunContext({ harness: 'codex', worktree, runDir: runPaths(adapterStateDir, runId).runDir,
+      const context = new RunContext({ harness, worktree, runDir: runPaths(adapterStateDir, runId).runDir,
         privateDir: root, skills: [BASELINE_SKILL], skillReceipt: receipt })
       if (mode === 'tampered') writeFileSync(join(context.skillsDir, 'run-report', 'SKILL.md'), 'changed')
       const runDir = runPaths(adapterStateDir, runId).runDir
@@ -86,6 +94,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
     if (mode === 'cached-handoff' || replaying) return endedSession('actual-session', { type: 'exit', outcome: 'succeeded', stopReason: 'turn_ended', report: { summary: 'durable handoff' } })
     return { runtimeModel: mode === 'delayed-handoff' ? null : observedModel, sessionId: mode === 'wrong-session' ? 'other-session' : 'actual-session', cancel: async () => { cancelled = true }, send: async () => {},
       async *events() {
+        if (mode === 'dirty-fixture') writeFileSync(join(worktree, 'unexpected.txt'), 'edited after startup')
         if ((mode === 'ordinary' || mode === 'old-server') && observedModel) {
           options.onRuntimeModel?.('stale-session', 'other-session-model')
           options.onRuntimeModel?.('actual-session', observedModel)
@@ -104,11 +113,11 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
         report: { summary: 'test', execution: { observedModel: 'model-fake' }, sourceCommit: 'f'.repeat(40), skillMount: { ...priorMount, sessionId: 'model-lie' } } } } }
   }
   let startOptions: StartOptions | undefined, revalidations=0
-  const adapter: AgentAdapter = { harness: 'codex', capabilities: { supportsResume: true, supportsInterject: false }, envAllow: [],
+  const adapter: AgentAdapter = { harness, capabilities: { supportsResume: true, supportsInterject: false }, envAllow: [],
     start: options => { startOptions = options; return open(options) }, resume: (_id, options) => open(options) }
   const completions: RunCompletion[] = []
   const models: string[] = []
-  const deps = { journal, adapterStateDir, adapters: new Map([['codex', adapter]]), log: createLogger(),
+  const deps = { journal, adapterStateDir, adapters: new Map([[harness, adapter]]), log: createLogger(),
     repository: () => ({ repoId: receipt.repoId, name: 'test', path: repo }),
     prepareRepository: async () => {},
     baseRef: async () => {
@@ -143,7 +152,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
     await restarted.resumeAll()
     await restarted.idle()
   } else await supervisor.idle()
-  return { firstMounted, runningPatch, models, revalidations, report: completions.at(-1)?.report??emptyRunReport(), journal, cancelled, priorMount, priorExecution, runId, receipt, parentRunId, parentReceipt, startOptions, worktree, stopReason: completions.at(-1)?.stopReason }
+  return { opened, firstMounted, runningPatch, models, revalidations, report: completions.at(-1)?.report??emptyRunReport(), journal, cancelled, priorMount, priorExecution, runId, receipt, parentRunId, parentReceipt, startOptions, worktree, stopReason: completions.at(-1)?.stopReason }
 }
 
 it('revalidates question continuation bytes and journals a fresh receipt in the original session', async () => {
@@ -210,9 +219,34 @@ it.each(['missing', 'tampered'] as const)('does not record a %s mount', async mo
 })
 it('rereads after restart and retains the original session mount record', async () => {
   const result = await fixture('valid', true)
+  expect(result.opened).toBe(true)
+  expect(result.revalidations).toBe(1)
   expect(result.report.sourceCommit).toBe('b'.repeat(40))
   expect(result.report.skillMount).toEqual(result.priorMount)
 })
+
+const gateway = { kind: 'provider', protocol: 'openai', baseUrl: 'https://fixture.invalid/api/model-gateway/openai/v1', key: 'mkg_' + 'x'.repeat(43) } as const
+
+it.each([gateway, { kind: 'api_key', key: 'fixture-api-key-0123456789' }] as const)(
+  'stops before Skill revalidation when a restart lost the $kind credential', async modelCredential => {
+    const result = await fixture('valid', { modelCredential })
+    const entry = result.journal.get(result.runId)
+    expect(entry?.credentialWithheld).toBe(true)
+    expect(entry?.assignment.modelCredential).toBeUndefined()
+    expect(result).toMatchObject({ opened: false, revalidations: 0, stopReason: 'error' })
+    expect(result.report.summary).toContain('model credential')
+  })
+
+it('keeps interrupted Skill publication pending reconciliation after losing its credential', async () => {
+  const result = await fixture('valid', { modelCredential: gateway, state: 'finishing' })
+  expect(result.revalidations).toBe(0)
+  expect(result.opened).toBe(false)
+  expect(result.stopReason).toBeUndefined()
+  expect(result.journal.get(result.runId)).toMatchObject({
+    state: 'finishing', credentialWithheld: true, error: expect.stringContaining('explicit reconciliation'),
+  })
+})
+
 it('rejects a different resumed session and drops stale journal evidence', async () => {
   const result = await fixture('wrong-session', true)
   expect(result.cancelled).toBe(true)
@@ -253,6 +287,14 @@ it('fails closed when server fixture digest differs from the actual clean Git so
   expect(result.report.summary).toContain('fixture digest mismatch')
   expect(result.report.skillMount).toBeUndefined()
 })
+
+it('rejects a benchmark when the worktree changes after the adapter starts', async () => {
+  const result = await fixture('dirty-fixture', false, true)
+  expect(result.startOptions).toBeDefined()
+  expect(result.stopReason).toBe('error')
+  expect(result.report.summary).toContain('changes outside the fixed candidate')
+})
+
 it('records ordinary baseline runtime observations without inventing benchmark execution', async () => {
   const result = await fixture()
   expect(result.report.execution).toBeUndefined()

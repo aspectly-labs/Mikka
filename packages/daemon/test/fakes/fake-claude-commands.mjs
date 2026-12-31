@@ -63,6 +63,7 @@ lines.on("line", line => {
       : String(frame.message?.content ?? "")
     record({
       text,
+      message: frame.message,
       client_composed: frame.client_composed === true,
     })
 

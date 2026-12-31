@@ -11,6 +11,7 @@ import { dbUrl, seedBot, seedTeam, seedUser, seedWorkspace } from '../../tests/s
 import { SubscriptionRepository } from '../subscription-repository'
 import { authorizeSubscriptionUse, authorizeSubscriptionWorkspace } from '../subscription-runtime'
 import { SubscriptionService } from '../subscription-service'
+import { freezeWorkerDefinition } from '../agent-kit/worker'
 import { subscriptionNativeHTTP } from '../subscription-native-http'
 import { freezeHostedModelSelection, resolveFrozenHostedModel } from '../subscription-model-snapshot'
 import { modelAdmissionRevision, subscriptionModelRoute } from './contract'
@@ -194,6 +195,10 @@ test('managed subscription routes authorize the existing service and native HTTP
     const payload = { path: '/responses', headers: {}, body: { model: 'fixture-model', stream: true } }
     const post = (body: unknown) => fetch(`${origin}/native/${deviceId}/${runId}`, { method: 'POST', body: JSON.stringify(body) })
     const before = providerCalls
+    assert.equal((await post({ action: 'context' })).status, 409, 'an old pin without a worker snapshot cannot launch')
+    const definition = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: 'task', model: 'fixture-model',
+      parent: null, executionId: null, subscription: { id: bindingId, route: 'codex_cli', modelId: 'fixture-model' } })
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [runId, definition])
     // The metadata probe enforces policy before any provider call.
     assert.equal((await post({ action: 'context' })).status, 409)
     assert.equal(providerCalls, before)

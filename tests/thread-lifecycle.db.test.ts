@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
+import { bindBranchAccounts } from './support/thread-branch-fixture'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { DatabaseError } from 'pg'
+import { afterDatabaseCommit } from '../lib/db/commit-effects'
 import { pool } from '../lib/db'
 import { remoteKey } from '@mikka/protocol/repository'
 import { ownLiveRuntime } from './support/live-runtime'
 import { seedAgent, seedBoundBot, seedIssue, seedWorkRun, seedUser, seedWorkspace } from './support/workspace-admin-db.js'
+import { gatewayCatalog } from './support/gateway-catalog'
 import { tokenWorkspace } from '../lib/tokens/principal.js'
 
 const owner = { id: '', [tokenWorkspace]: '' }
@@ -39,117 +42,27 @@ await ownLiveRuntime(test)
 const effects: string[] = []
 const lists = await import('../lib/live/lists')
 const panels = await import('../lib/live/panels')
-const device = await import('../lib/device-gateway-notify')
 mock.module(new URL('../lib/live/lists.ts', import.meta.url).href, { namedExports: {
   ...lists, async runListChanged(db: object, id: string, preview?: boolean) {
     const { rows: [run] } = await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [id])
-    effects.push(`list:${id}:${run?.issueId}`)
+    afterDatabaseCommit(db, 'test:list:' + id, () => { effects.push(`list:${id}:${run?.issueId}`) })
     await lists.runListChanged(db, id, preview)
   },
 } })
 mock.module(new URL('../lib/live/panels.ts', import.meta.url).href, { namedExports: {
   ...panels,
-  runChanged(db: object, id: string) { effects.push('run:' + id); return panels.runChanged(db, id) },
+  runChanged(db: object, id: string) {
+    afterDatabaseCommit(db, 'test:run:' + id, () => { effects.push('run:' + id) })
+    return panels.runChanged(db, id)
+  },
   issueThreadsChanged(db: object, id: string) { effects.push('issue:' + id); return panels.issueThreadsChanged(db, id) },
 } })
-mock.module(new URL('../lib/device-gateway-notify.ts', import.meta.url).href, { namedExports: {
-  ...device, notifyDeviceWork(id: string) { effects.push('device:' + id); device.notifyDeviceWork(id) },
-} })
 const {
-  bindSlackThread, listThreadChildren, sharedThread, spawnThread, threadToAutomation, ThreadSpawnConflictError,
+  askSideQuestion, bindSlackThread, listThreadChildren, sharedThread, threadToAutomation,
 } = await import('../lib/thread-lifecycle.js')
 const {
-  createThreadShare, revokeThreadShares, deleteThread, moveThread, patchThread, removeThread, restoreThread, undoRemoveThread,
+  createThreadShare, revokeThreadShares, deleteThread, patchThread, restoreThread,
 } = await import('../lib/thread-lifecycle-owner.js')
-
-test('fork full replays transcript and anchors to the chain root; side thread anchors to its message', async () => {
-  const { rootId, agentId } = await fixture()
-  const attempt = randomUUID(), latestAgent = await seedAgent(pool, owner.id)
-  await pool.query(`UPDATE agent_runs SET "agentDefinition"='{"model":"original"}' WHERE id=$1`, [rootId])
-  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf",thread_id,"agentDefinition")
-    SELECT $1,"userId",$3,"workspaceId","issueId",'succeeded',$2,thread_id,'{"model":"later"}' FROM agent_runs WHERE id=$2`, [attempt, rootId, latestAgent])
-  kept.push(attempt)
-  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'first'),($4,$5,$3,'second')`, [randomUUID(), rootId, owner.id, randomUUID(), rootId])
-
-  const full = await spawnThread(owner, attempt, { relation: 'fork', mode: 'full' })
-  assert.ok(full)
-  kept.push(full.id)
-  assert.equal(full.parentRunId, rootId)
-  assert.equal(full.agentDefinition.model, 'later')
-  assert.equal(full.threadRelation, 'fork')
-  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [full.id])).rows[0].n, 2)
-
-  const input = { relation: 'fork', mode: 'summary', idempotencyKey: randomUUID() } as const
-  const summary = await spawnThread(owner, rootId, input)
-  assert.ok(summary)
-  kept.push(summary.id)
-  assert.match(summary.prompt, /first/)
-  assert.equal(summary.agentId, latestAgent)
-  assert.equal(summary.agentDefinition.model, 'original')
-  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [summary.id])).rows[0].n, 0)
-
-  const messageId = randomUUID()
-  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'anchor')`, [messageId, attempt, owner.id])
-  const side = await spawnThread(owner, attempt, { relation: 'side', fromMessageId: messageId })
-  assert.ok(side)
-  kept.push(side.id)
-  assert.equal(side.threadRelation, 'side')
-  assert.equal(side.sourceMessageId, messageId)
-
-  const children = await listThreadChildren(owner, rootId)
-  assert.deepEqual(children?.map(child => child.threadRelation).sort(), ['fork', 'fork', 'side'])
-
-  // A non-owner spawns nothing, shares nothing, and sees no children.
-  assert.equal(await spawnThread(outsider, rootId, { relation: 'fork', mode: 'full' }), null)
-  assert.equal(await listThreadChildren(outsider, rootId), null)
-
-  // REST can restore the root after a later attempt has already expired.
-  assert.ok(await removeThread(owner, rootId))
-  await pool.query(`UPDATE agent_runs SET "deletedAt"=now()-interval '31 days' WHERE id=$1`, [attempt])
-  assert.equal(await restoreThread(owner, rootId), true)
-  assert.ok((await pool.query('SELECT "deletedAt" FROM agent_runs WHERE id=$1', [attempt])).rows[0].deletedAt)
-  assert.equal(await spawnThread(owner, attempt, { relation: 'side' }), null)
-  const restored = await spawnThread(owner, rootId, { relation: 'fork' })
-  assert.equal(restored?.agentId, agentId)
-  assert.equal((await spawnThread(owner, rootId, input))?.id, summary.id)
-})
-
-test('a failed bounded fork rolls back its thread, messages and receipt before device or list wakes', async t => {
-  const { rootId, issueId } = await fixture()
-  const deviceId = randomUUID()
-  await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$2,'Test laptop')`, [deviceId, owner.id])
-  await pool.query('UPDATE agent_runs SET "deviceId"=$2,"machineAuthority"=true WHERE id=$1', [rootId, deviceId])
-  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"createdAt")
-    SELECT gen_random_uuid(),$1,$2,i::text,now()+i*interval '1 second' FROM generate_series(1,501) i`, [rootId, owner.id])
-  await pool.query(`INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt")
-    SELECT gen_random_uuid(),$1,i,jsonb_build_object('index',i,'probe',CASE WHEN i=5001 THEN $1::uuid END),now()
-    FROM generate_series(1,5001) i`, [rootId])
-  // Only the copied sentinel collides. The failure happens after the child and messages are inserted.
-  const probe = 'fork_' + rootId.replaceAll('-', '')
-  await pool.query(`CREATE UNIQUE INDEX ${probe} ON run_chunks ((chunk->>'probe')) WHERE chunk->>'probe'='${rootId}'`)
-  t.after(async () => { await pool.query(`DROP INDEX IF EXISTS ${probe}`) })
-  const input = { relation: 'fork', mode: 'full', idempotencyKey: randomUUID() } as const
-  effects.length = 0
-  await assert.rejects(spawnThread(owner, rootId, input), error => error instanceof Error && error.cause instanceof DatabaseError
-    && error.cause.code === '23505' && error.cause.constraint === probe)
-  assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [owner.id])).rowCount, 1)
-  assert.deepEqual(await listThreadChildren(owner, rootId), [])
-  assert.deepEqual(effects, [])
-  await pool.query(`DROP INDEX ${probe}`)
-  const [first, concurrent] = await Promise.all([spawnThread(owner, rootId, input), spawnThread(owner, rootId, input)])
-  assert.equal(concurrent?.id, first?.id)
-  assert.ok(first?.thread_id && first.thread_id !== first.id)
-  kept.push(first.id)
-  const replay = await spawnThread(owner, rootId, input)
-  assert.equal(replay?.id, first.id)
-  assert.equal(replay?.thread_id, first.thread_id)
-  assert.deepEqual(effects, ['device:' + deviceId, `list:${first.id}:${issueId}`, 'run:' + first.id])
-  const { rows: [copy] } = await pool.query(`SELECT
-    (SELECT array[count(*)::int,min(text::int),max(text::int)] FROM run_messages WHERE "runId"=$1) AS messages,
-    (SELECT array[count(*)::int,min((chunk->>'index')::int),max((chunk->>'index')::int)] FROM run_chunks WHERE "runId"=$1) AS chunks`, [first.id])
-  assert.deepEqual(copy, { messages: [500, 2, 501], chunks: [5000, 2, 5001] })
-  await assert.rejects(spawnThread(owner, rootId, { ...input, mode: 'summary' }), ThreadSpawnConflictError)
-})
 
 test('automation request IDs belong to the root and replay preserves the existing source link', async () => {
   const { rootId, threadId, workspace, agentId } = await fixture()
@@ -170,50 +83,6 @@ test('automation request IDs belong to the root and replay preserves the existin
   assert.equal((await pool.query('SELECT source_run_id FROM user_schedules WHERE id=$1', [first])).rows[0].source_run_id, null)
   assert.notEqual(await make(rootId, 'second-key'), first)
   assert.notEqual(await make(other), first)
-  const fork = await spawnThread(owner, other, { relation: 'fork', mode: 'summary', outcome: 'pull_request' })
-  assert.equal(fork?.agentDefinition.factoryExecution.outcome, 'deliverable')
-  assert.equal(fork?.agentDefinition.factoryExecution.githubWriteAllowed, false)
-  assert.equal(fork?.agentDefinition.repositoryAdmission, undefined)
-})
-
-test('spawnThread reuses an idempotencyKey after the previous child is soft-deleted', async () => {
-  const { rootId } = await fixture()
-  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'seed message')`, [randomUUID(), rootId, owner.id])
-  const key = `fork-deleted-${randomUUID()}`
-  const input = { relation: 'fork', mode: 'full', idempotencyKey: key } as const
-  const first = await spawnThread(owner, rootId, input)
-  assert.ok(first)
-  kept.push(first.id)
-  assert.equal(await deleteThread(owner, first.id), true)
-  const { rows: [tombstone] } = await pool.query(
-    `SELECT "deletedAt","dispatchKey" FROM agent_runs WHERE id=$1`, [first.id])
-  assert.ok(tombstone.deletedAt)
-  assert.equal(tombstone.dispatchKey, null)
-
-  const again = await spawnThread(owner, rootId, input)
-  assert.ok(again)
-  kept.push(again.id)
-  assert.notEqual(again.id, first.id)
-  assert.equal(again.deletedAt, null)
-  assert.equal(again.dispatchKey, `thread_spawn:fork:${key}`)
-  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [again.id])).rows[0].n, 1)
-
-  const replay = await spawnThread(owner, rootId, input)
-  assert.ok(replay)
-  assert.equal(replay.id, again.id)
-  effects.length = 0
-  assert.equal(await removeThread(owner, again.id), 'working')
-  assert.deepEqual(effects, [])
-  await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [again.id])
-  assert.ok(await removeThread(owner, again.id))
-  assert.deepEqual(effects, [`list:${again.id}:${again.issueId}`])
-  // An invalid replacement must leave the removed child's receipt available for Undo.
-  assert.equal(await spawnThread(owner, rootId, { ...input, fromMessageId: randomUUID() }), null)
-  assert.ok(await undoRemoveThread(owner, again.id))
-  assert.equal((await spawnThread(owner, rootId, input))?.id, again.id)
-  assert.ok(await removeThread(owner, again.id))
-  const fresh = await spawnThread(owner, rootId, input)
-  assert.ok(fresh && fresh.id !== again.id && fresh.dispatchKey === again.dispatchKey)
 })
 
 test('share links read only the transcript and revoking ends access', async () => {
@@ -231,112 +100,33 @@ test('share links read only the transcript and revoking ends access', async () =
   assert.equal(await createThreadShare(outsider, rootId), null)
 })
 
-test('patch moves task binding and tags on the root; foreign, cross-workspace and subagent targets are refused', async () => {
-  const { rootId, workspace, agentId, threadId } = await fixture()
-  const otherIssue = await seedIssue(pool, outsider.id)
-  const run = await patchThread(owner, rootId, { taskId: otherIssue, tags: ['review'] })
-  assert.equal(run, 'forbidden')
-  // Cross-workspace linking is refused even for the same owner.
-  const otherWorkspace = await seedWorkspace(pool, owner.id, [{ userId: owner.id, role: 'admin' }])
-  const crossWorkspaceIssue = await seedIssue(pool, owner.id, otherWorkspace.id)
-  assert.equal(await patchThread(owner, rootId, { taskId: crossWorkspaceIssue }), 'forbidden')
-  const next = await seedIssue(pool, owner.id, workspace.id)
-  const linkedTask = async () => (await pool.query('SELECT issue_id FROM threads WHERE id=$1', [threadId])).rows[0]?.issue_id
+test('metadata edits preserve the original task, its access policy and directory entry', async () => {
+  const { rootId, workspace, issueId, threadId } = await fixture()
   effects.length = 0
-  await assert.rejects(patchThread(owner, rootId, { taskId: next, folder: 'invalid\0' }),
+  await assert.rejects(patchThread(owner, rootId, { folder: 'invalid\0' }),
     error => error instanceof Error && error.cause instanceof DatabaseError && error.cause.code === '22021')
-  assert.equal(await linkedTask(), (await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [rootId])).rows[0].issueId)
-  assert.notEqual(await linkedTask(), next)
   assert.deepEqual(effects, [])
-  const previous = await linkedTask()
-  const patched = await patchThread(owner, threadId, { taskId: next, tags: ['a', 'b'], folder: 'Review' })
-  assert.ok(patched && patched !== 'forbidden')
-  assert.equal(patched.issueId, next)
-  assert.deepEqual(effects, [`list:${rootId}:${next}`, 'run:' + rootId, 'issue:' + previous])
-  assert.equal(await linkedTask(), next)
+  const patched = await patchThread(owner, threadId, { tags: ['a', 'b'], folder: 'Review' })
+  assert.ok(patched)
+  assert.equal(patched.id, rootId)
+  assert.equal(patched.issueId, issueId)
+  assert.deepEqual(effects, [`list:${rootId}:${issueId}`, 'run:' + rootId])
   assert.deepEqual(patched.tags, ['a', 'b'])
   assert.equal(patched.folder, 'Review')
-  const same = await patchThread(owner, rootId, { taskId: next.toUpperCase() })
-  assert.ok(same && same !== 'forbidden')
-  assert.equal(same.issueId, next)
-  assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=$1`, [rootId])).rows[0], { parentKind: 'task', parentId: next })
-  // Unlinking sets issueId to null and clears the root thread's task ACL parent.
-  const unlinked = await patchThread(owner, rootId, { taskId: null })
-  assert.ok(unlinked && unlinked !== 'forbidden')
-  assert.equal(unlinked.issueId, null)
-  assert.equal(await linkedTask(), null)
-  assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=$1`, [rootId])).rows[0], { parentKind: null, parentId: null })
-  // Re-link back to next alongside a retry descendant; the task update moves both.
-  const retryId = randomUUID()
-  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf",thread_id) SELECT $1,"userId","agentId","workspaceId","issueId",'succeeded',$2,thread_id FROM agent_runs WHERE id=$2`, [retryId, rootId])
-  kept.push(retryId)
-  const relinked = await patchThread(owner, retryId, { taskId: next })
-  assert.ok(relinked && relinked !== 'forbidden')
-  assert.equal(relinked.id, rootId)
-  assert.equal(relinked.issueId, next)
-  assert.equal((await pool.query(`SELECT "issueId" FROM agent_runs WHERE id=$1`, [retryId])).rows[0]?.issueId, next)
-  assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=$1`, [rootId])).rows[0], { parentKind: 'task', parentId: next })
-  // Active Factory execute attempts cannot be moved or unlinked off their task,
-  // while a completed task with a superseded earlier waiting attempt can be moved again.
-  const factoryTaskId = randomUUID(), attemptId = randomUUID(), resumedAttemptId = randomUUID(), sourceEventId = randomUUID()
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    await client.query(
-      `INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
-       VALUES ($1,$2,$3,$4,$5,'{}'::jsonb,'execute','running',$6,'active test')`,
-      [factoryTaskId, owner.id, workspace.id, next, sourceEventId, attemptId])
-    await client.query(
-      `INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
-       VALUES ($1,$2,'execute',1,1,'waiting',$3,'waiting question')`,
-      [attemptId, factoryTaskId, rootId])
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
-  assert.equal(await patchThread(owner, rootId, { taskId: null }), null)
-  // Once a resumed attempt finishes and becomes current, the superseded waiting attempt no longer locks the thread.
-  const finishClient = await pool.connect()
-  try {
-    await finishClient.query('BEGIN')
-    await finishClient.query(
-      `INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
-       VALUES ($1,$2,'execute',2,2,'passed',$3,'resumed done')`,
-      [resumedAttemptId, factoryTaskId, retryId])
-    await finishClient.query(
-      `UPDATE factory_tasks SET status='passed',"attemptId"=$2 WHERE id=$1`,
-      [factoryTaskId, resumedAttemptId])
-    await finishClient.query('COMMIT')
-  } catch (error) { await finishClient.query('ROLLBACK'); throw error } finally { finishClient.release() }
-  const afterFactoryDone = await patchThread(owner, rootId, { taskId: null })
-  assert.ok(afterFactoryDone && afterFactoryDone !== 'forbidden')
-  assert.equal(afterFactoryDone.issueId, null)
-  const relinkAfterFactory = await patchThread(owner, rootId, { taskId: next })
-  assert.ok(relinkAfterFactory && relinkAfterFactory !== 'forbidden')
-  assert.equal(relinkAfterFactory.issueId, next)
-  await pool.query(`UPDATE factory_attempts SET stage='verify' WHERE id=$1`, [attemptId])
-  assert.equal(await patchThread(owner, retryId, { taskId: null }), null)
-  await pool.query(`DELETE FROM factory_tasks WHERE id=$1`, [factoryTaskId])
-  // Subagent runs cannot be retargeted independently.
-  const subagentId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId: next, status: 'succeeded' })
-  kept.push(subagentId)
-  await pool.query(`UPDATE agent_runs SET "parentRunId"=$2,"threadRelation"='subagent' WHERE id=$1`, [subagentId, rootId])
-  assert.equal(await patchThread(owner, subagentId, { taskId: null }), null)
+  assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=$1`, [rootId])).rows[0], { parentKind: 'task', parentId: issueId })
   assert.equal(await patchThread(outsider, rootId, { tags: [] }), null)
   const { conversationDirectory } = await import('../lib/conversation-directory')
-  const { rows: [task] } = await pool.query('SELECT "issuedIdentifier" FROM issues WHERE id=$1', [next])
+  const { rows: [task] } = await pool.query('SELECT "issuedIdentifier" FROM issues WHERE id=$1', [issueId])
   const page = await conversationDirectory(pool, owner, workspace.id, { search: task.issuedIdentifier.toLowerCase() })
   assert.deepEqual(page.items.map(item => item.id), [rootId])
-  await pool.query(`UPDATE agent_runs SET kind='factory_verify' WHERE id=$1`, [rootId])
-  assert.equal(await patchThread(owner, rootId, { taskId: null }), null)
-  await pool.query(`UPDATE agent_runs SET kind='implement' WHERE id=$1`, [rootId])
-  await pool.query(`UPDATE issues SET content='{"attrs":{"mikka":{"deletedAt":"2026-10-01"}}}' WHERE id=$1`, [next])
-  assert.equal(await patchThread(owner, rootId, { taskId: null }), 'forbidden')
-  assert.equal(await linkedTask(), next)
+  await pool.query(`UPDATE issues SET content='{"attrs":{"mikka":{"deletedAt":"2026-10-01"}}}' WHERE id=$1`, [issueId])
+  assert.equal(await patchThread(owner, rootId, { folder: null }), null)
 })
 
 test('soft-delete hides the thread from operations and restores inside the window', async () => {
   const { rootId } = await fixture()
   assert.equal(await deleteThread(owner, rootId), true)
-  assert.equal(await spawnThread(owner, rootId, { relation: 'fork', mode: 'summary' }), null)
+  assert.equal(await askSideQuestion(owner, rootId, { question: 'What changed?' }), null)
   assert.equal(await patchThread(owner, rootId, { tags: [] }), null)
   assert.equal(await deleteThread(owner, rootId), null)
   assert.equal(await restoreThread(owner, rootId), true)
@@ -345,149 +135,6 @@ test('soft-delete hides the thread from operations and restores inside the windo
   // Past the recovery window restore is a no-op.
   await pool.query(`UPDATE agent_runs SET "deletedAt"=now()-interval '40 days',"deletedBy"=$2 WHERE id=$1`, [rootId, owner.id])
   assert.equal(await restoreThread(owner, rootId), false)
-})
-
-test('move retargets a queued run device↔device and a settled thread to cloud, only for the owner', async () => {
-  const { rootId, workspace, agentId, issueId, botId, threadId } = await fixture('movebot')
-  assert.ok(botId)
-  const sourceDevice = randomUUID(), deviceId = randomUUID(), cloudDevice = randomUUID()
-  await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$3,'src'),($2,$3,'box')`, [sourceDevice, deviceId, owner.id])
-  await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'cloud','cloud')`, [cloudDevice, owner.id])
-  const remote = 'https://github.com/acme/app.git'
-  const sourceRepo = randomUUID()
-  await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)`, [sourceRepo, sourceDevice, owner.id, remoteKey(remote), remote])
-  // The Bot's cloud runtime: a cloud Agent + its repo, registered for the
-  // chain's harness — a move to cloud requires it (the next reply would
-  // otherwise never dispatch).
-  const cloudAgentId = randomUUID(), cloudRepoId = randomUUID()
-  await pool.query(`INSERT INTO agents (id,"userId",harness,name,"deviceId") VALUES ($1,$2,'codex','cloudagent',$3)`, [cloudAgentId, owner.id, cloudDevice])
-  await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)`, [cloudRepoId, cloudDevice, owner.id, remoteKey(remote), remote])
-  await pool.query(`INSERT INTO bot_cloud_runtimes ("botId","ownerId","workspaceId",harness,"agentId","repoId") VALUES ($1,$2,$3,'codex',$4,$5)`, [botId, owner.id, workspace.id, cloudAgentId, cloudRepoId])
-  await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3 WHERE id=$1`, [rootId, sourceDevice, sourceRepo])
-  // A queued attempt of the same chain moves with it; its claim re-validates
-  // repo and device on the destination.
-  const queuedId = randomUUID()
-  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId","botId",status,"retryOf","deviceId","deviceRepoId",thread_id)
-    SELECT $1,"userId","agentId","workspaceId","issueId","botId",'queued',$2,$3,$4,thread_id FROM agent_runs WHERE id=$2`, [queuedId, rootId, sourceDevice, sourceRepo])
-  kept.push(queuedId)
-  // A device UUID cannot turn a queued move into a cloud deployment.
-  effects.length = 0
-  assert.equal(await moveThread(owner, rootId, { deviceId: cloudDevice }), null)
-  assert.deepEqual(effects, [])
-  assert.equal((await pool.query('SELECT "deviceId" FROM agent_runs WHERE id=$1', [queuedId])).rows[0].deviceId, sourceDevice)
-  // A queued run's claim re-validates the frozen identity — freeze one on the
-  // source device so the move proves the rebind actually retargets it.
-  await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1`, [queuedId, JSON.stringify({ harness: 'codex', executionIdentity: {
-    version: 1, requester: owner.id, botId, botOwner: owner.id, executionPrincipal: owner.id, workspaceId: workspace.id, outputOwner: owner.id,
-    resourceBindings: [{ kind: 'device', id: sourceDevice, ownerId: owner.id, access: 'owner' }],
-    billingAccount: { model: { kind: 'native_login', ownerId: owner.id, resourceId: sourceDevice, amount: 'provider_unknown' },
-      runtime: { kind: 'local_device', ownerId: owner.id, resourceId: sourceDevice, amount: 'not_applicable' } },
-    personalResourcePolicy: 'requester_only' } })])
-  await pool.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","operationId","sandboxId","deviceId",state) VALUES ($1,$2,$3,$4,$5,'running')`, [workspace.id, owner.id, randomUUID(), `synthetic-${rootId.slice(0, 8)}`, cloudDevice])
-
-  // A queued run cannot move onto cloud — a retarget cannot synthesize its
-  // provisioned thread machine.
-  effects.length = 0
-  assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), null)
-  // A move rewrites the entire live chain. A protected attempt on either end vetoes it.
-  const attemptId = randomUUID()
-  await pool.query(`WITH task AS (
-      INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
-      VALUES (gen_random_uuid(),$1,$2,$3,gen_random_uuid(),'{}','execute','running',$4,'placement') RETURNING id
-    ) INSERT INTO factory_attempts (id,"taskId","runId",stage,ordinal,position,status,reason)
-      SELECT $4,id,$5,'execute',1,1,'running','placement' FROM task`, [owner.id, workspace.id, issueId, attemptId, queuedId])
-  for (const stage of ['review', 'verify', 'monitor']) {
-    await pool.query('UPDATE factory_attempts SET stage=$2 WHERE id=$1', [attemptId, stage])
-    assert.equal(await moveThread(owner, rootId, { deviceId }), null, stage)
-  }
-  await pool.query("UPDATE factory_attempts SET stage='execute' WHERE id=$1", [attemptId])
-  await pool.query(`UPDATE agent_runs SET "threadRelation"='subagent' WHERE id=$1`, [rootId])
-  assert.equal(await moveThread(owner, queuedId, { deviceId }), null)
-  assert.equal((await pool.query('SELECT 1 FROM device_repos WHERE "deviceId"=$1', [deviceId])).rowCount, 0)
-  assert.deepEqual(effects, [])
-  await pool.query('UPDATE agent_runs SET "threadRelation"=NULL WHERE id=$1', [rootId])
-  assert.equal(await moveThread(owner, rootId, { deviceId }), true)
-  assert.deepEqual(effects, ['device:' + deviceId, `list:${rootId}:${issueId}`, 'run:' + rootId])
-  const { rows: [moved] } = await pool.query(
-    `SELECT r."deviceId", r."deviceRepoId", r."machineAuthority", r."agentDefinition"->'executionIdentity' AS identity, repo."deviceId" AS "repoDevice" FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r.id=$1`, [queuedId])
-  assert.equal(moved.deviceId, deviceId)
-  assert.equal(moved.repoDevice, deviceId)
-  assert.equal(moved.machineAuthority, false)
-  assert.notEqual(moved.deviceRepoId, sourceRepo)
-  // The frozen device grant was rebound to the destination.
-  assert.equal((moved.identity as { resourceBindings: { id: string }[] }).resourceBindings[0].id, deviceId)
-
-  // Once the chain settles the thread may move to cloud; the newest run gains
-  // the binding that steers the next continuation onto the cloud path. A frozen
-  // identity whose grants cannot travel — this fixture's model configuration is
-  // refused before any key check — denies the move outright, before the
-  // identity is lifted for the happy path.
-  await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [queuedId])
-  assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), null)
-  // An earlier compatible Agent cannot stand in for the latest attempt's harness.
-  const otherAgent = await seedAgent(pool, owner.id, 'claude_code')
-  await pool.query(`UPDATE agent_runs SET "agentDefinition"='{}',"agentId"=$2 WHERE id=$1`, [queuedId, otherAgent])
-  assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), null)
-  assert.equal((await pool.query('SELECT "agentId" FROM agent_runs WHERE id=$1', [queuedId])).rows[0].agentId, otherAgent)
-  await pool.query('UPDATE agent_runs SET "agentId"=$2 WHERE id=$1', [queuedId, agentId])
-  assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), true)
-  const { rows: [back] } = await pool.query(
-    `SELECT r."deviceId", r."agentId", r."machineAuthority", repo."deviceId" AS "repoDevice" FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r.id=$1`, [queuedId])
-  assert.equal(back.deviceId, cloudDevice)
-  assert.equal(back.repoDevice, cloudDevice)
-  assert.equal(back.machineAuthority, true)
-  // The newest run now answers to the Bot's cloud Agent, so the next reply's
-  // model resolves that Agent's subscription.
-  assert.equal(back.agentId, cloudAgentId)
-  const { rows: [binding] } = await pool.query(`SELECT "botId","workspaceId" FROM computer_run_bindings WHERE "runId"=$1`, [queuedId])
-  assert.equal(binding?.botId, botId)
-  assert.equal(binding?.workspaceId, workspace.id)
-  // Only the newest attempt has a binding. A fork from the root needs a cloud model.
-  effects.length = 0
-  await assert.rejects(spawnThread(owner, rootId, { relation: 'fork' }), { status: 409, message: 'Cloud thread model unavailable' })
-  assert.deepEqual(await listThreadChildren(owner, rootId), [])
-  assert.deepEqual(effects, [])
-
-  // Moving back to a device with one of the chain's Agents drops the cloud
-  // binding and points the newest run at that Agent, so the next reply queues
-  // locally under its own device.
-  await pool.query(`UPDATE agents SET "deviceId"=$2 WHERE id=$1`, [agentId, deviceId])
-  assert.equal(await moveThread(owner, rootId, { deviceId }), true)
-  const { rows: [gone] } = await pool.query(`SELECT 1 FROM computer_run_bindings WHERE "runId"=$1`, [queuedId])
-  assert.equal(gone, undefined)
-  const { rows: [home] } = await pool.query(`SELECT "agentId" FROM agent_runs WHERE id=$1`, [queuedId])
-  assert.equal(home?.agentId, agentId)
-
-  // A settled thread moves only where its agent already runs — the continuation
-  // resolves the agent's device, so any other target would silently run local.
-  const otherDevice = randomUUID()
-  await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$2,'other')`, [otherDevice, owner.id])
-  assert.equal(await moveThread(owner, rootId, { deviceId: otherDevice }), null)
-  await pool.query(`UPDATE agents SET "deviceId"=$2 WHERE id=$1`, [agentId, deviceId])
-  assert.equal(await moveThread(owner, rootId, { deviceId }), true)
-
-  // Recovery can change harness. Even if both Agents exist at the destination,
-  // a fresh local child cannot pair an earlier model with the latest Agent.
-  await pool.query(`UPDATE agent_runs SET "agentDefinition"='{"harness":"codex","model":"original"}' WHERE id=$1`, [queuedId])
-  const input = { relation: 'fork' as const, idempotencyKey: randomUUID() }
-  const fork = await spawnThread(owner, queuedId, input)
-  assert.ok(fork && fork.agentId === agentId)
-  const recovered = await seedWorkRun(pool, { userId: owner.id, workspaceId: workspace.id, issueId, botId, threadId,
-    retryOf: queuedId, agentId: otherAgent, deviceId, deviceRepoId: moved.deviceRepoId })
-  kept.push(fork.id, recovered)
-  await pool.query('UPDATE agents SET "deviceId"=$2 WHERE id=ANY($1::uuid[])', [[agentId, otherAgent], otherDevice])
-  assert.equal(await moveThread(owner, rootId, { deviceId: otherDevice }), true)
-  effects.length = 0
-  assert.equal((await spawnThread(owner, queuedId, input))?.id, fork.id)
-  await assert.rejects(spawnThread(owner, queuedId, { relation: 'fork' }), { status: 409 })
-  await assert.rejects(spawnThread(owner, rootId, { relation: 'side' }), { status: 409 })
-  assert.deepEqual(effects, [])
-
-  // A thread without a repository cannot run anywhere else — the move refuses.
-  const bareRoot = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId })
-  kept.push(bareRoot)
-  assert.equal(await moveThread(owner, bareRoot, { deviceId }), null)
-  assert.equal(await moveThread(outsider, rootId, { deviceId: 'cloud' }), null)
 })
 
 test('slack binding attaches a Slack thread to this thread only for its owner', async () => {
@@ -501,7 +148,57 @@ test('slack binding attaches a Slack thread to this thread only for its owner', 
   assert.equal(await bindSlackThread(outsider, rootId, { linkId, channelId: 'C1', threadTs: '1720.0001' }), null)
 })
 
+test('a side question uses the selected device Foreman and returns a private answer without starting a worker', async () => {
+  const { rootId, botId, workspace, threadId } = await fixture('side-foreman')
+  const deviceId = randomUUID()
+  await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"sessionOpenedAt") VALUES ($1,$2,'Foreman','local',true,now())`, [deviceId, owner.id])
+  const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
+  const device = { ownerId: owner.id, deviceId, tokenId: randomUUID() }
+  assert.deepEqual(await relayForeman(device, { action: 'configure', model: 'local' }), { configured: true })
+  const question = 'Which port?'
+  const original = 'Use port 4100\n' + 'Keep the port. '.repeat(500) + 'Do not expose it.'
+  const messageId = randomUUID()
+  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"createdAt") VALUES
+    ($1,$2,$3,$5,now()-interval '1 second'), ($4,$2,$3,'Changed to port 4200',now())`,
+    [messageId,rootId,owner.id,randomUUID(),original])
+  const request = { messageId, question, idempotencyKey: randomUUID() }
+  assert.equal(await askSideQuestion(outsider, rootId, request), null)
+  const receipt = await askSideQuestion(owner, rootId, request)
+  assert.ok(receipt?.threadId && !receipt.duplicate && receipt.threadId !== threadId)
+  assert.deepEqual(await askSideQuestion(owner, rootId, request), { ...receipt, duplicate: true })
+  const { deviceForemanCommand } = await import('@mikka/protocol/device')
+  const job = deviceForemanCommand.parse(await readDeviceForemanCommand(device))
+  assert.deepEqual([job.threadId, job.workspaceId, job.botId, job.message], [receipt.threadId, workspace.id, botId, question])
+  const { enrichSideNoteEvents } = await import('../lib/thread-commands')
+  const pending = [{ sourceRunId: rootId, systemEvent: { kind: 'side_note' as const, sideThreadId: job.threadId, question, status: 'pending' as const } }]
+  assert.deepEqual(await enrichSideNoteEvents(pool, owner.id, pending), pending)
+  const { quote } = job
+  assert.equal(quote, original)
+  const answer = 'Port ' + quote.match(/\d+/)?.[0] + '.'
+  assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: job.attemptId,
+    result: { kind: 'answer', text: answer } }), { accepted: true })
+  assert.deepEqual(await enrichSideNoteEvents(pool, outsider.id, pending), pending)
+  assert.deepEqual(await enrichSideNoteEvents(pool, owner.id, pending), [{ sourceRunId: rootId,
+    systemEvent: { ...pending[0].systemEvent, status: 'answered', answer } }])
+  const recent = { question: 'Which port now?', idempotencyKey: randomUUID() }
+  const latest = await askSideQuestion(owner, rootId, recent)
+  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'Changed after acceptance')`, [randomUUID(), rootId, owner.id])
+  assert.deepEqual(await askSideQuestion(owner, rootId, recent), { ...latest, duplicate: true })
+  const next = await readDeviceForemanCommand(device)
+  assert.ok(next)
+  assert.equal(next.threadId, latest?.threadId)
+  assert.equal(next.quote, 'Changed to port 4200')
+  assert.doesNotMatch(next.quote, /Changed after acceptance/)
+  assert.deepEqual(await relayForeman(device, { action: 'finish', attemptId: next.attemptId,
+    result: { kind: 'execution', text: 'Change the port' } }), { accepted: true })
+  const {rows:[blocked]} = await pool.query('SELECT outcome,worker_run_id FROM factory_thread_turns WHERE thread_id=$1',[next.threadId])
+  assert.deepEqual(blocked,{outcome:'failed',worker_run_id:null})
+  assert.deepEqual(await listThreadChildren(owner, rootId), [])
+  assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "userId"=$1 AND id<>$2', [owner.id, rootId])).rowCount, 0)
+})
+
 test('continuing a completed side thread preserves its side chain and leaves the primary Factory task unchanged', async t => {
+  gatewayCatalog(t)
   const previousByos = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'
   t.after(() => { if (previousByos === undefined) delete process.env.MIKKA_BYOS_ENABLED; else process.env.MIKKA_BYOS_ENABLED = previousByos })
@@ -515,6 +212,7 @@ test('continuing a completed side thread preserves its side chain and leaves the
     rootId, deviceId, repoId, JSON.stringify({ harness: 'codex', model: 'gpt-5.4' }),
   ])
 
+  const apiKeyId = await bindBranchAccounts(pool,owner.id,[rootId])
   // Primary task has an active/passed Factory task and attempt referencing rootId.
   const factoryTaskId = randomUUID(), attemptId = randomUUID(), primarySourceEventId = randomUUID()
   const seedClient = await pool.connect()
@@ -533,8 +231,20 @@ test('continuing a completed side thread preserves its side chain and leaves the
     await seedClient.query('COMMIT')
   } catch (error) { await seedClient.query('ROLLBACK'); throw error } finally { seedClient.release() }
 
-  const side = await spawnThread(owner, rootId, { relation: 'side', question: 'What does helper X do?' })
-  assert.ok(side)
+  const { queueRun } = await import('../lib/agent-runs')
+  const { runId } = await queueRun(owner.id, { issueId, agentId, repo: remote, apiKeyId, model: 'gpt-5.4',
+    note: 'Trace helper X in the repository', readOnly: true, requestKey: randomUUID() })
+  // Exercise continuation of an existing side relation independently of new-question intake.
+  const { rows: [side] } = await pool.query(`UPDATE agent_runs SET "parentRunId"=$2,"threadRelation"='side'
+    WHERE id=$1 RETURNING *`, [runId, rootId])
+  const { authorizeBlueprintWorker } = await import('../lib/factory/blueprint-authority')
+  const grant = (runId: string) => authorizeBlueprintWorker(pool, { userId: owner.id, workspaceId: workspace.id, runId, deviceId })
+  const initial = await grant(side.id)
+  assert.equal(initial?.stage, 'execute')
+  assert.notEqual(initial?.taskId, factoryTaskId)
+  assert.equal(side.agentDefinition.readOnly, true)
+  assert.equal(side.agentDefinition.factoryExecution.githubWriteAllowed, false)
+  assert.deepEqual([side.startedAt, side.leaseExpiresAt], [null, null])
   assert.ok(side.thread_id && side.thread_id !== threadId)
   kept.push(side.id)
   await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [side.id])
@@ -553,6 +263,10 @@ test('continuing a completed side thread preserves its side chain and leaves the
   assert.equal(continuedRun.continuesRunId, side.id)
   assert.equal(continuedRun.threadRelation, 'side')
   assert.equal(continuedRun.status, 'queued')
+  const next = await grant(followUp.runId)
+  assert.equal(next?.taskId, initial?.taskId)
+  assert.notEqual(next?.attemptId, initial?.attemptId)
+  assert.equal(await grant(side.id), null)
 
   // The side branch owns the edit result and can read it immediately after queuing.
   await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [followUp.runId])
@@ -561,18 +275,6 @@ test('continuing a completed side thread preserves its side chain and leaves the
     [followUp.runId, owner.id],
   )
   assert.ok(anchor)
-  const { createReplyVersion, readReplyVersions } = await import('../lib/thread-reply-versions.js')
-  const edit = {
-    operation: 'edit' as const, anchorRunId: followUp.runId, anchorKey: anchor.id, requestId: randomUUID(),
-    text: 'Check caller Z instead',
-  }
-  const edited = await createReplyVersion(pool, owner.id, side.id, edit)
-  kept.push(edited.runId)
-  const [version] = await readReplyVersions(pool, owner.id, side.id)
-  assert.equal(version.id, edited.versionId)
-  assert.equal(version.resultRunId, edited.runId)
-  assert.deepEqual(await createReplyVersion(pool, owner.id, side.id, edit), edited)
-  assert.deepEqual(await readReplyVersions(pool, owner.id, rootId), [])
 
   // Primary Factory task's sourceEventId, attemptId, and status must stay completely untouched.
   const { rows: [factoryAfter] } = await pool.query<{ sourceEventId: string; attemptId: string; status: string }>(
@@ -596,8 +298,8 @@ test('continuing a completed side thread preserves its side chain and leaves the
   await pool.query(`INSERT INTO model_api_keys (id,"ownerId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"responsesApi")
     VALUES ($1,$2,'openai','openai','synthetic','synthetic',1,'test','["shared-model"]',true)`, [keyId, owner.id])
   const change = async (id: string, choice: import('../lib/thread-model-choice').ThreadModelChoice) => {
-    await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [id])
-    const reply = await sendThreadMessage(owner.id, id, 'Use ' + choice.model, 'user', randomUUID(), undefined, choice)
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [id])
+    const reply = await sendThreadMessage(owner.id, id, 'Use ' + choice.model, {source:'human',sessionId:randomUUID()}, randomUUID(), undefined, choice)
     kept.push(reply.runId)
     const { rows: [row] } = await pool.query('SELECT thread_id,"agentDefinition" FROM agent_runs WHERE id=$1', [reply.runId])
     assert.equal(row.thread_id, side.thread_id)
@@ -606,7 +308,7 @@ test('continuing a completed side thread preserves its side chain and leaves the
     assert.deepEqual(row.agentDefinition.modelDispatch.entry.source, choice.source)
     return { ...reply, frozen: row.agentDefinition }
   }
-  const seat = await change(edited.runId, { model: 'shared-model', source: { kind: 'subscription', connectionId } })
+  const seat = await change(followUp.runId, { model: 'shared-model', source: { kind: 'subscription', connectionId } })
   const { rows: [binding] } = await pool.query('SELECT id FROM byos_bindings WHERE "consumerId"=$1 AND "connectionId"=$2', [agentId, connectionId])
   assert.deepEqual(seat.frozen.subscription, { bindingId: binding.id, modelId: 'shared-model', route: 'codex_cli' })
   assert.equal(seat.frozen.executionIdentity.billingAccount.model.resourceId, binding.id)
@@ -777,55 +479,9 @@ test('retried side thread clears stale failure in enrichSideNoteEvents and listT
   }
 })
 
-test('forkNote resolves web-submitted user messages by submissionId and cuts off multi-attempt chains accurately', async () => {
-  const { forkNote } = await import('@/lib/thread-fork-context')
-  const { readRunChain } = await import('@/lib/threads/read')
-  const { workspace, agentId, issueId, rootId: run1, threadId } = await fixture()
-  const msg1Id = randomUUID()
-  const req1Id = randomUUID()
-  await pool.query(
-    `INSERT INTO coordinator_events (id, "userId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
-     VALUES ($1, $2, $3, 'user_message', $4, $5::jsonb, 'background', now())`,
-    [msg1Id, owner.id, issueId, `thread-sub-test:${msg1Id}`, JSON.stringify({ threadSubmission: { requestId: req1Id } })],
-  )
-  await pool.query(
-    `INSERT INTO run_messages (id, "runId", "userId", text, origin, "mailboxWakeDepth", "deliveredAt")
-     VALUES ($1, $2, $3, 'User follow-up in attempt 1', 'owner', 0, now())`,
-    [msg1Id, run1, owner.id],
-  )
-  await pool.query(
-    `INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1, $2, 1, $3::jsonb), ($4, $2, 2, $5::jsonb)`,
-    [randomUUID(), run1, JSON.stringify({ type: 'text-start', id: 'r1-a1' }), randomUUID(), JSON.stringify({ type: 'text-delta', id: 'r1-a1', delta: 'Attempt 1 reply' })],
-  )
-  const run2 = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, threadId })
-  kept.push(run2)
-  await pool.query(`UPDATE agent_runs SET "continuesRunId"=$1 WHERE id=$2`, [run1, run2])
-  await pool.query(
-    `INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1, $2, 1, $3::jsonb), ($4, $2, 2, $5::jsonb)`,
-    [randomUUID(), run2, JSON.stringify({ type: 'text-start', id: 'r2-a1' }), randomUUID(), JSON.stringify({ type: 'text-delta', id: 'r2-a1', delta: 'Attempt 2 secret later reply' })],
-  )
-
-  const chain = await readRunChain(pool, owner.id, run2)
-  assert.ok(chain)
-
-  // Branch from web-submitted user message (identified by submissionId UUID, even when caller anchors on run2).
-  const fromUserNote = await forkNote(pool, owner.id, chain, { runId: run2, itemId: req1Id }, 'full', 'Take another route')
-  assert.ok(fromUserNote, 'forkNote must resolve user message by submissionId across multi-attempt chain')
-  assert.equal(fromUserNote.sourceRunId, run1)
-  assert.match(fromUserNote.note, /User follow-up in attempt 1/)
-  assert.doesNotMatch(fromUserNote.note, /Attempt 2 secret later reply/)
-
-  // Branch from attempt 1 agent message (scoped with run1 UUID even when caller passes run2).
-  const fromAgentNote = await forkNote(pool, owner.id, chain, { runId: run2, itemId: `text:${run1}:r1-a1` }, 'full', 'Try alternative fix')
-  assert.ok(fromAgentNote, 'forkNote must resolve run-scoped earlier attempt agent message')
-  assert.equal(fromAgentNote.sourceRunId, run1)
-  assert.match(fromAgentNote.note, /Attempt 1 reply/)
-  assert.doesNotMatch(fromAgentNote.note, /Attempt 2 secret later reply/)
-})
-
 test('deviceWork correlates run_messages to owner coordinator_events without dropping control or bleeding across tenants', async () => {
   const { deviceWork } = await import('@/lib/device-link')
-  const { agentId, issueId, rootId } = await fixture()
+  const { agentId, issueId, rootId, workspace } = await fixture()
   const deviceId = randomUUID(), repoId = randomUUID()
   const remote = 'https://github.com/acme/device-work-corr.git'
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,harnesses) VALUES ($1,$2,'local-corr','local',true,'[{"harness":"claude_code","installed":true}]'::jsonb)`, [deviceId, owner.id])
@@ -835,6 +491,7 @@ test('deviceWork correlates run_messages to owner coordinator_events without dro
     rootId, deviceId, repoId, JSON.stringify({ harness: 'claude_code', model: 'claude-sonnet-4-6' }),
   ])
 
+  await bindBranchAccounts(pool,owner.id,[rootId])
   // Seed a distracting earlier coordinator_events row without control, AND a cross-tenant steer+compact row.
   const distractorId = randomUUID()
   const foreignEventId = randomUUID()
@@ -888,10 +545,9 @@ test('deviceWork correlates run_messages to owner coordinator_events without dro
   assert.equal(byId.get(crossTenantMsgId)?.kind, 'input', 'owner message must never inherit steer or compact control from another user coordinator_events row')
   assert.equal('clientComposed' in (byId.get(crossTenantMsgId) ?? {}), false)
 
-  // Also verify listIssueRunChains excludes spawned side threads so task composer never gets hijacked.
-  const side = await spawnThread(owner, rootId, { relation: 'side', question: 'Which port?' })
-  assert.ok(side)
-  kept.push(side.id)
+  const side = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId,
+    parentRunId: rootId, threadRelation: 'side', sourceMessageId: plainMsgId })
+  kept.push(side)
   const { listIssueRunChains } = await import('@/lib/threads/read')
   const chains = await listIssueRunChains(pool, issueId, [owner.id], 20)
   assert.deepEqual(chains.map(c => c.rootRunId), [rootId], 'listIssueRunChains must exclude side threads from task conversation roots')

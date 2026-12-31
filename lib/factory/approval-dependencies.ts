@@ -6,7 +6,7 @@ export type { FactoryAuthorize } from "./store";
 export type FactoryCandidate = Omit<Candidate, "taskId" | "runId">;
 export type FactoryTask = Pick<Task,
   "id" | "userId" | "issueId" | "attemptId" | "candidateId" | "revision" | "stage" | "status"
-> & { route?: { flowVersion?: number } };
+> & { route?: unknown };
 export type FactoryGate = (
   tx: PoolClient,
   task: FactoryTask,
@@ -24,7 +24,7 @@ export interface FactoryApprovalStore {
     change:
       | (FactoryFinish & { status: "passed" | "failed" | "blocked" })
       | (Extract<FactoryChange, { action: "advance" }> & { stage: "publish" })
-      | Extract<FactoryChange, { action: "repair" | "retry_publication" }>,
+      | Extract<FactoryChange, { action: "repair" }>,
     tx: PoolClient,
   ): Promise<{ task: FactoryTask }>;
 }

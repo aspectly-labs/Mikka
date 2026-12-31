@@ -10,7 +10,10 @@ import type { RunMcpOptions } from '../agents/run-apps'
 import type {
   HandoffReport,
   Harness,
+  NativeAnswer,
+  NativeQuestion,
   RunKind,
+  RunInputBlock,
   RunPolicy,
   RunSkill,
   StopReason,
@@ -37,6 +40,8 @@ export interface ExitEvent {
   outcome: "succeeded" | "failed" | "cancelled"
   /** An adapter error may end its stream without proving the native process exited. */
   sessionExited?: false
+  /** True only when a turn settled cleanly on a kept-warm persistent native session. */
+  sessionIdle?: true
   /** Defaults: `turn_ended` for succeeded, `error` for failed. */
   stopReason?: StopReason
   error?: string
@@ -52,12 +57,19 @@ export interface ExitEvent {
 export type AgentReport = Partial<
   Pick<
     HandoffReport,
-    "awaitingCi" | "summary" | "openQuestions" | "nextStep" | "blockedOn" | "plan" | "criteria" | "question" | "previewDatabaseBranch" | "verificationCommand" | "repositorySelection" | "reviewVerdict" | "visualEvidence"
+    "awaitingCi" | "summary" | "openQuestions" | "nextStep" | "blockedOn" | "plan" | "criteria" | "question" | "previewDatabaseBranch" | "repositorySelection" | "reviewVerdict" | "visualEvidence"
   >
 >
 
-/** Adapter output: UI message chunks, then exactly one `exit`. */
-export type AgentEvent = { type: "chunk"; chunk: RunChunk } | { type: 'progress' } | ExitEvent
+/** The callback belongs to the SDK call and never leaves this process. */
+export interface PendingInput {
+  request: NativeQuestion
+  reply(answer?: NativeAnswer): boolean
+}
+
+/** Input opens/closes in order with the session's chunks, before its single exit. */
+export type AgentEvent = { type: "chunk"; chunk: RunChunk } | { type: 'progress' } |
+  { type: 'input'; pending: PendingInput } | { type: 'input_resolved'; requestId: string } | ExitEvent
 
 interface AgentCapabilities {
   /** `send` can deliver a user message while a turn is running. */
@@ -70,6 +82,8 @@ interface AgentCapabilities {
 }
 
 export interface SessionOptions extends ModelAccess, RunMcpOptions {
+  /** Only a device supervisor can provide a reusable native transport. */
+  localTurns?: import('../agents/local-sessions').LocalTurns
   /** Parent run context for asynchronous SDK callbacks after adapter startup. */
   traceContext?: import('@mikka/protocol/trace-context').RunTraceContext
   /** The run owner's own GitHub credential for git and gh; `branch` is the task branch a delivering run pushes. */
@@ -100,7 +114,6 @@ export interface SessionOptions extends ModelAccess, RunMcpOptions {
   kind?: RunKind
   standaloneThread?: boolean
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
-  verifyCommand?: string
   /** The run's worktree; the CLI child runs here. */
   cwd: string
   /** Clean env from `buildChildEnv`; spawn with `extendEnv: false`. */
@@ -145,8 +158,8 @@ export interface SessionOptions extends ModelAccess, RunMcpOptions {
   serviceTier?: 'fast' | 'ultrafast'
   /** Native Codex Plan Mode for this run, including recovery of the same run. */
   planTask?: string
-  /** Whether the Factory can resume a native Plan question on this runner. */
-  canAskPlanQuestion?: boolean
+  /** The host can answer the harness's own question on this live session. */
+  nativeInput?: boolean
 }
 
 /** Forward only the execution context each CLI can use, never the whole session. */
@@ -155,26 +168,24 @@ export function sessionRunContext(options: SessionOptions, harness: 'claude_code
   const context = { harness, github, githubEnvironment, mcp, childPath: options.env.PATH, kind,
     worktree: cwd, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills }
   if (harness === 'cursor') return context
-  const { mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread, factoryCheck, verifyCommand } = options
-  return { ...context, mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread,
-    factoryCheck, verifyCommand, mailboxEnabled: Boolean(options.mailbox) }
+  const { mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread, factoryCheck, nativeInput } = options
+  return { ...context, mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread, nativeInput,
+    factoryCheck, mailboxEnabled: Boolean(options.mailbox) }
 }
 
 export interface StartOptions extends SessionOptions {
-  /** The full brief: a new session's first message. */
+  /** Ordered user blocks for a fresh session only. The prompt is the last block. */
+  inputContext?: readonly RunInputBlock[]
   prompt: string
-  /**
-   * A follow-up run in the earlier run's worktree: open that run's session
-   * and send `message` (the follow-up alone) as its next user message. When
-   * the session cannot be reopened (gone, or the CLI refuses it before it
-   * starts), the adapter logs it and starts a new session with `prompt`;
-   * the returned `sessionId` tells which happened.
-   */
+  /** A continuation sends only the next turn to this session. A refused
+   * resume must stop before any new conversation is opened. */
   continueSession?: {
     sessionId: string
     /** The run that last used the session (its run dir holds the harness home). */
     runId: string
     message: string
+    /** New context for this message only. The session already holds earlier turns. */
+    inputContext?: readonly RunInputBlock[]
     /** Optional control directive for `message` (compact, allowed slash command, or literal client_composed). */
     followUpControl?: import("@mikka/protocol").RunAssignment["followUpControl"]
   }
@@ -182,15 +193,11 @@ export interface StartOptions extends SessionOptions {
 
 export interface SendOptions {
   mode?: "steer"
+  inputContext?: readonly RunInputBlock[]
   /** Deliver text literally with no slash-command dispatch (`client_composed: true`). */
   clientComposed?: true
-  /** Execute an allowed harness slash command directly without JSON wrapper. */
+  /** Execute an allowed harness slash command directly. */
   slashCommand?: { name: string; args?: string }
-}
-
-export function normalizeSendOptions(modeOrOptions?: "steer" | SendOptions): SendOptions {
-  if (!modeOrOptions) return {}
-  return typeof modeOrOptions === "string" ? { mode: modeOrOptions } : modeOrOptions
 }
 
 export interface AgentSession {
@@ -202,7 +209,7 @@ export interface AgentSession {
   /** Single-consumer stream; ends after the `exit` event. */
   events(): AsyncIterable<AgentEvent>
   /** User message / interjection. */
-  send(text: string, modeOrOptions?: "steer" | SendOptions): Promise<void>
+  send(text: string, options?: SendOptions): Promise<void>
   /** Trigger real harness context compaction when supported (#3333). */
   compact?(instructions?: string): Promise<void>
   /** Persist a native Goal pause and interrupt its current turn. */

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import { ownLiveRuntime } from './support/live-runtime'
-import { dbUrl, seedIssue, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('Telegram /link resolves stable and historical task identity inside the current workspace ACL', { skip: !dbUrl }, async t => {
   await ownLiveRuntime(t)
@@ -59,7 +59,7 @@ test('Telegram /link resolves stable and historical task identity inside the cur
   const canonical = await identifier(current)
 
   await t.test('a linked message commits before the acknowledgement and a Telegram replay recovers once', async () => {
-    await connection.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,$4)', [botId, viewer, workspace.id, 'DM fixture'])
+    await seedBoundBot(connection, workspace.id, viewer, { id: botId, name: 'DM fixture' })
     const committed: string[] = []
     let delivered = Promise.withResolvers<void>()
     coordinatorWakeTransport.wake = async owner => { committed.push(owner); delivered.resolve() }
@@ -82,6 +82,21 @@ test('Telegram /link resolves stable and historical task identity inside the cur
     }
     assert.deepEqual(messages, ['connect', 'coordinatorQueued', 'coordinatorQueued'])
     assert.deepEqual(committed, [viewer, viewer])
+    const intake = await connection.query(`SELECT t.stage,t.status,a."runId" FROM factory_tasks t
+      JOIN factory_attempts a ON a."taskId"=t.id JOIN coordinator_events e ON e.id=a.id
+      WHERE t."userId"=$1 AND t."botId"=$2 AND e.payload->>'source'='person' AND e."dedupeKey"=$3`,
+    [viewer, botId, `telegram:${threadId}:80`])
+    assert.deepEqual(intake.rows, [{ stage: 'clarify', status: 'running', runId: null }])
+    const deviceId = randomUUID()
+    await connection.query(`INSERT INTO devices (id,"ownerId",name,kind,"sessionOpenedAt") VALUES ($1,$2,'Local Eve','local',now())`, [deviceId, viewer])
+    try {
+      const { relayForeman } = await import('../lib/threads/device-relay')
+      const device = { ownerId: viewer, deviceId, tokenId: randomUUID() }
+      assert.deepEqual(await relayForeman(device, { action: 'configure', model: 'local' }), { configured: true })
+      await send(telegramUserId)
+      assert.equal(messages.at(-1), 'coordinatorUnavailable')
+      assert.deepEqual(committed, [viewer, viewer])
+    } finally { await connection.query('DELETE FROM devices WHERE id=$1', [deviceId]) }
   })
 
   await t.test('configured Telegram status reads only the requested account link', async () => {

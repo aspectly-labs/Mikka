@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { SubscriptionRefusal, subscriptionRouteSchema } from '@mikka/protocol/subscription'
 import { subscriptionModelId } from './hosted-model-selection'
 import type { SubscriptionService } from './subscription-service'
-import { WorkerRefusal } from './subscription-worker-client'
+import { WorkerRefusal, type WorkerMetadata } from './subscription-worker-client'
+import type { ConnectionRow } from './subscription-repository'
 import { noteLogUser } from './request-log'
 import { accountLabel, failedUsage, usageCache } from './subscription-usage'
 import { stopRunsUsingSubscriptions } from './personal-policy'
@@ -49,13 +50,30 @@ async function discardUnstarted(service: SubscriptionService, userId: string, co
     const row = await service.repository.connection(userId, connectionId)
     // A lost response can still leave a valid start in flight. Its bounded
     // operation is resumable and the expiry sweep handles an abandoned start.
-    if (row.state === 'pending' || row.state === 'publication_pending' || row.state === 'connected') return
+    if (row.removedAt || row.state !== 'reconnect_required') return
     await worker.call('disconnect', { revision: Number(row.epoch) })
     await service.repository.remove(userId, connectionId)
   } catch (error) {
     console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_discard_unstarted_failed', code: refusalCode(error) }))
   }
 }
+async function signIn(service: SubscriptionService, row: ConnectionRow, created: boolean, sessionId: string, redirect: 'code' | undefined, signal: AbortSignal) {
+  // A later read of a previously pending row may already be connected, revoked
+  // or replaced. Only the creator of a fresh reservation can begin OAuth.
+  const revision = Number(row.epoch)
+  if (row.removedAt || row.state !== 'pending' || (created && revision !== 1))
+    throw new SubscriptionRefusal('stale_binding')
+  const worker = service.worker(service.repository.scope(row))
+  const presentation = created
+    ? await worker.call<Record<string, unknown>>('oauthStart', { revision, sessionId, ...redirect ? { redirect } : {} }, signal)
+      .catch(async (failure: unknown) => { await discardUnstarted(service, row.ownerId, row.id, worker); throw failure })
+    : await worker.call<Record<string, unknown>>('oauthResume', { sessionId }, signal)
+  if (presentation.revision !== (created ? revision + 1 : revision)) throw new SubscriptionRefusal('stale_binding')
+  return { ...presentation, connectionId: row.id }
+}
+
+const connectionState = (row: ConnectionRow) => `${row.state}:${row.epoch}:${row.paused}:${Boolean(row.removedAt)}`
+
 export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
   return async (request: Request, body?: z.infer<typeof subscriptionActionBodySchema>): Promise<Response> => {
     const refused: { action?: string; provider?: string } = {}
@@ -64,7 +82,7 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
     let watched: { pool: SubscriptionService['repository']['pool']; repository: SubscriptionService['repository']; userId: string; id: string; seen: string } | null = null
     const moved = async () => {
       if (!watched) return false
-      const now = await watched.repository.connection(watched.userId, watched.id).then(row => `${row.state}:${row.paused}`, () => 'gone')
+      const now = await watched.repository.connection(watched.userId, watched.id).then(connectionState, () => 'gone')
       return now !== watched.seen
     }
     try {
@@ -95,18 +113,17 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
         const expired = await expireSubscriptionAcquisitions(service.repository.pool, session.userId)
         const { connectionId, created } = await service.repository.acquire(session.userId, body.workspaceId, body.provider)
         const row = await service.repository.connection(session.userId, connectionId)
-        watched = { pool: service.repository.pool, repository: service.repository, userId: session.userId, id: row.id, seen: `${row.state}:${row.paused}` }
-        const worker = service.worker(service.repository.scope(row))
-        const result = await worker.call<{ authorizationUrl: string; revision: number }>('oauthStart', { revision: Number(row.epoch), sessionId: session.sessionId, ...body.redirect ? { redirect: body.redirect } : {} }, acquisitionSignal())
-          .catch(async (failure: unknown) => { if (created) await discardUnstarted(service, session.userId, connectionId, worker); throw failure })
+        watched = { pool: service.repository.pool, repository: service.repository, userId: session.userId, id: row.id, seen: connectionState(row) }
+        const result = await signIn(service, row, created, session.sessionId, body.redirect, acquisitionSignal())
         if (created || expired.expired) await ownerSettingsChanged(service.repository.pool, session.userId)
-        return Response.json({ connectionId, ...result }, { headers })
+        return Response.json(result, { headers })
       }
       const row = await service.repository.connection(session.userId, body.connectionId)
-      watched = { pool: service.repository.pool, repository: service.repository, userId: session.userId, id: row.id, seen: `${row.state}:${row.paused}` }
+      watched = { pool: service.repository.pool, repository: service.repository, userId: session.userId, id: row.id, seen: connectionState(row) }
       refused.provider = row.provider
       if (session.tokenWorkspaceId && session.tokenWorkspaceId !== row.workspaceId) return Response.json({ error: 'workspaceAccessDenied' }, { status: 403, headers })
       await deps.workspace(session.userId, row.workspaceId)
+      if (row.removedAt && body.action !== 'reconnect') throw new SubscriptionRefusal('account_unavailable')
       const worker = service.worker(service.repository.scope(row))
       if (body.action === 'reconnect' && !service.capabilities.oauth?.[row.provider]) throw new SubscriptionRefusal('backend_unavailable')
       let result: unknown
@@ -121,12 +138,19 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
       }
       else if (body.action === 'reconnect') {
         const signal = acquisitionSignal()
-        // Explicit restart also works for an old browser session or legacy
-        // attempt without recovery data. Only this action replaces a start.
-        const revision = row.state === 'pending'
-          ? (await worker.call<{ revision: number }>('disconnect', { revision: body.revision }, signal)).revision
-          : body.revision
-        result = { connectionId: row.id, ...await worker.call<Record<string, unknown>>('oauthStart', { revision, sessionId: session.sessionId, ...body.redirect ? { redirect: body.redirect } : {} }, signal) }
+        // A fresh consent may select a different provider account. An old
+        // connection ID can still be pinned by a worker or a saved preference.
+        const replay = !!row.removedAt
+        if (Number(row.epoch) !== (replay ? body.revision + 1 : body.revision) || (replay && row.state !== 'disconnected'))
+          throw new SubscriptionRefusal('stale_binding')
+        if (!replay) {
+          const revoked = await worker.call<WorkerMetadata>('disconnect', { revision: body.revision }, signal)
+          if (revoked.id !== row.id || revoked.provider !== row.provider || revoked.state !== 'disconnected' || revoked.revision !== body.revision + 1)
+            throw new SubscriptionRefusal('stale_binding')
+          await stopRunsUsingSubscriptions(service.repository.pool, { ownerId: session.userId, connectionId: row.id })
+        }
+        const next = await service.repository.replacement(row, body.revision)
+        result = await signIn(service, next, !replay, session.sessionId, body.redirect, signal)
       }
       else if (body.action === 'pause') {
         await service.repository.setPaused(session.userId, row.id, body.paused)

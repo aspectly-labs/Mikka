@@ -27,7 +27,7 @@ export function prepareMikkaMcpBridge(profile: MikkaMcpProfile) {
   }
   const abort = () => { void close().catch(() => undefined) }
   const close = (): Promise<void> => {
-    if (closing) return closing
+    if (closing !== undefined) return closing
     closed = true; bound = false
     for (const request of pending.values()) request.reject(unavailable())
     pending.clear()

@@ -47,18 +47,13 @@ test('real Factory admission preserves host scope, policy and transaction owners
   const { lockCliAgentPolicy } = await import('../lib/agent-tool-approval/policy-store')
   const { factoryStore, dispatchFactoryRun, factoryQuestions } = await import('../lib/factory/server')
   const { factoryBinding } = await import('../lib/factory/dispatch')
-  const { beginFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../lib/factory/transaction')
+  const { beginFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction, withFactoryTransaction } = await import('../lib/factory/transaction')
   const { recordPushGrant } = await import('./support/github-app-stub')
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
   const fixtures: Fixture[] = []
 
   async function transaction<T>(f: Fixture, work: (tx: PoolClient) => Promise<T>) {
-    return withProjectResourceLease(f.userId, f.workspaceId, async () => {
-    const tx = await pool.connect()
-    try { await tx.query('BEGIN'); const value = await work(tx); await tx.query('COMMIT'); return value }
-    catch (error) { await tx.query('ROLLBACK'); throw error }
-    finally { tx.release() }
-    })
+    return withProjectResourceLease(f.userId, f.workspaceId, () => withFactoryTransaction(pool, work))
   }
   // The workspace is the only policy source (per-Bot and per-worker layers are
   // retired), so the fixture writes the workspace row directly.
@@ -159,157 +154,87 @@ test('real Factory admission preserves host scope, policy and transaction owners
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM pending_actions WHERE "userId"=$1', [f.userId])).rows[0].n, 0, 'no approval card')
     })
 
-    async function lostAdmission(options: { destination?: 'selected'; revoke?: boolean; legacyEpoch?: boolean; policyCeiling?: unknown } = {}) {
-      const f = await fixture(options)
-      const admitted = await dispatch(f)
-      const deviceB = randomUUID(), agentB = randomUUID()
+    const { claimLocalRun } = await import('../lib/computer/claim')
+    const { guardFactoryClaim } = await import('../lib/factory/runtime')
+    const { reclaimLostRuns, latestCheckpoint } = await import('../lib/run-leases')
+    async function localAdmission(destination?: 'selected') {
+      const f = await fixture({ destination })
+      const { runId } = await dispatch(f)
+      const deviceB = randomUUID()
       await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,harnesses,"protocolVersion",enabled,"lastSeenAt","sessionOpenedAt")
         SELECT $1,"ownerId",'Admission recovery B','local',harnesses,"protocolVersion",true,now(),now() FROM devices WHERE id=$2`, [deviceB, f.deviceId])
-      await pool.query(`INSERT INTO agents(id,"userId","deviceId",harness,name) VALUES($1,$2,$3,'codex','Admission recovery B')`, [agentB, f.userId, deviceB])
+      await pool.query(`INSERT INTO agents(id,"userId","deviceId",harness,name) VALUES($1,$2,$3,'codex','Admission recovery B')`, [randomUUID(), f.userId, deviceB])
       const now = new Date()
-      await pool.query(`UPDATE devices SET "lastSeenAt"=$2,"sessionClosedAt"=clock_timestamp() WHERE id=$1`, [f.deviceId, new Date(now.getTime() - 120_000)])
-      await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=$2,"leaseExpiresAt"=$3,"sessionId"='admission-recovery-A' WHERE id=$1`, [admitted.runId, new Date(now.getTime() - 180_000), new Date(now.getTime() - 1_000)])
-      await pool.query(`INSERT INTO run_checkpoints("runId","baseCommit",patch,files,"updatedAt","userId","takenAt") VALUES($1,$2,$3,1,$4,$5,$4)`, [admitted.runId, 'a'.repeat(40), gzipSync('diff --git a/target.txt b/target.txt\n'), now, f.userId])
-      const before = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [admitted.runId])).rows[0]
-      if (options.revoke) await pool.query(`UPDATE byos_connections SET paused=true WHERE "ownerId"=$1`, [f.userId])
-      if (options.legacyEpoch) await pool.query(`UPDATE factory_attempts SET output=output-'requestEpoch' WHERE id=$1`, [f.task.attemptId])
-      if (options.policyCeiling) {
-        // A frozen ceiling (provider fallback / Factory check) is the one
-        // stricter-than-live policy that survives the workspace-only model.
-        await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{policyCeiling}',$2::jsonb) WHERE id=$1`,
-          [admitted.runId, JSON.stringify(options.policyCeiling)])
-      }
-      return { f, admitted, deviceB, agentB, now, before }
-    }
-    const reclaim = async (userId: string, now: Date) => {
-      const { reclaimLostRuns } = await import('../lib/run-leases')
-      try { await reclaimLostRuns(userId, now) }
-      catch (error) {
-        // The real ending/reconciler ran; this Node test has no Next response to
-        // schedule the optional Coordinator wake after. No authority is mocked.
-        if (!(error instanceof Error) || !error.message.includes('`after` was called outside a request scope')) throw error
-      }
+      const { rows: [before] } = await pool.query('SELECT * FROM agent_runs WHERE id=$1', [runId])
+      const claim = (deviceId: string) => factoryResourceWorkspace(pool)(f.userId, f.task.id, () =>
+        claimLocalRun(pool, runId, deviceId, new Date(now.getTime() + 90_000), before.agentDefinition.subscription.bindingId,
+          async tx => { await guardFactoryClaim(tx, f.userId, deviceId, runId) }))
+      const disconnect = () => pool.query(`UPDATE devices SET "lastSeenAt"=$2,"sessionClosedAt"=clock_timestamp() WHERE id=$1`,
+        [f.deviceId, new Date(now.getTime() - 120_000)])
+      return { f, runId, deviceB, now, before, claim, disconnect }
     }
 
-    await t.test('a real repository admission transfers once to B through fresh admission, publication and current Factory claim', async () => {
-      const { f, admitted, deviceB, agentB, now, before } = await lostAdmission()
-      await Promise.all(Array.from({ length: 3 }, () => reclaim(f.userId, now)))
-      const { rows: children } = await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [admitted.runId])
-      assert.equal(children.length, 1, 'an admitted native run must have one actual B retry, not an auto-repair queued on offline A')
-      const child = children[0]
-      assert.equal(child.botId, before.botId, 'recovery preserves the admitted Bot scope')
-      assert.equal(child.deviceId, deviceB)
-      assert.equal(child.agentId, agentB)
-      assert.equal(child.attempt, 2)
-      assert.equal(child.agentDefinition.model, before.agentDefinition.model)
-      assert.equal(child.agentDefinition.definitionDigest, before.agentDefinition.definitionDigest)
-      assert.deepEqual(child.agentDefinition.subscription, before.agentDefinition.subscription)
-      assert.deepEqual(child.agentDefinition.executionIdentity.billingAccount.model, before.agentDefinition.executionIdentity.billingAccount.model)
-      assert.deepEqual(child.agentDefinition.executionIdentity.resourceBindings.filter((r: { kind: string }) => r.kind !== 'device'), before.agentDefinition.executionIdentity.resourceBindings.filter((r: { kind: string }) => r.kind !== 'device'))
-      assert.equal(child.agentDefinition.repositoryAdmission.deviceId, deviceB)
-      assert.equal(child.agentDefinition.repositoryAdmission.agentId, agentB)
-      assert.equal(child.agentDefinition.repositoryAdmission.authority, 'owner_credential')
-      assert.equal(child.agentDefinition.repositoryAdmission.remoteKey, f.remoteKey)
-      assert.equal(child.agentDefinition.repositoryAdmission.targetBranch, before.agentDefinition.repositoryAdmission.targetBranch)
-      assert.notEqual(child.agentDefinition.repositoryAdmission.acceptedAt, before.agentDefinition.repositoryAdmission.acceptedAt)
-      const publication = (await pool.query('SELECT * FROM run_publications WHERE "runId"=$1', [child.id])).rows[0]
-      assert.equal(publication.branch, before.agentDefinition.repositoryAdmission.targetBranch)
-      assert.equal(publication.remoteKey, f.remoteKey)
-      assert.equal(publication.scopeVersion, 1)
-      const current = (await pool.query(`SELECT t.*,a."runId",a.output FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t.id=$1`, [f.task.id])).rows[0]
-      assert.equal(current.sourceEventId, f.eventId)
-      assert.equal(current.output.requestEpoch, f.eventId)
-      assert.equal(current.runId, child.id, 'the real completion consumer must adopt the re-admitted Agent')
-      const { rows: handoffs } = await pool.query(`SELECT result FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='task_handoff' AND result->'checkpoint'->>'runId'=$2`, [f.task.id, admitted.runId])
-      assert.ok(handoffs.some(h => h.result.requestEpoch === f.eventId && h.result.checkpoint.files === 1))
-      const { claimLocalRun } = await import('../lib/computer/claim')
-      const { guardFactoryClaim } = await import('../lib/factory/runtime')
-      const lease = new Date(now.getTime() + 90_000)
-      const result = await factoryResourceWorkspace(pool)(f.userId, f.task.id, () =>
-        claimLocalRun(pool, child.id, deviceB, lease, undefined, async tx => {
-          await guardFactoryClaim(tx, f.userId, deviceB, child.id)
-        }))
-      assert.equal(result, 'claimed')
-      await reclaim(f.userId, now)
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rows[0].n, 2)
-    })
-
-    await t.test('B with an open session but no recent activity receives fresh admission, and its queued retry stays on B', async () => {
-      const { f, admitted, deviceB, now } = await lostAdmission()
-      // Presence is the device session: an old "last seen" does not matter.
-      await pool.query('UPDATE devices SET "lastSeenAt"=$2 WHERE id=$1', [deviceB, new Date(now.getTime() - 600_000)])
-      await reclaim(f.userId, now)
-      const { rows: retries } = await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [admitted.runId])
-      assert.equal(retries.length, 1, 'an open session admits B')
-      assert.equal(retries[0].deviceId, deviceB)
-      assert.equal(retries[0].agentDefinition.repositoryAdmission.deviceId, deviceB)
+    await t.test('an unclaimed assignment waits for the original computer and only that computer can claim it on return', async () => {
+      const { f, runId, deviceB, now, before, claim, disconnect } = await localAdmission()
+      await disconnect()
+      await Promise.all(Array.from({ length: 3 }, () => reclaimLostRuns(f.userId, now)))
+      assert.equal(await claim(deviceB), 'unavailable')
+      const { rows } = await pool.query('SELECT id,status,"deviceId","agentId","agentDefinition" FROM agent_runs WHERE "issueId"=$1', [f.issueId])
+      assert.deepEqual(rows, [{ id: runId, status: 'queued', deviceId: f.deviceId, agentId: f.agentId, agentDefinition: before.agentDefinition }])
       await pool.query('UPDATE devices SET "sessionOpenedAt"=clock_timestamp(),"sessionClosedAt"=NULL WHERE id=$1', [f.deviceId])
-      await reclaim(f.userId, now)
-      const current = (await pool.query('SELECT status,"deviceId" FROM agent_runs WHERE id=$1', [retries[0].id])).rows[0]
-      assert.deepEqual(current, { status: 'queued', deviceId: deviceB }, 'a queued B with an open session is not stranded when A returns')
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rows[0].n, 2)
+      assert.equal(await claim(f.deviceId), 'claimed')
+      await reclaimLostRuns(f.userId, now)
+      assert.equal((await rowsFor(f)).runs, 1)
     })
 
-    await t.test('an admitted queued retry losing B creates a bounded fresh receipt instead of rewriting B placement', async () => {
-      const { f, admitted, deviceB, now } = await lostAdmission()
-      await reclaim(f.userId, now)
-      const first = (await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [admitted.runId])).rows[0]
-      assert.ok(first, 'B retry must exist through real admission')
-      assert.equal(first.status, 'queued')
-      await pool.query('UPDATE devices SET "lastSeenAt"=$2,"sessionClosedAt"=clock_timestamp() WHERE id=$1', [deviceB, new Date(now.getTime() - 120_000)])
-      await pool.query('UPDATE devices SET "lastSeenAt"=$2,"sessionOpenedAt"=clock_timestamp(),"sessionClosedAt"=NULL WHERE id=$1', [f.deviceId, now])
-      await Promise.all(Array.from({ length: 3 }, () => reclaim(f.userId, now)))
-      const { rows: descendants } = await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [first.id])
-      assert.equal(descendants.length, 1)
-      const third = descendants[0]
-      assert.equal(third.attempt, 3)
-      assert.equal(third.deviceId, f.deviceId)
-      assert.equal(third.agentId, f.agentId)
-      assert.equal(third.agentDefinition.repositoryAdmission.deviceId, f.deviceId)
-      assert.equal(third.agentDefinition.repositoryAdmission.targetBranch, first.agentDefinition.repositoryAdmission.targetBranch)
-      const unchanged = (await pool.query('SELECT "deviceId","agentDefinition",status FROM agent_runs WHERE id=$1', [first.id])).rows[0]
-      assert.equal(unchanged.deviceId, deviceB)
-      assert.deepEqual(unchanged.agentDefinition, first.agentDefinition, 'B immutable receipt cannot be patched to pretend it authorized A')
-      assert.equal(unchanged.status, 'failed')
-      const current = (await pool.query('SELECT t."sourceEventId",a."runId" FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t.id=$1', [f.task.id])).rows[0]
-      assert.deepEqual(current, { sourceEventId: f.eventId, runId: third.id })
-      await pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=$2 WHERE id=$1`, [third.id, new Date(now.getTime() - 1_000)])
-      await reclaim(f.userId, now)
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rows[0].n, 3)
-      assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1', [f.task.id])).rows[0].status, 'blocked')
-    })
-
-    // RunPolicy shape: every permission filled in, plus the workspace allow-list.
-    const livePermissions = { install_dependency: 'allow' as const, write_outside_repo: 'ask' as const, git_push: 'allow' as const, network: 'allow' as const, computer_use: 'ask' as const }
-    const liveNetwork = ['github.com', '*.github.com', '*.githubusercontent.com']
+    const livePermissions = { install_dependency: 'allow', write_outside_repo: 'ask', git_push: 'allow', network: 'allow', computer_use: 'ask' }
+    const networkAllow = ['github.com', '*.github.com', '*.githubusercontent.com']
     for (const options of [
-      { label: 'owner pinned A', destination: 'selected' as const },
+      { label: 'another eligible computer is online' },
+      { label: 'the owner selected the original device', destination: 'selected' as const },
       { label: 'the frozen model grant was revoked', revoke: true },
       { label: 'a legacy attempt has no epoch', legacyEpoch: true },
-      { label: 'the original run was frozen read-only', policyCeiling: { permissions: livePermissions, networkAllow: liveNetwork, readOnly: true } },
-    ]) await t.test(`admitted recovery blocks without replaying offline A when ${options.label}`, async () => {
-      const { f, admitted, now } = await lostAdmission(options)
-      await reclaim(f.userId, now)
-      await reclaim(f.userId, now)
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rows[0].n, 1, 'no child and no generic Factory auto-repair on A')
-      const run = (await pool.query('SELECT status,"stopReason" FROM agent_runs WHERE id=$1', [admitted.runId])).rows[0]
-      assert.deepEqual(run, { status: 'failed', stopReason: 'device_lost' })
-      const task = (await pool.query('SELECT status,"sourceEventId" FROM factory_tasks WHERE id=$1', [f.task.id])).rows[0]
-      assert.deepEqual(task, { status: 'blocked', sourceEventId: f.eventId })
-      assert.equal((await pool.query('SELECT payload FROM coordinator_events WHERE id=$1', [f.eventId])).rows[0].payload.taskDestination?.deviceId, options.destination ? f.deviceId : undefined)
-    })
+      { label: 'the original run was frozen read-only', policyCeiling: { permissions: livePermissions, networkAllow, readOnly: true } },
+      { label: 'a legacy action deny is present', policyCeiling: { permissions: { ...livePermissions, install_dependency: 'deny' }, networkAllow } },
+      { label: 'a legacy network ceiling is present', policyCeiling: { permissions: livePermissions, networkAllow, networkCeiling: ['allowed.example.com'] } },
+    ]) await t.test(`a lost local Factory lease blocks for the owner when ${options.label}`, async () => {
+      const { f, runId, deviceB, now, before, claim, disconnect } = await localAdmission(options.destination)
+      assert.equal(await claim(f.deviceId), 'claimed')
+      await disconnect()
+      await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=$2,"leaseExpiresAt"=$3,"sessionId"='admission-recovery-A' WHERE id=$1`,
+        [runId, new Date(now.getTime() - 180_000), new Date(now.getTime() - 1_000)])
+      const patch = gzipSync('diff --git a/target.txt b/target.txt\n')
+      await pool.query(`INSERT INTO run_checkpoints("runId","baseCommit",patch,files,"updatedAt","userId","takenAt") VALUES($1,$2,$3,1,$4,$5,$4)`,
+        [runId, 'a'.repeat(40), patch, now, f.userId])
+      if (options.revoke) await pool.query(`UPDATE byos_connections SET paused=true WHERE "ownerId"=$1`, [f.userId])
+      if (options.legacyEpoch) await pool.query(`UPDATE factory_attempts SET output=output-'requestEpoch' WHERE id=$1`, [f.task.attemptId])
+      let definition = before.agentDefinition
+      if (options.policyCeiling) {
+        const { workerDefinitionDigest } = await import('../lib/agent-kit/worker-digest')
+        const frozen = { ...definition, policyCeiling: options.policyCeiling }
+        definition = { ...frozen, definitionDigest: workerDefinitionDigest(frozen) }
+        await pool.query('UPDATE agent_runs SET "agentDefinition"=$2::jsonb WHERE id=$1', [runId, JSON.stringify(definition)])
+      }
 
-    // An older frozen ceiling's install/network denials and domain lists restrict nothing
-    // (ADR 2026-11-27-1615, lib/run-assignment-policy.ts): recovery transfers to B as an unrestricted run does.
-    for (const options of [
-      { label: 'a frozen action deny', policyCeiling: { permissions: { ...livePermissions, install_dependency: 'deny' }, networkAllow: liveNetwork } },
-      { label: 'a frozen network ceiling', policyCeiling: { permissions: livePermissions, networkAllow: liveNetwork, networkCeiling: ['allowed.example.com'] } },
-    ]) await t.test(`admitted recovery transfers to B although the original run had ${options.label}`, async () => {
-      const { f, admitted, deviceB, now } = await lostAdmission(options)
-      await reclaim(f.userId, now)
-      await reclaim(f.userId, now)
-      const { rows: children } = await pool.query('SELECT "deviceId" FROM agent_runs WHERE "retryOf"=$1', [admitted.runId])
-      assert.deepEqual(children, [{ deviceId: deviceB }], 'one B retry, as without the ceiling')
+      await Promise.all(Array.from({ length: 3 }, () => reclaimLostRuns(f.userId, now)))
+      await reclaimLostRuns(f.userId, now)
+      const { rows } = await pool.query(`SELECT id,status,"stopReason","botId","deviceId","agentId","agentDefinition" FROM agent_runs WHERE "issueId"=$1`, [f.issueId])
+      assert.deepEqual(rows, [{ id: runId, status: 'failed', stopReason: 'device_lost', botId: before.botId,
+        deviceId: f.deviceId, agentId: f.agentId, agentDefinition: definition }], 'no retry, agent change or automatic Factory repair')
+      const publications = await pool.query('SELECT "runId",branch,"remoteKey","scopeVersion" FROM run_publications WHERE "issueId"=$1', [f.issueId])
+      assert.deepEqual(publications.rows, [{ runId, branch: definition.repositoryAdmission.targetBranch, remoteKey: f.remoteKey, scopeVersion: 1 }])
+      const { rows: [current] } = await pool.query(`SELECT t.status,t."sourceEventId",t."attemptId",a."runId",a.output FROM factory_tasks t
+        JOIN factory_attempts a ON a.id=t."attemptId" WHERE t.id=$1`, [f.task.id])
+      assert.equal(current.status, 'blocked')
+      assert.equal(current.attemptId, f.task.attemptId)
+      assert.equal(current.runId, runId)
+      assert.equal(current.sourceEventId, f.eventId)
+      assert.equal(current.output.requestEpoch, options.legacyEpoch ? undefined : f.eventId)
+      assert.equal((await pool.query('SELECT payload FROM coordinator_events WHERE id=$1', [f.eventId])).rows[0].payload.taskDestination?.deviceId, options.destination ? f.deviceId : undefined)
+      assert.equal((await latestCheckpoint(runId))?.patch, patch.toString('base64'))
+      assert.equal((await pool.query('SELECT 1 FROM device_repos WHERE "deviceId"=$1', [deviceB])).rowCount, 0, 'no repository prepared on another host')
+      assert.equal(await claim(deviceB), 'unavailable')
+      assert.equal(await claim(f.deviceId), 'unavailable', 'returning cannot restart the failed assignment')
     })
 
     await t.test('no recorded GitHub App grant is needed to admit', async () => {
@@ -453,15 +378,15 @@ test('real Factory admission preserves host scope, policy and transaction owners
     })
 
     await t.test('destination, delivery and source identity cannot be discarded by an internal dispatch', async () => {
-      for (const options of [
-        { destination: { kind: 'device', deviceId: randomUUID() } },
-        { destination: { kind: 'cloud' } },
-        { destination: { kind: 'device' } },
-        { destination: 'selected', delivered: false },
-      ]) {
+      for (const [options, rejection] of [
+        [{ destination: { kind: 'device', deviceId: randomUUID() } }, /runInvalid/],
+        [{ destination: { kind: 'cloud' } }, /factorySourceMismatch/],
+        [{ destination: { kind: 'device' } }, /factorySourceMismatch/],
+        [{ destination: 'selected', delivered: false }, /runInvalid/],
+      ] as const) {
         const f = await fixture(options)
         const before = await rowsFor(f)
-        await assert.rejects(dispatch(f), /runInvalid/)
+        await assert.rejects(dispatch(f), rejection)
         assert.deepEqual(await rowsFor(f), before)
       }
       const f = await fixture()
@@ -580,6 +505,10 @@ test('real Factory admission preserves host scope, policy and transaction owners
       const origin = await dispatch(f)
       await pool.query('UPDATE agent_runs SET status=\'succeeded\',"finishedAt"=now(),"sessionId"=\'synthetic-completed-source\' WHERE id=$1', [origin.runId])
       const next = await transaction(f, tx => queueFactoryRun(tx, f.userId, internalInput(f, `skill:${randomUUID()}`), null, undefined, origin.runId))
+      const { authorizeBlueprintWorker } = await import('../lib/factory/blueprint-authority')
+      const worker = await authorizeBlueprintWorker(pool, { userId: f.userId, workspaceId: f.workspaceId, runId: next.runId })
+      assert.equal(worker?.stage, 'execute')
+      assert.notEqual(worker?.taskId, f.task.id)
       const child = (await pool.query('SELECT "botId","agentDefinition" FROM agent_runs WHERE id=$1', [next.runId])).rows[0]
       assert.equal(child.botId, null)
       assert.equal(child.agentDefinition.repositoryAdmission.requestEventId, f.eventId)

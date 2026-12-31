@@ -85,7 +85,7 @@ const ownedEnv = { MIKKA_TEST_ACCOUNT_EMAIL: 'alexjiang20232024@gmail.com', MIKK
 const actorConfig = () => options(['--expected-build', 'a'.repeat(40), '--expected-worker-sha', 'b'.repeat(40),
   '--expected-worker-source', 'c'.repeat(40), '--output', '/tmp/unused-owned-mcp-report.json'])
 
-function ownedFixture({ collision = false, mismatch = false, failedCase = false, foreignPayer = false, paidFallback = false } = {}) {
+function ownedFixture({ collision = false, mismatch = false, failedCase = false, foreignPayer = false, invalidRecovery = false } = {}) {
   const owner = 'fixture-authorized-owner', workspace = '00000000-0000-4000-8000-000000000009'
   const accountHash = createHash('sha256').update(owner).digest('hex').slice(0, 16)
   const workspaceHash = createHash('sha256').update('personal-workspace\0' + workspace).digest('hex')
@@ -105,7 +105,7 @@ function ownedFixture({ collision = false, mismatch = false, failedCase = false,
       choices: [{ id: workspace, kind: 'personal' }], members: [{ userId: owner, role: 'admin', status: 'active' }] })
     if (path === '/api/rpc') {
       const body = JSON.parse(init.body); assert.deepEqual(body.args, [workspace])
-      if (body.action === 'model-api-keys.getApiKeys') return Response.json({ version: 1, ok: true, result: { apiKeyAfterQuota: paidFallback, keys: [] } })
+      if (body.action === 'model-api-keys.getApiKeys') return Response.json({ version: 1, ok: true, result: { quotaRecovery: invalidRecovery ? 'unknown' : 'owner_choice', keys: [] } })
       assert.equal(body.action, 'workspace.switchWorkspace')
       return Response.json({ version: 1, ok: true, result: { workspaceId: workspace } })
     }
@@ -156,11 +156,11 @@ test('one owned Codex task keeps its exact source, private fixture journal and n
 })
 
 test('worker mismatch, foreign payer and actual failed execution never retry or become a pass', async () => {
-  for (const change of [{ mismatch: true }, { paidFallback: true }, { foreignPayer: true }, { failedCase: true }]) {
+  for (const change of [{ mismatch: true }, { invalidRecovery: true }, { foreignPayer: true }, { failedCase: true }]) {
     const f = ownedFixture(change), report = await run(f.config, ownedEnv, f.dependencies)
-    assert.equal(report.status, 'failed'); assert.equal(f.startups(), change.mismatch || change.paidFallback ? 0 : 1)
+    assert.equal(report.status, 'failed'); assert.equal(f.startups(), change.mismatch || change.invalidRecovery ? 0 : 1)
     if (change.mismatch) { assert.equal(f.created.length, 0); assert.equal(report.failure, 'worker_mismatch') }
-    else if (change.paidFallback) { assert.equal(f.created.length, 0); assert.equal(report.failure, 'paid_fallback_enabled'); assert.equal(report.cleanup.sessionClosed, true) }
+    else if (change.invalidRecovery) { assert.equal(f.created.length, 0); assert.equal(report.failure, 'quota_recovery_unverified'); assert.equal(report.cleanup.sessionClosed, true) }
     else { assert.deepEqual(f.removed, [id]); assert.equal(report.cleanup.sessionClosed, true) }
   }
 })

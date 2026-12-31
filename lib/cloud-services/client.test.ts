@@ -6,7 +6,16 @@ import { CloudServiceError } from './errors'
 import { cloudJson, parseCloudToken, readCloudJson } from './transport'
 
 test('configured service and callback preserve the exact authority and mount', () => {
-  assert.equal(cloudServiceUrl(), 'https://app.aspectlylabs.com/mikka/cloud')
+  const origin = 'https://self.example'
+  const own = `${origin}/mikka/cloud`
+  const env = { BETTER_AUTH_URL: origin }
+  assert.equal(cloudServiceUrl(env), own)
+  assert.equal(cloudServiceUrl({ ...env, MIKKA_EDITION: 'community', MIKKA_CLOUD_URL: own }), own)
+  assert.equal(cloudServiceUrl({ MIKKA_EDITION: 'cloud' }), 'https://app.aspectlylabs.com/mikka/cloud')
+  for (const address of ['https://app.aspectlylabs.com/mikka/cloud', 'https://other.example/mikka/cloud', 'https://self.example/other', 'http://127.0.0.1:9999']) {
+    assert.throws(() => cloudServiceUrl({ ...env, MIKKA_CLOUD_URL: address }), { code: 'cloud_invalid_request' })
+  }
+  assert.equal(cloudServiceUrl({ BETTER_AUTH_URL: 'http://localhost:3100', MIKKA_CLOUD_URL: 'http://127.0.0.1:3200/cloud' }), 'http://127.0.0.1:3200/cloud')
   assert.deepEqual(selfHostedAddress({ BETTER_AUTH_URL: 'https://self.example', MIKKA_BASE_PATH: '/mikka' }), { origin: 'https://self.example', basePath: '/mikka', redirectUri: 'https://self.example/mikka/api/cloud/callback' })
   for (const address of ['https://user:password@self.example', 'https://self.example/mikka', 'http://not-loopback.example', 'https://self.example?next=elsewhere', 'data:text/plain,hello']) assert.throws(() => selfHostedAddress({ BETTER_AUTH_URL: address }), { code: 'cloud_invalid_request' })
   for (const path of ['//attacker.example/token', '/v1/../token', 'https://attacker.example', '/v1/%2e%2e']) assert.throws(() => cloudEndpoint('https://cloud.example', path))

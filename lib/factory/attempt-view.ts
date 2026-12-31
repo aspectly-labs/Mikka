@@ -1,4 +1,4 @@
-import type { FactoryOutcome, FactoryStage } from './contract';
+import type { FactoryStage } from './contract';
 import { maskFactoryNote } from './note-mask';
 import { publicFactoryStage, type FactoryPublicStage } from './public-flow';
 
@@ -10,7 +10,6 @@ export interface FactoryAttemptViewSource {
   stage: FactoryStage;
   position: number;
   runId: string | null;
-  reason: string;
   summary?: string | null;
   completionSummary?: string | null;
   requestEpoch?: string | null;
@@ -48,7 +47,7 @@ export function factoryAttemptTitle(...sources: readonly (string | null | undefi
 }
 
 const roleForStage = (stage: FactoryStage): FactoryAttemptRole => stage === 'spec' ? 'plan'
-  : stage === 'execute' ? 'implement' : ['review', 'verify', 'monitor'].includes(stage) ? 'review' : null;
+  : stage === 'execute' ? 'implement' : stage === 'review' ? 'review' : null;
 const CREATES_ATTEMPT = new Set(['repair', 'retry', 'adopt_retry', 'advance', 'resolve']);
 const REPAIR_FAILURES = new Set(['run_failed', 'factoryEvidenceMismatch']);
 
@@ -58,7 +57,6 @@ const REPAIR_FAILURES = new Set(['run_failed', 'factoryEvidenceMismatch']);
 export function projectFactoryAttempts(
   attempts: readonly FactoryAttemptViewSource[],
   transitions: readonly FactoryAttemptTransitionSource[] = [],
-  outcome?: FactoryOutcome,
 ): Map<string, FactoryAttemptPresentation> {
   const ordered = [...attempts].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
   const byId = new Map(ordered.map(attempt => [attempt.id, attempt]));
@@ -79,7 +77,7 @@ export function projectFactoryAttempts(
     const sameEpoch = Boolean(parent && (parent.requestEpoch ?? null) === (attempt.requestEpoch ?? null));
     const inherited = sameEpoch && parent ? result.get(parent.id) : undefined;
     const epoch = attempt.requestEpoch ?? null;
-    const stage = publicFactoryStage(attempt.stage, 'pending', false, outcome);
+    const stage = publicFactoryStage(attempt.stage, 'pending', false);
     let role = stage === 'triage' ? null : roleForStage(attempt.stage), revisionOf: string | null = null;
     if (role === 'implement' && transition?.kind !== 'request_epoch') {
       const repair = sameEpoch && (transition?.action === 'repair' ||
@@ -95,7 +93,8 @@ export function projectFactoryAttempts(
     result.set(attempt.id, {
       // A cancelled attempt still ran its original stage; status is a separate field.
       stage, role,
-      title: factoryAttemptTitle(attempt.summary, attempt.completionSummary, attempt.reason), revisionOf,
+      // A routing reason describes the host decision, not work reported by this worker.
+      title: factoryAttemptTitle(attempt.summary, attempt.completionSummary), revisionOf,
     });
     if (attempt.stage === 'execute' && attempt.runId) executions.set(epoch, attempt.id);
     previous = attempt;

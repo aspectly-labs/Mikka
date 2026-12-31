@@ -32,7 +32,7 @@ test('Factory flow routes accept only a freshly verified native or browser human
     } }),
     mock.module(new URL('../lib/db/index.ts', import.meta.url).href, { namedExports: { pool: { connect: async () => tx } } }),
     mock.module(new URL('../lib/factory/server.ts', import.meta.url).href, { namedExports: {
-      factoryHumanStore: { readTask: async (client: unknown, userId: string, id: string) => {
+      factoryHumanStore: { readFlowTask: async (client: unknown, userId: string, id: string) => {
         readTasks++
         assert.equal(client, tx); assert.equal(userId, 'owner')
         if (id !== taskId) throw new FactoryError('factoryNotFound')
@@ -56,7 +56,7 @@ test('Factory flow routes accept only a freshly verified native or browser human
   ]
   try {
     const route = await import('../app/api/factory/tasks/[taskId]/flow/route')
-    const body = { operation: 'approve_spec', input: { binding: { taskId, revision: 1 }, eventId: randomUUID() } }
+    const body = { operation: 'approve_spec', input: { specificationDigest: 'a'.repeat(64), binding: { taskId, revision: 1 }, eventId: randomUUID() } }
     const request = (headers: Record<string, string>, method: 'GET' | 'POST' = 'GET', input: unknown = body, id = taskId) => route[method](new Request(`${origin}/mikka/api/factory/tasks/${id}/flow`, {
       method, headers: { origin, 'content-type': 'application/json', ...headers }, ...(method === 'POST' ? { body: JSON.stringify(input) } : {}),
     }), { params: Promise.resolve({ taskId: id }) })

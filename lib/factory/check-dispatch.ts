@@ -19,10 +19,7 @@ export function observeFactoryCheckDispatch(
       if (
         existing ||
         !(error instanceof FactoryError) ||
-        ![
-          "factoryCheckHarnessUnavailable",
-          "factoryCheckCommandRequired",
-        ].includes(error.code)
+        error.code !== "factoryCheckHarnessUnavailable"
       )
         throw error;
 
@@ -33,7 +30,7 @@ export function observeFactoryCheckDispatch(
       const observed = parsed.data;
       const current = await store.read(userId, observed.binding.taskId);
       if (
-        ["review", "verify"].includes(current.task.stage) &&
+        current.task.stage === "review" &&
         current.task.status === "pending" &&
         isDeepStrictEqual(factoryBinding(current.task), observed.binding)
       ) {

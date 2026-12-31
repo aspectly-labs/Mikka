@@ -2,12 +2,13 @@
 
 import { withFreshSession } from '@/lib/fresh-session'
 import { pool } from '@/lib/db'
+import { ownerSettingsChanged, workspaceListChanged } from '@/lib/live/lists'
 import { requireUser } from '@/lib/issue-access'
 import type { ApiKeyView } from '@/lib/model-api-key-providers'
 import { detectApiKeyProtocol, testApiKeyConnection } from '@/lib/model-api-key-catalogue'
 import {
   addApiKey, apiKeyOwnerOf, listApiKeys, refreshApiKeyDaybreak, refreshApiKeyModels, removeApiKey,
-  setApiKeyAfterQuota, setApiKeyFeatures, setApiKeyWebSearch, updateApiKey as updateStoredApiKey,
+  setApiKeyFeatures, setApiKeyWebSearch, updateApiKey as updateStoredApiKey,
   type ApiKeyDaybreakRefreshResult, type ApiKeyOwner, type ApiKeysPage,
 } from '@/lib/model-api-keys'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
@@ -41,6 +42,13 @@ async function ownerForKey(current: Actor, id: string): Promise<ApiKeyOwner> {
   return current.userId
 }
 
+async function changeKey<T>(owner: ApiKeyOwner, change: (target: ApiKeyOwner) => Promise<T>) {
+  const value = await change(owner)
+  if (typeof owner === 'string') await ownerSettingsChanged(pool, owner)
+  else await workspaceListChanged(pool, owner.workspaceId, ['workspace_settings'])
+  return value
+}
+
 function readApiKeysPage({ userId, workspace, admin }: Actor) {
   return listApiKeys(pool, userId, workspace, admin)
 }
@@ -55,8 +63,8 @@ export async function getApiKeys(workspaceId?: string): Promise<SettingsActionRe
 export async function createApiKey(input: unknown, workspaceId?: string, options?: { share?: boolean }): Promise<SettingsActionResult<ApiKeyView>> {
   return withFreshSession(() => settingsWorkspaceAction(async () => {
     const current = await actor(workspaceId)
-    if (options?.share) return addApiKey(pool, workspaceOwner(current), input, { addedBy: current.userId })
-    return addApiKey(pool, current.userId, input)
+    return changeKey(options?.share ? workspaceOwner(current) : current.userId,
+      owner => addApiKey(pool, owner, input, options?.share ? { addedBy: current.userId } : undefined))
   }))
 }
 
@@ -69,19 +77,21 @@ function mutateApiKeysPage(workspaceId: string | undefined, mutate: (current: Ac
 }
 
 export async function updateApiKey(id: string, input: unknown, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return withFreshSession(() => mutateApiKeysPage(workspaceId, async current => updateStoredApiKey(pool, await ownerForKey(current, id), id, input)))
+  return withFreshSession(() => mutateApiKeysPage(workspaceId, async current =>
+    changeKey(await ownerForKey(current, id), owner => updateStoredApiKey(pool, owner, id, input))))
 }
 
 export async function deleteApiKey(id: string, workspaceId?: string): Promise<SettingsActionResult<{ removed: boolean }>> {
   return withFreshSession(() => settingsWorkspaceAction(async () => {
     const current = await actor(workspaceId)
-    return removeApiKey(pool, await ownerForKey(current, id), id)
+    return changeKey(await ownerForKey(current, id), owner => removeApiKey(pool, owner, id))
   }))
 }
 
 /** 重新获取模型 for one key; the page's list comes back with the result or the reason. */
 export async function refetchApiKeyModels(id: string, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return withFreshSession(() => mutateApiKeysPage(workspaceId, async current => refreshApiKeyModels(pool, await ownerForKey(current, id), id)))
+  return withFreshSession(() => mutateApiKeysPage(workspaceId, async current =>
+    changeKey(await ownerForKey(current, id), owner => refreshApiKeyModels(pool, owner, id))))
 }
 
 /** Refreshes OpenAI Trusted Access for Cyber (Daybreak) grants for one of the person's own API keys (#3315). */
@@ -92,10 +102,6 @@ export async function refreshApiKeyDaybreakAction(id: string, workspaceId?: stri
     const page = await readApiKeysPage(current)
     return { ...refreshed, page }
   })
-}
-
-export async function updateApiKeyAfterQuota(on: boolean, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return mutateApiKeysPage(workspaceId, current => setApiKeyAfterQuota(pool, current.userId, on))
 }
 
 export async function updateApiKeyWebSearch(on: boolean, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {

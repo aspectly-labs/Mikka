@@ -15,11 +15,12 @@ export type WorkspaceAccess = { role: 'owner' | 'admin' | 'member'; requireActiv
 export type WorkspaceGuard = <T>(ownerId: string, workspaceId: string | null, work: (access: WorkspaceAccess) => Promise<T>) => Promise<T>
 export type MessageGuard = (tx: PoolClient, ownerId: string, value: unknown) => Promise<void>
 export type IssueReader = (tx: PoolClient, ownerId: string, issueId: string) => Promise<{ id: string; title: string; status: string } | null>
-/** What one dispatch_task run made: the task (as the chat's task line shows it) and the request event behind it. */
-export type DispatchResult = { id: string; title: string; status: string; identifier: string | null; eventId?: string; requestedBy?: string; runId?: string; continued?: true }
-/** How each run is set up beyond the request: the Environment, model and effort, machine size and the thread's organize. */
-export type DispatchRun = Pick<Definition, 'environmentId' | 'model' | 'machineSize' | 'runs'>
-export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'webhook'; single?: true; thread?: string; run?: DispatchRun; /** Host-derived, never a schedule form field. */ codeReview?: true }
+/** A private Foreman turn is never a board task or a link to one. */
+export type DispatchResult = { title: string; requestedBy: string } & (
+  | { threadId: string; turnRequestId: string; continued?: true; id?: never; eventId?: never }
+  | { id: string; status: string; identifier: string | null; eventId: string; threadId?: never }
+)
+export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'webhook'; single?: true; thread?: string; environmentId?: string; /** Host-derived, never a schedule form field. */ codeReview?: true }
 /** What started a run: a GitHub event and the indexes of the triggers that took it, or the webhook requests it batched. */
 export type OccurrenceTrigger = { event: GitHubAutomationEvent | LinearAutomationEvent | SlackAutomationEvent; triggers: number[] } | { webhook: { requests: WebhookRequest[] } }
 /** One finished run to post: the automation, how it ended, and the task it made or added to. */
@@ -32,11 +33,10 @@ export type RunNotice = {
 type RunWhenInput = { ownerId: string; workspaceId: string; condition: string; event: string }
 /**
  * dispatch_task's two host seams. `check` re-authorizes the creator's request at create, update, resume and every run
- * (403 when it no longer holds: the run fails and says so). `dispatch` creates and hands over the task through the
- * ordinary 创建并派发 path; it is idempotent per occurrence. `changed` publishes the workspace's schedule list.
+ * (403 when it no longer holds). `dispatch` submits once per occurrence through the runner's Factory. `changed` publishes the workspace's schedule list.
  */
 export type AutomationSeams = {
-  check?: (tx: PoolClient, ownerId: string, workspaceId: string, task: DispatchTask) => Promise<void>
+  check?: (tx: PoolClient, ownerId: string, workspaceId: string, task: DispatchTask, environmentId?: string) => Promise<void>
   dispatch?: (input: DispatchInput) => Promise<DispatchResult>
   changed?: (tx: PoolClient, workspaceId: string) => Promise<void>
   /** The Linear team IDs the person's own Linear connection can see, or null without one. */
@@ -49,9 +49,9 @@ export type AutomationSeams = {
   repository?: (workspaceId: string, repository: string) => Promise<boolean>
   /** Whether the workspace still has this Environment, not archived. */
   environment?: (workspaceId: string, environmentId: string, ownerId: string) => Promise<boolean>
-  /** Whether the person may still send to this thread (its root run) in the workspace. */
-  thread?: (ownerId: string, workspaceId: string, threadId: string) => Promise<boolean>
-  /** The person's Coordinator chat in a workspace, which a page-made automation reports to; null without one. */
+  /** A schedule cannot steer another person's thread or another Factory. */
+  thread?: (ownerId: string, workspaceId: string, threadId: string, task: DispatchTask) => Promise<boolean>
+  /** The default chat for an unassigned automation in this workspace, or null without one. */
   chat?: (ownerId: string, workspaceId: string) => Promise<string | null>
   /** A trigger's one-sentence condition against the event: true, false, or null when no answer could be had. */
   runWhen?: (input: RunWhenInput) => Promise<boolean | null>
@@ -121,7 +121,7 @@ export const MAX_ATTEMPTS = 3
 // The frozen request key is internal; keep the existing tool-response fields.
 export const SCHEDULE_COLUMNS = 'id,owner_id,run_as_user_id,workspace_id,bot_id,visibility,source_event_id,request_id,definition,request_definition,status,status_before_delete IS NOT NULL AS deleted,version,next_at,disabled_reason,webhook_key_hash IS NOT NULL AS webhook_key_set,folder,tags,created_at,updated_at'
 /** A run that fails one of these lost its creator's authority: the automation is paused with the code as its reason. */
-export const AUTHORITY_LOST = new Set(['scheduleStandingTaskUnavailable','scheduleWorkspaceAccessDenied','scheduleOwnerUnavailable','scheduleConversationUnavailable','scheduleBotUnavailable','scheduleRepositoryUnavailable','scheduleLinearUnavailable','scheduleSlackUnavailable','scheduleDeviceUnavailable','scheduleProfileUnavailable','scheduleEnvironmentUnavailable','scheduleThreadUnavailable','scheduleRunAsUnavailable'])
+export const AUTHORITY_LOST = new Set(['scheduleStandingTaskUnavailable','scheduleWorkspaceAccessDenied','scheduleOwnerUnavailable','scheduleConversationUnavailable','scheduleBotUnavailable','scheduleRepositoryUnavailable','scheduleLinearUnavailable','scheduleSlackUnavailable','scheduleDeviceUnavailable','scheduleEnvironmentUnavailable','scheduleThreadUnavailable','scheduleRunAsUnavailable'])
 /** Runs that count toward maxRunsPerDay: queued, running and finished, not skipped or cancelled. */
 export const COUNTED = "status IN ('pending','running','succeeded','failed')"
 

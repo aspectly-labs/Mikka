@@ -119,11 +119,10 @@ export async function readExecutionFacts(userId: string, botId: string, from?: E
  */
 export function modelListText(facts: Pick<ExecutionFacts, 'order'>): string {
   if (!facts.order) return ''
-  const { location, entries } = facts.order
-  if (!entries.length) return 'Allowed models (优先使用的模型): none yet. dispatch_run returns a card that leads to adding a subscription or an API key.'
-  const place = location === 'cloud' ? '运行位置 云端: their E2B cloud, then a server, then a computer' : '运行位置 本地: a server, then a computer'
+  const { entries } = facts.order
+  if (!entries.length) return 'Allowed models (优先使用的模型): none yet. The person can configure Workers in settings.'
   return [
-    `Allowed models (优先使用的模型), in order; a new thread tries only the entries of the Agent it was dispatched to, never the other Agent's (${place}). dispatch_run and dispatch_bot_computer take only these. Models are admitted by their credential's enabled catalogue. On computers and servers, subscription runs need the installed Agent and subscription injection support; a reported subscription preflight failure blocks that device:`,
+    "Allowed models (优先使用的模型), for reference only. The Factory uses each assigned Worker’s saved machine, Agent, model, effort and account. Never select a substitute.",
     ...entries.map((entry, index) => `${index + 1}. ${entry.agent} (${entry.harness}) ${entry.model} · ${entry.provider} ${entry.source === 'subscription' ? 'subscription' : 'API key (its models are the provider\'s list; a machine needs only the Agent)'} · runs on: ${entry.places.length ? entry.places.join(', ') : 'nowhere yet'}${entry.unsupported?.length ? ` · not on: ${entry.unsupported.join('; ')}` : ''}`),
   ].join('\n')
 }
@@ -141,14 +140,14 @@ export function executionContextText(facts: ExecutionFacts): string {
     const { entries, credentials } = facts.order
     lines.push(credentials.length
       ? `Connected for threads: ${credentials.map(item => `${item.provider} ${item.kind === 'subscription' ? 'subscription' : 'API key'}`).join(', ')}.`
-      : 'No subscription or API key is connected for threads; dispatch_run returns a card that leads to adding one.')
+      : 'No subscription or API key is connected for threads. The person can check their Worker settings.')
     // The list itself is in the cached prefix (modelListText); here only what changes from turn to turn.
     const blocked = entries.map((entry, index) => ({ entry, index })).filter(item => item.entry.block)
     if (entries.length) lines.push(blocked.length
-      ? `Allowed models that cannot run right now: ${blocked.map(item => `${item.index + 1}. ${item.entry.agent} ${item.entry.model} (${item.entry.block})`).join('; ')}. The others can.`
-      : 'Every allowed model can run now.')
+      ? `Allowed models that cannot run right now: ${blocked.map(item => `${item.index + 1}. ${item.entry.agent} ${item.entry.model} (${item.entry.block})`).join('; ')}.`
+      : 'No listed model is marked blocked.')
   }
-  if (facts.e2b !== null) lines.push(facts.e2b ? 'The person has their own E2B key, so cloud runs are possible.' : 'The person has no E2B key: nothing runs in the cloud until they add one, so 运行位置 云端 uses a server or a computer.')
+  if (facts.e2b !== null) lines.push(facts.e2b ? 'The person has their own E2B key.' : 'The person has no E2B key.')
   if (facts.hosted && !['ready', 'usage_in_progress', 'usage_concurrency_limit', 'usage_cost_unavailable'].includes(facts.hosted)) lines.push(`Mikka 默认 (the model for Bot chats) cannot answer right now: ${facts.hosted}. The person sees this on the chat.`)
   if (!lines.length) return ''
   lines.push('These are already known: do not ask the person about them; use them, and the tools, to act.')

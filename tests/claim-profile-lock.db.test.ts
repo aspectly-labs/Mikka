@@ -49,9 +49,10 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
   } })
   let externalRequests = 0
   t.mock.method(globalThis, 'fetch', async () => { externalRequests++; throw new Error('This fixture permits no external request') })
-  const [{ pool: app }, { workspacePool: workspace }, profiles, { bindAgentToConnection }, { queueCloudRun }, claims, { rebindExecutionDevice }, { authorizedClaimResponse }] = await Promise.all([
+  await (await import('./support/coordinator-wake')).isolateCoordinatorWakes(t)
+  const [{ pool: app }, { workspacePool: workspace }, profiles, { bindAgentToConnection }, { queueFactoryCloudRun }, claims, { rebindExecutionDevice }, { authorizedClaimResponse }] = await Promise.all([
     import('../lib/db'), import('../lib/workspace-db'), import('../lib/factory/agent-profile'),
-    import('../lib/model-dispatch'), import('../lib/computer/queue-run'), import('../lib/computer/claim'),
+    import('../lib/model-dispatch'), import('../lib/factory/queue-cloud'), import('../lib/computer/claim'),
     import('../lib/execution-identity'), import('../lib/run-claim-response'),
   ])
   appPool = app; workspacePool = workspace
@@ -139,7 +140,7 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
       assert.equal(selection.target.kind, 'cloud')
       const bindingId = await bindAgentToConnection(pool, scope, agentId, harness, connection, model)
       phase('queue')
-      const { runId } = await queueCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Inspect repository', body: 'Local fixture only', model, subscriptionBindingId: bindingId, agentProfile: selection.agentProfile, readOnly: true })
+      const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, title: 'Inspect repository', body: 'Local fixture only', model, subscriptionBindingId: bindingId, agentProfile: selection.agentProfile, readOnly: true })
       phase('handoff')
       const threadDevice = randomUUID()
       await pool.query('INSERT INTO devices (id,"ownerId",name,kind,enabled) VALUES ($1,$2,\'Fixture thread\',\'cloud\',true)', [threadDevice, ownerId])
@@ -182,6 +183,17 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
     assert.ok(allowanceCalls > before, 'fresh allowance admission remains before the locked Profile check')
     assert.equal(measured.sample.phases.claim.repeatedRunReads, 0, 'the complete already-locked row is used without a second run read')
     assert.equal(externalRequests, 0)
+  })
+  for (const change of ['removed', 'replaced'] as const) await t.test(`an account ${change} before the worker lock cannot lease the earlier subscription`, async () => {
+    const f = await fixture(), run = await f.prepare()
+    const claimed = await claims.claimCloudRun(pool, f.actor, run.runId, run.threadDevice, new Date(Date.now() + 60_000), run.bindingId, async tx => {
+      const replacement = change === 'replaced' ? { credits: { model: 'fixture/model' } } : {}
+      await tx.query(`UPDATE agent_runs SET "agentDefinition"=("agentDefinition"-'subscription'-'agentProfile') || $2::jsonb WHERE id=$1`, [run.runId, replacement])
+      if (change === 'replaced') return { definition: run.definition }
+    }, undefined, false)
+    assert.equal(claimed, null)
+    await unchanged(run.runId)
+    assert.deepEqual((await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [run.runId])).rows[0].agentDefinition, run.definition)
   })
   await t.test('a beforeClaim write is observed and rolled back on Profile denial', async () => {
     const f = await fixture(), run = await f.prepare()

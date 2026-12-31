@@ -35,6 +35,7 @@ test('five issue-list snapshots: v2 proves the writer and repeated delivery are 
   const { sendLiveTargets } = await import('../lib/live/publish')
   const { ownerLiveScope } = await import('../lib/live/owner-scope')
   const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid'
   process.env.DEVICE_GATEWAY_PUSH_SECRET = 'fixture-only-live-revision'
   const pushed: LiveInvalidation[][] = []
@@ -108,6 +109,7 @@ test('a revision rises once per publish across its fan-out and a reader sees the
   const { resetLiveRevisionFallback } = await import('../lib/live/notify')
   const { liveChannelId } = await import('../lib/live/scope')
   const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid'
   process.env.DEVICE_GATEWAY_PUSH_SECRET = 'fixture-only-live-revision'
   const group = randomUUID(), workspaceId = randomUUID()
