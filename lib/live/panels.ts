@@ -11,7 +11,7 @@ import { liveGatewayConfig, type LiveScope } from './scope'
 import { batchStreamInvalidation } from './stream-batch'
 import { wakeTokens, wakeWorkflowAfterCommit } from '../workflow-wake'
 import { armDueTimerAfterCommit } from '../due-timer'
-import { notifyThreadStreamAfterCommit } from '../interop/thread-stream'
+import { publishThreadStreamWithPool } from '../interop/thread-stream'
 
 type Database = Pick<PoolClient, 'query'>
 type Source = { id: string; userId: string; workspaceId: string }
@@ -92,7 +92,7 @@ export async function documentLiveWorkspace(database: Database, workspaceDatabas
   return targets.find(target => target.scope.ownerId === viewerId)?.scope.workspaceId ?? null
 }
 
-export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, change: 'run' | 'thread' | 'title') {
+async function resolveRunLiveState(database: Database, workspaceDatabase: Database, runId: string, change: 'run' | 'thread' | 'title') {
   const kind = change === 'run' ? 'run' : 'thread'
   // Only the unique dispatcher of a child thread may cross tasks.
   const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",r."issueId",t.id AS "threadId",
@@ -112,7 +112,7 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
   const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; issueId: string | null; threadId: string | null; parents: string[] }>(
     source.sql, source.params,
   )
-  if (!run) return []
+  if (!run) return { targets: [], streamKeys: [runId] }
   const references = await threadLiveReferences(database, workspaceDatabase, [runId, ...run.parents], run.userId)
   const targets = new Map<string, { scope: LiveScope; events: LiveInvalidation[] }>()
   for (const reference of references) {
@@ -132,21 +132,26 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
       if (run.issueId) target.events.push({ kind: 'task_run_list', id: reference.workspaceId })
     }
   }
-  return [...targets.values()]
+  const streamKeys = [runId, ...(run.threadId ? [run.threadId] : []), ...run.parents]
+  return { targets: [...targets.values()], streamKeys }
+}
+
+export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, change: 'run' | 'thread' | 'title') {
+  return (await resolveRunLiveState(database, workspaceDatabase, runId, change)).targets
 }
 
 /** A run's panels (its owner) and its issue's thread list (the issue's members), one request per channel. */
-async function runChangeTargets(database: Database, workspaceDatabase: Database, runId: string) {
-  const targets = await runLiveTargets(database, workspaceDatabase, runId, 'run')
+async function runChangeState(database: Database, workspaceDatabase: Database, runId: string) {
+  const { targets, streamKeys } = await resolveRunLiveState(database, workspaceDatabase, runId, 'run')
   const { rows: [run] } = await database.query<{ issueId: string | null }>('SELECT "issueId" FROM agent_runs WHERE id=$1', [runId])
-  if (!run?.issueId) return targets
+  if (!run?.issueId) return { targets, streamKeys }
   const merged = new Map(targets.map(target => [JSON.stringify(target.scope), target]))
   for (const target of await issueAudienceTargets(database, workspaceDatabase, [run.issueId], 'issue_threads')) {
     const key = JSON.stringify(target.scope)
     const current = merged.get(key)
     if (current) current.events.push(...target.events); else merged.set(key, target)
   }
-  return [...merged.values()]
+  return { targets: [...merged.values()], streamKeys }
 }
 
 export const documentChanged = (executor: object, issueId: string) => {
@@ -162,8 +167,11 @@ export const runChanged = (executor: object, runId: string) => {
   // Publication retries wake on a committed run transition instead of waiting for the next backoff.
   wakeWorkflowAfterCommit(executor, wakeTokens.runPublication(runId))
   armDueTimerAfterCommit(executor, 'run-recovery')
-  notifyThreadStreamAfterCommit(executor, runId, 'status')
-  return publishLiveTargets(executor, `run:${runId}`, (database, workspace) => runChangeTargets(database, workspace, runId))
+  return publishLiveTargets(executor, `run:${runId}`, async (database, workspace) => {
+    const { targets, streamKeys } = await runChangeState(database, workspace, runId)
+    await publishThreadStreamWithPool(database, runId, { kind: 'status', runId, extraKeys: streamKeys })
+    return targets
+  })
 }
 /** Private titles update the owner's open detail and lists in one delivery. */
 export const threadTitleChanged = (executor: object, runId: string) =>
@@ -171,12 +179,12 @@ export const threadTitleChanged = (executor: object, runId: string) =>
 
 /** Stream chunks use a separate key so one final state change need not wait for the text cadence. */
 export async function threadChanged(executor: object, runId: string) {
-  notifyThreadStreamAfterCommit(executor, runId, 'delta')
   if (!liveGatewayConfig(runtimeEnv())) return
   const databaseScope = databaseCommitScope(executor)
   return afterLiveCommit(executor, `thread:${runId}`, (database, workspace) =>
     batchStreamInvalidation(databaseScope, runId, async () => {
-      const targets = await runLiveTargets(database, workspace, runId, 'thread')
+      const { targets, streamKeys } = await resolveRunLiveState(database, workspace, runId, 'thread')
+      await publishThreadStreamWithPool(database, runId, { kind: 'delta', runId, extraKeys: streamKeys })
       await sendLiveTargets(database, targets)
     }))
 }

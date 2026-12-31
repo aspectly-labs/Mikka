@@ -1,6 +1,5 @@
-import { afterDatabaseCommit, canObserveDatabaseCommit } from '@/lib/db/commit-effects'
+import type { PoolClient } from 'pg'
 import { notifyChannel, subscribeSharedCallback, THREAD_STREAM_CHANNEL } from '@/lib/db/listen'
-import { withoutDatabaseClient } from '@/lib/db/request-scope'
 import { readEnv } from '@/lib/env/server'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -12,6 +11,7 @@ export type ThreadStreamSignal = {
 }
 
 type Listener = (signal: ThreadStreamSignal) => void
+type QueryExecutor = Pick<PoolClient, 'query'>
 
 const listenersByKey = new Map<string, Set<Listener>>()
 
@@ -112,8 +112,7 @@ export function publishThreadStream(
   const at = new Date().toISOString()
   const runId = signal.runId ?? id
   const ids = [...new Set([id, runId, ...(signal.extraKeys ?? [])].filter(Boolean))]
-  const payload: ThreadStreamSignal = { kind: signal.kind, runId, at }
-  dispatchLocal(ids, payload)
+  dispatchLocal(ids, { kind: signal.kind, runId, at })
 
   if (!readEnv('MIKKA_DATABASE_URL') || !UUID_RE.test(runId)) return
   void loadAppPool()
@@ -123,47 +122,24 @@ export function publishThreadStream(
     })
 }
 
-async function resolveThreadStreamKeys(runId: string): Promise<string[]> {
-  if (!readEnv('MIKKA_DATABASE_URL') || !UUID_RE.test(runId)) return [runId]
-  try {
-    const [{ eq }, { db }, { agentRuns }] = await Promise.all([
-      import('drizzle-orm'),
-      import('@/lib/db/request-scope'),
-      import('@/lib/db/schema'),
-    ])
-    if (typeof db?.select !== 'function') return [runId]
-    const [row] = await db
-      .select({
-        threadId: agentRuns.threadId,
-        retryOf: agentRuns.retryOf,
-        continuesRunId: agentRuns.continuesRunId,
-        parentRunId: agentRuns.parentRunId,
-      })
-      .from(agentRuns)
-      .where(eq(agentRuns.id, runId))
-      .limit(1)
-    if (!row) return [runId]
-    return [runId, row.threadId, row.retryOf, row.continuesRunId, row.parentRunId].filter((value): value is string => Boolean(value))
-  } catch (error) {
-    console.warn(JSON.stringify({ event: 'thread_stream_keys_unavailable', error: error instanceof Error ? error.name : 'unknown' }))
-    return [runId]
-  }
-}
-
 /**
- * Schedules a cross-replica PG `NOTIFY` after commit covering both `runId` and
- * its durable `thread_id`/parent/continuation IDs so open SSE streams wake for
- * continuation turns initiated from Web, Slack, Linear, Eve, or Automations.
+ * Dispatches locally and awaits PG `NOTIFY` on the caller's post-commit pool
+ * (reusing `afterLiveCommit`'s detached pool & `scheduleLive` lifecycle with zero extra queries).
  */
-export function notifyThreadStreamAfterCommit(
-  executor: object,
-  runId: string,
-  kind: ThreadStreamSignal['kind'],
-): void {
-  if (!UUID_RE.test(runId) || !canObserveDatabaseCommit(executor)) return
-  afterDatabaseCommit(executor, `thread-stream:${kind}:${runId}`, () =>
-    withoutDatabaseClient(async () => {
-      const keys = await resolveThreadStreamKeys(runId)
-      publishThreadStream(runId, { kind, runId, extraKeys: keys })
-    }))
+export async function publishThreadStreamWithPool(
+  database: QueryExecutor,
+  id: string,
+  signal: Omit<ThreadStreamSignal, 'at' | 'runId'> & { runId?: string; extraKeys?: readonly string[] },
+): Promise<void> {
+  const at = new Date().toISOString()
+  const runId = signal.runId ?? id
+  const ids = [...new Set([id, runId, ...(signal.extraKeys ?? [])].filter(Boolean))]
+  dispatchLocal(ids, { kind: signal.kind, runId, at })
+
+  if (!readEnv('MIKKA_DATABASE_URL') || !UUID_RE.test(runId) || typeof database?.query !== 'function') return
+  try {
+    await notifyChannel(database, THREAD_STREAM_CHANNEL, ids)
+  } catch (error) {
+    console.warn(JSON.stringify({ event: 'thread_stream_notify_unavailable', error: error instanceof Error ? error.name : 'unknown' }))
+  }
 }
