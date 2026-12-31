@@ -2,6 +2,7 @@ import 'server-only'
 import type { Pool } from 'pg'
 import type { ExecutionIdentity } from '@/lib/execution-identity'
 import { deviceMachineKind } from '@/lib/thread-machine'
+import { byoE2BKeyEnabled } from '@/lib/secrets/flag'
 
 type ExecutionIdentityLabels = {
   workspace: { name: string } | null
@@ -34,7 +35,7 @@ export async function executionIdentityLabels(pool: Pool, workspacePool: Pool, v
   const mcpIds = ids('mcp').filter(isUuid)
   const people = uniq([identity.requester, identity.botOwner, identity.executionPrincipal, identity.outputOwner,
     ...bindings.map(item => item.ownerId), ...accounts.map(item => item.ownerId)])
-  const usesE2b = bindings.some(item => item.kind === 'e2b' && item.ownerId === viewerId) || accounts.some(item => item.kind === 'e2b' && item.ownerId === viewerId)
+  const usesE2b = byoE2BKeyEnabled() && (bindings.some(item => item.kind === 'e2b' && item.ownerId === viewerId) || accounts.some(item => item.kind === 'e2b' && item.ownerId === viewerId))
   const [workspace, users, devices, subscriptions, keys, mcp, e2b] = await Promise.all([
     identity.workspaceId && isUuid(identity.workspaceId)
       ? workspacePool.query<{ name: string }>('SELECT name FROM mikka_workspaces WHERE id=$1', [identity.workspaceId]).then(result => result.rows[0] ?? null) : null,
