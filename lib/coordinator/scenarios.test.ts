@@ -96,7 +96,7 @@ test('Mikka 默认 out of points: the model is told, threads never claim to run 
   assert.doesNotMatch(system, /the run uses Mikka's default model/, 'the rule decision 2026-11-02-1400 replaced is gone')
   assert.match(system, /saved machine, Agent, account, model and reasoning effort/)
   assert.match(String(tools.dispatch_run.description), /If unavailable, do not pick a substitute/)
-  assert.match(String(tools.dispatch_run.description), /adding a subscription or key/)
+  assert.match(String(tools.dispatch_run.description), /configuring a model, credential, or computer/)
 })
 
 test('a request naming an Agent cannot override Worker settings through Bot tool input', async () => {
