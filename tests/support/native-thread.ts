@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { deviceForemanCommand } from '@mikka/protocol/device'
 import { createHash } from 'node:crypto'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
@@ -10,13 +10,13 @@ import { messageReferences } from '../../lib/composer-references'
 import { ensureCoordinatorBot } from '../../lib/computer/auto-runtime'
 import { assertCredentialSafeChat } from '../../lib/credentials/chat-guard'
 import { pool } from '../../lib/db'
-import { agentRuns, agents } from '../../lib/db/schema'
+import { agentRuns, agents, bots } from '../../lib/db/schema'
 import { readOrder } from '../../lib/model-order-candidates'
 import { unavailableReferences } from '../../lib/message-references'
 import { factoryEventId } from '../../lib/factory/event-id'
 import { withFactoryTransaction } from '../../lib/factory/transaction'
 import { withProjectResourceLease } from '../../lib/project-resources/store'
-import { readOwnedBotEnvironment, readOwnedBotForEnvironment } from '../../lib/tenant-data/bot-ownership'
+import { readOwnedBotEnvironment } from '../../lib/tenant-data/bot-ownership'
 import { enqueueThreadWorker, wakeThreadExecution } from '../../lib/threads/standalone'
 import { seedWorkerAssignments } from './worker-routing'
 import type { TaskDestination } from '../../lib/task-destination'
@@ -42,8 +42,17 @@ async function resolveStartThreadBinding(
     return { botId: requestedBotId, environmentId: boundEnv }
   }
   if (requestedEnvironmentId !== null) {
-    const bot = await readOwnedBotForEnvironment(pool, owner, requestedEnvironmentId)
-    if (!bot) throw new ActionFailureError('botNotFound')
+    const [bot, another] = await drizzle(pool)
+      .select({ id: bots.id, environmentId: bots.environmentId })
+      .from(bots)
+      .where(and(
+        eq(bots.ownerId, owner.ownerId),
+        eq(bots.workspaceId, owner.workspaceId),
+        eq(bots.environmentId, requestedEnvironmentId),
+        isNull(bots.archivedAt),
+      ))
+      .limit(2)
+    if (!bot || another) throw new ActionFailureError('botNotFound')
     return { botId: bot.id.toLowerCase(), environmentId: requestedEnvironmentId }
   }
   // Default Coordinator bootstrap can create the workspace's default Environment.

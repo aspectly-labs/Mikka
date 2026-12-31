@@ -157,7 +157,7 @@ export const documentChanged = (executor: object, issueId: string) => {
   armDueTimerAfterCommit(executor, 'run-recovery')
   return issueChanged(executor, 'issue_document', issueId)
 }
-/** An issue's thread list changed (for example, a thread was linked, moved or unlinked). */
+/** An issue's thread list changed (for example, a thread was linked, moved or unlinked). @internal */
 export const issueThreadsChanged = (executor: object, issueId: string) => issueChanged(executor, 'issue_threads', issueId)
 /** A semantic run write also wakes the already mounted immediate parent of a new continuation,
  * and its issue's thread list for every member who can see the issue. */

@@ -11,6 +11,7 @@ function trimTrailingSlash(value: string): string {
   return end === value.length ? value : value.slice(0, end)
 }
 
+/** @internal */
 export function isOfficialServer(serverUrl: string): boolean {
   return serverUrl === OFFICIAL_SERVER
 }

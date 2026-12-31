@@ -155,7 +155,7 @@ export function chainChunks<T extends { runId: string; chunk: Record<string, unk
 
 export type ThreadQuestionAnswer = { id: string; question: string }
 
-export type ThreadItem =
+type ThreadItem =
   | { kind: 'agent'; id: string; text: string; at: number }
   | { kind: 'steps'; id: string; count: number; steps: ThreadStep[]; at: number }
   | { kind: 'error'; id: string; text: string; at: number }
@@ -165,7 +165,7 @@ export type ThreadItem =
   | { kind: 'person'; id: string; text: string; author: string; image?: string | null; mine: boolean; at: number; answer?: ThreadQuestionAnswer }
 
 /** A person's message in a thread (`run_messages`): keyed by the id the client minted when it sent it, else its own. */
-export type ThreadPersonMessage = { id: string; submissionId?: string | null; text: string; author: string; image?: string | null; mine: boolean; at: Date | string; answer?: ThreadQuestionAnswer; systemEvent?: import('@mikka/protocol/slash-commands').SystemEventData }
+type ThreadPersonMessage = { id: string; submissionId?: string | null; text: string; author: string; image?: string | null; mine: boolean; at: Date | string; answer?: ThreadQuestionAnswer; systemEvent?: import('@mikka/protocol/slash-commands').SystemEventData }
 
 /** The people's messages as the conversation layer orders them: the id their unsent bubble had, so nothing remounts. */
 function threadPeople(messages: readonly ThreadPersonMessage[]): PersonMessage[] {
@@ -177,6 +177,7 @@ function threadPeople(messages: readonly ThreadPersonMessage[]): PersonMessage[]
  * A thread as one conversation: the runs' chunks folded by the conversation layer (lib/conversation/fold.ts), people's
  * messages put in their place (lib/conversation/interleave.ts), consecutive tool calls folded into one "N steps" line.
  * The server's reads (the phone's thread, a fork's context) and the page's live updates go through the same fold.
+ * @internal
  */
 export async function threadItems(
   chunks: readonly { chunk: Record<string, unknown>; at: Date | string; runId?: string }[],

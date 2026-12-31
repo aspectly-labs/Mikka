@@ -4,7 +4,7 @@ import coreDefinition from './core-blueprint.json'
 import { digest } from '@/lib/agent-kit/definition'
 import { FACTORY_OUTCOMES, FACTORY_STAGES, type FactoryStage } from './contract'
 
-/** MIT Open Factory Spec v0.2.0 declarative blueprint schemas, defaults, digest, YAML, and flattener. */
+/** MIT Open Factory Spec v0.2.0 declarative blueprint schemas, defaults, digest, YAML, and flattener. @internal */
 export const OPEN_FACTORY_SPEC_VERSION = '0.2.0' as const
 const TERMINAL_TARGET = 'completed' as const
 
@@ -144,6 +144,7 @@ export type FactoryBlueprint = z.infer<typeof factoryBlueprintSchema>
 // deployed graph against the handlers we have before admitting any requests.
 // Every runnable stage needs one owner. An unsupported node is a configuration
 // error, never an instruction to skip part of the workflow.
+/** @internal */
 export function executableBlueprint(input: unknown): FactoryBlueprint {
   const definition = factoryBlueprintSchema.parse(input)
   const nodes = flattenBlueprintStages(definition)

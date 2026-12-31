@@ -10,7 +10,8 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const DEFAULT_MODEL_URLS = [11434, 1234].map(port => `http://127.0.0.1:${port}/v1`)
 
 /** Accept any loopback HTTP `/v1` model server on an unprivileged port (> 1023),
- * matching `packages/daemon/src/local-cli.ts` without ever leaving loopback. */
+ * matching `packages/daemon/src/local-cli.ts` without ever leaving loopback.
+ * @internal */
 export function localModelBaseUrl(candidate: string): string | null {
   const url = URL.parse(candidate.trim())
   if (!url || url.protocol !== 'http:' || !LOOPBACK_HOSTS.has(url.hostname)
@@ -34,6 +35,7 @@ function resolveModelEndpoints(endpoints?: readonly string[]): string[] {
   return [...valid]
 }
 
+/** @internal */
 export async function deviceModels(request = fetch, endpoints?: readonly string[]): Promise<DeviceModel[]> {
   const models = await Promise.allSettled(resolveModelEndpoints(endpoints).map(async url => {
     const response = await request(url + '/models', { redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(3000) })

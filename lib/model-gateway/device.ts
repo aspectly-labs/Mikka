@@ -6,6 +6,7 @@ import { createLoopbackDeviceChatModel } from './litellm-client'
 
 // Only the disposable, authenticated Eve child has these parameters.
 // A server process cannot substitute its model or credentials for the device.
+/** @internal */
 export function deviceProvider(env: EnvMap = runtimeEnv()) {
   if (env.MIKKA_DEVICE_FOREMAN !== '1') return null
   const model = env.MIKKA_LOCAL_MODEL

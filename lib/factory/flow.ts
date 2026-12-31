@@ -6,7 +6,7 @@ import type { FactoryTask } from './store'
 
 /** A submitted review and an occupied review are different facts. Waiting
  * or blocked work keeps its lease protections but cannot skip a future check.
- * A repair may close a finding once, only for the same owner request. */
+ * A repair may close a finding once, only for the same owner request. @internal */
 export async function factoryReviewPerformed(tx: Pick<PoolClient, 'query'>, task: Pick<FactoryTask, 'id'>) {
   const { rows: [row] } = await tx.query(`SELECT EXISTS(
     SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"

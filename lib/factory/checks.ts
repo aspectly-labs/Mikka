@@ -165,7 +165,7 @@ async function factoryRequestContext(tx: Query, task: FactoryTask) {
   return { repair, request: consumedAnswer };
 }
 
-export async function currentFactoryRequest(tx: Query, task: FactoryTask) {
+/** @internal */ export async function currentFactoryRequest(tx: Query, task: FactoryTask) {
   return (await factoryRequestContext(tx, task)).request;
 }
 

@@ -5,7 +5,7 @@ import { threadModelChoice, threadModelKey } from '../thread-model-choice'
 import { verifiedDelegation } from './foreman-decision'
 import { randomUUID } from 'node:crypto'
 import { factoryChanged } from '../live/factory'
-import type { Pool, PoolClient } from 'pg'
+import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { requiresSpecApproval } from './flow'
 import { FactoryError, factoryOutcome } from './contract'
@@ -32,20 +32,6 @@ export async function factoryContinuationSource(tx: Pick<PoolClient, 'query'>, t
     SELECT $1,$2,$3,$4,'user_message',$5,$6,'background',now(),"createdAt" FROM coordinator_events WHERE id=$7
     ON CONFLICT DO NOTHING`, [id, task.userId, task.botId, task.issueId, `thread-source:${id}`,
     JSON.stringify({ text: source.payload.text, source: 'thread_continuation', previousRunId, originEventId: sourceEventId, postedToChat: true }), sourceEventId])
-  return id
-}
-
-/** For a direct owner HTTP action. This must never be called with an agent's
- * generated note; Coordinator callers instead pass their original event. */
-export async function recordOwnerFactoryContinuation(pool: Pool, userId: string, runId: string, text: string) {
-  const { rows: [source] } = await pool.query(`SELECT t."botId",t."issueId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
-    JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
-    WHERE r.id=$1 AND t."userId"=$2`, [runId, userId])
-  if (!source) return undefined
-  const id = randomUUID()
-  await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,tier,"deliveredAt")
-    VALUES($1,$2,$3,$4,'user_message',$5,$6,'background',now()) ON CONFLICT DO NOTHING`, [id, userId, source.botId, source.issueId,
-    `thread-continuation:${id}`, JSON.stringify({ text, source: 'thread_continuation', previousRunId: runId, postedToChat: true })])
   return id
 }
 

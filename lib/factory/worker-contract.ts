@@ -47,7 +47,7 @@ function validateWorkerInvariants(
 
 /** The empty built-in is visible in setup but cannot dispatch. Each configured
  * device has its own Agent registration, even for identical harnesses. */
-export function validWorkerRouting(routing: WorkerRouting): boolean {
+function validWorkerRouting(routing: WorkerRouting): boolean {
   if (routing.place === 'inherit') return routing.harness === 'inherit' && !routing.deviceId &&
     !routing.agentId && !routing.model && !routing.effort && !routing.source
   if (!routing.model || !routing.source || (routing.harness !== 'codex' && routing.harness !== 'claude_code' && routing.harness !== 'cursor')) return false

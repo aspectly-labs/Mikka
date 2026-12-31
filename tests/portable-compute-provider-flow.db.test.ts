@@ -453,11 +453,21 @@ test('cloud task continuations restore the same workspace and retain the platfor
     t.mock.module('workflow/api', { namedExports: { start: async () => ({ runId: 'test-workflow' }) } })
     const { sendThreadMessage } = await import('../lib/thread-continue')
     const { dispatchComputerTask } = await import('../workflows/coordinator/steps')
-    const { recordOwnerFactoryContinuation } = await import('../lib/factory/request-epoch')
     // A direct owner continuation supplies an authenticated source event.
     // A late raw steer cannot start a new Worker after the prior one exited.
+    const recordOwnerFactoryContinuation = async (runId: string, text: string) => {
+      const { rows: [source] } = await pool.query(`SELECT t."botId",t."issueId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
+        JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
+        WHERE r.id=$1 AND t."userId"=$2`, [runId, ownerId])
+      if (!source) return undefined
+      const id = randomUUID()
+      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,tier,"deliveredAt")
+        VALUES($1,$2,$3,$4,'user_message',$5,$6,'background',now()) ON CONFLICT DO NOTHING`, [id, ownerId, source.botId, source.issueId,
+        `thread-continuation:${id}`, JSON.stringify({ text, source: 'thread_continuation', previousRunId: runId, postedToChat: true })])
+      return id
+    }
     const resume = async (botId: string, issueId: string, prev: string, note: string) => {
-      const sourceEventId = await recordOwnerFactoryContinuation(pool, ownerId, prev, note)
+      const sourceEventId = await recordOwnerFactoryContinuation(prev, note)
       assert.ok(sourceEventId)
       const result = await dispatchComputerTask(ownerId, {
         botId, issueId, harness: 'codex', model: creditsModel, repo: remoteUrl, note, sourceEventId, threadRunId: prev,

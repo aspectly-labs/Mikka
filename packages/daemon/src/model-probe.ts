@@ -81,7 +81,7 @@ export function parseClaudeInitialize(response: unknown): ModelReport | null {
   return report(slots, slots.some(slot => slot.slot === "default") ? "default" : null)
 }
 
-/** Cursor / Grok Build ACP `session/new` response: supports standard `configOptions` (category/id === "model") and `models.availableModels`. */
+/** Cursor / Grok Build ACP `session/new` response: supports standard `configOptions` (category/id === "model") and `models.availableModels`. @internal */
 export function parseCursorSessionModels(response: unknown): ModelReport | null {
   if (!response || typeof response !== "object") return null
   const body = response as Record<string, unknown>

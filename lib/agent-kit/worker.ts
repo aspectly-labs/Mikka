@@ -119,7 +119,7 @@ export interface WorkerDefinitionSnapshot {
   readOnly?: true
 }
 
-export function workerSubscriptionSnapshot(binding: { id: string; modelId: string; route: string }) {
+function workerSubscriptionSnapshot(binding: { id: string; modelId: string; route: string }) {
   return { bindingId: z.uuid().parse(binding.id), modelId: subscriptionModelId.parse(binding.modelId), route: binding.route }
 }
 

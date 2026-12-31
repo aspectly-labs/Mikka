@@ -186,7 +186,7 @@ export function threadProfile(value: unknown): ThreadProfile | null {
   return { id: row.profileId, name: row.name, ...resolveProfileMark({ name: row.name, roles, description: typeof row.description === 'string' ? row.description : '' }, { icon: row.icon, color: row.color }) }
 }
 
-/** A run that is part of the task's conversation: implement or plan, excluding child runs. A read without kinds counts every non-child run. */
+/** A run that is part of the task's conversation: implement or plan, excluding child runs. A read without kinds counts every non-child run. @internal */
 export const isThreadRun = (thread: { kind?: string; threadRelation?: string | null }) =>
   thread.threadRelation == null &&
   (!thread.kind || thread.kind === 'implement' || thread.kind === 'plan')

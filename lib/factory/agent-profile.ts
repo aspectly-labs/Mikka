@@ -195,7 +195,7 @@ export async function assertProfileTarget(query: ProfileQuery, scope: AgentProfi
   } else await assertFrozenModelTarget(query, scope, entry)
 }
 
-/** Check the exact configured source without selecting another role or model. */
+/** Check the exact configured source without selecting another role or model. @internal */
 export async function assertFrozenModelTarget(query: ProfileQuery, scope: AgentProfileScope, entry: DispatchEntry): Promise<void> {
   validateProfileScope(scope)
   if (entry.source.kind === 'local_cli') {

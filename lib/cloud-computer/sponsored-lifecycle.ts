@@ -151,7 +151,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, p
 }
 
 /** Record a provider-confirmed address under the exact provisioning lease. */
-export async function recordSponsoredTaskAllocation(pool: Pool, actor: TaskMachineActor, runId: string,
+async function recordSponsoredTaskAllocation(pool: Pool, actor: TaskMachineActor, runId: string,
   fence: Pick<Handoff, 'operationId' | 'leaseId'>, instanceId: string,
   portableWorkspace?: Awaited<ReturnType<typeof openOwnedCloudflareTaskMachine>>['portableWorkspace'],
 ) {

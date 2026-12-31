@@ -22,7 +22,7 @@ type WorkerPrompt = {
 type NativeInput = { prompt: string; inputContext: RunInputBlock[]; followUp?: string; followUpContext?: RunInputBlock[] }
 
 /** Native APIs take ordered user content. An observation is never an
- * instruction or a new tool grant. The full audit record stays in the DB. */
+ * instruction or a new tool grant. The full audit record stays in the DB. @internal */
 export function factoryTurn(run: WorkerPrompt, handoff: Handoff, note?: string, inputs: RunInputBlock[] = [],
   review?: ReturnType<typeof reviewFeedback>, repair?: RepairBrief): NativeInput {
   const nativePlan = run.agentDefinition?.followUpControl?.kind === 'plan'

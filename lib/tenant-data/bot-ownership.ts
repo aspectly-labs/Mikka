@@ -44,14 +44,6 @@ export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: str
   return bot
 }
 
-export async function readOwnedBotForEnvironment(q: Query, owner: Owner, environmentId: string) {
-  const { rows: [bot, another] } = await rows<{id: string; environmentId: string}>(q, sql`SELECT id, "environmentId" FROM ${bots}
-    WHERE "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid
-      AND "environmentId"=${environmentId}::uuid AND "archivedAt" IS NULL
-    LIMIT 2`)
-  return another ? undefined : bot
-}
-
 export async function readBotTaskRequest(q: Query, scope: Owner & {botId: string}, eventId: string) {
   const { rows: [event] } = await rows<{
     payload: Record<string, unknown> & {taskCommand?: DispatchTaskIntent}
@@ -73,14 +65,6 @@ export function readDefaultBot(q: Query, actor: Actor) {
     LEFT JOIN coordinator_bots c ON c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId"
     WHERE b."ownerId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND b."archivedAt" IS NULL
     ORDER BY (c."botId" IS NOT NULL) DESC, b."createdAt", b.id LIMIT 1`)
-}
-
-/** Continuations need an existing Agent before registration may move it to a replacement device. */
-export async function readBotRuntimeAgent(q: Query, actor: Actor, botId: string, harness: string) {
-  const { rows: [runtime] } = await rows<{agentId: string}>(q, sql`SELECT r."agentId" FROM bot_cloud_runtimes r
-    JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."ownerId" AND a.harness=r.harness
-    WHERE r."botId"=${botId} AND r."ownerId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId} AND r.harness=${harness}`)
-  return runtime?.agentId
 }
 
 export async function readBotTaskRuntime(q: Query, actor: Actor, botId: string, harness: string) {

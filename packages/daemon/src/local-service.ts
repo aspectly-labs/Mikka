@@ -26,6 +26,7 @@ type Options = {
 
 const MAX_STARTED_ATTEMPTS = 256
 
+/** @internal */
 export function foremanDirectory(root: string, binding: DeviceForemanBinding) {
   const { serverUrl, deviceId, ownerId } = binding
   const key = createHash('sha256').update(JSON.stringify([serverUrl, deviceId, ownerId])).digest('hex')

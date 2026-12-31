@@ -16,7 +16,8 @@ export function isArtifactPreviewUrl(url: string, rendererUrl: string): boolean 
 }
 
 /** A successful PKCE return will load a new main document. Other windows still
- * retire their old account immediately; ordinary changes refresh every window. */
+ * retire their old account immediately; ordinary changes refresh every window.
+ * @internal */
 export function notifyBundledSessionChange(contents: readonly Contents[], main: Contents | null, pageURL: string, change?: BundledSessionChange) {
   for (const target of contents) {
     if (target.isDestroyed() || !isTrustedFrame(target.getURL(), pageURL) || change?.pendingReturn && target === main) continue

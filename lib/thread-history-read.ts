@@ -65,7 +65,7 @@ const resultColumns = `,
   ) END AS delivery,
   CASE WHEN page.result AND r.report->>'factoryOutcome'='deliverable' THEN ${documents} END AS documents`
 
-export type ThreadDelivery = { turnRunId: string; fileCount: number; files: string[] } & (TurnCounts | { state: 'reported' | 'tooLarge' })
+type ThreadDelivery = { turnRunId: string; fileCount: number; files: string[] } & (TurnCounts | { state: 'reported' | 'tooLarge' })
 type TurnDocument = { id: string; title: string; version: number }
 export type HistoryChunk = { chunk: Record<string, unknown>; at: Date; copied?: true; delivery?: ThreadDelivery; documents?: TurnDocument[] }
 
