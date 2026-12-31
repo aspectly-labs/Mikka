@@ -5,6 +5,8 @@ import { FactoryError } from '../factory/contract'
 import { AgentProfileError } from '../factory/agent-profile-definition'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
+import { ScheduleError } from '../schedules/contract'
+import { WorkspaceError } from '../workspace-error'
 import { pool, withDatabaseClient } from '../db'
 import { afterDatabaseCommit } from '../db/commit-effects'
 import { notifyDeviceWork } from '../device-gateway-notify'
@@ -45,7 +47,7 @@ async function turn(client: Pick<PoolClient, 'query'>, input: ThreadForemanInput
       ft."attemptId"=a.id AND a."runId" IS NULL AND a.stage='clarify' AS active
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id AND t.owner_id=f.owner_id AND t.bot_id=f.bot_id
       AND t.workspace_id=f.workspace_id AND t.environment_id=f.environment_id AND t.archived_at IS NULL
-      AND ((t.kind='work' AND f.home_event_id IS NULL) OR (t.kind='bot_home' AND f.home_event_id=f.attempt_id))
+      AND ((t.kind='work' AND f.home_event_id IS NULL) OR (t.kind='bot_home' AND f.home_event_id=f.attempt_id AND f.runtime->>'harness'='ai_sdk'))
     JOIN bots b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
       AND b."environmentId"=t.environment_id AND b."archivedAt" IS NULL
     JOIN factory_attempts a ON a.id=f.attempt_id
@@ -71,7 +73,18 @@ export async function readForemanTurn(input: ThreadForemanInput) {
   await requireTaskWorkspace(input.ownerId, input.workspaceId)
   const row = await turn(pool, input)
   if (row.execution_device_id || row.outcome || row.runtime.harness !== 'ai_sdk' || !row.runtime.model) throw new ActionFailureError('threadCannotContinue')
-  return { ...await previousWorkForEve(pool,input,foremanSettings.parse(row.settings).reference?.quote), message: row.message, runtime: row.runtime, sessionId: row.session_id, stopRequested: !!row.stop_requested_at }
+  const parsed = foremanSettings.parse(row.settings)
+  const automation = parsed.automation
+  return {
+    ...await previousWorkForEve(pool, input, parsed.reference?.quote),
+    ...(automation?.event ? { event: automation.event, eventSource: automation.source } : {}),
+    ...(automation ? {
+      factoryExecution: automation.factoryExecution,
+      ...(automation.codeReview ? { codeReview: true as const } : {}),
+      ...(automation.readOnly || automation.codeReview || automation.factoryExecution.readOnly ? { readOnly: true as const } : {}),
+    } : {}),
+    message: row.message, runtime: row.runtime, sessionId: row.session_id, stopRequested: !!row.stop_requested_at,
+  }
 }
 
 export async function bindForemanSession(input: ThreadForemanInput, sessionId: string) {
@@ -126,12 +139,19 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     const current = await boundWorkerContext(client,{...input,environmentId:row.environment_id},previous.runId,true)
     if (!isDeepStrictEqual(previous,current)) throw new ActionFailureError('threadReplaced')
   }
-  const {delivery, needsSpec, reference}=foremanSettings.parse(row.settings)
+  const { delivery, needsSpec, reference, automation } = foremanSettings.parse(row.settings)
   if (reference && kind === 'execution') throw new ActionFailureError('threadCannotContinue')
-  const decision=kind==='execution'?await authorizeForemanDelegation(client,input,input.attemptId,{
-    outcome:research || delivery === 'report' ? 'answer' : delivery === 'pull_request' ? 'pull_request' : 'deliverable',
-    needsSpec: !research && needsSpec === true,
-  }):null
+  const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
+  const automationOutcome = automation?.factoryExecution.outcome === 'detect'
+    ? (automation.factoryExecution.githubWriteAllowed ? 'pull_request' : 'deliverable')
+    : automation?.factoryExecution.outcome
+  const delegationOutcome = research || sealedReadOnly || delivery === 'report' ? 'answer'
+    : delivery === 'pull_request' ? 'pull_request'
+    : automationOutcome ?? 'deliverable'
+  const decision = kind === 'execution' ? await authorizeForemanDelegation(client, input, input.attemptId, {
+    outcome: delegationOutcome,
+    needsSpec: !research && !sealedReadOnly && needsSpec === true,
+  }) : null
   await settleForemanTurn(client, input, input.attemptId, kind)
   const work = decision && (row.home_event_id || (previous && !decision.continuation))
     ? await admitChildThread(client,input,row.environment_id,row.message,decision) : input
@@ -190,6 +210,8 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
 
 function threadFailureCode(error: unknown) {
   if (error instanceof ActionFailureError) return error.code
+  if (error instanceof ScheduleError) return error.code
+  if (error instanceof WorkspaceError) return error.code === 'workspaceAccessDenied' ? error.code : 'threadCannotContinue'
   if (error instanceof FactoryError) return 'threadCannotContinue'
   if (error instanceof AgentProfileError) {
     if (error.code === 'agentHarnessMissing' || error.code === 'executionPlaceInvalid' ||

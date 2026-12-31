@@ -23,12 +23,11 @@ type Worker = {
 // an independent Factory entrypoint which must enforce its own Blueprint.
 const active = new AsyncLocalStorage<Worker | null>()
 const workers = new Set(['dispatch_run', 'dispatch_bot_computer', 'dispatch_factory_task'])
-export const dispatchesBotTask = (name: string) => workers.has(name) || name === 'intake_factory_request'
 const controls = new Set(['create_issue', 'intake_factory_request', 'resolve_factory_task', 'stop_factory_task',
   'recover_factory_check', 'answer_factory_context', 'escalate_factory_question', 'send_to_run', 'stop_run'])
 
 async function source(tx: Tx, scope: EveScope, call: SourceCall, recheck = false) {
-  const { botChatLockSql } = await import('./submission')
+  const { botChatLockSql } = await import('../threads/foreman-home')
   const key = botChatLockSql(scope.ownerId, scope.botId)
   if (recheck) {
     // The worker already holds the child task lock. Avoid inverting lock

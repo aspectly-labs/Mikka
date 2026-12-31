@@ -47,7 +47,9 @@ async function executionTarget(client:PoolClient, scope:ThreadForemanInput, deci
 // credential, Factory, repository, publication type or approval policy.
 export async function enqueueForemanWork(client: PoolClient, input: ThreadForemanInput, row: WorkerRequest, decision:Delegation, workerBrief?:string) {
   const { ownerId: userId, workspaceId, botId, threadId, attemptId } = input
-  const { repositoryKey, delivery, workerModel } = foremanSettings.parse(row.settings)
+  const { repositoryKey: requestedRepo, delivery, workerModel, automation } = foremanSettings.parse(row.settings)
+  const repositoryKey = requestedRepo ?? automation?.repositoryKey
+  const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
   const machine=await executionTarget(client,input,decision)
   const key = 'standalone:' + row.request_id
   const message = row.message
@@ -55,19 +57,22 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   const target = { userId, workspaceId, threadId, botId, machine, environmentId: row.environment_id, message, workerBrief: brief }
   const chain = await readOwnedThread(client, { ownerId: userId, workspaceId, threadId })
   if (decision.continuation?.runId !== chain?.latestRunId) throw new ActionFailureError('threadReplaced')
-  if (decision.continuation?.issueId || row.acceptedWork || delivery || decision.needsSpec) {
+  if (decision.continuation?.issueId || row.acceptedWork || delivery || decision.needsSpec || automation?.codeReview || (automation && repositoryKey)) {
     if (decision.stage!=='spec' && decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')
     if (delivery && !repositoryKey) throw new ActionFailureError('threadCannotContinue')
     const { queueRepositoryThread } = await import('./queue-repository')
     const queued = await queueRepositoryThread(client, {
       ...target, repositoryKey, workerModel, delegation:decision, key, fingerprint: row.request_hash,
       previousRunId: chain?.latestRunId, foremanAttemptId: attemptId, ownerMessage: row.message, acceptedWork:row.acceptedWork,
+      automation,
     })
     return workerWake(queued.runId, true)
   }
   if (decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')
   if (!chain) {
-    const id = await enqueueThreadWorker(client, { ...target, repositoryKey }, key, row.request_hash, attemptId)
+    const id = await enqueueThreadWorker(client, {
+      ...target, repositoryKey, readOnly: sealedReadOnly, scheduleEvidence: automation?.event,
+    }, key, row.request_hash, attemptId)
     return workerWake(id, false)
   }
   const [sourceRun] = await drizzle(client).select().from(agentRuns).where(and(
@@ -79,7 +84,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
       (machine.kind === 'device' && machine.deviceId !== sourceRun.deviceId)) throw new ActionFailureError('threadCannotContinue')
   const destination = machine.kind === 'device' ? { ...machine, agentId: sourceRun.agentId } : machine
   const id = await enqueueThreadWorker(client, {
-    ...target, machine: destination, sourceRun,
+    ...target, machine: destination, sourceRun, readOnly: sealedReadOnly, scheduleEvidence: automation?.event,
   }, 'thread:' + sourceRun.id + ':' + attemptId, row.request_hash, attemptId)
   return workerWake(id, false)
 

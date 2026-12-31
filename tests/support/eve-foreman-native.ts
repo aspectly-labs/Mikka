@@ -13,7 +13,8 @@ export async function prepareForemanFixture(root: string, fixture: string) {
   for (const file of ['apps/eve/agent/channels/thread-foreman.ts', 'lib/factory/core-blueprint.json',
     ...['contract', 'session', 'channel', 'model', 'host', 'device'].map(name => 'lib/eve/foreman/' + name + '.ts')])
     await writeFile(join(fixture, file), await readFile(join(root, file)))
-  await writeFile(join(fixture, 'lib/eve/foreman.ts'), `export function waitForBotAnswer(){throw Error('Public Bot interaction forbidden')}`)
+  await mkdir(join(fixture, 'lib/threads'), { recursive: true })
+  await writeFile(join(fixture, 'lib/threads/foreman-home.ts'), `export function waitForBotAnswer(){throw Error('Public Bot interaction forbidden')}`)
   await writeFile(join(fixture, 'lib/eve/foreman/device-model.ts'), `export function deviceForemanModel(){throw Error('Device provider forbidden')}`)
   await writeFile(join(fixture, 'lib/eve/product-rpc.ts'), `
     import { appendFile, readFile, writeFile } from 'node:fs/promises'

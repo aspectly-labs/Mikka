@@ -1,7 +1,7 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { db } from '../db'
-import { botChatLockSql, projectEventMessage } from '../eve/submission'
+import { lockBotChat, notifyBotChatChanged, projectEventMessage } from '../threads/foreman-home'
 import { nativePendingForChat } from '../eve/pending'
 import { stopEveGoalsForBot } from '../eve/goal-store'
 
@@ -15,24 +15,25 @@ import { stopEveGoalsForBot } from '../eve/goal-store'
  * Owner-scoped by `userId` and `botId`: it never reads or writes another person's chat.
  */
 export async function stopBeforeTurn(userId: string, botId: string) {
-  const [{ botChatChanged }, { coordinatorSessionChanged }] = await Promise.all([import('../live/chats'), import('../live/coordinator-session')])
   return await db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(userId, botId)},0))`)
+    const scope = { ownerId: userId, botId }
+    await lockBotChat(tx, scope)
     const ended = (await tx.execute(sql`UPDATE coordinator_events SET "deliveredAt"=now(),"wakeLeaseUntil"=NULL,payload=payload || '{"stoppedBeforeTurn":true}'::jsonb
       WHERE "userId"=${userId} AND "botId"=${botId}::uuid AND kind='user_message' AND "deliveredAt" IS NULL
         AND ("wakeLeaseUntil" IS NULL OR "wakeLeaseUntil" <= now())
-      RETURNING id,kind,"runId","issueId",payload,tier,"createdAt"`)).rows as { createdAt: string }[]
+      RETURNING id,kind,"runId","issueId",payload,tier,"createdAt"`)).rows as Array<{
+        id: string; kind: string; runId: string | null; issueId: string | null
+        payload: Record<string, unknown>; tier: string | null; createdAt: string | Date
+      }>
     const onTheirWay = (await tx.execute(sql`UPDATE coordinator_events SET payload=payload || '{"stopRequested":true}'::jsonb
       WHERE "userId"=${userId} AND "botId"=${botId}::uuid AND kind='user_message' AND "deliveredAt" IS NULL AND "wakeLeaseUntil" > now()
       RETURNING id`)).rows.length
-    const scope = { ownerId: userId, botId }
     const goalTurn = await stopEveGoalsForBot(tx, scope)
     for (const event of ended.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) await projectEventMessage(tx, scope, event, false)
     if (ended.length) {
       // The stopped reply under them, as a stopped turn shows it (「已停止」): an empty reply marked stopped.
       await tx.execute(sql`INSERT INTO coordinator_messages(id,"userId","botId",position,message) SELECT ${crypto.randomUUID()}::uuid,${userId},${botId}::uuid,coalesce(max(position),0)+1,${JSON.stringify({ role: 'assistant', content: [], mikkaStopped: true })}::jsonb FROM coordinator_messages WHERE "userId"=${userId} AND "botId"=${botId}::uuid`)
-      await botChatChanged(tx, userId, botId)
-      await coordinatorSessionChanged(tx, userId, botId)
+      await notifyBotChatChanged(tx, scope)
     }
     const turn = (await tx.execute(sql`SELECT
         exists(SELECT 1 FROM coordinator_sessions WHERE "userId"=${userId} AND "botId"=${botId}::uuid AND "leaseHolder" IS NOT NULL AND "leaseUntil" > now()) AS leased,
