@@ -14,6 +14,7 @@ export type StandaloneAdmission = {
   message: string
   environmentId: string
   machine: TaskDestination
+  requestedModel?: import('@/lib/task-run-settings-schema').TaskRunSettings['model']
   repositoryKey?: string
   /** Passed by the host only after the matching Eve execution handoff. */
   foremanAttemptId?: string

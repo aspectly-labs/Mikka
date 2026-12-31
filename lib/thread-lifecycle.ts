@@ -58,7 +58,7 @@ export async function askSideQuestion(user: ApiUser, runId: string, input: {
   }, 'question')
   if (!source) return null
   const { startFactoryThread } = await import('./threads/foreman-intake')
-  return startFactoryThread(source.owner, source.input, source.reference)
+  return startFactoryThread(source.owner, source.input, { reference: source.reference })
 }
 
 /** The direct children of a thread (forks, side threads, subagents). */

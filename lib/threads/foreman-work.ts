@@ -23,9 +23,10 @@ export type WorkerRequest = {
   acceptedWork?: AcceptedWork
 }
 
-async function executionTarget(client:PoolClient, scope:ThreadForemanInput, decision:Delegation):Promise<TaskDestination> {
+async function executionTarget(client:PoolClient, scope:ThreadForemanInput, decision:Delegation, authorizedMachine?: TaskDestination):Promise<TaskDestination> {
   const prior=decision.continuation
   if (!prior) {
+    if (authorizedMachine) return authorizedMachine
     const {worker}=await assignedTaskWorker(client,scope,decision.stage)
     if(!worker) throw new ActionFailureError('executionPlaceInvalid')
     return worker.machine
@@ -47,14 +48,17 @@ async function executionTarget(client:PoolClient, scope:ThreadForemanInput, deci
 // credential, Factory, repository, publication type or approval policy.
 export async function enqueueForemanWork(client: PoolClient, input: ThreadForemanInput, row: WorkerRequest, decision:Delegation, workerBrief?:string) {
   const { ownerId: userId, workspaceId, botId, threadId, attemptId } = input
-  const { repositoryKey: requestedRepo, delivery, workerModel, automation } = foremanSettings.parse(row.settings)
+  const { repositoryKey: requestedRepo, delivery, workerModel, automation, machine: authorizedMachine, model: requestedModel } = foremanSettings.parse(row.settings)
   const repositoryKey = requestedRepo ?? automation?.repositoryKey
   const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
-  const machine=await executionTarget(client,input,decision)
+  const machine=await executionTarget(client,input,decision,authorizedMachine)
   const key = 'standalone:' + row.request_id
   const message = row.message
   const brief = workerBrief?.trim() && workerBrief.trim() !== message.trim() ? workerBrief.trim() : undefined
-  const target = { userId, workspaceId, threadId, botId, machine, environmentId: row.environment_id, message, workerBrief: brief }
+  const target = {
+    userId, workspaceId, threadId, botId, machine, environmentId: row.environment_id, message, workerBrief: brief,
+    ...(requestedModel ? { requestedModel } : {}),
+  }
   const chain = await readOwnedThread(client, { ownerId: userId, workspaceId, threadId })
   if (decision.continuation?.runId !== chain?.latestRunId) throw new ActionFailureError('threadReplaced')
   if (decision.continuation?.issueId || row.acceptedWork || delivery || decision.needsSpec || automation?.codeReview || (automation && repositoryKey)) {

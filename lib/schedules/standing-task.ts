@@ -66,7 +66,7 @@ export async function submitAutomation(
   }
   try {
     if (!threadId) {
-      const started = await startFactoryThread(owner, { ...request, botId, environmentId, message: task.prompt }, undefined, automation, afterCommit)
+      const started = await startFactoryThread(owner, { ...request, botId, environmentId, message: task.prompt }, { automation, afterCommit })
       if (afterCommit) {
         afterCommit(async () => { await accepted(started.threadId) })
         return { ...result, threadId: started.threadId, turnRequestId: requestId }

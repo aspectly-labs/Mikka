@@ -75,4 +75,3 @@ export async function selectedTaskNativeReview(deps: DiffDependencies, actor: Re
   if (scope.taskId !== taskId || scope.identity.ownerId !== ownerId) throw denied()
   return { taskId, ownerId, scope }
 }
-export const selectedTaskPullReview = selectedTaskNativeReview

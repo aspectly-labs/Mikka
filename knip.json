@@ -32,8 +32,6 @@
         "lib/server-only.ts!",
         "lib/server-runtime/react.ts!",
         "app/**/route.{ts,tsx,js,mjs}!",
-        "app/**/page.{ts,tsx}!",
-        "app/**/layout.{ts,tsx}!",
         "app/actions/**/*.{ts,mts}!",
         "app/actions/**/*.test.*",
         "scripts/*.{ts,mts,js,mjs,cjs}",

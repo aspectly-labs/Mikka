@@ -31,7 +31,7 @@ before(async () => {
     createDirectThread: async (principal: { workspaceId: string }, input: Record<string, unknown>) => {
       threadCreates.push({ input })
       return {
-        eventId: '7f8fad5b-d9cb-469f-a165-70867728950e',
+        threadId: '7f8fad5b-d9cb-469f-a165-70867728950e',
         botId: BOT,
         workspaceId: principal.workspaceId,
         requestId: (input.requestId as string) ?? '6f8fad5b-d9cb-469f-a165-70867728950e',

@@ -644,30 +644,87 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
     }
   })
-  await t.test('direct threads commit one Bot Home and one message per account request', async () => {
+  await t.test('direct threads admit through unified startFactoryThread for device-bound Bots with account-wide idempotency', async () => {
     const { createDirectThread } = await import('./create-thread')
+    const { readDeviceForemanCommand } = await import('../threads/device-relay')
+    const { pairForeman } = await import('../../tests/support/native-thread')
     const first = await seedBoundBot(pool, team.id, teammate)
     const second = await seedBoundBot(pool, team.id, teammate)
     const requestId = randomUUID()
-    const submit = (botId: string, environmentId?: string) =>
-      createDirectThread(asTeammate, { message: 'Investigate latency', requestId, botId, environmentId, model: { id: 'gpt-5' } })
-    const { rows: [other] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [second])
-    await assert.rejects(submit(first, other.environmentId), { code: 'interop_invalid_request' })
-    await assert.rejects(submit(outsiderBot), { code: 'interop_not_found' })
-    const results = await Promise.allSettled([submit(first), submit(second)])
-    const accepted = results.find(row => row.status === 'fulfilled')?.value
-    assert.ok(accepted)
-    assert.equal(results.find(row => row.status === 'rejected')?.reason.code, 'interop_invalid_request')
-    const replay = await submit(accepted.botId)
-    assert.equal(replay.eventId, accepted.eventId)
-    assert.equal(replay.duplicate, true)
-    const { rows } = await pool.query(`SELECT e.id, t.bot_id FROM coordinator_events e
-      JOIN threads t ON t.bot_id=e."botId" AND t.kind='bot_home'
-      WHERE e."userId"=$1 AND e.payload->>'submissionId'=$2`, [teammate, requestId])
-    assert.deepEqual(rows, [{ id: accepted.eventId, bot_id: accepted.botId }])
-    assert.deepEqual((await pool.query(`SELECT f."workspaceId",f."botId",a.id,a."runId" FROM factory_tasks f
-      JOIN threads t ON t.id=f."threadId" AND t.kind='bot_home' JOIN factory_attempts a ON a."taskId"=f.id
-      WHERE f."userId"=$1 AND f."botId"=$2 AND f.reason='foreman'`, [teammate, accepted.botId])).rows,
-      [{ workspaceId: team.id, botId: accepted.botId, id: accepted.eventId, runId: null }])
+    const deviceId = randomUUID()
+    await pool.query(
+      `INSERT INTO devices (id,"ownerId",name,kind,enabled,"sessionOpenedAt") VALUES ($1,$2,'Interop laptop','local',true,now())`,
+      [deviceId, teammate],
+    )
+    try {
+      const submit = (
+        botId: string,
+        overrides: Partial<{ environmentId: string; model: { id: string }; machine: { kind: 'device'; deviceId: string } | { kind: 'cloud' } }> = {},
+      ) => createDirectThread(asTeammate, {
+        message: 'Investigate latency',
+        requestId,
+        botId,
+        model: { id: 'gpt-5' },
+        ...overrides,
+      })
+      const { rows: [other] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [second])
+      await assert.rejects(submit(first, { environmentId: other.environmentId }), { code: 'interop_invalid_request' })
+      await assert.rejects(submit(outsiderBot), { code: 'interop_not_found' })
+      await assert.rejects(submit(first, { machine: { kind: 'device', deviceId: randomUUID() } }), { code: 'interop_not_found' })
+      // Without a configured Foreman model or paired local Foreman, fail closed with 409.
+      await assert.rejects(submit(first), { code: 'interop_send_unavailable', detail: 'bot_unavailable' })
+
+      // Pair a local device Foreman for teammate: direct thread now admits on device-bound Bots too.
+      const actor = await pairForeman(teammate, deviceId, 'qwen-local')
+      const machine = { kind: 'device' as const, deviceId }
+      const results = await Promise.allSettled([submit(first, { machine }), submit(second, { machine })])
+      const accepted = results.find(row => row.status === 'fulfilled')?.value
+      assert.ok(accepted)
+      assert.equal(accepted.status, 'accepted')
+      assert.equal(accepted.duplicate, false)
+      assert.deepEqual(accepted.machine, machine)
+      assert.deepEqual(accepted.model, { id: 'gpt-5' })
+      assert.equal(results.find(row => row.status === 'rejected')?.reason.code, 'interop_invalid_request')
+
+      const replay = await submit(accepted.botId, { machine })
+      assert.equal(replay.threadId, accepted.threadId)
+      assert.equal(replay.duplicate, true)
+      await assert.rejects(submit(accepted.botId, { machine, model: { id: 'gpt-4.1' } }), { code: 'interop_invalid_request' })
+
+      const { rows: turnRows } = await pool.query(
+        `SELECT t.id AS thread_id, t.kind, t.bot_id, f.execution_device_id, f.settings
+          FROM factory_thread_turns f
+          JOIN threads t ON t.id=f.thread_id
+          WHERE f.owner_id=$1 AND f.request_id=$2`,
+        [teammate, requestId],
+      )
+      assert.equal(turnRows.length, 1)
+      assert.equal(turnRows[0].thread_id, accepted.threadId)
+      assert.equal(turnRows[0].kind, 'work')
+      assert.equal(turnRows[0].bot_id, accepted.botId)
+      assert.equal(turnRows[0].execution_device_id, deviceId)
+      assert.deepEqual(turnRows[0].settings.machine, machine)
+      assert.deepEqual(turnRows[0].settings.model, { id: 'gpt-5' })
+
+      const { rows: taskRows } = await pool.query(
+        `SELECT f."workspaceId", f."botId", f."threadId", a."runId"
+          FROM factory_tasks f
+          JOIN factory_attempts a ON a."taskId"=f.id
+          WHERE f."userId"=$1 AND f."threadId"=$2 AND f.reason='foreman'`,
+        [teammate, accepted.threadId],
+      )
+      assert.deepEqual(taskRows, [{ workspaceId: team.id, botId: accepted.botId, threadId: accepted.threadId, runId: null }])
+
+      const command = await readDeviceForemanCommand(actor)
+      assert.ok(command)
+      assert.equal(command.threadId, accepted.threadId)
+      assert.equal(command.botId, accepted.botId)
+      assert.equal(command.model, 'qwen-local')
+      assert.equal(command.message, 'Investigate latency')
+    } finally {
+      await pool.query('DELETE FROM factory_thread_turns WHERE owner_id=$1', [teammate])
+      await pool.query('DELETE FROM device_foremen WHERE device_id=$1', [deviceId])
+      await pool.query('DELETE FROM devices WHERE id=$1', [deviceId])
+    }
   })
 })

@@ -199,29 +199,43 @@ async function deliver(receipt: Receipt) {
 export async function startFactoryThread(
   owner: Owner,
   input: unknown,
-  source?: NonNullable<ForemanSettings['reference']> & { sourceRunId: string; messageId: string | null },
-  automation?: ForemanSettings['automation'],
-  afterCommit?: (fn: () => Promise<void>) => void,
+  options?: {
+    reference?: NonNullable<ForemanSettings['reference']> & { sourceRunId: string; messageId: string | null }
+    machine?: ForemanSettings['machine']
+    model?: ForemanSettings['model']
+    automation?: ForemanSettings['automation']
+    afterCommit?: (fn: () => Promise<void>) => void
+  },
 ) {
   const parsed = factoryThreadStart.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { message, botId, environmentId, delivery, needsSpec, repositoryKey, foremanModel } = parsed.data
-  const parsedAutomation = automation ? foremanAutomation.parse(automation) : undefined
-  // Replay binds to the chosen source and automation trigger, even when two
-  // messages have the same text. A later reply cannot change a prior excerpt.
+  const source = options?.reference
+  const machine = options?.machine !== undefined ? foremanSettings.shape.machine.parse(options.machine) : undefined
+  const model = options?.model !== undefined ? foremanSettings.shape.model.parse(options.model) : undefined
+  const parsedAutomation = options?.automation ? foremanAutomation.parse(options.automation) : undefined
+  // Replay binds to the chosen source, automation trigger, and authorized overrides, even when two messages have the same text.
   const data = {
-    ...(source ? { ...parsed.data, sourceRunId: source.sourceRunId, messageId: source.messageId, threadId: source.threadId } : parsed.data),
+    ...parsed.data,
+    ...(source ? { sourceRunId: source.sourceRunId, messageId: source.messageId, threadId: source.threadId } : {}),
+    ...(machine ? { machine } : {}),
+    ...(model ? { model } : {}),
     ...(parsedAutomation ? { automation: parsedAutomation } : {}),
   }
   const req = { ...request(owner, data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
   const existing = await replay(pool, req)
   const reference = source && { threadId: source.threadId, quote: source.quote }
-  const settings: ForemanSettings = { delivery, needsSpec, repositoryKey, foremanModel, reference, automation: parsedAutomation }
+  const settings: ForemanSettings = {
+    delivery, needsSpec, repositoryKey, foremanModel, reference,
+    ...(machine ? { machine } : {}),
+    ...(model ? { model } : {}),
+    ...(parsedAutomation ? { automation: parsedAutomation } : {}),
+  }
   const receipt = existing ?? await admit(req, settings, await prepare(req, botId, settings), {
     botId, environmentId, surface: parsed.data.surface, expectedQuestionId: parsed.data.expectedQuestionId,
   })
-  if (afterCommit) {
-    afterCommit(async () => { await deliver(receipt) })
+  if (options?.afterCommit) {
+    options.afterCommit(async () => { await deliver(receipt) })
     return { threadId: receipt.input.threadId, duplicate: receipt.duplicate }
   }
   return deliver(receipt)
