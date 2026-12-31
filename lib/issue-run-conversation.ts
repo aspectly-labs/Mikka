@@ -187,7 +187,7 @@ export async function threadItems(
   return conversationItems(interleave(await foldChunks(chunks), threadPeople(messages)), expectedRunId)
 }
 
-type ToolLike = { type: string; toolCallId: string; toolName?: string; state: string; input?: unknown; output?: unknown; errorText?: string }
+type ToolLike = { type: string; toolCallId: string; toolName?: string; state: string; preliminary?: boolean; input?: unknown; output?: unknown; errorText?: string }
 
 /** One tool part as a step. */
 function toolStep(part: ToolLike, where: ConversationPartMeta | undefined): ThreadStep {
@@ -209,12 +209,12 @@ function toolStep(part: ToolLike, where: ConversationPartMeta | undefined): Thre
   if (input && !input.cut) step.input = JSON.stringify(maskDeep(part.input, credentialMasker))
   if (part.state === 'output-error') { step.failed = true; step.status = 'failed' }
   else if (part.state === 'output-available') {
-    step.status = 'ok'
+    step.status = part.preliminary ? 'running' : 'ok'
     if (where?.outputTruncated) step.outputTruncated = true
     const output = stepTextCut(part.output)
     if (output !== undefined) step.output = output.text
     if (output?.cut) step.outputTruncated = true
-    const code = kind === 'shell' ? commandResult(part.output)?.exitCode : undefined
+    const code = !part.preliminary && kind === 'shell' ? commandResult(part.output)?.exitCode : undefined
     if (code !== undefined) {
       step.exitCode = code
       step.failed = code !== null && code !== 0
@@ -222,7 +222,7 @@ function toolStep(part: ToolLike, where: ConversationPartMeta | undefined): Thre
     }
   }
   // `at` is the batch's insert time, not tool execution time. Historical chunks stay unknown.
-  if (part.state.startsWith('output') && where?.durationMs !== undefined) step.ms = where.durationMs
+  if (part.state.startsWith('output') && !part.preliminary && where?.durationMs !== undefined) step.ms = where.durationMs
   return step
 }
 

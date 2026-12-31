@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  contextUsageFromCounts, CONTEXT_SEGMENT_KEYS, CONTEXT_CHARS_SQL, PROMPT_BUDGET_TOKENS,
+  contextUsageFromCounts, CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS,
 } from './context-usage'
+import { contextCharsStatement } from './tenant-data/context-usage'
 
 const zero = { ascii: 0, other: 0 }
 const empty = { prompt: zero, task: zero, messages: zero, conversation: zero }
@@ -93,11 +94,14 @@ test('the model is reported when the run recorded one, and null when it did not'
   assert.equal(contextUsageFromCounts({ ...empty, model: null }).model, null)
 })
 
-test('the query returns no text, so a cursor read stays small', () => {
-  const selected = CONTEXT_CHARS_SQL.slice(CONTEXT_CHARS_SQL.indexOf('SELECT\n    (SELECT ascii'))
+test('the query returns no text and excludes preliminary streaming tool snapshots', () => {
+  const [sqlText, params] = contextCharsStatement(['00000000-0000-4000-8000-000000000001'], '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001')
+  const selected = sqlText.slice(sqlText.indexOf('SELECT\n    (SELECT ascii'))
   for (const column of ['promptAscii', 'promptOther', 'taskAscii', 'taskOther', 'messageAscii', 'messageOther', 'conversationAscii', 'conversationOther']) {
     assert.match(selected, new RegExp(`AS "${column}"`))
   }
   assert.doesNotMatch(selected, /^\s*(?:prompt|text|chunk|txt|delta|output|errorText),?$/m)
   assert.match(selected, /length\(/)
+  assert.match(sqlText, /coalesce\(chunk->'preliminary', 'false'::jsonb\) <> 'true'::jsonb/)
+  assert.equal(params.length, 7)
 })

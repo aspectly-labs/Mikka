@@ -52,7 +52,7 @@ async function toolActivity(tx: Query, run: RunWindow, through?: number) {
     ) SELECT count(*)::int AS count,coalesce(min(seq),0)::int AS first,coalesce(max(seq),0)::int AS last,
       (SELECT coalesce(max(seq),0)::int FROM run_chunks WHERE "runId"=$1) AS "currentLast",
       count(*) FILTER (WHERE "createdAt"<$3 OR "createdAt">$4)::int AS "outsideWindow",
-      count(*) FILTER (WHERE chunk->>'type'=ANY($5::text[]))::int AS "toolRecords",
+      count(*) FILTER (WHERE chunk->>'type'=ANY($5::text[]) AND coalesce(chunk->'preliminary', 'false'::jsonb) <> 'true'::jsonb)::int AS "toolRecords",
       count(*) FILTER (WHERE length(coalesce(chunk->>'type','unknown'))>200)::int AS "oversizedTypes",
       ARRAY(SELECT DISTINCT left(coalesce(chunk->>'type','unknown'),200) FROM chunks
         WHERE NOT coalesce(chunk->>'type','unknown')=ANY($6::text[]) ORDER BY 1 LIMIT 33) AS "unknownTypes",
@@ -65,7 +65,8 @@ async function toolActivity(tx: Query, run: RunWindow, through?: number) {
     FROM sequence`, [run.runId, through ?? null, run.startedAt, run.finishedAt, toolTypes, [...passiveTypes, ...toolTypes]])
   const watermark = through ?? summary.last
   const { rows } = await tx.query<ToolRow>(`SELECT id,seq,chunk->>'type' AS type,chunk->>'toolCallId' AS "callId",chunk->>'toolName' AS "toolName","createdAt" AS at
-    FROM run_chunks WHERE "runId"=$1 AND seq<=$2 AND chunk->>'type'=ANY($3::text[]) ORDER BY seq LIMIT 65`, [run.runId, watermark, toolTypes])
+    FROM run_chunks WHERE "runId"=$1 AND seq<=$2 AND chunk->>'type'=ANY($3::text[])
+      AND coalesce(chunk->'preliminary', 'false'::jsonb) <> 'true'::jsonb ORDER BY seq LIMIT 65`, [run.runId, watermark, toolTypes])
   const reasons: string[] = []
   if (!summary.count || summary.first !== 1 || summary.last !== watermark || summary.count !== watermark) reasons.push('chunk_sequence_incomplete')
   // The daemon may emit transient preparing before its first message, and

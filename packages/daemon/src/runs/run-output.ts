@@ -17,6 +17,7 @@ export function createAssignmentMasker(assignment: RunAssignment): RunMasker | n
     ...(assignment.modelCredential ? [{ name: "MODEL_API_KEY", value: assignment.modelCredential.key }] : []),
     ...(assignment.subscriptionLease ? [{ name: "SUBSCRIPTION_ACCESS_TOKEN", value: assignment.subscriptionLease.accessToken }] : []),
     ...(assignment.github?.token ? [{ name: "GITHUB_TOKEN", value: assignment.github.token }] : []),
+    ...(assignment.mcp?.token ? [{ name: "MCP_TOKEN", value: assignment.mcp.token }] : []),
     ...taskMcpSecretValues(assignment.mcp?.servers).map(value => ({ name: "MCP_CREDENTIAL", value })),
     ...(assignment.taskSecrets?.grants.map(grant => ({ name: "TASK_SECRET_CAPABILITY", value: grant.capability })) ?? []),
   ])

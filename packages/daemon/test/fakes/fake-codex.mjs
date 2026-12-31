@@ -5,7 +5,7 @@
 //   anything else     -> one agent message, then the turn completes
 // Threads are kept as files under `$CODEX_HOME/sessions`; `thread/resume`
 // of a thread not there fails, as with the real store.
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -15,6 +15,7 @@ import { callMcpTool } from "./mcp-call.mjs"
 // `-c mcp_servers.mikka.command="..."` / `.args=[...]` / `.env.K="..."`
 const mcp = { command: "", args: [], env: {} }
 const computer = { command: "", args: [], env: {} }
+let providerBaseUrl = ""
 const argv = process.argv.slice(2)
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] !== "-c") continue
@@ -27,6 +28,7 @@ for (let i = 0; i < argv.length; i++) {
   if (key === "mcp_servers.mikka_computer.command") computer.command = value
   if (key === "mcp_servers.mikka_computer.args") computer.args = value
   if (key.startsWith("mcp_servers.mikka_computer.env.")) computer.env[key.split(".").pop()] = value
+  if (key === "model_providers.mikka.base_url") providerBaseUrl = value
 }
 
 const send = (message) =>
@@ -100,6 +102,45 @@ async function runTurn(text) {
       notify('turn/completed', { threadId, turn: { id: open, status: 'failed', error: scenario.failure } })
       open = null
     } else complete()
+    return
+  }
+  if (text.startsWith('STRESS_STREAM_SHELL ')) {
+    const { secretA = '', secretB = '' } = JSON.parse(text.slice('STRESS_STREAM_SHELL '.length))
+    const command = { type: 'commandExecution', id: `cmd-stream-${turn}`, command: 'pnpm test', aggregatedOutput: null, exitCode: null }
+    // Unstarted command delta must not produce preliminary output.
+    notify('item/commandExecution/outputDelta', { threadId, turnId: open, itemId: 'cmd-unstarted', delta: 'U'.repeat(2200) })
+    item('started', command)
+    notify('item/commandExecution/outputDelta', { threadId: 'foreign-thread', turnId: open, itemId: command.id, delta: 'FOREIGN_IGNORED' })
+    notify('item/commandExecution/outputDelta', { threadId, turnId: 'stale-turn', itemId: command.id, delta: 'STALE_IGNORED' })
+    notify('item/commandExecution/outputDelta', { threadId, turnId: open, itemId: command.id, delta: `start ${secretA} ${'a'.repeat(2100)} ${secretB.slice(0, 12)}` })
+    notify('item/commandExecution/outputDelta', { threadId, turnId: open, itemId: command.id, delta: `${secretB.slice(12)} ${'b'.repeat(4200)}STREAM_TAIL\n` })
+    // Place secretA across the raw 4000-char tail cut of final aggregatedOutput (200 + 26 + 3970 + 9 = 4205, cut at 205).
+    const finalOutput = `${'h'.repeat(200)}${secretA}${'t'.repeat(3970)}FINAL_END`
+    item('completed', { ...command, aggregatedOutput: finalOutput, exitCode: 0 })
+    // Post-completion delta must not produce preliminary output.
+    notify('item/commandExecution/outputDelta', { threadId, turnId: open, itemId: command.id, delta: 'L'.repeat(2200) })
+    complete()
+    return
+  }
+  if (text.startsWith('STRESS_GATEWAY')) {
+    const key = process.env.MIKKA_MODEL_API_KEY ?? ''
+    const res = await fetch(`${providerBaseUrl}/responses`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ turn }),
+    })
+    if (!res.ok) throw new Error(`gateway returned ${res.status}`)
+    const ghFile = process.env.GH_CONFIG_DIR ? join(process.env.GH_CONFIG_DIR, 'fixture') : ''
+    const ghFixture = ghFile && existsSync(ghFile) ? readFileSync(ghFile, 'utf8') : null
+    if (text.includes('SUBMIT')) await callMcpTool(mcp, 'submit', { summary: `codex-gateway-turn-${turn}` })
+    const summary = JSON.stringify({
+      pid: process.pid, turn, status: res.status, baseUrl: providerBaseUrl,
+      keySha: createHash('sha256').update(key).digest('hex'), ghFixture,
+    })
+    item('started', { type: 'agentMessage', id: `gw-${turn}`, text: '' })
+    notify('item/agentMessage/delta', { threadId, turnId: open, itemId: `gw-${turn}`, delta: summary })
+    item('completed', { type: 'agentMessage', id: `gw-${turn}`, text: summary })
+    complete()
     return
   }
   if (text === 'TOOL_PROGRESS_TEST') {
@@ -343,6 +384,12 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
         return send({ id, error: { code: -1, message: "no such turn" } })
       send({ id, result: {} })
       const text = params.input.at(-1).text
+      if (text.startsWith("STRESS_STEER:")) {
+        const steered = { type: "agentMessage", id: `steer-${turn}`, text: "" }
+        item("started", steered)
+        notify("item/agentMessage/delta", { threadId, turnId: open, itemId: steered.id, delta: `steered:${text}` })
+        item("completed", { ...steered, text: `steered:${text}` })
+      }
       if (text.includes("SUBMIT")) {
         writeFileSync("NOTES.md", "notes\n")
         await callMcpTool(mcp, "submit", {

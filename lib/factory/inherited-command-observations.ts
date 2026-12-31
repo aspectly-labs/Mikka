@@ -53,6 +53,7 @@ async function readCommandObservations(
       length(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text))>6000 AS "outputTruncated"
     FROM run_chunks i LEFT JOIN run_chunks o ON o."runId"=i."runId" AND o.seq>i.seq AND o.chunk->>'toolCallId'=i.chunk->>'toolCallId'
       AND o.chunk->>'type' IN ('tool-output-available','tool-output-error')
+      AND coalesce(o.chunk->'preliminary', 'false'::jsonb) <> 'true'::jsonb
       AND o."createdAt">=i."createdAt" AND o."createdAt"<=$3
     WHERE i."runId"=$1 AND i.chunk->>'type'='tool-input-available'
       AND lower(i.chunk->>'toolName') IN ('bash','shell','mcp__mikka__verify_command')
