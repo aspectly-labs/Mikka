@@ -9,6 +9,7 @@
  * program never emits an HTTP body, cookie, prompt, tool output or raw error.
  * Outputs are closed projections plus the fixture's actual downloaded media.
  */
+import { cloudReviewer, matchesRunProfile, matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { assertRunEvidence, ownSubscription } from './model-order-cases.mjs'
 import { ownedThreadId } from './rpc-actions.mjs'
 import { submitEveMessage } from './eve-session.mjs'
@@ -237,7 +238,7 @@ export async function attestAcceptance(env, dependencies = {}) {
 /** Profile source may be explicit for a producer or host decision for an
  * independent check. In both cases the frozen profile and the shared payer,
  * requester, output owner, machine and exact selected model must match. */
-export function executionProof(evidence, { item, scope, profile, issueId, runId }) {
+export function executionProof(evidence, { item, scope, profile, issueId, runId, stage = 'execute' }) {
   const run = evidence?.run, identity = run?.executionIdentity
   try {
     assertRunEvidence(evidence, { ...scope, issueId, harness: item.harness, model: item.model })
@@ -245,13 +246,12 @@ export function executionProof(evidence, { item, scope, profile, issueId, runId 
   const devices = identity.resourceBindings.filter(value => value.kind === 'device')
   const subscriptions = identity.resourceBindings.filter(value => value.kind === 'subscription')
   const device = devices[0], subscription = subscriptions[0]
-  check(run.id === runId && run.agentProfile?.profileId === profile.id && run.agentProfile.version === profile.version
-    && run.agentProfile.digest === profile.digest && ['explicit', 'decision'].includes(run.agentProfile.source)
+  check(run.id === runId && matchesRunProfile(run.agentProfile, profile, stage)
     && devices.length === 1 && UUID.test(device?.id ?? '') && device.ownerId === scope.ownerId && device.access === 'owner'
     && identity.billingAccount.runtime.resourceId === scope.ownerId
     && subscriptions.length === 1 && UUID.test(subscription?.id ?? '') && /^(0|[1-9][0-9]*)$/.test(subscription.revision ?? ''), 'scope')
   return { runId, status: run.status, harness: item.harness, model: item.model, credentialType: 'subscription',
-    subscriptionRoute: run.subscriptionRoute, profileId: profile.id, profileVersion: profile.version, profileDigest: profile.digest,
+    subscriptionRoute: run.subscriptionRoute, profileId: run.agentProfile.profileId, profileVersion: run.agentProfile.version, profileDigest: run.agentProfile.digest,
     profileSource: run.agentProfile.source, requesterHash: hash(scope.ownerId).slice(0, 16), payerHash: hash(scope.ownerId).slice(0, 16),
     workspaceHash: scope.evidence.teamWorkspaceHash, bindingHash: hash(subscription.id).slice(0, 16),
     subscriptionRevision: subscription.revision, sharedSubscription: true, ownCloudMachine: true }
@@ -341,7 +341,7 @@ export function negativeProof(state, evidence, detail) {
     && attempt.output.requestEpoch === task.sourceEventId && gate?.code === 'factory_visual_evidence_required'
     && gate.candidateId === candidate.id && gate.sourceEventId === task.sourceEventId && UUID.test(gate.eventId ?? '')
     && evidence?.run?.id === candidate.runId && evidence.run.status === 'succeeded'
-    && !state.attempts.some(value => value.output?.requestEpoch === task.sourceEventId && ['review', 'verify', 'approval', 'publish'].includes(value.stage)),
+    && !state.attempts.some(value => value.output?.requestEpoch === task.sourceEventId && ['review', 'approval', 'publish'].includes(value.stage)),
   'negative_host_gate_missing')
   check(Array.isArray(evidence.captures) && evidence.captures.length === 0 && evidence.recording === false, 'negative_capture_present')
   const submit = submitProof(detail, candidate.runId)
@@ -363,7 +363,7 @@ export function positiveProof(state, negative, proofs) {
 
 function checkedCandidate(state, candidate, proofs) {
   const task = state.task
-  const stages = task.route?.flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
+  const stages = ['execute', 'review']
   const attempts = state.attempts.filter(value => value.output?.requestEpoch === task.sourceEventId && stages.includes(value.stage))
   check(attempts.length === stages.length && stages.every(stage => attempts.filter(value => value.stage === stage).length === 1)
     && new Set(attempts.map(value => value.runId)).size === attempts.length
@@ -371,7 +371,7 @@ function checkedCandidate(state, candidate, proofs) {
       && proofs.get(value.runId)?.status === 'succeeded')
     && attempts.find(value => value.stage === 'execute').runId === candidate.runId, 'independent_checks')
   return { taskId: task.id, issueId: task.issueId, candidateId: candidate.id, runId: candidate.runId, sourceEventId: task.sourceEventId,
-    revision: task.revision, flowVersion: task.route?.flowVersion === 2 ? 2 : 1,
+    revision: task.revision,
     checks: attempts.map(value => ({ stage: value.stage, runId: value.runId, attemptId: value.id, status: value.status })) }
 }
 
@@ -523,9 +523,6 @@ export function retainedEvidenceProof(snapshot, positive, before, after) {
     immutableReportUnchanged: true, allMediaUnchanged: true, evidence: after }
 }
 
-const definition = value => Object.fromEntries(['name', 'description', 'roles', 'enabled', 'harness', 'model', 'effort', 'instructions', 'skills']
-  .filter(key => value[key] !== undefined).map(key => [key, structuredClone(value[key])]))
-const profilePath = (workspaceId, id = '') => `/api/factory/agent-profiles${id ? '/' + id : ''}?workspaceId=${workspaceId}`
 
 /** The normal team action can only change the signed-in member's own share.
  * It exposes no revision/CAS field: the shared acceptance queue plus exact
@@ -743,8 +740,8 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     driver: proof.driver, window: proof.window, runtime: proof.pins, status: 'running', startedAt: iso(now),
     scenario: fixtureData.repository ? 'repository_publication' : 'missing_evidence_then_deliverable',
     budget: { initialRequests: 1, followups: fixtureData.repository ? 0 : 1, maximumNativeRuns: fixtureData.repository ? 3 : 4, timeoutMs }, cleanup: { status: 'running', errors: [] } }
-  const account = smokeAcceptanceAccount(env), disabled = []
-  let loggedIn = false, ownerId, scope, originalWorkspaceId, profile, botId, live, prepared = false, creditShare
+  const account = smokeAcceptanceAccount(env)
+  let loggedIn = false, ownerId, scope, originalWorkspaceId, profile, botId, live, creditShare
   const record = { title: fixtureData.marker, cleanup: { status: 'running', errors: [] } }
   const lease = productionWindowGuard(proof.window, path => github(path, { token: env.GITHUB_TOKEN, fetchImpl }), { now })
   const pin = async () => { lease.current(); const version = await client.json('/api/version'); check(version.build === proof.sourceCommit, 'build_changed'); lease.current(); return version.build }
@@ -762,7 +759,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       for (const attempt of state.attempts) if (UUID.test(attempt.runId ?? '')) {
         const evidence = await client.json(`/api/runs/${attempt.runId}/evidence`)
         runs.set(attempt.runId, evidence)
-        proofs.set(attempt.runId, executionProof(evidence, { item, scope, profile, issueId: record.issueId, runId: attempt.runId }))
+        proofs.set(attempt.runId, executionProof(evidence, { item, scope, profile, issueId: record.issueId, runId: attempt.runId, stage: attempt.stage }))
         if (!record.runId && attempt.stage === 'execute') record.runId = attempt.runId
         if (!machineProofs.has(attempt.runId)) {
           const machine = await client.rpc('agents.getThreadMachine', [record.issueId, attempt.runId])
@@ -775,9 +772,11 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       }
     }
     check(runs.size <= result.budget.maximumNativeRuns, 'attempt_budget_exceeded')
-    const active = (await client.json(profilePath(scope.workspaceId))).profiles.filter(value => value.enabled && !value.archivedAt)
-    check(active.length === 1 && active[0].id === profile.id && active[0].version === profile.version && active[0].digest === profile.digest, 'profile_conflict')
-    check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])).apiKeyAfterQuota === false, 'fallback_enabled')
+    const { workers } = await client.json(workerPath(scope.workspaceId))
+    const active = workers.find(worker => worker.id === profile.id)
+    check(matchesWorker(active, profile.routing) && active.version === profile.version && active.digest === profile.digest
+      && cloudReviewer(workers, profile.routing), 'profile_conflict')
+    check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]))?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
     result.runs = [...proofs.values()]; result.machines = [...machineProofs.values()]
     result.observedTasks = [...states.values()].map(value => ({ taskId: value.task.id, issueId: value.task.issueId, revision: value.task.revision,
       stage: value.task.stage, status: value.task.status, sourceEventId: value.task.sourceEventId, candidateId: value.task.candidateId,
@@ -809,11 +808,11 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     check(session.user?.email?.toLowerCase() === account.email.toLowerCase() && typeof session.user.id === 'string', 'identity')
     ownerId = session.user.id; result.ownerHash = hash(ownerId).slice(0, 16)
     scope = await lease.write(() => selectAcceptanceTeam(client, { ownerId }, value => { originalWorkspaceId = value })); result.team = scope.evidence
-    const [threads, tasks, keys, order, profiles] = await Promise.all([client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
+    const [threads, tasks, keys, order, { workers }] = await Promise.all([client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
       client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]), client.rpc('model-order.getModelOrder', [scope.workspaceId]),
-      client.json(profilePath(scope.workspaceId))])
+      client.json(workerPath(scope.workspaceId))])
     check(Array.isArray(threads.items) && Array.isArray(tasks.items) && [...threads.items, ...tasks.items].every(value => TERMINAL.has(value.status)), 'owner_busy')
-    check(keys.apiKeyAfterQuota === false, 'fallback_enabled')
+    check(keys?.quotaRecovery === 'owner_choice', 'quota_recovery_unverified')
     if (fixtureData.repository) {
       try {
         const integration = await client.json('/api/integrations/github')
@@ -823,34 +822,19 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       result.repositoryAccess = { repository: HANDOFF_REPOSITORY, source: 'current_owner_authorized_repositories', authorized: true }
     }
     const { candidate } = ownSubscription(order, item.harness, scope.ownerId)
-    check(candidate && Array.isArray(profiles.profiles), 'subscription_unavailable')
+    check(candidate && Array.isArray(workers) && cloudReviewer(workers, candidate), 'subscription_unavailable')
     item = { ...item, model: candidate.model }
     result.model = item.model
     creditShare = ownCreditShare(client, scope.workspaceId, operation => lease.write(operation))
     result.creditShare = creditShare.state
     await creditShare.prepare()
-    // Shared test account, exclusive shared queue, version/digest CAS. Preserve
-    // full definitions in memory only and restore even after a rejected write.
-    for (const existing of profiles.profiles.filter(value => value.enabled && !value.archivedAt)) {
-      const current = (await client.json(profilePath(scope.workspaceId, existing.id))).profile
-      check(current?.version === existing.version && current.digest === existing.digest && isDeepStrictEqual(definition(current), definition(existing)), 'profile_conflict')
-      const entry = { id: existing.id, version: existing.version, digest: existing.digest, before: definition(existing), written: null }
-      disabled.push(entry)
-      const changed = (await lease.write(() => client.json(profilePath(scope.workspaceId, entry.id), { ...post({ workspaceId: scope.workspaceId,
-        version: entry.version, profile: { ...entry.before, enabled: false } }), method: 'PATCH' }))).profile
-      check(changed?.version === entry.version + 1 && DIGEST.test(changed.digest ?? '')
-        && isDeepStrictEqual(definition(changed), { ...entry.before, enabled: false }), 'profile_conflict')
-      entry.written = { version: changed.version, digest: changed.digest }
-    }
-    prepared = true
-    const createdProfile = await lease.write(() => client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: randomUUID(), profile: {
-      name: fixtureData.marker, description: 'Issue #1783 visual handoff acceptance', enabled: true, harness: item.harness,
-      model: { mode: 'fixed', harness: item.harness, model: item.model, source: candidate.source }, effort: 'low', roles: [], skills: [], instructions: '',
-    } })))
-    profile = createdProfile.profile
-    check(UUID.test(profile?.id ?? '') && positive(profile.version) && DIGEST.test(profile.digest ?? '')
-      && profile.harness === item.harness && profile.model?.model === item.model
-      && profile.model.source?.connectionId === candidate.source.connectionId, 'profile')
+    const routing = subscriptionRouting(candidate)
+    const { worker } = await lease.write(() => client.json(workerPath(scope.workspaceId), post({
+      requestId: randomUUID(), name: fixtureData.marker, description: 'Issue #1783 visual handoff acceptance', enabled: true, routing,
+    })))
+    check(UUID.test(worker?.id ?? '') && worker.version === 1 && DIGEST.test(worker.digest ?? '')
+      && worker.name === fixtureData.marker && matchesWorker(worker, routing), 'profile')
+    profile = worker
     const bot = await lease.write(() => client.rpc('bots.createBot', [{ name: fixtureData.marker, color: 'gris', shape: 'cercle', model: null, repository: fixtureData.repository }]))
     check(UUID.test(bot?.id ?? ''), 'bot'); botId = bot.id; scope.botId = botId
     const observedBot = await client.json(`/api/bots/${botId}`)
@@ -875,7 +859,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       const negativeState = await waitFor(async observed => {
         const state = observed.find(value => value.task.stage === 'execute' && value.task.status === 'blocked')
         if (state) return state
-        check(!observed.some(value => ['review', 'verify', 'approval', 'publish'].includes(value.task.stage)), 'negative_host_gate_missing')
+        check(!observed.some(value => ['review', 'approval', 'publish'].includes(value.task.stage)), 'negative_host_gate_missing')
         return null
       }, deadline)
       const negativeCandidate = currentCandidate(negativeState)
@@ -1000,23 +984,12 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       })
     }
     if (profile && (!record.issueId || record.cleanup.status === 'passed')) await cleanup('profileArchived', async () => {
-      const current = (await client.json(profilePath(scope.workspaceId, profile.id))).profile
-      check(current?.version === profile.version && current.digest === profile.digest, 'profile_conflict')
-      const archived = await client.json(profilePath(scope.workspaceId, profile.id), { ...post({ workspaceId: scope.workspaceId, version: current.version }), method: 'DELETE' })
-      check(archived.profile?.archivedAt, 'cleanup')
+      const path = workerPath(scope.workspaceId, profile.id)
+      const { worker } = await client.json(path)
+      check(worker?.id === profile.id && worker.version === profile.version && worker.digest === profile.digest, 'profile_conflict')
+      const archived = await client.json(path, { ...post({ version: worker.version }), method: 'DELETE' })
+      check(archived.worker?.id === profile.id && archived.worker.archivedAt, 'cleanup')
     })
-    for (const entry of disabled.toReversed()) await cleanup(`profileRestored_${entry.id}`, async () => {
-      const current = (await client.json(profilePath(scope.workspaceId, entry.id))).profile
-      if (current?.version === entry.version && current.digest === entry.digest && isDeepStrictEqual(definition(current), entry.before)) return
-      const acknowledged = entry.written ?? (current?.version === entry.version + 1 && DIGEST.test(current.digest ?? '')
-        && isDeepStrictEqual(definition(current), { ...entry.before, enabled: false }) ? { version: current.version, digest: current.digest } : null)
-      check(acknowledged && current?.version === acknowledged.version && current.digest === acknowledged.digest
-        && isDeepStrictEqual(definition(current), { ...entry.before, enabled: false }), 'profile_conflict')
-      const restored = (await client.json(profilePath(scope.workspaceId, entry.id), { ...post({ workspaceId: scope.workspaceId,
-        version: current.version, profile: entry.before }), method: 'PATCH' })).profile
-      check(restored?.version === current.version + 1 && isDeepStrictEqual(definition(restored), entry.before), 'profile_conflict')
-    })
-    result.cleanup.temporaryProfilesDisabled = disabled.length; result.cleanup.preparationCompleted = prepared
     if (creditShare) await cleanup('creditShareRestored', () => creditShare.restore())
     if (result.buildBefore) await cleanup('productionVersionRetained', async () => {
       result.buildAfterCleanup = (await client.json('/api/version')).build

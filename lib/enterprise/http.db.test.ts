@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { enterprisePrincipal } from './principal'
 import { Pool } from 'pg'
+import { withBasePath } from '../base-path'
 import { observePoolCommits } from '../db/commit-effects'
 import { betterAuth } from 'better-auth'
 import { createAuthMiddleware } from 'better-auth/api'
@@ -410,7 +411,8 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       }, redirect: 'manual' })
       assert.equal(bound.status, 303)
       const returned = new URL(bound.headers.get('location')!)
-      assert.equal(returned.origin + returned.pathname, callback)
+      assert.equal(returned.origin + returned.pathname, appOrigin + withBasePath('/api/web/complete'))
+      assert.equal(new URLSearchParams(returned.hash.slice(1)).get('opener'), new URL(official).origin)
       const code = new URLSearchParams(returned.hash.slice(1)).get('code'); assert.ok(code)
       const exchanged = await post('/api/web/exchange', { state, verifier, code, callback,
         enterpriseOrganizationId: otherOrganizationId, enterpriseProviderId: otherProviderId, enterpriseIdentityId: randomUUID() })

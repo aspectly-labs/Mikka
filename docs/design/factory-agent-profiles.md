@@ -4,27 +4,15 @@
 - **GitHub:** [#1284](https://github.com/alexj11324/Mikka/issues/1284)
 - **Layout precedent:** existing Settings › Models and subscriptions, New task, and the thread's execution identity dialog. No new accepted Figma frame is claimed.
 - **Product authority:** [Factory flow decision](decisions/2026-11-04-2200-factory-flow-like-warp.md).
-- **Current behaviour:** [2026-11-15-1630](decisions/2026-11-15-1630-agent-profile-is-a-role.md) (content only, no automatic selection) and [2026-11-17-1800](decisions/2026-11-17-1800-one-agent-per-thread.md) (every dispatch names its Agent; a thread keeps it for life).
+- **Current behaviour** follows the [Blueprint and Worker decision](decisions/2026-12-30-0524-blueprint-worker-authority.md).
 
-## What the person does
+## Worker configuration
 
-Save reusable roles: a name, a description, private instructions and controlled Skills. That is all an Agent 配置 holds ([decision 2026-11-15-1630](decisions/2026-11-15-1630-agent-profile-is-a-role.md)). It never sets or limits the model or the machine.
+A profile stores the reusable name, description, private instructions and controlled Skills. Its owner and workspace define who can edit it. Each built-in or custom Worker can also have a route in `factory_worker_routes`. The route stores the harness, model, source and supported reasoning effort, or inherits the task settings. These are separate from the profile content and from the Bot's intake model.
 
-Three rules, which the UI and the Coordinator's instructions repeat:
+The Blueprint assigns the stage. An explicit Worker route applies when that worker starts a new stage. An inheriting worker uses the task's admitted source, with workspace defaults for the first unbound assignment. A saved profile grants no machine access, provider permission or spending authority.
 
-1. An Agent 配置 is content only: name, description, instructions, Skills.
-2. A task uses one only when someone names it: the person in New task, or the Coordinator by id from `list_factory_agent_profiles`. A task-form choice always wins. Nothing is chosen automatically, and stage dispatch (review, verify, the first implementation after a plan) runs without one.
-3. The Agent, model and machine come from the task. Every dispatch names its Agent (none named: `agentRequired`); the person's explicit model wins, else that Agent's 优先使用的模型 in order, and it is placed by 运行位置. A thread never switches Agent.
-
-A Profile is owned by the current person in the current workspace. It is not a Bot, physical Agent installation, credential, machine or task.
-
-## Where it lives
-
-Settings › Models and subscriptions › Agent 配置. Each row shows the name, description, version and whether it can be used (enabled, and its Skills still authorized). Row actions: edit, duplicate, archive, and the enable switch.
-
-New task has an Agent 配置 chip in its header row beside the machine and Bot chips (R-90). Its menu offers 不用 Agent 配置 and each Profile, and ends with 管理, which opens Settings in a new tab so the draft stays. A selected Profile is sent as structured `profileId` beside `taskDestination`. A draft saved with the retired Default choice (`default`) reads as none.
-
-A selection made since 2026-11-15 is frozen with `contentOnly: true`, source `explicit` and the task's own target. Older frozen selections keep the source and reason they were admitted with (`decision` with `capability_fit` / `stage_fit` / `only_suitable`, or `default`), and an older selection that pinned a model keeps that model fence on retry, recovery and continuation. The thread execution identity dialog shows the frozen Profile name, version, source and reason, and never reconstructs them from current settings.
+Validate the chosen source and capabilities when saving and admitting work. Freeze the effective selection on the run. A retry uses that selection even after a settings edit. Report a missing source so the owner can choose another account explicitly. Show the frozen name, version and source in history.
 
 ## Role templates
 
@@ -58,7 +46,7 @@ The run identity dialog lists the configured Skills separately from the daemon-r
 | Enable | One row switch | Existing Mikka switches |
 | Edit, duplicate, archive | Row action menu; archive confirms by name and retains historical runs | Existing Mikka settings menus |
 
-Saving drops any model, Agent, effort or tag an older row still holds. No field grants tools, changes credentials, or expands authorization.
+Save the Worker route separately from profile content. Selecting inheritance clears any explicit source, model and effort.
 
 ## Layout and states
 
@@ -92,8 +80,8 @@ Rules: R-01, R-22/23, R-30/31/32/33/34, R-40/41/42/43, R-70, R-74, R-90. Setting
 | --- | --- |
 | Run without configuration | Tasks run without an Agent 配置; nothing to set up |
 | Make distinct implementation and review roles | Two Profiles with different instructions and Skills |
-| Choose a role for one task | New task's Agent 配置 chip sends the exact Profile ID |
-| Let the Coordinator pick a role | It lists the Profiles and passes one's id when it fits; the thread shows the choice |
+| Configure a Worker | Choose a supported model and account or inherit the task settings |
+| Inspect assigned work | The Blueprint shows the stage and the Worker that handled it |
 | Pause or stop using a Profile | Disable, or archive with a named confirmation; history stays intact |
 | Explain a previous run | Frozen Profile version, source and reason in the run identity dialog |
 

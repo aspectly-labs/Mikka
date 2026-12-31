@@ -1,6 +1,5 @@
 /** Allowed values for stored display and keyboard preferences. */
 export const RAIL_PAGE_IDS = ['chats', 'pulls', 'automations', 'suggestions', 'board', 'plugins', 'artifacts'] as const
-export const RUN_KEY_ACTIONS = ['steer', 'interrupt', 'queue'] as const
 export const SIDEBAR_LAYOUTS = ['hybrid', 'columns'] as const
 export const COLOR_SCHEMES = ['light', 'dark', 'system'] as const
 export const CODE_SIZES = ['default', 'small', 'large'] as const

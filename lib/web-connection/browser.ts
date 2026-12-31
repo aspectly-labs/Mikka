@@ -1,4 +1,5 @@
 import { withBasePath } from '../base-path'
+import { stopCloudAnalytics } from '../analytics/browser'
 import { siteLinkKind } from '../server-pages'
 import { clearChatDrafts } from '../chat-drafts'
 import { clearPersistentReadCaches } from '../swr/persistent-cache'
@@ -20,13 +21,32 @@ export function installWebServerTransport(target: Window) {
   let storage: Storage | undefined, sessionStorage: Storage | undefined
   try { storage = target.localStorage; sessionStorage = target.sessionStorage } catch { /* Browser storage can be denied. */ }
   const directory = new WebServerDirectory({ appUrl, fetch: original, storage, sessionStorage,
-    startOnSite: siteLinkKind(new URL(target.location.href)) !== null,
+    isSiteLink: () => siteLinkKind(new URL(target.location.href)) !== null,
     onChange: async () => {
       clearWebServerAssets()
       clearChatDrafts()
       await clearPersistentReadCaches()
     },
   })
+  // A duplicated tab may have its own copy of the same server login. Sign
+  // out other windows of this account without broadcasting session data.
+  const Channel = (target as Window & typeof globalThis).BroadcastChannel
+  let logout: BroadcastChannel | undefined
+  const listen = () => {
+    logout?.close()
+    logout = undefined
+    const { account } = directory.getSnapshot()
+    if (!account || !Channel) return
+    logout = new Channel('mikka:sign-out:' + JSON.stringify([account.server, account.user.id]))
+    logout.onmessage = () => {
+      if (directory.getSnapshot().account !== account) return
+      void directory.signOut().catch(() => target.reportError(new WebConnectionError('web_connection_revoke_unconfirmed')))
+    }
+  }
+  listen()
+  directory.subscribe(listen)
+  const restored = directory.getSnapshot()
+  if (restored.account || restored.expiredServer) stopCloudAnalytics(target)
   // Keep the response ownership check callable. Only publish the directory's
   // public projections and actions, never the directory or pending handoffs.
   state[installed] = Object.assign(directory.isCurrentResponse.bind(directory), {
@@ -35,11 +55,24 @@ export function installWebServerTransport(target: Window) {
     readConnectedFrame: readConnectedFrame.bind(null, directory),
     getSnapshot: directory.getSnapshot, subscribe: directory.subscribe,
     getServers: directory.getServers.bind(directory),
-    addServer: directory.addServer.bind(directory),
-    switchServer: directory.switchServer.bind(directory),
-    disconnectServer: directory.disconnectServer.bind(directory),
+    addServer(input: unknown) {
+      stopCloudAnalytics(target)
+      return directory.addServer(input)
+    },
+    switchServer(url: string | null, userId?: string) {
+      if (url) stopCloudAnalytics(target)
+      return directory.switchServer(url, userId)
+    },
+    disconnectServer(url: string) {
+      const current = directory.getSnapshot().account
+      if (current && current.server === url) logout?.postMessage(null)
+      return directory.disconnectServer(url)
+    },
     signInToServer: signInToServer.bind(null, target, directory),
-    signOut: directory.signOut.bind(directory),
+    signOut() {
+      logout?.postMessage(null)
+      return directory.signOut()
+    },
     liveAllowed(url: string) {
       const { account, expiredServer } = directory.getSnapshot()
       return selectedLiveURLAllowed(url, account?.server ?? expiredServer)
@@ -51,43 +84,37 @@ export function installWebServerTransport(target: Window) {
 /** Must run directly from the click. Opening a blank popup before asynchronous
  * work avoids a blocked window; postMessage replaces any handoff polling. */
 async function signInToServer(target: Window, owner: WebServerDirectory, server: string, probe = false): Promise<void> {
-  const popup = target.open('about:blank', 'mikka-server-sign-in', 'popup,width=520,height=720')
+  stopCloudAnalytics(target)
+  const popup = target.open('about:blank', '_blank', 'popup,width=520,height=720')
   if (!popup) throw new WebConnectionError('web_connection_popup_blocked')
   try {
-    const { cloudAuthClient } = await import('../auth-client')
-    const cloud = await cloudAuthClient.multiSession.listDeviceSessions()
-    if (cloud.error && cloud.error.status !== 401) throw new WebConnectionError('web_connection_session_unavailable')
-    if (cloud.data) await owner.rememberCloudAccounts(cloud.data.map(account => account.user.id))
+    const version = owner.getVersion()
     if (probe || owner.getSnapshot().expiredServer === server) {
-      const probe = await owner.addServer(server)
-      if (probe.status !== 'ok') throw new WebConnectionError('web_connection_probe_required')
+      const result = await owner.addServer(server)
+      if (result.status !== 'ok' || result.server.url !== server) throw new WebConnectionError('web_connection_probe_required')
     }
+    if (version !== owner.getVersion()) throw new WebConnectionError('web_connection_session_changed')
     const begin = await owner.beginSignIn(server)
+    const expectedOrigin = new URL(server).origin
     await new Promise<void>((resolve, reject) => {
-      let consuming = false
-      let channel: BroadcastChannel | undefined
-      const cleanup = () => { target.removeEventListener('message', receive); channel?.close(); clearTimeout(timer) }
-      const consume = (value: unknown) => {
-        if (consuming || !value || typeof value !== 'object') return
-        const message = value as { type?: unknown; state?: unknown; code?: unknown }
-        if (message.type !== 'mikka.web.handoff' || message.state !== begin.state || typeof message.code !== 'string') return
-        consuming = true
+      const cleanup = () => { target.removeEventListener('message', receive); clearTimeout(timer) }
+      const receive = (event: MessageEvent) => {
+        if (event.origin !== expectedOrigin || event.source !== popup) return
+        const message = event.data as { type?: unknown; state?: unknown; code?: unknown } | null
+        if (message?.type !== 'mikka.web.handoff' || message.state !== begin.state || typeof message.code !== 'string'
+          || !/^[A-Za-z0-9_-]{32,128}$/.test(message.code)) return
         cleanup()
         void owner.finishSignIn({ state: begin.state, code: message.code }).then(() => resolve(), reject)
-      }
-      const receive = (event: MessageEvent) => {
-        if (event.origin === target.location.origin && event.source === popup) consume(event.data)
       }
       // One expiry deadline for a user-started login, not a polling task.
       const timer = setTimeout(() => { cleanup(); reject(new WebConnectionError('web_connection_handoff_expired')) }, 600_000)
       target.addEventListener('message', receive)
-      // Some OAuth pages separate the popup's opener. A same-origin channel
-      // named by the unguessable state preserves the one-time PKCE handoff.
       try {
-        channel = new BroadcastChannel(`mikka.web.handoff:${begin.state}`)
-        channel.onmessage = event => { if (event.origin === target.location.origin) consume(event.data) }
-      } catch { /* postMessage remains available where BroadcastChannel is denied. */ }
-      popup.location.replace(begin.signInUrl)
+        popup.location.replace(begin.signInUrl)
+      } catch (cause) {
+        cleanup()
+        reject(new WebConnectionError('web_connection_popup_blocked', { cause }))
+      }
     })
   } finally { popup.close() }
 }

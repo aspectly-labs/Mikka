@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { cloudReviewer, matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { ownSubscription } from './model-order-cases.mjs'
 import { submitEveMessage } from './eve-session.mjs'
 /** #1723/#1724: normal product tasks, normal owner HTTP APIs and native PTYs.
@@ -20,9 +21,9 @@ import { attestCodingWorkspace, readWorkspaceReviewOptions } from './coding-revi
 const ORIGIN = 'https://app.aspectlylabs.com', REPOSITORY = 'alexj11324/Mikka-handoff'
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, SHA = /^[a-f0-9]{40}$/
 const ENDED = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
-const FACTORY_STAGES = new Set(['clarify', 'spec', 'execute', 'review', 'verify', 'approval', 'publish', 'monitor'])
+const FACTORY_STAGES = new Set(['clarify', 'spec', 'execute', 'review', 'approval', 'publish'])
 const FACTORY_STATUSES = new Set(['pending', 'running', 'waiting', 'passed', 'failed', 'blocked', 'cancelled', 'revoked', 'completed', 'succeeded'])
-const CODES = new Set(['guard', 'version', 'identity', 'workspace', 'owner_busy', 'profiles_busy', 'model', 'github', 'response',
+const CODES = new Set(['guard', 'version', 'identity', 'workspace', 'owner_busy', 'model', 'github', 'response',
   'profile', 'bot', 'issue', 'dispatch', 'dispatch_uncertain', 'coordinator_ended', 'factory', 'attempt_budget', 'run', 'candidate',
   'machine', 'terminal', 'preview', 'cleanup', 'checkpoint', 'interrupted', 'timeout', 'journal', 'publication'])
 const failure = error => ({ code: CODES.has(error?.code) ? `workspace_review_${error.code}` : 'workspace_review_failed' })
@@ -95,33 +96,30 @@ export async function waitForWorkspaceChange(channels, read, ready, deadline, { 
 export function assertReviewCandidate(state, record) {
   check(state?.task?.id === record.factoryTaskId && state.task.issueId === record.issueId && state.task.botId === record.botId
     && state.liveWorkspaceId === record.workspaceId && UUID.test(state.task.sourceEventId ?? ''), 'factory')
-  const flowVersion = state.task.route?.flowVersion === 2 ? 2 : 1
-  try { assertAttemptBudget(state.attempts ?? [], flowVersion) } catch (cause) { fail('attempt_budget', cause) }
+  try { assertAttemptBudget(state.attempts ?? []) } catch (cause) { fail('attempt_budget', cause) }
   check(!['failed', 'blocked', 'cancelled', 'revoked'].includes(state.task.status), 'factory')
   if (state.task.stage !== 'approval' || !['pending', 'waiting'].includes(state.task.status)) return null
   const candidate = state.candidates?.find(item => item.id === state.task.candidateId)
   check(candidate && UUID.test(candidate.id ?? '') && UUID.test(candidate.runId ?? '') && SHA.test(candidate.sha ?? ''), 'candidate')
-  const stages = flowVersion === 2 ? ['execute', 'review'] : ['execute', 'review', 'verify']
+  const stages = ['execute', 'review']
   const attempts = stages.map(stage => state.attempts.find(item => item.stage === stage && item.candidateId === candidate.id))
   check(attempts.every(item => item && UUID.test(item.runId ?? '') && item.status === 'passed'
     && item.output?.requestEpoch === state.task.sourceEventId) && attempts[0].runId === candidate.runId, 'candidate')
   check(state.delivery?.pullRequest?.state === 'open', 'publication')
   const number = /^https:\/\/github\.com\/alexj11324\/Mikka-handoff\/pull\/([1-9][0-9]*)$/.exec(state.delivery.pullRequest.url ?? '')?.[1]
   check(number && Number.isSafeInteger(Number(number)), 'publication')
-  return { candidate, attempts, flowVersion, prNumber: Number(number) }
+  return { candidate, attempts, prNumber: Number(number) }
 }
 
 async function quietAccount(client, workspaceId) {
-  const [threads, tasks, keys, profiles, order, github] = await Promise.all([
+  const [threads, tasks, keys, order, github] = await Promise.all([
     client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
     client.rpc('model-api-keys.getApiKeys', [workspaceId]),
-    client.json(`/api/factory/agent-profiles?workspaceId=${workspaceId}&location=cloud`),
     client.rpc('model-order.getModelOrder', [workspaceId]), client.json('/api/integrations/github'),
   ])
   check(Array.isArray(threads?.items) && Array.isArray(tasks?.items), 'response')
   check([...threads.items, ...tasks.items].every(item => ENDED.has(item.status)), 'owner_busy')
-  check(keys.apiKeyAfterQuota === false && order.cloudReady === true, 'model')
-  check(Array.isArray(profiles.profiles) && !profiles.profiles.some(item => item.enabled && !item.archivedAt), 'profiles_busy')
+  check(keys?.quotaRecovery === 'owner_choice' && order.cloudReady === true, 'model')
   check(github.connected === true && github.repositories?.some(item => item.fullName === REPOSITORY), 'github')
   return { order, github, visibleRunRows: threads.items.length + tasks.items.length }
 }
@@ -162,13 +160,13 @@ export async function cleanupWorkspaceCase(client, record, scope, { checkpoint, 
     else result.retained.push('issue_for_exact_recovery')
   }
   if (record.profileId) await step('profileArchived', async () => {
-    const path = `/api/factory/agent-profiles/${record.profileId}`
-    const { profile } = await client.json(`${path}?workspaceId=${scope.workspaceId}`)
-    check(profile?.id === record.profileId && profile.name === profileName(record) && profile.harness === record.harness, 'profile')
-    if (profile.archivedAt) return
-    check(profile.version === record.profileVersion, 'profile')
-    const archived = await client.json(path, { ...post({ workspaceId: scope.workspaceId, version: profile.version }), method: 'DELETE' })
-    check(archived.profile?.id === profile.id && !!archived.profile.archivedAt && archived.profile.enabled === false, 'cleanup')
+    const path = workerPath(scope.workspaceId, record.profileId)
+    const { worker } = await client.json(path)
+    check(worker?.id === record.profileId && worker.kind === 'custom' && worker.name === profileName(record), 'profile')
+    if (worker.archivedAt) return
+    check(worker.version === record.profileVersion && worker.routing.harness === record.harness, 'profile')
+    const archived = await client.json(path, { ...post({ version: worker.version }), method: 'DELETE' })
+    check(archived.worker?.id === worker.id && !!archived.worker.archivedAt && archived.worker.enabled === false, 'cleanup')
   })
   if (record.intents?.some(item => item.state !== 'responded')) result.retained.push('write_response_or_checkpoint_uncertain')
   if (record.dispatched && record.remoteCleanup?.status !== 'passed') result.retained.push('native_publication_unconfirmed')
@@ -190,6 +188,8 @@ async function executeCase(client, record, scope, profile, options, { checkpoint
   const write = (kind, operation, capture) => journalMutation(record, kind, operation, capture, checkpoint)
   const phase = async value => { record.phase = value; await checkpoint(); check(!signal?.aborted, 'interrupted'); await pin() }
   try {
+    const { workers } = await client.json(workerPath(scope.workspaceId))
+    check(cloudReviewer(workers, profile.routing), 'model')
     await phase('issue_create')
     const created = await write('issue_create', () => createWorkspaceReviewIssue(client, scope, record, fixture), value => {
       check(UUID.test(value?.issue?.id ?? ''), 'issue'); record.issueId = value.issue.id
@@ -252,13 +252,13 @@ async function executeCase(client, record, scope, profile, options, { checkpoint
     }, value => assertReviewCandidate(value, record) !== null, deadline, { now, signal })
     const verified = assertReviewCandidate(state, record), candidate = verified.candidate
     record.runId = candidate.runId; record.candidateSha = candidate.sha; record.prNumber = verified.prNumber
-    record.flowVersion = verified.flowVersion; await checkpoint()
+    await checkpoint()
     await phase('provenance')
     record.runs = []
     for (const attempt of verified.attempts) {
-      const proof = { issueId: record.issueId, runId: attempt.runId, harness: record.harness, profileId: profile.id, placement: { kind: 'cloud' } }
-      const profileSource = attempt.stage === 'execute' ? 'explicit' : 'decision'
-      check(await subscriptionProof(client, proof, owned, profile, { profileSource }) === 'succeeded', 'run')
+      const profileId = attempt.stage === 'review' ? 'default' : profile.id
+      const proof = { issueId: record.issueId, runId: attempt.runId, harness: record.harness, profileId, placement: { kind: 'cloud' } }
+      check(await subscriptionProof(client, proof, owned, profile, { stage: attempt.stage }) === 'succeeded', 'run')
       record.runs.push({ runId: attempt.runId, stage: attempt.stage, status: 'succeeded', execution: proof.execution }); await checkpoint()
     }
     const artifact = await client.json(`/api/factory/tasks/${record.factoryTaskId}/approval?artifact=${encodeURIComponent(`run-report:${record.runId}`)}`)
@@ -355,18 +355,16 @@ export async function runCodingWorkspace(options, { env = process.env, fetchImpl
       try {
         const specification = codingFixture(record.caseId, record.harness)
         check(candidate, 'model')
-        const profileResponse = await journalMutation(record, 'profile_create', () => client.json('/api/factory/agent-profiles', post({
-          workspaceId: scope.workspaceId, requestId: randomUUID(), profile: { name: profileName(record), description: 'Temporary Coding Workspace product acceptance',
-            enabled: true, harness: record.harness, model: { mode: 'fixed', harness: record.harness, model: record.model, source: candidate.source },
-            effort: 'low', roles: ['execute', 'review', 'verify'], skills: [], instructions: specification.profileInstructions } })), value => {
-          check(UUID.test(value?.profile?.id ?? ''), 'profile'); record.profileId = value.profile.id
-          if (Number.isSafeInteger(value?.profile?.version)) record.profileVersion = value.profile.version
-          check(record.profileVersion > 0, 'profile')
+        const routing = subscriptionRouting(candidate)
+        const { worker: profile } = await journalMutation(record, 'profile_create', () => client.json(workerPath(scope.workspaceId), post({
+          requestId: randomUUID(), name: profileName(record), description: 'Temporary Coding Workspace product acceptance',
+          enabled: true, routing, instructions: specification.profileInstructions,
+        })), value => {
+          check(UUID.test(value?.worker?.id ?? '') && value.worker.version === 1, 'profile')
+          record.profileId = value.worker.id
+          record.profileVersion = value.worker.version
         }, checkpoint)
-        const profile = profileResponse.profile
-        check(profile?.id === record.profileId && profile.version > 0 && /^[a-f0-9]{64}$/.test(profile.digest ?? '')
-          && profile.harness === record.harness && profile.model?.model === record.model && profile.model.mode === 'fixed'
-          && profile.model.source?.kind === 'subscription' && profile.model.source.connectionId === candidate.source.connectionId, 'profile')
+        check(profile.name === profileName(record) && /^[a-f0-9]{64}$/.test(profile.digest ?? '') && matchesWorker(profile, routing), 'profile')
         const bot = await journalMutation(record, 'bot_create', () => client.rpc('bots.createBot', [{ name: profileName(record),
           color: 'gris', shape: 'cercle', repository: `v2/github.com/${REPOSITORY.toLowerCase()}`, model: null }]),
         value => { check(UUID.test(value?.id ?? ''), 'bot'); record.botId = value.id }, checkpoint)

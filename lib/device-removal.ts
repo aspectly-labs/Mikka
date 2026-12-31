@@ -1,12 +1,18 @@
 import 'server-only'
+import { DatabaseError } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { pool } from '@/lib/db'
+import { bots, factoryAttempts, factoryTasks, threads } from '@/lib/db/schema'
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from './device-name'
 import { deviceIsOnline } from '@/lib/device-presence'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { DEVICE_UNINSTALL_GRACE_MS, enqueueDeviceCommand } from '@/lib/device-management'
 import { ownerListChanged } from '@/lib/live/lists'
+import { writeTransaction } from '@/lib/operations/write-transaction'
+import { cancelPendingTurn } from '@/lib/threads/foreman-runtime'
 
 /** Run states where the daemon may still be working on the device. */
 const LIVE_RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
@@ -26,10 +32,30 @@ function deviceId(id: unknown): string {
 }
 
 export async function setOwnedDeviceEnabled(userId: string, id: string, enabled: boolean): Promise<{ success: true }> {
-  const changed = await pool.query(`UPDATE devices SET enabled=$3,"updatedAt"=now()
-    WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL`, [id, userId, enabled])
-  if (!changed.rowCount) throw new ActionFailureError('deviceNotFound')
-  await ownerListChanged(pool, userId, ['thread_list', 'device_list'])
+  await writeTransaction(pool, async client => {
+    const locked = await client.query(`SELECT id FROM devices
+      WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL FOR UPDATE`, [id, userId])
+    if (!locked.rowCount) throw new ActionFailureError('deviceNotFound')
+    await client.query(`UPDATE devices SET enabled=$2,"updatedAt"=now() WHERE id=$1`, [id, enabled])
+    if (!enabled) {
+      const pending = await drizzle(client).execute<{ workspaceId: string; threadId: string; attemptId: string }>(sql`
+        SELECT f.workspace_id AS "workspaceId", f.thread_id AS "threadId", f.attempt_id AS "attemptId"
+        FROM factory_thread_turns f
+        JOIN ${threads} t ON t.id=f.thread_id AND t.owner_id=f.owner_id AND t.bot_id=f.bot_id
+          AND t.workspace_id=f.workspace_id AND t.environment_id=f.environment_id AND t.archived_at IS NULL
+        JOIN ${bots} b ON b.id=t.bot_id AND b."ownerId"=t.owner_id AND b."workspaceId"=t.workspace_id
+          AND b."environmentId"=t.environment_id AND b."archivedAt" IS NULL
+        JOIN ${factoryAttempts} a ON a.id=f.attempt_id AND a."runId" IS NULL AND a.stage='clarify'
+        JOIN ${factoryTasks} ft ON ft.id=a."taskId" AND ft."attemptId"=a.id AND ft."threadId"=t.id
+          AND ft."userId"=t.owner_id AND ft."workspaceId"=t.workspace_id AND ft."botId"=t.bot_id AND ft."issueId" IS NULL
+        WHERE f.owner_id=${userId} AND f.execution_device_id=${id} AND f.outcome IS NULL
+        ORDER BY f.attempt_id FOR UPDATE OF f`)
+      for (const turn of pending.rows)
+        await cancelPendingTurn(client, userId, turn.workspaceId, turn.threadId, turn.attemptId)
+    }
+    await ownerListChanged(client, userId, ['thread_list', 'device_list'])
+  })
+  notifyDeviceWork(id)
   return { success: true }
 }
 
@@ -70,8 +96,8 @@ export async function setOwnedDeviceDescription(userId: string, id: unknown, des
 /**
  * Removes one of the person's local devices from settings.
  *
- * Refused while a thread is live on it. Otherwise, in one transaction: every
- * agents lose their binding and the row becomes a disabled tombstone. An online
+ * Refused while a thread is live on it. Otherwise the agents detach, the
+ * Foreman registration retires and the device becomes a disabled tombstone. An online
  * daemon receives uninstall, with credentials restricted until receipt or expiry;
  * offline credentials are revoked immediately. History references remain intact.
  */
@@ -80,14 +106,23 @@ export async function removeOwnedDevice(userId: string, id: unknown): Promise<{ 
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    // Lock in run admission's order (agents, then devices) so the two never deadlock.
+    // Existing Worker admission can lock agents before the device.
     await client.query(`SELECT id FROM agents WHERE "deviceId"=$1 AND "userId"=$2 FOR UPDATE`, [target, userId])
-    // Run admission reads this row FOR SHARE and requires enabled, so no run
-    // can be admitted between the check below and the commit.
-    const device = await client.query(`SELECT id,"sessionOpenedAt","sessionClosedAt" FROM devices WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL FOR UPDATE`, [target, userId])
+    // A Foreman handing work to an agent takes the device first. Refuse
+    // contention instead of waiting on a peer that may need our agent locks.
+    const device = await client.query(`SELECT id,"sessionOpenedAt","sessionClosedAt" FROM devices WHERE id=$1 AND "ownerId"=$2 AND kind='local' AND "removedAt" IS NULL FOR UPDATE NOWAIT`, [target, userId])
     if (!device.rowCount) throw new ActionFailureError('deviceNotFound')
     const live = await client.query(`SELECT 1 FROM agent_runs WHERE "deviceId"=$1 AND status = ANY($2::text[]) LIMIT 1`, [target, [...LIVE_RUN_STATUSES]])
     if (live.rowCount) throw new ActionFailureError('deviceHasActiveRuns')
+    // A queued or disconnected Foreman can still answer without a Worker.
+    const pending = await client.query(`SELECT 1 FROM factory_thread_turns
+      WHERE execution_device_id=$1 AND owner_id=$2 AND outcome IS NULL LIMIT 1`, [target, userId])
+    if (pending.rowCount) throw new ActionFailureError('deviceHasActiveRuns')
+    // Admission can hold the registration while waiting for our device lock.
+    // Keep each Bot's saved choice until its owner explicitly replaces it.
+    await client.query(`DELETE FROM device_foremen WHERE device_id=(
+      SELECT device_id FROM device_foremen WHERE device_id=$1 AND owner_id=$2 FOR UPDATE NOWAIT
+    )`, [target, userId])
     const row = device.rows[0]
     const online = deviceIsOnline(row)
     if (online) await enqueueDeviceCommand(userId, target, 'uninstall', client, { notify: false })
@@ -111,6 +146,8 @@ export async function removeOwnedDevice(userId: string, id: unknown): Promise<{ 
     return { id: target, revokedTokens: online ? 0 : revoked.rowCount ?? 0, uninstall: online ? 'queued' : 'not_possible' }
   } catch (error) {
     await client.query('ROLLBACK')
+    if (error instanceof DatabaseError && error.code === '55P03')
+      throw new ActionFailureError('deviceHasActiveRuns', undefined, undefined, { cause: error })
     throw error
   } finally {
     client.release()

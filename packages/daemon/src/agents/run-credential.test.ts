@@ -15,7 +15,7 @@ describe("run credentials", () => {
 
   it("gives Claude Code the gateway URL and run token in its env", () => {
     expect(claudeCredentialEnv({ kind: "provider", protocol: "anthropic", baseUrl: "https://mikka.test/api/model-gateway/anthropic", key: "k2" }))
-      .toEqual({ ANTHROPIC_API_KEY: "k2", ANTHROPIC_BASE_URL: "https://mikka.test/api/model-gateway/anthropic" })
+      .toEqual({ CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1", ANTHROPIC_API_KEY: "k2", ANTHROPIC_BASE_URL: "https://mikka.test/api/model-gateway/anthropic" })
     expect(() => claudeCredentialEnv({ kind: "provider", protocol: "openai", baseUrl: "https://llm.example.com/v1", key: "k" })).toThrow()
     expect(claudeCredentialEnv(undefined)).toEqual({})
   })
@@ -24,6 +24,7 @@ describe("run credentials", () => {
     const custom = codexCredential({ kind: "provider", protocol: "openai", baseUrl: "https://llm.example.com/v1", key: "secret-key" })
     expect(custom.args).toContain('model_providers.mikka.base_url="https://llm.example.com/v1"')
     expect(custom.args).toContain('model_provider="mikka"')
+    expect(custom.args).toContain('model_providers.mikka.requires_openai_auth=false')
     expect(custom.args.join(" ")).not.toContain("secret-key")
     expect(custom.env).toEqual({ MIKKA_MODEL_API_KEY: "secret-key" })
     expect(() => codexCredential({ kind: "provider", protocol: "anthropic", baseUrl: "https://llm.example.com", key: "k" })).toThrow()
@@ -39,7 +40,7 @@ describe("run credentials", () => {
     const key = 'mkg_' + 'a'.repeat(43)
     const baseUrl = 'http://127.0.0.1:3000/mikka/api/model-gateway/anthropic'
     expect(claudeCredentialEnv({ kind: 'provider', protocol: 'anthropic', baseUrl, key }))
-      .toEqual({ ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: baseUrl })
+      .toEqual({ CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1", ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: baseUrl })
     const codex = codexCredential({ kind: 'provider', protocol: 'openai', baseUrl: 'http://localhost:3000/api/model-gateway/openai/v1', key })
     expect(codex.args).toContain('model_providers.mikka.base_url="http://localhost:3000/api/model-gateway/openai/v1"')
     expect(codex.env).toEqual({ MIKKA_MODEL_API_KEY: key })

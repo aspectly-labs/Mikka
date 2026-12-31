@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { AgentProfileError, agentProfileDigest, agentProfileInstructions, contentOnlyAgentProfile, parseAgentProfile, profileFixedModel, profileHarness } from './agent-profile-definition'
+import { agentProfileDigest, agentProfileInstructions, contentOnlyAgentProfile, parseAgentProfile, profileFixedModel, profileHarness } from './agent-profile-definition'
 import { agentProfileSkillsCatalog, resolveAgentProfileSkills } from './agent-profile-skills'
 import { createAgentProfileHandler } from './agent-profile-http'
 import { agentProfileReferenceSchema } from './agent-profile-reference'
@@ -23,12 +23,14 @@ test('task Profile references accept only Default or a UUID; host continuation f
   const local = { issueId: binding.issueId, agentId: input.agentId, deviceRepoId: input.deviceRepoId }
   for (const profileId of ['default', randomUUID()]) {
     assert.equal(agentProfileReferenceSchema.parse(profileId), profileId)
-    assert.equal(factoryDispatchSchema.parse({ ...input, profileId }).profileId, profileId)
+    assert.equal(factoryDispatchSchema.safeParse({ ...input, profileId }).success, false)
+    assert.equal(factoryDispatchSchema.safeParse({ ...input, plannerId: profileId }).success, false)
     assert.equal(dispatchInput.parse({ ...local, profileId }).profileId, profileId)
   }
   for (const profileId of ['Default', 'auto', 'legacy', ' default', '', 'not-a-profile', null, { id: 'default' }]) {
     assert.equal(agentProfileReferenceSchema.safeParse(profileId).success, false)
     assert.equal(factoryDispatchSchema.safeParse({ ...input, profileId }).success, false)
+    assert.equal(factoryDispatchSchema.safeParse({ ...input, plannerId: profileId }).success, false)
     assert.equal(dispatchInput.safeParse({ ...local, profileId }).success, false)
   }
   assert.equal('defaultOnly' in dispatchInput.parse({ ...local, defaultOnly: true }), false)
@@ -81,39 +83,35 @@ test('a content-only selection pins no model or harness, even from an older stor
   assert.equal(profileHarness({ definition }), 'codex')
 })
 
-test('Profile HTTP guards owner scope, same origin, strict bodies, and optimistic version errors', async () => {
+test('Profile HTTP only reads the authenticated workspace catalog, details and versions', async () => {
   const workspaceId = randomUUID(), id = randomUUID(), calls: string[] = []
   const stored = { ...profile(), icon: 'chevrons' as const, color: 'teal' as const, id, version: 1, digest: 'a'.repeat(64), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), archivedAt: null }
   const handler = createAgentProfileHandler({
     authenticate: async () => ({ ownerId: 'authenticated-owner', workspaceId }),
     management: async scope => { assert.equal(scope.ownerId, 'authenticated-owner'); calls.push('list'); return { profiles: [stored] } },
     store: {
-      get: async () => stored, history: async () => [],
-      create: async scope => { assert.equal(scope.ownerId, 'authenticated-owner'); calls.push('create'); return stored },
-      update: async () => { calls.push('update'); throw new AgentProfileError('agentProfileVersionConflict') }, archive: async () => stored,
+      get: async () => { calls.push('get'); return stored },
+      history: async () => { calls.push('history'); return [] },
     },
   })
   const url = `https://mikka.example/api/factory/agent-profiles?workspaceId=${workspaceId}`
   const get = await handler(new Request(url)); assert.equal(get.status, 200); assert.equal(get.headers.get('cache-control'), 'private, no-store')
-  const make = (body: unknown, origin = 'https://mikka.example') => new Request(url, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  assert.equal((await handler(make({ profile: profile() }, 'https://evil.example'))).status, 403)
-  assert.equal((await handler(make({ profile: profile(), ownerId: 'forged' }))).status, 400)
-  assert.equal((await handler(make({ profile: profile(), workspaceId: randomUUID() }))).status, 404)
-  assert.equal((await handler(make({ profile: profile() }))).status, 201)
-  const stale = await handler(new Request(url, { method: 'PATCH', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify({ profile: profile(), version: 1 }) }), id)
-  assert.equal(stale.status, 409); assert.deepEqual(await stale.json(), { error: 'agentProfileVersionConflict' })
-  for (const method of ['GET', 'PATCH', 'DELETE']) {
-    const request = new Request(url, { method, ...(method !== 'GET' ? { headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify({ profile: profile(), version: 1 }) } : {}) })
-    assert.equal((await handler(request, 'default')).status, 400, 'the built-in receipt never becomes a mutable Profile row')
+  assert.deepEqual(await (await handler(new Request(url), id)).json(), { profile: stored })
+  assert.deepEqual(await (await handler(new Request(url + '&history=1'), id)).json(), { versions: [] })
+  assert.equal((await handler(new Request(url), 'default')).status, 400)
+  assert.equal((await handler(new Request(url.replace(workspaceId, randomUUID())), id)).status, 404)
+  for (const method of ['POST', 'PATCH', 'DELETE']) {
+    for (const target of [undefined, id]) {
+      assert.equal((await handler(new Request(url, { method }), target)).status, 405)
+    }
   }
-  assert.deepEqual(calls, ['list', 'create', 'update'])
+  assert.deepEqual(calls, ['list', 'get', 'history'])
 })
-
 
 test('Profile availability preview accepts only an explicit allowed location and UUID device', async () => {
   const workspaceId = randomUUID(), deviceId = randomUUID(), previews: unknown[] = []
   const handler = createAgentProfileHandler({ authenticate: async () => ({ ownerId: 'owner' }), management: async (_scope, preview) => { previews.push(preview); return { profiles: [] } },
-    store: { get: async () => { throw new Error('unused') }, history: async () => [], create: async () => { throw new Error('unused') }, update: async () => { throw new Error('unused') }, archive: async () => { throw new Error('unused') } } })
+    store: { get: async () => { throw new Error('unused') }, history: async () => [] } })
   const url = `https://mikka.example/api/factory/agent-profiles?workspaceId=${workspaceId}`
   assert.equal((await handler(new Request(`${url}&location=local&deviceId=${deviceId}`))).status, 200)
   assert.deepEqual(previews, [{ location: 'local', deviceId }])
@@ -159,25 +157,6 @@ test('a Profile mark is a closed set beside the definition and never enters its 
   assert.deepEqual(profileMarkInputSchema.parse({ icon: null }), { icon: null })
   for (const bad of [{ icon: 'skull' }, { color: 'red' }, { color: 'amber' }, { color: 'ink' }, { color: 'graphite' }, { icon: 'lens', svg: '<svg/>' }, { icon: '' }]) assert.equal(profileMarkInputSchema.safeParse(bad).success, false)
   assert.throws(() => parseAgentProfile({ ...profile(), icon: 'lens' }), 'the mark is not a definition field')
-  const workspaceId = randomUUID(), id = randomUUID()
-  const seen: unknown[] = []
-  const stored = { ...profile(), icon: 'lens' as const, color: 'teal' as const, id, version: 1, digest: 'a'.repeat(64), createdAt: '', updatedAt: '', archivedAt: null }
-  const handler = createAgentProfileHandler({
-    authenticate: async () => ({ ownerId: 'owner', workspaceId }), management: async () => ({ profiles: [] }),
-    store: {
-      get: async () => stored, history: async () => [], archive: async () => stored,
-      create: async (_scope, _profile, _requestId, mark) => { seen.push(['create', mark]); return stored },
-      update: async (_scope, _id, _version, _profile, mark) => { seen.push(['update', mark]); return stored },
-    },
-  })
-  const url = `https://mikka.example/api/factory/agent-profiles?workspaceId=${workspaceId}`
-  const send = (method: string, body: unknown, profileId?: string) => handler(new Request(url, { method, headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify(body) }), profileId)
-  assert.equal((await send('POST', { profile: profile(), mark: { icon: 'lens', color: 'teal' } })).status, 201)
-  assert.equal((await send('POST', { profile: profile(), mark: { icon: 'skull' } })).status, 400)
-  assert.equal((await send('POST', { profile: profile(), mark: { color: 'red' } })).status, 400)
-  assert.equal((await send('PATCH', { profile: profile(), version: 1 }, id)).status, 200)
-  assert.equal((await send('PATCH', { profile: profile(), version: 1, mark: { icon: null } }, id)).status, 200)
-  assert.deepEqual(seen, [['create', { icon: 'lens', color: 'teal' }], ['update', undefined], ['update', { icon: null }]])
   assert.equal(agentProfileDigest(profile(), []), agentProfileDigest(parseAgentProfile(profile()), []), 'the digest is over the definition alone')
 })
 

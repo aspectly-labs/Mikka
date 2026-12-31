@@ -48,14 +48,23 @@ test("list reason masks key=value secrets and env secret values", () => {
 
 const controlRequest = {
   userId: "owner", taskId: issueId, method: "POST", origin: "https://app.example", url: `https://app.example/api/factory/tasks/${issueId}`,
-  body: { binding: { taskId: issueId, revision: 13 }, eventId: "00000000-0000-4000-8000-000000000001", action: "recheck", reason: "private Owner reason" },
+  body: { binding: { taskId: issueId, revision: 13 }, eventId: "00000000-0000-4000-8000-000000000001", action: "retry", reason: "private Owner reason" },
 };
 
-test("controlled recheck refusal preserves its safe cause in server logs without exposing request text", async t => {
+test("task controls require a signed-in same-origin request and never accept dispatch input", async () => {
+  const store = { apply: assert.fail } as unknown as FactoryStore;
+  assert.equal((await handleFactory(store, { ...controlRequest, userId: null })).status, 401);
+  for (const origin of [null, "https://other.example"]) {
+    assert.deepEqual(await handleFactory(store, { ...controlRequest, origin }), { status: 403, body: { error: "originRejected" } });
+  }
+  assert.equal((await handleFactory(store, { ...controlRequest, body: { ...controlRequest.body, action: "dispatch" } })).status, 422);
+});
+
+test("controlled retry refusal preserves its safe cause in server logs without exposing request text", async t => {
   const lines: string[] = [];
   t.mock.method(console, "warn", (line: string) => { lines.push(line); });
   const inner = new CodedError("agentProfileModelUnavailable", { detail: "quota", cause: new Error("private provider response") });
-  const store = { recheckCandidate: async () => { throw new FactoryError("agentProfileUnavailable", { cause: inner }); } } as unknown as FactoryStore;
+  const store = { apply: async () => { throw new FactoryError("agentProfileUnavailable", { cause: inner }); } } as unknown as FactoryStore;
   const result = await handleFactory(store, controlRequest);
   assert.deepEqual(result, { status: 409, body: { error: "agentProfileUnavailable" } });
   assert.equal(lines.length, 1, "a controlled refusal must leave one bounded diagnostic record");
@@ -68,6 +77,6 @@ test("controlled recheck refusal preserves its safe cause in server logs without
 
 test("diagnostic sink failure never changes a controlled Factory response", async t => {
   t.mock.method(console, "warn", () => { throw new Error("diagnostic sink unavailable"); });
-  const store = { recheckCandidate: async () => { throw new FactoryError("factoryCheckBindingMismatch"); } } as unknown as FactoryStore;
+  const store = { apply: async () => { throw new FactoryError("factoryCheckBindingMismatch"); } } as unknown as FactoryStore;
   assert.deepEqual(await handleFactory(store, controlRequest), { status: 409, body: { error: "factoryCheckBindingMismatch" } });
 });

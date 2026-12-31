@@ -12,7 +12,7 @@ type RunIdentity = { id: string; userId: string; botId: string | null }
 /** Cancellation and answers lock Factory task before issue/run. Include old
  * attempts and continuations so a late completion never reverses that order. */
 export async function lockFactoryCompletionTasks(client: PoolClient, userId: string, runId: string) {
-  const { rows } = await client.query(`SELECT t.id FROM factory_tasks t WHERE t."userId"=$2 AND (
+  const { rows } = await client.query(`SELECT t.id FROM factory_tasks t WHERE t."userId"=$2 AND t."issueId" IS NOT NULL AND (
     EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$1)
     OR EXISTS (SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=$2
       AND (q."originRunId"=$1 OR q."continuationRunId"=$1))) ORDER BY t.id FOR UPDATE OF t`, [runId, userId])
@@ -84,7 +84,7 @@ export async function reconcileFactoryAfterCompletion(db: Queryable, userId: str
   if (!deploymentSwitch('factoryRouting') || !deploymentSwitch('factoryLifecycle')) return 0
   let reconciled = 0
   try {
-    const { rows } = await db.query(`SELECT DISTINCT t."botId" FROM factory_tasks t WHERE t."userId"=$2 AND (
+    const { rows } = await db.query(`SELECT DISTINCT t."botId" FROM factory_tasks t WHERE t."userId"=$2 AND t."issueId" IS NOT NULL AND (
       EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$1)
       OR EXISTS (SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=$2
         AND (q."originRunId"=$1 OR q."continuationRunId"=$1)))`, [runId, userId])
@@ -133,6 +133,14 @@ export async function wakeThreadDelivery(userId: string, runId: string) {
 export async function afterRunEnded(userId: string, runId: string, reconcileFor: FactoryReconcileFor = defaultReconcileFor) {
   // An ended run is due for its outcome, and its task machine for parking, now (#1212).
   armDueTimerSoon('run-recovery')
+  try {
+    const { pool } = await import('./db')
+    const { writeTransaction } = await import('./operations/write-transaction')
+    const { syncDirectTurn } = await import('./factory/direct-turn-store')
+    await writeTransaction(pool, client => syncDirectTurn(client, runId, userId))
+  } catch (error) {
+    console.warn('Direct turn could not follow the terminal receipt', { runId, error: error instanceof Error ? error.constructor.name : typeof error })
+  }
   await wakeThreadDelivery(userId, runId)
   try {
     const { pool } = await import('./db')

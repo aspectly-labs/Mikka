@@ -14,6 +14,8 @@ import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { db, pool, withDatabaseClient } from '@/lib/db'
+import { isCatalogId } from '@/lib/model-catalog'
+import { hasNativeExecutionAccount } from '@/lib/factory/profile-native-session'
 import { nativeRunBinding } from '@/lib/computer/native-run-binding'
 import type { RunModel } from '@/lib/computer/run-model'
 import { agents, agentRuns, bots, deviceRepos, devices, issues, runChunks, type SupportedHarness } from '@/lib/db/schema'
@@ -27,9 +29,8 @@ import { workspaceRunView } from '@/lib/run-visibility'
 import { issueForUser } from '@/lib/issue-access'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
-import { runPromptParts } from '@/lib/run-prompt'
+import { runTaskText } from '@/lib/run-prompt'
 import { dispatchInput, dispatchRequestKey, type DispatchInput, type DispatchResult } from '@/lib/run-dispatch'
-import { agentProfileReferenceSchema, BUILTIN_AGENT_PROFILE_ID } from '@/lib/factory/agent-profile-reference'
 import { stopOwnedRun } from '@/lib/run-control'
 import { resolveStopTargets } from '@/lib/threads/read'
 import { afterRunEnded } from '@/lib/run-completion-effects'
@@ -38,8 +39,6 @@ import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { resolveRunOrigin, type RunOrigin, type RunOriginRef } from '@/lib/run-origin'
 import {
   factoryRunModel,
-  queueDelegatedRunWith,
-  queueProviderFallbackRunWith,
   type FactoryRunSelection,
   type LocalDispatchInput,
 } from './agent-runs-dispatch'
@@ -77,6 +76,7 @@ export interface RunView {
   outcome?: string | null
   kind: string
   stopReason: string | null
+  stopRequestedAt?: Date | null
   error: string | null
   /** Full diagnostics are owner-only; brief and teammate reads contain only compact fields. */
   failureDetails?: RunFailure | CompactRunFailure | null
@@ -102,7 +102,7 @@ export const runViewColumns = {
   modelSource: sql<string | null>`${agentRuns.agentDefinition}->>'modelSource'`,
   executionIdentity: sql<ExecutionIdentity | null>`${agentRuns.agentDefinition}->'executionIdentity'`,
   id: agentRuns.id, issueId: agentRuns.issueId, agentId: agentRuns.agentId, agentName: runBotName,
-  harness: sql<SupportedHarness>`coalesce(${agentRuns.agentDefinition}->>'harness', ${agents.harness})`, status: agentRuns.status, outcome: agentRuns.outcome, pauseReason: agentRuns.pauseReason, kind: agentRuns.kind, stopReason: agentRuns.stopReason,
+  harness: sql<SupportedHarness>`coalesce(${agentRuns.agentDefinition}->>'harness', ${agents.harness})`, status: agentRuns.status, outcome: agentRuns.outcome, pauseReason: agentRuns.pauseReason, kind: agentRuns.kind, stopReason: agentRuns.stopReason, stopRequestedAt: agentRuns.stopRequestedAt,
   error: agentRuns.error, report: agentRuns.report, failureDetails: agentRuns.failureDetails, createdAt: agentRuns.createdAt,
   startedAt: agentRuns.startedAt, finishedAt: agentRuns.finishedAt,
 }
@@ -157,14 +157,6 @@ export async function queueFactoryRun(tx: import('pg').PoolClient, userId: strin
           AND i."ownershipState"='bound' AND t."workspaceId"=i."workspaceId"`, [context.sourceEventId, userId, parsed.data.issueId, botId, context.attemptId])
       if (!event) throw new ActionFailureError('runInvalid')
       profileStage = event.stage
-      // The public Factory tool shares this queue with host-selected stages.
-      // Only a stored user choice can select Default on the public path;
-      // independent checks and frozen continuations keep the host's selection.
-      if (!selection.model?.trim()) {
-        const profile = agentProfileReferenceSchema.safeParse(event.payload?.profileId)
-        if (profile.success && (profile.data === BUILTIN_AGENT_PROFILE_ID || parsed.data.profileId === BUILTIN_AGENT_PROFILE_ID)) parsed.data.profileId = profile.data
-        else if (parsed.data.profileId === BUILTIN_AGENT_PROFILE_ID) throw new ActionFailureError('runInvalid')
-      }
       // Even malformed destination data must reach the strict host-bound
       // admission check; an unbound ordinary chat request remains valid intake.
       if (Object.hasOwn(event.payload ?? {}, 'taskDestination')) requestEventId = context.sourceEventId
@@ -172,7 +164,8 @@ export async function queueFactoryRun(tx: import('pg').PoolClient, userId: strin
     const { execution, origin: selectedOrigin, originRef: selectedOriginRef, ...chosen } = selection
     const runModel = await factoryRunModel(userId, botId, parsed.data.agentId, chosen, source?.definition,
       parsed.data.profileId, profileStage, parsed.data.issueId, tx)
-    const result = await queueAdmittedRun(userId, { ...parsed.data, ...runModel, threadRunId: selection.threadRunId ?? sourceRunId, ...(chosen.pinnedDeviceId ? { pinnedDeviceId: chosen.pinnedDeviceId } : {}), ...(profileStage === 'spec' || chosen.readOnly || context?.readOnly ? { readOnly: true } : {}), repo: repo.remoteUrl, requestKey: parsed.data.requestKey ?? (context ? `factory:${context.attemptId}` : undefined) }, botId, execution, requestEventId,
+    const result = await queueAdmittedRun(userId, { ...parsed.data, ...runModel,
+      threadRunId: selection.threadRunId ?? sourceRunId, ...(chosen.pinnedDeviceId ? { pinnedDeviceId: chosen.pinnedDeviceId } : {}), ...(profileStage === 'spec' || chosen.readOnly || context?.readOnly ? { readOnly: true } : {}), repo: repo.remoteUrl, requestKey: parsed.data.requestKey ?? (context ? `factory:${context.attemptId}` : undefined) }, botId, execution, requestEventId,
       { source: null, ...resolveRunOrigin({ explicit: selectedOrigin ? { origin: selectedOrigin, originRef: selectedOriginRef } : null, defaultOrigin: 'factory' }) },
       { executor, repo, client: tx, sourceRunId, factoryContext: context })
     const [run] = await executor.select({ status: agentRuns.status }).from(agentRuns).where(and(eq(agentRuns.id, result.runId), eq(agentRuns.userId, userId))).limit(1)
@@ -184,15 +177,9 @@ export async function queueFactoryRun(tx: import('pg').PoolClient, userId: strin
   })
 }
 
-/** Host-only provider recovery. */
-export async function queueProviderFallbackRun(tx: import('pg').PoolClient, userId: string, source: typeof agentRuns.$inferSelect,
-  input: RunModel & { agentId: string; deviceRepoId: string }) {
-  return queueProviderFallbackRunWith(tx, userId, source, input, queueAdmittedRun)
-}
-
 async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 'model'> & { model?: string }, botId: string | null, execution?: AgentExecution,
   requestEventId?: string, dispatch: { source: 'mcp' | null; origin: RunOrigin; originRef: RunOriginRef | null } = { source: null, origin: 'web', originRef: null },
-  internal?: { executor: Pick<typeof db, 'select' | 'transaction'>; repo: typeof deviceRepos.$inferSelect; client: import('pg').PoolClient; sourceRunId?: string; frozenSourceRunId?: string; workspaceHint?: string | null; factoryContext?: import('./factory/dispatch').FactoryQueueContext }) {
+  internal?: { executor: Pick<typeof db, 'select' | 'transaction'>; repo: typeof deviceRepos.$inferSelect; client: import('pg').PoolClient; sourceRunId?: string; factoryContext?: import('./factory/dispatch').FactoryQueueContext }) {
   const executor = internal?.executor ?? db
   // Every local run is frozen with its model, a Factory or Skill run included: a caller that left it out fails here, before anything is read or written.
   if (typeof input.model !== 'string' || !input.model.trim() || input.model.trim() === 'auto') {
@@ -207,31 +194,69 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
   // A task already owns its tenant. A bot-less dispatch and a continuation
   // must use that tenant rather than the account's personal default.
   const workspaceId = issue.workspaceId
-  if (internal?.workspaceHint && internal.workspaceHint !== workspaceId) throw new ActionFailureError('executionAccountUnavailable')
   const [agent] = await executor.select().from(agents)
     .where(and(eq(agents.id, parsed.data.agentId), eq(agents.userId, userId))).limit(1)
   if (!agent?.deviceId) throw new ActionFailureError('agentNoDevice')
+  if (parsed.data.pinnedDeviceId && parsed.data.pinnedDeviceId !== agent.deviceId) throw new ActionFailureError('executionPlaceInvalid')
   const [device] = await executor.select().from(devices).where(and(eq(devices.id, agent.deviceId), eq(devices.ownerId, userId), eq(devices.kind, 'local'))).limit(1)
   if (!device?.enabled || !localExecutionHarnesses(device.harnesses).includes(agent.harness)) throw new ActionFailureError('agentHarnessMissing')
   const repo = internal?.repo ?? await ensureDeviceRepository(userId, agent.deviceId, parsed.data.repo)
   const runId = crypto.randomUUID()
-  const instructions = [agent.instructions, input.agentProfile?.instructions].filter(Boolean).join('\n\n')
-  const { prompt, taskLength: promptTaskLength } = runPromptParts(issue.title, tiptapToText(issue.content), instructions, parsed.data.note)
+  const { prompt, promptTaskLength } = runTaskText(issue.title, tiptapToText(issue.content), parsed.data.note)
   const query = internal?.client ?? pool
   if (botId) {
     const botWorkspaceId = (await query.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2', [botId, userId])).rows[0]?.workspaceId
     if (!botWorkspaceId) throw new ActionFailureError('botNotFound')
     if (botWorkspaceId !== workspaceId) throw new ActionFailureError('runInvalid', { reason: 'botUnavailable' })
   }
-  const found = byosEnabled() && !parsed.data.apiKeyId ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, parsed.data.subscriptionBindingId) : null
-  if (parsed.data.subscriptionBindingId && (!found || (parsed.data.model && parsed.data.model !== found.modelId))) throw new ActionFailureError('executionAccountUnavailable')
-  const model = parsed.data.subscriptionBindingId ? found?.modelId : parsed.data.model
+  const harness = agent.harness
+  const native = harness === 'codex' || harness === 'claude_code'
+  const previousId = input.threadRunId
+  let { apiKeyId, subscriptionBindingId } = parsed.data
+  let modelDispatch = input.modelDispatch
+  const model = parsed.data.model
   if (!model) throw new ActionFailureError('runModelMissing')
+  // Never turn a bare continuation into today's default account. The frozen
+  // parent is the only implicit authority.
+  if (native && previousId && !apiKeyId && !subscriptionBindingId && !modelDispatch?.entry) {
+    const [parent] = await executor.select({ definition: agentRuns.agentDefinition }).from(agentRuns).where(and(
+      eq(agentRuns.id, previousId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
+      eq(agentRuns.issueId, issue.id), eq(agentRuns.agentId, agent.id), isNull(agentRuns.deletedAt))).limit(1)
+    const previous = parent?.definition
+    if (!previous || previous.harness !== agent.harness || previous.model !== model ||
+        !hasNativeExecutionAccount(previous) || (previous.credits && previous.modelDispatch?.entry?.source.kind !== 'credits'))
+      throw new ActionFailureError('executionAccountUnavailable')
+    apiKeyId = previous.apiKey?.keyId
+    subscriptionBindingId = previous.subscription?.bindingId
+    modelDispatch = previous.modelDispatch
+  }
+  const localCli = modelDispatch?.entry?.source.kind === 'local_cli'
+  if (localCli && (!native || !input.agentProfile || modelDispatch?.entry?.id !== agent.id))
+    throw new ActionFailureError('executionAccountUnavailable')
+  let found = !localCli && byosEnabled() && !apiKeyId && modelDispatch?.entry?.source.kind !== 'credits'
+    ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, subscriptionBindingId) : null
+  if (!subscriptionBindingId && found?.modelId !== model) found = null
+  // A fresh, model-only local request may name an offered subscription
+  // before this Agent has a binding. Resolve it once and freeze that account.
+  if (native && !previousId && !apiKeyId && !subscriptionBindingId && !modelDispatch?.entry && !found && !isCatalogId(model)) {
+    const { chooseLocalRunModel } = await import('./computer/run-model')
+    const chosen = await chooseLocalRunModel(pool, { ownerId: userId, workspaceId, botId },
+      { id: agent.id, deviceId: device.id, harness }, model, undefined, undefined, undefined, true)
+    if ('error' in chosen || chosen.model !== model || !chosen.modelDispatch?.entry)
+      throw new ActionFailureError('executionAccountUnavailable')
+    apiKeyId = chosen.apiKeyId
+    subscriptionBindingId = chosen.subscriptionBindingId
+    modelDispatch = { ...chosen.modelDispatch, ...modelDispatch, entry: chosen.modelDispatch.entry }
+    found = subscriptionBindingId && byosEnabled()
+      ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, subscriptionBindingId) : null
+  }
+  if (subscriptionBindingId && (!found || model !== found.modelId)) throw new ActionFailureError('executionAccountUnavailable')
   const { subscription, apiKey, credits } = await (await import('./run-credential-source')).runCredentialSource(query, {
-    ownerId: userId, workspaceId, harness: agent.harness, model, keyId: parsed.data.apiKeyId, subscription: found, localLogin: true,
-    selection: { modelDispatch: input.modelDispatch, subscriptionBindingId: parsed.data.subscriptionBindingId },
+    ownerId: userId, workspaceId, harness: agent.harness, model, keyId: apiKeyId, subscription: found,
+    selection: { modelDispatch, subscriptionBindingId },
   })
-  if (parsed.data.apiKeyId && apiKey?.keyId !== parsed.data.apiKeyId) throw new ActionFailureError('executionAccountUnavailable')
+  if ((apiKeyId && apiKey?.keyId !== apiKeyId) || (native && !localCli && !subscription && !apiKey && !credits))
+    throw new ActionFailureError('executionAccountUnavailable')
   const mailboxEnabled = personalMailboxEnabled()
   let mailboxScope: { botId: string | null; workspaceId: string } | undefined
   if (mailboxEnabled && snapshotMailboxTools(execution?.snapshot).length) {
@@ -240,22 +265,19 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
     if (botId && !bot) throw new ActionFailureError('runInvalid')
     mailboxScope = { botId, workspaceId }
   }
-  const agentDefinition = freezeWorkerDefinition({ harness: agent.harness, instructions, prompt, parent: execution?.snapshot ?? null, executionId: execution?.id ?? null, subscription, apiKey, credits, model, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId: parsed.data.pinnedDeviceId, mailboxEnabled, mailboxScope, readOnly: parsed.data.readOnly })
-  if (input.modelDispatch && !botId) {
+  const agentDefinition = freezeWorkerDefinition({ harness: agent.harness, instructions: agent.instructions, prompt, parent: execution?.snapshot ?? null, executionId: execution?.id ?? null, subscription, apiKey, credits, model, modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId: localCli ? device.id : parsed.data.pinnedDeviceId, mailboxEnabled, mailboxScope, readOnly: parsed.data.readOnly })
+  if (modelDispatch && !botId) {
     // Bot-less preferences belong to the actual execution workspace. Persist
     // that scope now so health/recovery never consult another workspace later.
     const { freezeExecutionIdentity, rethrowIdentityFailure } = await import('./execution-identity')
     agentDefinition.executionIdentity = await freezeExecutionIdentity(query, { userId, botId, deviceId: agent.deviceId, agentDefinition }, undefined, workspaceId)
       .catch(rethrowIdentityFailure)
   }
-  return (await import('@/lib/run-admission-store')).acceptLocalRun({ id: runId, userId, botId, issueId: issue.id, agentId: agent.id, deviceId: agent.deviceId,
-    threadSubmissionId: input.threadSubmissionId,
-    deviceRepoId: repo.id, prompt, promptTaskLength, source: dispatch.source, origin: dispatch.origin, originRef: dispatch.originRef, definition: agentDefinition, profileSourceRunId: input.threadRunId, refreshTaskEnvironment: input.refreshTaskEnvironment, ...(input.pinnedEnvironmentId !== undefined ? { pinnedEnvironmentId: input.pinnedEnvironmentId } : {}), factoryContext: internal?.factoryContext, ...(requestEventId ? { requestEventId } : {}), ...(parsed.data.requestKey ? { dispatch: { issueId: issue.id, agentId: agent.id, deviceRepoId: repo.id, note: parsed.data.note, requestKey: parsed.data.requestKey, ...(parsed.data.subscriptionBindingId ? { subscriptionBindingId: parsed.data.subscriptionBindingId } : {}) } } : {}), ...(internal ? { continuation: true, sourceRunId: internal.sourceRunId, frozenSourceRunId: internal.frozenSourceRunId } : {}), ...(input.delegation ? { delegation: input.delegation, continuation: true } : {}), ...(input.fork ? { fork: input.fork } : {}) }, internal?.client)
-}
-
-/** A live run's own delegation surface (docs/factory/3089-run-delegation.md, #3089). */
-export async function queueDelegatedRun(parentRunId: string, userId: string, input: { task: string; requestKey: string }) {
-  return queueDelegatedRunWith(parentRunId, userId, input, queueAdmittedRun)
+  const admission = { id: runId, userId, botId, issueId: issue.id, agentId: agent.id, deviceId: agent.deviceId,
+    deviceRepoId: repo.id, prompt, promptTaskLength, source: dispatch.source, origin: dispatch.origin, originRef: dispatch.originRef, definition: agentDefinition, profileSourceRunId: input.threadRunId, refreshTaskEnvironment: input.refreshTaskEnvironment, factoryContext: internal?.factoryContext, ...(requestEventId ? { requestEventId } : {}), ...(parsed.data.requestKey ? { dispatch: { issueId: issue.id, agentId: agent.id, deviceRepoId: repo.id, note: parsed.data.note, requestKey: parsed.data.requestKey, ...(parsed.data.subscriptionBindingId ? { subscriptionBindingId: parsed.data.subscriptionBindingId } : {}) } } : {}), ...(internal ? { continuation: true, sourceRunId: internal.sourceRunId } : {}) }
+  if (!internal || internal.sourceRunId)
+    return (await import('./factory/local-entry')).queueLocalFactoryEntry(admission, workspaceId, parsed.data.note, internal?.client)
+  return (await import('@/lib/run-admission-store')).acceptLocalRun(admission, internal.client)
 }
 
 /** Which runs `userId` may see: their own (on no task or a visible task) and teammates' runs on shared visible tasks. */
@@ -369,15 +391,15 @@ export async function requestRunStop(userId: string, runId: string, scope: 'chai
   return { stoppedRunIds }
 }
 
-/** Shared post-commit effects for owner stops and atomic thread replacement. */
-export async function afterRunStop(userId: string, id: string, ended: boolean) {
+/** Notify the run lifecycle after an owner stop commits. */
+async function afterRunStop(userId: string, id: string, ended: boolean) {
   if (ended) return afterRunEnded(userId, id)
   // A refused startup may have no lifecycle/daemon to acknowledge this stop.
   const binding = (await pool.query('SELECT "workspaceId" FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2', [id, userId])).rows[0]
   if (binding) await (await import('@/lib/cloud-computer/thread-machines')).acknowledgeQueuedThreadStop(pool, { userId, workspaceId: binding.workspaceId }, id)
 }
 
-export async function stopThreadSubscription(userId: string, id: string, authorized: { workspaceId: string | null; issueId: string | null; botId: string | null }) {
+async function stopThreadSubscription(userId: string, id: string, authorized: { workspaceId: string | null; issueId: string | null; botId: string | null }) {
   if (authorized.workspaceId && authorized.botId && authorized.issueId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
     try {
       await (await import('./eve/thread-pr-subscriptions')).stopThreadPullRequest({

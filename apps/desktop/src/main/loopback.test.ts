@@ -1,34 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import type { ServerResponse } from 'node:http'
 
-import { loopbackLocale, startLoopbackAuth } from './loopback'
+import { loopbackLocale, sendReturnPage } from './loopback'
 
-const APP = 'https://app.aspectlylabs.com/mikka'
-const state = 'b'.repeat(32)
-const code = 'a'.repeat(32)
+function captureReturnPage(locale: 'zh-CN' | 'en', link?: string) {
+  let status = 0
+  let headers: Record<string, string> = {}
+  let body = ''
+  const response = {
+    writeHead(code: number, map: Record<string, string>) { status = code; headers = map },
+    end(chunk: string) { body = chunk },
+  } as unknown as ServerResponse
+  sendReturnPage(response, locale, link)
+  return { status, headers, body }
+}
 
-test('the loopback listener hands back the in-app finish URL', async () => {
-  let finish: string | null = null
-  const listener = await startLoopbackAuth({ state, appUrl: APP, onFinish: url => { finish = url } })
-  const response = await fetch(`${listener.callback}?${new URLSearchParams({ code, state, next: '/settings' })}`, { headers: { 'Accept-Language': 'en-US,en;q=0.9' } })
-  assert.equal(response.status, 200)
-  assert.equal(await response.text(), '<!doctype html><html lang="en"><meta charset="utf-8"><title>Mikka</title><p>Returning to Mikka…</p></html>')
-  assert.ok(finish)
-  const url = new URL(finish)
-  assert.equal(url.pathname, '/mikka/api/desktop/finish')
-  assert.equal(new URLSearchParams(url.hash.slice(1)).get('state'), state)
-})
-
-test('a callback with the wrong nonce never reaches the finish page', async () => {
-  let finish: string | null = null
-  const listener = await startLoopbackAuth({ state, appUrl: APP, onFinish: url => { finish = url } })
-  const response = await fetch(`${listener.callback}?${new URLSearchParams({ code, state: 'c'.repeat(32), next: '/' })}`, { headers: { 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' } })
-  assert.equal(response.status, 400)
-  assert.equal(await response.text(), '登录链接无效或已过期')
-  assert.equal(finish, null)
-})
-
-test('the return page follows the browser language and defaults to Chinese', async () => {
+test('the return page follows the browser language and defaults to Chinese', () => {
   assert.equal(loopbackLocale('zh-CN,zh;q=0.9,en;q=0.8'), 'zh-CN')
   assert.equal(loopbackLocale('zh-TW'), 'zh-CN')
   assert.equal(loopbackLocale('en-GB,en;q=0.9'), 'en')
@@ -36,9 +24,15 @@ test('the return page follows the browser language and defaults to Chinese', asy
   assert.equal(loopbackLocale('en;q=0.2,zh-CN;q=0.8'), 'zh-CN')
   assert.equal(loopbackLocale(undefined), 'zh-CN')
   assert.equal(loopbackLocale('fr'), 'zh-CN')
-  let finish: string | null = null
-  const listener = await startLoopbackAuth({ state, appUrl: APP, onFinish: url => { finish = url } })
-  const response = await fetch(`${listener.callback}?${new URLSearchParams({ code, state, next: '/' })}`, { headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' } })
-  assert.equal(await response.text(), '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Mikka</title><p>正在返回 Mikka…</p></html>')
-  assert.ok(finish)
+})
+
+test('sendReturnPage renders localized static fallback without a link and escapes the link with nonce CSP', () => {
+  const en = captureReturnPage('en')
+  assert.equal(en.status, 200)
+  assert.equal(en.body, '<!doctype html><html lang="en"><meta charset="utf-8"><title>Mikka</title><p>Returning to Mikka…</p></html>')
+  const zh = captureReturnPage('zh-CN')
+  assert.equal(zh.body, '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Mikka</title><p>正在返回 Mikka…</p></html>')
+  const withLink = captureReturnPage('en', 'mikka-auth://auth/done?id=abc&x=<1>')
+  assert.match(withLink.headers['Content-Security-Policy'] ?? '', /script-src 'nonce-/)
+  assert.ok(withLink.body.includes('href="mikka-auth://auth/done?id=abc&#38;x=&#60;1&#62;"'))
 })

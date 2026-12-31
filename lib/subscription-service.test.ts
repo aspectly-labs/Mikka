@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { SubscriptionService } from './subscription-service'
+import { freezeWorkerDefinition } from './agent-kit/worker'
 import { fixtureSubscriptionAccount } from '../tests/fixtures/subscription-chat'
 
 for (const route of ['claude_cpa', 'codex_cpa'] as const) {
@@ -150,7 +151,10 @@ test('Claude metadata returns the frozen model and checks catalogue authority wh
   const model = 'claude-haiku-5-5', boundModel = 'claude-sonnet-5'
   binding.modelId = boundModel
   row.modelCatalog = { revision: 1, models: [model] }
-  repository.pool.query = (async () => ({ rows: [{ userId: use.ownerId, agentDefinition: { cliModelSelection: 'explicit', model } }] })) as never
+  // Exercise a saved per-run model distinct from the account's catalogue binding.
+  const snapshot = freezeWorkerDefinition({ harness: 'claude_code', instructions: '', prompt: 'task', parent: null, executionId: null, subscription: binding })
+  const definition = { ...snapshot, cliModelSelection: 'explicit', model }
+  repository.pool.query = (async () => ({ rows: [{ userId: use.ownerId, agentDefinition: definition }] })) as never
   repository.connection = async (ownerId, connectionId) => {
     assert.equal(ownerId, use.ownerId)
     assert.equal(connectionId, binding.connectionId, 'only the selected account can provide evidence')
@@ -172,5 +176,8 @@ test('Claude metadata returns the frozen model and checks catalogue authority wh
     row.modelCatalog = catalogue
     await assert.rejects(service.nativeContext(use, undefined, true), { code: 'binding_mismatch' })
   }
+  assert.deepEqual(calls, ['prepare', 'nativeContext', 'prepare', 'nativeContext'])
+  repository.pool.query = (async () => ({ rows: [{ userId: use.ownerId, agentDefinition: null }] })) as never
+  await assert.rejects(service.nativeContext(use), { code: 'binding_mismatch' })
   assert.deepEqual(calls, ['prepare', 'nativeContext', 'prepare', 'nativeContext'])
 })

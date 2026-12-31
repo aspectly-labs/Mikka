@@ -126,7 +126,7 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   const {createIssueForUserInTransaction}=await import('../lib/issue-create')
   const {issueForUser}=await import('../lib/issue-access')
   const {createTeamIssueForUser}=await import('../lib/team-issue-create')
-  const {createTaskOnly,promoteIssueToTeam,getIssue,pollIssue,saveIssue}=await import('../app/actions/issues')
+  const {promoteIssueToTeam,getIssue,pollIssue,saveIssue}=await import('../app/actions/issues')
   const {loadIssueDocument,encodedIssueDocument,upsertThreadMessage}=await import('../lib/task-comments/issue-document')
   const {createRequestScope,runRequestScope}=await import('../apps/api/src/context')
   const {RouteRequest}=await import('../lib/server-runtime/server')
@@ -553,7 +553,6 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     assert.equal((await app.query('select count(*)::int n from linear_issue_publications where "issueId"=$1',[id])).rows[0].n,0)
     await assert.rejects(app.query('update issues set "linearSyncBlocked"=false where id=$1',[id]),(error:unknown)=>(error as {code:string}).code==='23514')
     assert.deepEqual(await query(owner,{...value,title:'different replay'}),{error:'teamIssueRequestConflict',requestId:value.requestId})
-    assert.deepEqual(await actAs(owner,()=>createTaskOnly({version:1,intent:'create_only',workspaceId,...input(teamId)}),agentActor(randomUUID())),{error:'teamIssueAccessDenied',params:undefined})
     assert.equal(externalCalls,0)
     await workspace.query('update mikka_team_issues set "teamId"=$2 where "issueId"=$1',[id,badTeam])
     assert.deepEqual(await query(owner,value),{error:'teamIssueChanged',requestId:value.requestId})
@@ -577,30 +576,14 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     await app.query('update team184_app_controls set "failCreate"=false where title=$1',[value.title])
     await assertTeamTask(await query(owner,value))
   })
-  await scopeSubtest(t, 'loopback HTTP creates a Team task with a durable receipt and provider sync blocked',async()=>{
-    testGlobals.teamCreateTestUser=owner
-    const command={version:1,intent:'create_only',workspaceId,...input(teamId)} as const
-    const server=createServer(async(req,res)=>{
-      try {
-        const parts:Buffer[]=[];for await(const part of req) parts.push(Buffer.from(part))
-        const value=JSON.parse(Buffer.concat(parts).toString()) as typeof command
-        const result=await withAfter(()=>createTaskOnly(value),req.headers as Record<string,string>)
-        res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(result))
-      } catch {res.writeHead(500);res.end()}
-    })
-    await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
-    try {
-      const origin=`http://127.0.0.1:${(server.address() as {port:number}).port}`
-      const response=await fetch(`${origin}/synthetic-team-create`,{method:'POST',headers:{'content-type':'application/json','x-mikka-workspace-id':workspaceId},body:JSON.stringify(command)})
-      assert.equal(response.status,200)
-      const result=await response.json() as Awaited<ReturnType<typeof createTaskOnly>>
-      assert.ok('taskId' in result)
-      const id=await assertTeamTask(result)
-      assert.deepEqual(result,{version:1,taskId:id,identifier:result.identifier,dispatch:null})
-      const receipt=await app.query('select "taskId",identifier,"workspaceId" from task_creation_receipts where "requestId"=$1 and "userId"=$2',[command.requestId,owner])
-      assert.deepEqual(receipt.rows,[{taskId:id,identifier:result.identifier,workspaceId}])
-      assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
-    } finally {await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()))}
+  await scopeSubtest(t, 'an existing team receipt cannot be replayed by another signed-in account',async()=>{
+    const value=input(teamId)
+    const saved=await query(owner,value)
+    const id=await assertTeamTask(saved)
+    assert.deepEqual(await query(stranger,value),{error:'teamIssueAccessDenied',requestId:value.requestId})
+    assert.deepEqual(await query(owner,value),saved)
+    const receipt=await app.query('select "issueId","ownerId" from team_issue_create_requests where "requestId"=$1',[value.requestId])
+    assert.deepEqual(receipt.rows,[{issueId:id,ownerId:owner}])
   })
   await scopeSubtest(t, 'unauthorized team is rejected before an issue or request is created',async()=>{
     const value=input(teamId)

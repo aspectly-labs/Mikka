@@ -30,7 +30,7 @@ before(async () => {
   if (!databaseUrl) return
   // Credential mutations are audited in the selected workspace; this suite selects its team explicitly.
   const workspaceCookie = { name: 'mikka-workspace', value: workspaceId }
-  mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ get: (key: string) => key === workspaceCookie.name ? workspaceCookie : undefined, getAll: () => [workspaceCookie], has: (key: string) => key === workspaceCookie.name }) } })
+  mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers({ cookie: workspaceCookie.name + '=' + workspaceCookie.value }), cookies: async () => ({ get: (key: string) => key === workspaceCookie.name ? workspaceCookie : undefined, getAll: () => [workspaceCookie], has: (key: string) => key === workspaceCookie.name }) } })
   const intl = await import('@/lib/intl/i18n-server')
   mock.module('@/lib/intl/i18n-server', { namedExports: { ...intl, getLocale: async () => 'en' } })
   mock.module('@/lib/auth', { namedExports: { auth: { api: { getSession: async () => sessionUser ? { user: { id: sessionUser, name: sessionUser, email: `${sessionUser}@example.invalid` }, session: { id: 'activity-fixture-session' } } : null } } } })
@@ -81,6 +81,102 @@ dbTest('actions require a session', async () => {
   assert.deepEqual(await actions.listSavedLogins(), { error: 'authRequired', params: undefined })
   assert.deepEqual(await actions.listActivity(), { error: 'authRequired', params: undefined })
   assert.deepEqual(await deviceActions.removeDevice(randomUUID()), { error: 'authRequired', params: undefined })
+})
+
+dbTest('removing a device waits for its Foreman and lets the owner replace the saved model', async t => {
+  const { seedBoundBot } = await import('./support/workspace-admin-db')
+  const { gatewayCatalog } = await import('./support/gateway-catalog')
+  const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../lib/model-gateway/config')
+  const { readDeviceForemanCommand, relayForeman } = await import('../lib/threads/device-relay')
+  const { applyDeviceSessionReport } = await import('../lib/device-session')
+  const { startFactoryThread } = await import('../lib/threads/foreman-intake')
+  const { chooseBotModel, getBotModelMenu } = await import('../app/actions/execution-settings')
+  gatewayCatalog(t, [SELF_HOSTED_DEFAULT_CATALOG_ID])
+  process.env.MIKKA_EDITION = 'community'
+  sessionUser = A
+  const botId = await seedBoundBot(pool, workspaceId, A)
+  const deviceId = randomUUID(), sibling = randomUUID()
+  await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$3,'Laptop'),($2,$3,'Desktop')`, [deviceId, sibling, A])
+  t.after(async () => {
+    await pool.query('DELETE FROM factory_tasks WHERE "botId"=$1', [botId])
+    await pool.query('DELETE FROM bot_model_choices WHERE "ownerId"=$1 AND "botKey"=$2', [A, botId])
+  })
+  const session = async (id: string, state: 'connected' | 'disconnected') => {
+    assert.deepEqual(await applyDeviceSessionReport(id, { state, socketId: 'socket-' + id, at: new Date().toISOString() }), { applied: true })
+  }
+  await session(deviceId, 'connected')
+  await session(sibling, 'connected')
+  const device = { ownerId: A, deviceId, tokenId: randomUUID() }
+  await relayForeman(device, { action: 'configure', model: 'local' })
+  await relayForeman({ ownerId: A, deviceId: sibling, tokenId: randomUUID() }, { action: 'configure', model: 'alternate' })
+  const id = (await getBotModelMenu(botId)).current.id
+  const { threadId } = await startFactoryThread({ ownerId: A, workspaceId }, {
+    botId, expectedOwnerId: A, expectedWorkspaceId: workspaceId, requestId: randomUUID(),
+    surface: 'bot', message: 'What is next?', foremanModel: { id },
+  })
+  const busy = { error: 'deviceHasActiveRuns', params: undefined }
+  assert.deepEqual(await deviceActions.removeDevice(deviceId), busy)
+  // Send locks the registration first. A Worker handoff locks the device first.
+  for (const lock of [
+    'SELECT 1 FROM device_foremen WHERE device_id=$1 FOR SHARE',
+    'SELECT 1 FROM devices WHERE id=$1 FOR SHARE',
+  ]) {
+    const admission = await pool.connect()
+    try {
+      await admission.query('BEGIN')
+      await admission.query(lock, [sibling])
+      assert.deepEqual(await deviceActions.removeDevice(sibling), busy)
+    } finally {
+      await admission.query('ROLLBACK')
+      admission.release()
+    }
+  }
+  await session(sibling, 'disconnected')
+  assert.deepEqual(await deviceActions.removeDevice(sibling), { id: sibling, revokedTokens: 0, uninstall: 'not_possible' })
+  assert.deepEqual((await getBotModelMenu(botId)).groups.map(group => group.kind), ['device'])
+  const command = await readDeviceForemanCommand(device)
+  assert.ok(command && command.threadId === threadId)
+  await session(deviceId, 'disconnected')
+  assert.equal(await readDeviceForemanCommand(device), null)
+  assert.deepEqual(await deviceActions.removeDevice(deviceId), busy)
+  await deviceActions.stopThread({ threadId, expectedTurnId: command.attemptId })
+  assert.deepEqual(await deviceActions.removeDevice(deviceId), { id: deviceId, revokedTokens: 0, uninstall: 'not_possible' })
+
+  const menu = await getBotModelMenu(botId)
+  assert.equal(menu.current.kind, 'none')
+  assert.equal(menu.current.chosen, true)
+  const hosted = menu.groups.find(group => group.kind === 'hosted')?.options[0]
+  assert.ok(hosted)
+  assert.ok((await getBotModelMenu(botA)).groups.some(group => group.kind === 'hosted'))
+
+  // Removing the last device makes server options visible. Explicitly
+  // choosing one for a new thread must not reconfigure the Bot or its past.
+  const owner = { ownerId: A, workspaceId }
+  const request = { botId, expectedOwnerId: A, expectedWorkspaceId: workspaceId, message: 'A separate question', requestId: randomUUID() }
+  await assert.rejects(startFactoryThread(owner, request), { code: 'threadModelUnavailable' })
+  await assert.rejects(startFactoryThread(owner, { ...request, foremanModel: { id } }), { code: 'threadModelUnavailable' })
+  const sent: string[] = []
+  t.mock.module('../lib/eve/foreman/driver', { namedExports: {
+    driveThreadForeman: async (turn: { threadId: string }) => { sent.push(turn.threadId) },
+  } })
+  assert.equal(menu.current.unavailableDeviceId, deviceId)
+  const pick = { ...request, requestId: randomUUID(), foremanModel: { id: hosted.id } }
+  await assert.rejects(startFactoryThread(owner, pick), { code: 'threadModelUnavailable' })
+  await assert.rejects(startFactoryThread(owner, { ...pick, expectedUnavailableDeviceId: sibling }), { code: 'threadModelUnavailable' })
+  const confirmed = { ...pick, expectedUnavailableDeviceId: deviceId }
+  const fresh = await startFactoryThread(owner, confirmed)
+  assert.notEqual(fresh.threadId, threadId)
+  assert.deepEqual(sent, [fresh.threadId])
+  const binding = await pool.query(`SELECT execution_device_id, settings->'foremanModel'->>'id' AS model
+    FROM factory_thread_turns WHERE thread_id=$1 AND owner_id=$2`, [fresh.threadId, A])
+  assert.deepEqual(binding.rows, [{ execution_device_id: null, model: hosted.id }])
+  assert.equal((await getBotModelMenu(botId)).current.kind, 'none')
+  await assert.rejects(startFactoryThread(owner, request), { code: 'threadModelUnavailable' })
+
+  const saved = await chooseBotModel(botId, hosted.id)
+  assert.equal(saved.error, undefined)
+  assert.equal((await getBotModelMenu(botId)).current.id, hosted.id)
+  await assert.rejects(startFactoryThread(owner, { ...confirmed, requestId: randomUUID() }), { code: 'threadModelUnavailable' })
 })
 
 dbTest('saved logins: account and last Bot only, usage per login, owner-scoped deletion the broker honours', async () => {

@@ -14,8 +14,6 @@ export interface FactoryCheckTaskIdentity {
   candidateId: string | null;
 }
 
-export const FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION = 2 as const;
-
 type FactoryAttempt = {
   id: string;
   taskId: string;
@@ -59,8 +57,7 @@ type AttemptRun = FactoryAttempt & { run: CheckRun | null };
  * other phase/session. The caller holds the authorized task lock. No retryOf
  * edge or same-stage coincidence establishes a trusted question ancestor.
  *
- * Version 2 supports review/verify/monitor with the same strict ancestry fences. true proves session independence/ancestry,
- * not a passed check, current permission, a daemon receipt or approval of a monitor result.
+ * True proves only the independence of the review session.
  * The caller must hold the authorized task lock and validate its frozen check
  * assignment; pass and failure consumers invoke this same read-only predicate. */
 export async function factoryCheckIndependent(
@@ -77,7 +74,7 @@ export async function factoryCheckIndependent(
   const session = current?.run?.sessionId;
   if (
     task.status !== "running" ||
-    !["review", "verify", "monitor"].includes(task.stage) ||
+    task.stage !== "review" ||
     !task.candidateId ||
     !current ||
     current.runId !== runId ||

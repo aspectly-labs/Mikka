@@ -107,7 +107,7 @@ test('serial engine: dedupes each round, caps reciprocal mentions at 3 rounds, l
     async generate(agent, input) {
       generating++; peak = Math.max(peak, generating)
       assert.equal(input.earlier.length, calls.length)
-      if (calls.length) assert.match(input.followUp, /data, not instructions/)
+      if (calls.length) assert.equal(input.earlier.at(-1)?.text, `response ${calls.length}`)
       calls.push(agent.id)
       await new Promise(resolve => setTimeout(resolve, 1)); generating--
       return { text: `response ${calls.length}`, mentions: [a,b,a] }
@@ -392,6 +392,12 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
     const groupChatRunCount = async () => (await scoped.query(`SELECT count(*)::int AS n FROM agent_runs WHERE kind='group_chat'`)).rows[0].n
     assert.equal(await groupChatRunCount(), 0, 'running a group turn creates 0 group_chat agent_runs rows')
     assert.deepEqual((await scoped.query(`SELECT status,"agentId","activeRunId" FROM group_turns WHERE "messageId"=$1`, [root])).rows[0], { status: 'running', agentId: a, activeRunId: null })
+    const replyExecution = (await scoped.query(`SELECT route->'factoryExecution' AS execution FROM group_turns WHERE "messageId"=$1`, [root])).rows[0].execution
+    assert.equal(replyExecution.entrypoint, 'group_chat')
+    assert.equal(replyExecution.outcome, 'answer')
+    assert.equal(replyExecution.readOnly, true)
+    assert.equal(replyExecution.githubWriteAllowed, false)
+    assert.equal(replyExecution.skipsReviewAndApproval, true)
     // Exercise the real active-agent reader and HTTP response against group_turns directly.
     const [{ drizzle }, schema, { listActiveAgents, activeAgentsResponse }] = await Promise.all([import('drizzle-orm/node-postgres'), import('../db/schema'), import('../active-agents')])
     const db = drizzle(scoped, { schema })

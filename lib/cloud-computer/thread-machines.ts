@@ -69,7 +69,7 @@ export class FactoryHandoffClosed extends ComputerError {
 }
 
 /** A different Run of this Task holds the machine, not another worker for this Run. */
-export class TaskMachineOccupied extends ComputerError {
+class TaskMachineOccupied extends ComputerError {
   constructor() { super(409, 'Thread provisioning in progress') }
 }
 

@@ -18,9 +18,11 @@
  */
 import type { HarnessInfo, SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import type { CloudModelState } from './cloud-template-models'
+import type { ModelRoutingEffort } from './model-routing'
 import { isCatalogId, presetCatalogId } from './model-catalog'
 
 export type OrderHarness = 'claude_code' | 'codex'
+export type WorkerHarness = OrderHarness | 'cursor'
 export type RunLocation = 'cloud' | 'local'
 
 /** `credits`: a catalogue model (`vendor/model`) run on Mikka 额度 through the model
@@ -28,10 +30,14 @@ export type RunLocation = 'cloud' | 'local'
  * thread gets it only when its chat chose it or someone named it. */
 /** A credential the person connected: what 优先使用的模型 and the candidates list. */
 type CredentialSource = { kind: 'subscription'; connectionId: string } | { kind: 'api_key'; keyId: string }
-export type EntrySource = CredentialSource | { kind: 'credits' }
+export type EntrySource = CredentialSource | { kind: 'credits' } | { kind: 'local_cli' }
 
 /** The credential an entry names: a subscription connection, an API key, or Mikka 额度. */
-export const sourceId = (source: EntrySource): string => source.kind === 'subscription' ? source.connectionId : source.kind === 'api_key' ? source.keyId : 'credits'
+export const sourceId = (source: EntrySource): string => source.kind === 'subscription' ? source.connectionId : source.kind === 'api_key' ? source.keyId : source.kind
+
+/** An equal model name conveys no authority to move between billing sources. */
+export const sameModelSource = (a: EntrySource, b: EntrySource): boolean =>
+  a.kind === b.kind && sourceId(a) === sourceId(b)
 
 export interface OrderEntry {
   id: string
@@ -39,13 +45,14 @@ export interface OrderEntry {
   model: string
   source: EntrySource
 }
+export type DispatchEntry = OrderEntry | { id: string; harness: 'cursor'; model: string; source: { kind: 'local_cli' } }
 /** An entry of 优先使用的模型 as stored: always a connected credential, never Mikka 额度. */
 export type StoredEntry = OrderEntry & { source: CredentialSource }
 
 /** Why a credential cannot run now; `resetsAt` when it comes back on its own. */
 export type CredentialState =
   | { usable: true }
-  | { usable: false; reason: 'checking' | 'quota' | 'expired' | 'paused' | 'missing' | 'removed' | 'modelGone' | 'keyRefused' | 'balance' | 'providerUnavailable'; resetsAt?: string | null }
+  | { usable: false; reason: 'checking' | 'quota' | 'expired' | 'paused' | 'missing' | 'removed' | 'modelGone' | 'keyRefused' | 'balance' | 'providerUnavailable' | 'gatewayNotConfigured'; resetsAt?: string | null }
 
 export interface PoolDevice {
   id: string
@@ -61,7 +68,7 @@ export interface PoolDevice {
   joinedAt: number
   /** Last time the device was heard from (shown as "last seen"); server reads normalize it to ms. */
   lastSeenAt?: Date | string | number | null
-  harnesses: readonly Pick<HarnessInfo, 'harness' | 'installed' | 'models' | 'modelSlots' | 'subscriptionBroker' | 'subscriptionModelCatalogue' | 'subscriptionPreflight'>[]
+  harnesses: readonly Pick<HarnessInfo, 'harness' | 'installed' | 'localCli' | 'models' | 'modelSlots' | 'subscriptionBroker' | 'subscriptionModelCatalogue' | 'subscriptionPreflight'>[]
 }
 
 export type EntryBlock =
@@ -85,7 +92,27 @@ export interface SkippedEntry { entry: OrderEntry; block: EntryBlock }
  */
 export type NothingReason = 'noModels' | 'cloudNotConfigured' | 'cloudModelsUnknown' | 'cloudModelNotReported' | 'noDevice' | 'checking' | 'unavailable'
 
-/** Credentials admit models; a device only supplies an installed Agent and
+type LocalModel = { model: string; efforts: ModelRoutingEffort[]; defaultEffort: ModelRoutingEffort | null }
+
+/** Only a device's own CLI can report this catalogue. A managed account or an
+ * installed binary alone says nothing about support for using a local login. */
+export function localCliModels(harnesses: readonly Pick<HarnessInfo, 'harness' | 'installed' | 'localCli' | 'models' | 'modelSlots'>[], harness: string): LocalModel[] {
+  const info = harnesses.find(item => item.harness === harness)
+  if (!info?.installed || !info.localCli || (harness !== 'codex' && harness !== 'claude_code' && harness !== 'cursor')) return []
+  const models = new Map<string, LocalModel>()
+  for (const { model, efforts = [], defaultEffort } of info.modelSlots ?? []) {
+    if (model && model !== 'auto') models.set(model, {
+      model, efforts, defaultEffort: defaultEffort && efforts.includes(defaultEffort) ? defaultEffort : null,
+    })
+  }
+  for (const model of info.models ?? []) {
+    if (model && model !== 'auto' && !models.has(model) && !info.modelSlots?.some(slot => slot.slot === model))
+      models.set(model, { model, efforts: [], defaultEffort: null })
+  }
+  return [...models.values()]
+}
+
+/** Server credentials admit models; a device only supplies an installed Agent and
  * subscription injection. CLI shortcut menus never constrain full model IDs. */
 export function deviceModel(device: PoolDevice, entry: OrderEntry): string | null {
   return deviceStage(device, entry) === 'ready' ? entry.model : null
@@ -101,6 +128,8 @@ export function deviceSupport(device: Pick<PoolDevice, 'harnesses'>, entry: Orde
   // subscription auth, so their existing installed-Agent path is unchanged.
   if (entry.source.kind === 'subscription' && info?.subscriptionPreflight) return 'subscriptionRuntimeUnavailable'
   if (!info?.installed) return 'notInstalled'
+  if (entry.source.kind === 'local_cli')
+    return localCliModels(device.harnesses, entry.harness).some(offer => offer.model === entry.model) ? 'ready' : 'notInstalled'
   if (entry.source.kind !== 'subscription') return 'ready'
   if (!info.subscriptionBroker) return 'needsUpdate'
   return 'ready'
@@ -202,12 +231,6 @@ export function pickedModelEntries(entries: readonly StoredEntry[], candidates: 
   return saved.length ? saved : aliases
 }
 
-/** An explicitly selected model may be available outside the saved order. */
-export function threadModelHarness(order: { entries: readonly StoredEntry[]; preferredHarness: OrderHarness },
-  model?: string, candidates: readonly ModelOffer[] = []) {
-  return effectiveAgentHarness(model ? pickedModelEntries(order.entries, candidates, model) : order.entries, order.preferredHarness)
-}
-
 export function planDispatch(input: {
   entries: readonly OrderEntry[]
   /** Required Agent scope when dispatching a single-Agent list (decision 2026-11-17-1800). */
@@ -226,11 +249,11 @@ export function planDispatch(input: {
   if (input.explicit) {
     // Explicit 3-choice selection (Agent + Model + Connection): never silently swap to another
     // Agent, model, or unauthorized paid fallback (decision 2026-11-17-1800, #4074).
-    entries = input.harness && input.explicit.harness !== input.harness ? [] : [input.explicit]
+    entries = input.explicit.source.kind === 'local_cli' || (input.harness && input.explicit.harness !== input.harness) ? [] : [input.explicit]
   } else if (targetHarness) {
     // Single-Agent dispatch only: keep same-Agent ordered fallback, never cross-Agent or
     // unauthorized Mikka-credits fallback.
-    entries = entriesForAgent(input.entries, targetHarness).filter(entry => entry.source.kind !== 'credits')
+    entries = entriesForAgent(input.entries, targetHarness).filter(entry => entry.source.kind !== 'credits' && entry.source.kind !== 'local_cli')
   } else {
     entries = []
   }
@@ -299,7 +322,7 @@ export function defaultOrderByAgent(all: readonly OrderCandidate[], preferred: O
 
 /** The model and credential, whatever the Agent. */
 export const offerKey = (entry: Pick<OrderEntry, 'model' | 'source'>) =>
-  `${entry.model}\u0000${sourceId(entry.source)}`
+  `${entry.model}\u0000${entry.source.kind}\u0000${sourceId(entry.source)}`
 
 /** Which Agents can run each model and credential (a DeepSeek or Kimi key: both). */
 export function agentsByOffer(candidates: readonly Pick<OrderCandidate, 'harness' | 'model' | 'source'>[]): Map<string, OrderHarness[]> {
@@ -319,8 +342,8 @@ export function onPreferredAgent<T extends Pick<OrderCandidate, 'harness' | 'mod
 }
 
 /** The same Agent, model and credential: one entry. */
-export const entryKey = (entry: Pick<OrderEntry, 'harness' | 'model' | 'source'>) =>
-  `${entry.harness}\u0000${entry.model}\u0000${sourceId(entry.source)}`
+export const entryKey = (entry: { harness: WorkerHarness; model: string; source: EntrySource }) =>
+  `${entry.harness}\u0000${offerKey(entry)}`
 
 /**
  * Display-only grouping for prompt/catalogue listings: lists the preferred Agent's entries

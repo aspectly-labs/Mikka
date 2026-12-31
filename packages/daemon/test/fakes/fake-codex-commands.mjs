@@ -17,11 +17,26 @@ let heldGoal
 let pauseFailures = Number(process.env.FAKE_CODEX_GOAL_PAUSE_FAILURES ?? 0)
 let interruptFailures = Number(process.env.FAKE_CODEX_GOAL_INTERRUPT_FAILURES ?? 0)
 const threadId = "codex-cmd-thread-1"
+const ask = (id, itemId, isBlocking) => send({
+  id, method: 'item/tool/requestUserInput',
+  params: { threadId, turnId: `turn-${turn}`, itemId, isBlocking, questions: [{ id: 'what', question: 'What next?', options: null }] },
+})
 const lines = createInterface({ input: process.stdin })
 lines.on("line", line => {
   if (!line.trim()) return
-  const { id, method, params } = JSON.parse(line)
+  const { id, method, params, result } = JSON.parse(line)
+  if (id === 'rpc-first' && !method && result?.answers.what?.answers[0] === 'First answer') {
+    send({ method: 'serverRequest/resolved', params: { threadId, requestId: 42 } })
+    ask('rpc-third', 'third', true)
+    ask('rpc-fourth', 'fourth', true)
+    return
+  }
+  if (id === 'rpc-third' && !method && result?.answers.what?.answers[0] === 'Third answer') {
+    send({ method: 'turn/completed', params: { threadId, turn: { id: `turn-${turn}`, status: 'completed', error: null } } })
+    return
+  }
   if (id === 'native-question' && !method) {
+    record({ id, result })
     const turnId = `turn-${turn}`
     send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', error: null } } })
     return
@@ -168,13 +183,25 @@ lines.on("line", line => {
     send({ id, result: { turn: { id: turnId } } })
     send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", error: null } } })
     if (prompt === "KEEP_OPEN") return
+    if (prompt === 'CONCURRENT_QUESTIONS') {
+      ask('rpc-first', 'first', false)
+      ask(42, 'expired', false)
+      send({ method: 'serverRequest/resolved', params: { threadId: 'other', requestId: 'rpc-first' } })
+      send({ method: 'turn/started', params: { threadId, turn: { id: 'previous-turn', status: 'inProgress' } } })
+      send({ method: 'turn/completed', params: { threadId, turn: { id: 'previous-turn', status: 'completed' } } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', id: 'continue', text: 'Working while waiting' } } })
+      return
+    }
     const planning = params?.collaborationMode?.mode === 'plan'
     const clarification = process.env.FAKE_CODEX_PLAN_CLARIFICATION
-    if (planning && ['native', 'foreign', 'secret'].includes(clarification)) {
+    if (['native', 'foreign', 'stale', 'secret'].includes(clarification)) {
+      record({ nativeInputEnabled: process.argv.includes('features.default_mode_request_user_input=true') })
       send({ id: 'native-question', method: 'item/tool/requestUserInput', params: {
-        threadId: clarification === 'foreign' ? 'another-thread' : threadId, turnId, itemId: 'fixture-question', isBlocking: true,
+        threadId: clarification === 'foreign' ? 'another-thread' : threadId, turnId: clarification === 'stale' ? 'previous' : turnId,
+        itemId: 'fixture-question', isBlocking: true, autoResolutionMs: null,
         questions: [{ id: 'scope', header: 'Scope', question: 'Which workflow should the plan cover?',
-          isSecret: clarification === 'secret', isOther: false, options: [{ label: 'Build', description: 'Compile the project' }, { label: 'Release', description: 'Publish the build' }] }],
+          isSecret: clarification === 'secret', isOther: false, options: [{ label: 'Build', description: 'Compile the project' }, { label: 'Release', description: 'Publish the build' }] },
+          { id: 'location', header: 'Location', question: 'Where?', isSecret: false, isOther: true, options: null }],
       } })
       return
     }

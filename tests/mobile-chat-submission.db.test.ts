@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import type { MessageContent } from 'eve/channels'
-import { dbUrl, seedBot, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 /** The body the iOS app sends and resends unchanged after an unconfirmed send. */
 type Submission = { text: string; botId: string; submissionId: string; images?: { dataUrl: string }[] }
@@ -14,12 +14,12 @@ test('native Eve keeps the mobile submission receipt when a response is lost', {
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const ownerId = await seedUser(pool, 'mobile-outbox')
   const workspace = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
-  const botId = await seedBot(pool, workspace.id, ownerId)
+  const botId = await seedBoundBot(pool, workspace.id, ownerId)
   const { acceptEveMessage } = await import('../lib/eve/submission')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   t.after(async () => {
-    await pool.query('DELETE FROM coordinator_events WHERE "userId"=$1', [ownerId])
+    await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
   const scope = { ownerId, botId, workspaceId: workspace.id, surface: 'web' as const }
@@ -46,6 +46,9 @@ test('native Eve keeps the mobile submission receipt when a response is lost', {
   const events = (await pool.query('SELECT id, "dedupeKey", payload FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2', [ownerId, botId])).rows
   assert.equal(events.length, 1)
   assert.equal(events[0].id, accepted.eventId)
+  assert.deepEqual((await pool.query(`SELECT a.id,a."runId",t.revision FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id
+    WHERE t."userId"=$1 AND t."botId"=$2 AND t.reason='foreman'`, [ownerId, botId])).rows,
+    [{ id: accepted.eventId, runId: null, revision: 1 }])
   assert.match(events[0].dedupeKey, /^personal_submission:v1:/)
   assert.deepEqual(events[0].payload.images, normalizeUserImages([{ dataUrl: images[0].dataUrl }]))
 })

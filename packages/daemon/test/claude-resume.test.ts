@@ -5,13 +5,39 @@ import { join, resolve } from "node:path"
 import { afterEach, expect, it } from "vitest"
 
 import { ClaudeAdapter } from "../src/adapters/claude"
-import type { AgentEvent, AgentSession, StartOptions } from "../src/adapters/types"
+import type { AgentEvent, StartOptions } from "../src/adapters/types"
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import { buildChildEnv } from "../src/env"
 import { createLogger } from "../src/log"
 import { cleanupTempDirs, makeRepo, tempDir } from "./helpers"
 
 afterEach(cleanupTempDirs)
+
+it.each(['plan', 'task', 'spec'])('only native /plan omits Claude task delivery instructions (%s)', async scenario => {
+  const runId = 'claude-instructions-' + scenario
+  const adapter = new ClaudeAdapter({ stateDir: tempDir(), binary: resolve(import.meta.dirname, 'fakes/fake-claude.mjs') })
+  const prompt = 'INSPECT_PLAN_INSTRUCTIONS'
+  const plan = scenario === 'plan'
+  const session = await adapter.start({
+    runId, cwd: await makeRepo(), prompt, nativeInput: true,
+    kind: scenario === 'spec' ? 'plan' : 'implement', planTask: scenario === 'plan' ? prompt : undefined,
+    github: { endpoint: 'https://example.test/token', repository: 'fixture/repo', branch: 'delivery', issueId: 'issue' },
+    githubEnvironment: {}, toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+    env: buildChildEnv(), log: createLogger({ level: 'silent' }),
+  })
+  let output = ''
+  for await (const event of session.events()) if (event.type === 'chunk' && event.chunk.type === 'text-delta') output += event.chunk.delta
+  const result = JSON.parse(output)
+  expect(result.permissionMode).toBe(plan ? 'plan' : 'bypassPermissions')
+  expect(result.mikka).toBe(!plan)
+  if (plan) {
+    expect(result.plan).toContain('read-only')
+    expect(result.instructions).not.toMatch(/submit|report_blocked|pull request|push HEAD|full access|Network access is open/)
+  } else {
+    expect(result.instructions).toContain('submit')
+    expect(result.instructions).toContain(scenario === 'spec' ? 'split.issues' : 'push HEAD to delivery')
+  }
+})
 
 it("starts a native read-only Claude Plan and finishes without entering execution mode", async () => {
   const runId = "claude-native-plan"
@@ -35,26 +61,58 @@ it("starts a native read-only Claude Plan and finishes without entering executio
   }
 })
 
-it("publishes a native Claude Plan question on the existing answer path", async () => {
+it.each(["plan", "default", "revoked", "cancelled"])("returns Claude answers to the original AskUserQuestion callback (%s)", async scenario => {
   const runId = "claude-native-plan-question"
   const binary = resolve(import.meta.dirname, "fakes/fake-claude.mjs")
-  chmodSync(binary, 0o755)
   const adapter = new ClaudeAdapter({ stateDir: tempDir(), binary })
   const prompt = "PLAN_QUESTION_TEST"
+  let live = true
   const session = await adapter.start({
-    runId, cwd: await makeRepo(), prompt, planTask: prompt, canAskPlanQuestion: true,
-    toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+    runId, cwd: await makeRepo(), prompt, planTask: scenario === "plan" ? prompt : undefined, nativeInput: true,
+    toolApproval: new ToolApprovalGate(runId, { isLive: () => live }),
     env: buildChildEnv(), log: createLogger({ level: "silent" }),
   })
+  const answer = { method: "AskUserQuestion" as const, requestId: "plan-question", answers: {
+    "Which target should the plan use?": "Custom target", "Which checks?": "Unit, Build",
+  } }
   try {
     const events: AgentEvent[] = []
-    for await (const event of session.events()) events.push(event)
-    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded", stopReason: "asked_human", report: {
-      question: { kind: "decision", question: "Which target should the plan use?", options: ["Existing target", "New target"] },
-    } })
-  } finally {
-    await session.detach?.()
-  }
+    let pending
+    for await (const event of session.events()) {
+      events.push(event)
+      if (event.type === "input_resolved" && scenario === "cancelled") {
+        expect(event.requestId).toBe(answer.requestId)
+        expect(pending?.reply(answer)).toBe(false)
+        await session.cancel()
+      }
+      if (event.type !== "input") continue
+      pending = event.pending
+      expect(pending.request).toMatchObject({ method: answer.method, requestId: answer.requestId, params: { questions: [
+        { question: "Which target should the plan use?", header: "Target", multiSelect: false,
+          options: [{ label: "Existing target", description: "Keep the current target", preview: "Preview" }, { label: "New target" }] },
+        { question: "Which checks?", header: "Checks", multiSelect: true },
+      ] } })
+      if (scenario === "cancelled") await session.send("CANCEL_QUESTION_TEST")
+      else {
+        expect(pending.reply({ ...answer, answers: { "Which checks?": "Unit" } })).toBe(false)
+        if (scenario === "revoked") live = false
+        expect(pending.reply(answer)).toBe(true)
+      }
+    }
+    expect(pending?.reply(answer)).toBe(false)
+    expect(events.filter(event => event.type === "input_resolved")).toHaveLength(1)
+    if (scenario === "cancelled") {
+      expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "cancelled" })
+      return
+    }
+    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded", ...(scenario === "plan" && { stopReason: "plan_finished" }) })
+    const output = events.flatMap(event => event.type === "chunk" && event.chunk.type === "text-delta" ? [event.chunk.delta] : []).join("")
+    expect(JSON.parse(output)).toMatchObject({
+      sessionId: session.sessionId, permissionMode: scenario === "plan" ? "plan" : "bypassPermissions",
+      reply: scenario === "revoked" ? { behavior: "deny" }
+        : { behavior: "allow", updatedInput: { ...pending?.request.params, answers: answer.answers } },
+    })
+  } finally { await session.detach?.() }
 })
 
 it("refuses a Claude Plan when the native CLI is too old to advertise the verified mode", async () => {
@@ -133,29 +191,16 @@ it("ends a blocked Claude continuation once without accepting any more prompts",
   await expect(session.compact?.()).rejects.toThrow("already ended")
 })
 
-it("rechecks the same live gate before replacing a missing Claude session with the full brief", async () => {
+it.each(['turn', 'question', 'plan'])('ends a missing Claude session without replaying the brief (%s)', async mode => {
   const fixture = await missingSession()
-  let session: AgentSession | undefined
-  try {
-    session = await fixture.adapter.start(fixture.options)
-    const events: AgentEvent[] = []
-    for await (const event of session.events()) events.push(event)
-    const output = events.flatMap(event => event.type === "chunk" && event.chunk.type === "text-delta" ? [event.chunk.delta] : []).join("")
-    expect(session.sessionId).not.toBe("gone-session")
-    expect(output).toContain("BRIEF with the follow-up")
-    expect(output).not.toContain("FOLLOW_UP_ONLY")
-    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
-    expect(fixture.liveChecks()).toBe(2)
-    expect(fixture.gate.revoked).toBe(true)
-  } finally {
-    await session?.detach?.()
-  }
-})
-
-it("revokes the gate and refuses a fresh session when the missing Claude session is required", async () => {
-  const fixture = await missingSession()
-  await expect(fixture.adapter.start({ ...fixture.options, requireSessionResume: true }))
-    .rejects.toThrow("Original Claude question session is unavailable; refusing a fresh session")
+  await expect(fixture.adapter.start({
+    ...fixture.options,
+    requireSessionResume: mode === 'question',
+    continueSession: {
+      ...fixture.options.continueSession!,
+      followUpControl: mode === 'plan' ? { kind: 'plan', task: 'Delta' } : undefined,
+    },
+  })).rejects.toThrow("Original Claude session is unavailable")
   expect(fixture.liveChecks()).toBe(1)
   expect(fixture.gate.revoked).toBe(true)
 })

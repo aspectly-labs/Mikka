@@ -9,10 +9,12 @@ import { maskDeep, maskStreamStep, type Masker } from './mask'
 type Chunk = Record<string, unknown>
 const DELTAS: Record<string, { prefix: string; idField: string; textField: string }> = {
   'text-delta': { prefix: 'text', idField: 'id', textField: 'delta' },
+  'data-plan-delta': { prefix: 'plan', idField: 'id', textField: 'data' },
   'reasoning-delta': { prefix: 'reasoning', idField: 'id', textField: 'delta' },
   'tool-input-delta': { prefix: 'tool', idField: 'toolCallId', textField: 'inputTextDelta' },
 }
 const ENDS: Record<string, { prefix: string; idField: string; deltaType?: string }> = {
+  'text-start': { prefix: 'plan', idField: 'id', deltaType: 'data-plan-delta' },
   'text-end': { prefix: 'text', idField: 'id', deltaType: 'text-delta' },
   'reasoning-end': { prefix: 'reasoning', idField: 'id', deltaType: 'reasoning-delta' },
   'tool-input-available': { prefix: 'tool', idField: 'toolCallId' },
@@ -31,7 +33,7 @@ export function maskStreamedChunks(chunks: readonly Chunk[], mask: Masker): Chun
     pending.delete(key)
     const previous = lastDelta.get(key)
     if (!held || !previous) return
-    const field = key.startsWith('tool:') ? 'inputTextDelta' : 'delta'
+    const field = DELTAS[previous.type as string].textField
     previous[field] = `${previous[field] as string}${maskStreamStep(mask, held, '', true).release}`
   }
   for (const chunk of chunks) {

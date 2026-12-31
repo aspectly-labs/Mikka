@@ -68,7 +68,7 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     const target = { issueId, runId }
     const detail = () => session.run(() => actions.getIssueThread(issueId, runId))
     const list = () => session.run(() => actions.pollIssueThreads(issueId))
-    const send = (text: string, retryOriginalSession?: true) => session.run(() => actions.sendIssueThreadReply({ ...target, text, retryOriginalSession }))
+    const send = (text: string) => session.run(() => actions.replyToThread({ threadId, text }))
     const messages = async () => (await pool.query(`SELECT m."runId",m."userId",m.text,m.origin
       FROM run_messages m JOIN agent_runs r ON r.id=m."runId" WHERE r."issueId"=$1 ORDER BY m."createdAt",m.id`, [issueId])).rows
     return { input, target, threadId, detail, list, send, messages }
@@ -88,7 +88,6 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
         assert.deepEqual([row.id, row.status, row.ownerName, row.detail, row.question], [runId, 'running', 'owner', null, null])
         assert.doesNotMatch(JSON.stringify(row), /Private thread|Owned Bot/)
         assert.equal(await call('getIssueThread', [issueId, runId], 400), 'runNotFound')
-        assert.deepEqual(await call('sendIssueThreadReply', [{ ...target, text: 'forged' }]), refused('runNotFound'))
         assert.deepEqual(await call('replyToThread', [{ threadId, text: 'forged' }]), refused('runNotFound'))
         for (const id of [runId, threadId]) assert.equal(await call('stopRun', [id], 400), 'runNotFound')
         assert.equal(await call('stopThread', [{ threadId, expectedLatestRunId: runId }], 400), 'runNotFound')
@@ -121,39 +120,42 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
       assert.equal(list.threads[0].detail?.agentName, 'Owned Bot')
     }
     const sent = { sent: true, runId, continued: false }
-    assert.deepEqual(await rpc(browser, 'sendIssueThreadReply', [{ issueId, runId, text: '  continue  ' }]), sent)
-    const reply = { threadId, expectedOwnerId: owner, expectedWorkspaceId: workspaceId, text: 'Retry', requestId: randomUUID() }
+    const stale = { threadId, requestId: randomUUID(), text: 'Obsolete reply', expectedLatestRunId: randomUUID() }
+    assert.deepEqual(await rpc(browser, 'replyToThread', [stale]), refused('threadReplaced'))
+    assert.deepEqual(await rpc(browser, 'replyToThread', [{ threadId, text: '  continue  ' }]), sent)
+    const reply = { threadId, expectedLatestRunId: runId, expectedOwnerId: owner, expectedWorkspaceId: workspaceId, text: 'Retry', requestId: randomUUID() }
     for (const version of [DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION])
       for (const headers of [native, browser])
         assert.deepEqual(await rpc(headers, 'replyToThread', [reply], 200, version), sent)
+    assert.deepEqual(await rpc(browser, 'replyToThread', [{ ...reply, expectedLatestRunId: randomUUID() }]), refused('threadReplaced'))
     assert.deepEqual(await messages(), ['continue', 'Retry'].map(text => ({ runId, userId: owner, origin: 'owner', text })))
     assert.deepEqual((await detail()).messages.map(m => [m.text, m.mine]), [['continue', true], ['Retry', true]])
   })
 
   await t.test('browser writes upgrade cached identity and reject API credentials and other sessions', async () => {
-    const { target, messages } = await thread()
+    const { target, threadId, messages } = await thread()
     const { actAs } = await import('../lib/acting-user')
     const signedIn = await threadActionSession(member, workspaceId)
     const stale = await session.signIn()
-    const input = { ...target, text: 'Do not deliver' }
+    const input = { threadId, text: 'Do not deliver' }
     const bare = { 'x-mikka-rpc': '1', [WORKSPACE_SELECTION_HEADER]: workspaceId }
-    assert.equal(await rpc(bare, 'sendIssueThreadReply', [input], 401), 'desktop_session_expired')
-    assert.equal(await rpc({ ...browser, ...native }, 'sendIssueThreadReply', [input], 403), 'desktop_rpc_request_invalid')
+    assert.equal(await rpc(bare, 'replyToThread', [input], 401), 'desktop_session_expired')
+    assert.equal(await rpc({ ...browser, ...native }, 'replyToThread', [input], 403), 'desktop_rpc_request_invalid')
     for (const headers of [bare, signedIn.headers, { ...browser, ...native }]) {
-      const send = () => actAs(owner, () => actions.sendIssueThreadReply(input))
+      const send = () => actAs(owner, () => actions.replyToThread(input))
       assert.deepEqual(await inRequest(new Request(origin, { headers }), send), refused('authRequired'))
     }
     await pool.query('DELETE FROM "session" WHERE id=$1', [stale.sessionId])
     const cached = { ...bare, ...stale.headers }
     const snapshot = await rpc(cached, 'getIssueThread', [target.issueId, target.runId]) as Awaited<ReturnType<typeof actions.getIssueThread>>
     assert.equal(snapshot.thread.id, target.runId)
-    assert.deepEqual(await rpc(cached, 'sendIssueThreadReply', [input]), refused('authRequired'))
+    assert.deepEqual(await rpc(cached, 'replyToThread', [input]), refused('authRequired'))
     assert.equal(await rpc(bare, 'stopRun', [target.runId], 401), 'desktop_session_expired')
     assert.deepEqual(await messages(), [])
   })
 
   await t.test('suspending the owner revokes the selected workspace and its Task', async () => {
-    const { target, detail, send, messages } = await thread()
+    const { target, threadId, detail, send, messages } = await thread()
     const { actAs } = await import('../lib/acting-user')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
     const reader = { id: owner, [tokenWorkspace]: workspaceId }
@@ -164,9 +166,9 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
       for (const args of [[target.issueId], [target.issueId, true, {}]])
         assert.equal(await rpc(native, 'pollIssueThreads', args, 403), 'workspaceAccessDenied')
       assert.equal(await rpc(browser, 'getIssueThread', [target.issueId, target.runId], 403), 'workspaceAccessDenied')
-      assert.equal(await rpc(browser, 'sendIssueThreadReply', [{ ...target, text: 'revoked' }], 403), 'workspaceAccessDenied')
+      assert.equal(await rpc(browser, 'replyToThread', [{ threadId, text: 'revoked' }], 403), 'workspaceAccessDenied')
       await assert.rejects(actAs(reader, detail), { code: 'issueNotFound' })
-      assert.deepEqual(await actAs(reader, () => send('revoked')), refused('issueNotFound'))
+      await assert.rejects(actAs(reader, () => send('revoked')), { code: 'workspaceAccessDenied' })
       assert.deepEqual(await messages(), [])
     } finally { await membership('active') }
   })
@@ -242,18 +244,18 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
 
   const bindStage = async (issueId: string, runId: string | null, stage: string) => {
     const id = randomUUID(), attemptId = randomUUID(), sourceEventId = randomUUID()
-    await pool.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
-      VALUES ($1,$2,$3,'user_message',$4,'{"text":"Do the work"}')`, [sourceEventId, owner, issueId, sourceEventId])
+    await pool.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload,"botId")
+      VALUES ($1,$2,$3,'user_message',$4,'{"text":"Do the work"}',$5)`, [sourceEventId, owner, issueId, sourceEventId, botId])
     await pool.query(`WITH task AS (
-        INSERT INTO factory_tasks(id,"userId","workspaceId","issueId","sourceEventId","attemptId",stage,status,route,reason)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,'running','{}','Thread control') RETURNING id
+        INSERT INTO factory_tasks(id,"userId","workspaceId","issueId","sourceEventId","attemptId",stage,status,route,reason,"botId")
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'running','{}','Thread control',$9) RETURNING id
       ) INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason)
-        SELECT $6,id,$8,$7,1,1,'running','Thread control' FROM task`, [id, owner, workspaceId, issueId, sourceEventId, attemptId, stage, runId])
+        SELECT $6,id,$8,$7,1,1,'running','Thread control' FROM task`, [id, owner, workspaceId, issueId, sourceEventId, attemptId, stage, runId, botId])
     return { id, attemptId, sourceEventId }
   }
 
   await t.test('only the owner sees the current question and authorized Factory task', async t => {
-    const { detail, list, target: { runId, issueId }, send, messages } = await thread('stopped')
+    const { detail, list, input, target: { runId, issueId }, send, messages } = await thread('stopped')
     // Observe the real driver so a redacted response cannot hide a private read.
     const parsed = t.mock.method(Connection.prototype, 'parse').mock
     const checkReads = async <T>(read: () => Promise<T>, questions: number, tasks?: number) => {
@@ -270,12 +272,13 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     for (const flag of flags) overrideDeploymentSwitch(flag, true)
     try {
       assert.partialDeepStrictEqual((await detail()).thread, { issueId, factoryTaskId: null })
-      const task = await bindStage(issueId, runId, 'verify')
+      const task = await bindStage(issueId, runId, 'review')
       await pool.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId",
         "originRevision","waitingBinding",kind,question,request,status,reason,"sourceEventId")
-        VALUES ($1,$2,$3,$4,$5,'verify',$6,'original',1,'{}','decision','Private choice?','{}','waiting_user','Waiting',$7)`,
+        VALUES ($1,$2,$3,$4,$5,'review',$6,'original',1,'{}','decision','Private choice?','{}','waiting_user','Waiting',$7)`,
       [randomUUID(), owner, issueId, task.id, task.attemptId, runId, task.sourceEventId])
-      assert.partialDeepStrictEqual((await detail()).thread, { issueId, factoryTaskId: task.id, replyAvailable: false, retryAvailable: false })
+      // An independent verifier still has its question badge but cannot host the primary Thread's decisions.
+      assert.partialDeepStrictEqual((await detail()).thread, { issueId, factoryTaskId: null, replyAvailable: false, retryAvailable: false })
       assert.deepEqual(await checkReads(badges, 2, 1), ['waiting', 'waiting'])
       assert.deepEqual(await send('Answer'), refused('threadCannotContinue'))
       const listed = await checkReads(async () =>
@@ -297,10 +300,23 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
       assert.deepEqual(await badges(), ['resuming', 'resuming'])
       await pool.query("UPDATE agent_runs SET status='running' WHERE id=$1", [runId])
       assert.deepEqual(await checkReads(badges, 0), [null, null])
+      const work = await seedWorkRun(pool, { ...input, status: 'succeeded' })
+      const primary = () => session.run(() => actions.getIssueThread(issueId, work))
+      await pool.query('UPDATE factory_attempts SET position=2 WHERE id=$1', [task.attemptId])
+      await pool.query(`INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason)
+        VALUES ($1,$2,$3,'execute',1,1,'passed','Primary work')`, [randomUUID(), task.id, work])
+      assert.equal((await primary()).thread.factoryTaskId, task.id)
       const newer = await bindStage(issueId, null, 'execute')
-      assert.equal((await detail()).thread.factoryTaskId, newer.id)
-      await pool.query('UPDATE coordinator_events SET "userId"=$2 WHERE id=$1', [newer.sourceEventId, member])
-      assert.partialDeepStrictEqual((await detail()).thread, { issueId, factoryTaskId: null })
+      assert.equal((await primary()).thread.factoryTaskId, null, 'an unbound task cannot borrow another task’s primary thread')
+      await pool.query('UPDATE factory_tasks SET "threadId"=(SELECT thread_id FROM agent_runs WHERE id=$2) WHERE id=$1', [newer.id, work])
+      assert.equal((await primary()).thread.factoryTaskId, newer.id)
+      assert.equal((await detail()).thread.factoryTaskId, null)
+      await pool.query('UPDATE factory_tasks SET "botId"=NULL WHERE id=$1', [newer.id])
+      await pool.query('UPDATE coordinator_events SET "botId"=NULL WHERE id=$1', [newer.sourceEventId])
+      assert.equal((await primary()).thread.factoryTaskId, null, 'a matching event and task cannot bind a different Bot’s thread')
+      await pool.query('UPDATE factory_tasks SET "botId"=$2 WHERE id=$1', [newer.id, botId])
+      await pool.query('UPDATE coordinator_events SET "userId"=$2, "botId"=$3 WHERE id=$1', [newer.sourceEventId, member, botId])
+      assert.partialDeepStrictEqual((await primary()).thread, { issueId, factoryTaskId: null })
       assert.equal(await checkReads(async () => rpc(await desktop(member), 'getIssueThread', [issueId, runId], 400), 0, 0), 'runNotFound')
       const pending = randomUUID()
       await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority)
@@ -313,7 +329,6 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
   const readOnly = async ({ detail, send, messages, target }: Awaited<ReturnType<typeof thread>>) => {
     assert.partialDeepStrictEqual((await detail()).thread, { replyAvailable: false, retryAvailable: false })
     assert.deepEqual(await send('Steer'), refused('threadCannotContinue'))
-    assert.deepEqual(await send('Retry', true), refused('threadCannotContinue'))
     assert.equal(await rpc(browser, 'btwIssueThreadMessage', [{ ...target, text: 'Side note' }], 400), 'threadCannotContinue')
     assert.equal(await rpc(native, 'compactThread', [target], 400), 'threadCannotContinue')
     assert.deepEqual(await messages(), [])
@@ -324,6 +339,7 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     await readOnly(await thread('running', await seedAgent(pool, member)))
     const monitor = await thread()
     await bindStage(monitor.target.issueId, monitor.target.runId, 'monitor')
+    assert.equal((await monitor.detail()).thread.factoryTaskId, null, 'independent checks do not own a primary handoff')
     await readOnly(monitor)
     const subagent = await thread()
     await pool.query(`UPDATE agent_runs SET "threadRelation"='subagent' WHERE id=$1`, [subagent.target.runId])
@@ -332,7 +348,7 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
   })
 
   await t.test('failed runs without reports take human controls from the latest attempt stage', async () => {
-    const { target, detail, threadId, input, send, messages } = await thread('failed')
+    const { target, detail, threadId, input, messages } = await thread('failed')
     const controls = async (replyAvailable: boolean, retryAvailable: boolean) =>
       assert.partialDeepStrictEqual((await detail()).thread, { replyAvailable, retryAvailable })
     await controls(true, true)
@@ -341,7 +357,7 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     const child = await seedRun(pool, { ...input, threadId, continuesRunId: target.runId, status: 'failed', error: 'Latest failure' })
     await pool.query(`INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason)
       VALUES ($1,$2,$3,'review',2,2,'failed','Check')`, [randomUUID(), task.id, child])
-    for (const stage of ['review', 'verify', 'monitor']) {
+    for (const stage of ['review', 'monitor']) {
       await pool.query('UPDATE factory_attempts SET stage=$2 WHERE "runId"=$1', [child, stage])
       await controls(false, false)
     }
@@ -350,7 +366,6 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     await controls(true, true)
     await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [child, { harness: 'claude_code', followUpControl: { kind: 'slash', name: 'goal' } }])
     await controls(true, false)
-    assert.deepEqual(await send('Retry', true), refused('threadCannotContinue'))
     assert.deepEqual(await messages(), [])
     assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [target.issueId])).rowCount, 2)
   })
@@ -359,13 +374,19 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     const { input, target: { runId }, detail, threadId } = await thread('stopped')
     const child = await seedRun(pool, { ...input, threadId, continuesRunId: runId, status: 'failed', error: 'Latest failure' })
     assert.partialDeepStrictEqual((await detail()).thread, {
-      id: runId, rootRunId: runId, latestRunId: child, prompt: 'Private thread', status: 'stopped',
+      id: runId, rootRunId: runId, latestRunId: child, prompt: 'Private thread', status: 'failed',
       continuation: { id: child, status: 'failed' }, error: 'Latest failure',
     })
     await pool.query("UPDATE agent_runs SET status='failed',error='Historical failure' WHERE id=$1", [runId])
     for (const status of ['running', 'succeeded']) {
       await pool.query('UPDATE agent_runs SET status=$2,error=NULL WHERE id=$1', [child, status])
-      assert.equal((await detail()).thread.error, null)
+      assert.partialDeepStrictEqual((await detail()).thread, { id: runId, latestRunId: child, status, error: null })
     }
+    await pool.query('UPDATE agent_runs SET status=$2,"stopRequestedAt"=now() WHERE id=$1', [child, 'running'])
+    assert.partialDeepStrictEqual((await detail()).thread, { latestRunId: child, status: 'running', stopping: true })
+    await pool.query('UPDATE agent_runs SET status=$2 WHERE id=$1', [child, 'cancelled'])
+    const stopped = (await detail()).thread
+    assert.partialDeepStrictEqual(stopped, { latestRunId: child, status: 'cancelled', stopping: false })
+    assert.ok(stopped.stopRequestedAt instanceof Date)
   })
 })

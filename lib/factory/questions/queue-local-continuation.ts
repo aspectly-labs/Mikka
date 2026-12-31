@@ -6,7 +6,7 @@ import { retryWorkerDefinition } from '../../agent-kit/worker'
 import { acceptLocalRun } from '../../run-admission-store'
 import { FactoryError } from '../contract'
 import type { FactoryQueue } from '../dispatch'
-import { resolveRunOrigin } from '../../run-origin'
+import { runOriginEntrySchema } from '../../run-origin'
 
 /** Resume the answered local question's frozen worker. Ordinary admission still
  * checks today's task, policy, device, repository and credential authority. */
@@ -32,7 +32,9 @@ export async function queueLocalQuestionContinuation(
     FOR UPDATE OF r FOR SHARE OF e`, [context.questionOriginRunId,userId,input.issueId,input.agentId,input.deviceRepoId,botId,context.attemptId,context.sourceEventId])
   if (!origin?.agentDefinition?.executionIdentity || !origin.deviceId || !origin.deviceRepoId || !origin.issueId)
     throw new FactoryError('factoryQuestionContinuationUnavailable')
-  const copied = copyRunPrompt(origin, `${origin.prompt}\n\n${input.note ?? ''}`)
+  const entry = runOriginEntrySchema.safeParse({ origin: origin.origin, originRef: origin.originRef })
+  if (!entry.success) throw new FactoryError('factoryQuestionContinuationUnavailable')
+  const copied = copyRunPrompt(origin)
   const { prompt } = copied
   const definition = retryWorkerDefinition(origin.agentDefinition, prompt)!
   // Revalidate the frozen executionIdentity (including its original workspace,
@@ -41,7 +43,7 @@ export async function queueLocalQuestionContinuation(
   const result = await acceptLocalRun({
     id: randomUUID(), userId, botId: origin.botId, issueId: origin.issueId,
     agentId: origin.agentId, deviceId: origin.deviceId, deviceRepoId: origin.deviceRepoId,
-    source: origin.source, ...resolveRunOrigin({ sourceRun: origin, defaultOrigin: origin.source === 'mcp' ? 'api' : 'automation' }),
+    source: origin.source, ...entry.data,
     ...copied, definition, continuation: true, sourceRunId: origin.id,
     requestEventId: definition.repositoryAdmission?.requestEventId,
   }, tx)

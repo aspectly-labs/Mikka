@@ -108,6 +108,6 @@ export function assertNativeBatchSourceEvidence(actor: EvidenceActor, scope: Evi
       || (row.state === 'accepted') !== (saved.data.delivery !== null)
       || (saved.data.delivery && (row.destination === 'github'
         ? saved.data.delivery.kind !== 'github_review'
-        : !['run_message', 'run_continuation', 'factory_repair'].includes(saved.data.delivery.kind)))) throw conflict()
+        : !['run_message', 'factory_repair'].includes(saved.data.delivery.kind)))) throw conflict()
   } else if (row.state === 'accepted') throw conflict()
 }

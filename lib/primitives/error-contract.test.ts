@@ -306,7 +306,11 @@ test('maps every hosted refusal state to one accurate single-CTA contract by wor
   assert.equal(toMikkaErrorContract('usage_in_progress', personalCtx).code, 'RESOURCE_CONFLICT')
   assert.equal(toMikkaErrorContract('usage_in_progress', personalCtx).retryable, true)
   assert.equal(toMikkaErrorContract('usage_concurrency_limit', personalCtx).code, 'UPSTREAM_UNAVAILABLE')
-  assert.equal(toMikkaErrorContract('billing_authorization_revoked', personalCtx).code, 'WORKSPACE_ACCESS_DENIED')
+  for (const code of ['billing_authorization_revoked', 'billing_scope_missing', 'billing_owner_missing', 'verification_required']) {
+    assert.equal(toMikkaErrorContract(code, personalCtx).code, 'WORKSPACE_ACCESS_DENIED')
+    assert.equal(toMikkaErrorContract(code, personalCtx).primaryAction.kind, 'open_billing')
+  }
+  assert.equal(toMikkaErrorContract('usage_cost_unavailable', personalCtx).primaryAction.kind, 'retry')
 })
 
 test('maps every subscription refusal code and wrapped step/hook envelope', () => {

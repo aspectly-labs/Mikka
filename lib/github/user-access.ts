@@ -291,24 +291,6 @@ export async function readAuthorizedPullRequest(headers: Headers, url: string) {
   return { userId: access.userId, githubAccountId: access.githubAccountId, repoId: repo.id, installationId: repo.installationId, number, url: `https://github.com/${repo.fullName}/pull/${number}`, state, updatedAt: pr.updated_at, title, createdAt: eventTime(pr.created_at), mergedAt: eventTime(pr.merged_at) }
 }
 
-/** Existing issue readback only. A repository selection or PR URL never proves
- * a GitHub issue mapping, and provider bodies/tokens are not returned. */
-export async function readAuthorizedIssue(headers: Headers, url: string) {
-  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/([1-9]\d*)\/?$/.exec(url)
-  if (!match || !Number.isSafeInteger(Number(match[2]))) throw new GitHubAccessError('githubIssueInvalid', 400)
-  const number = Number(match[2])
-  const access = await authorizedRepositories(headers)
-  const repo = access.repositories.find(item => item.fullName.toLowerCase() === match[1].toLowerCase())
-  if (!repo) throw new GitHubAccessError('githubRepositoryForbidden', 403)
-  const token = access.token ?? (await (await import('./cloud')).cloudGitHubCredential(access.userId, `v2/github.com/${repo.fullName.toLowerCase()}`))?.token
-  if (!token) throw new GitHubAccessError('githubNotConnected', 409)
-  const issue = (await githubGet(token, `/repos/${repo.fullName}/issues/${number}`)).data
-  const canonical = `https://github.com/${repo.fullName}/issues/${number}`
-  if (issue.pull_request != null || issue.number !== number || typeof issue.html_url !== 'string' || issue.html_url.toLowerCase() !== canonical.toLowerCase() ||
-      (issue.state !== 'open' && issue.state !== 'closed') || typeof issue.updated_at !== 'string' || !Number.isFinite(Date.parse(issue.updated_at))) throw new GitHubAccessError('githubUnavailable', 502)
-  return { userId: access.userId, githubAccountId: access.githubAccountId, repoId: repo.id, installationId: repo.installationId, issueId: githubNumericId(issue.id), number, url: canonical, state: issue.state, updatedAt: issue.updated_at }
-}
-
 export async function authorizedPullWake(userId: string, repo: string, repositoryId: number, installationId: number,
   conflict?: { number: number; head: string }) {
   const budget = { deadline: Date.now() + 25_000 }

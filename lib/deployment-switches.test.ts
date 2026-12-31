@@ -13,7 +13,9 @@ const posthog = (flags: Record<string, unknown>, extra: Record<string, unknown> 
 }
 const flag = (enabled: boolean) => ({ enabled, variant: null })
 
-beforeEach(() => {
+beforeEach(t => {
+  assert.ok('mock' in t)
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud', MIKKA_PUBLIC_POSTHOG_KEY: '', NEXT_PUBLIC_POSTHOG_KEY: '' })
   resetDeploymentSwitches()
   for (const name of Object.keys(DEPLOYMENT_SWITCHES) as (keyof typeof DEPLOYMENT_SWITCHES)[]) overrideDeploymentSwitch(name, undefined)
 })
@@ -43,12 +45,12 @@ test('a test override wins over PostHog and the variable, and clears', async () 
   await refreshDeploymentSwitches('phc_test', posthog({ 'mikka-issue-tools-off': flag(false), 'mikka-byos-enrollment': flag(true) }).fetcher)
   overrideDeploymentSwitch('issueTools', false)
   overrideDeploymentSwitch('byosEnrollment', false)
-  assert.equal(deploymentSwitch('issueTools', {}), false)
-  assert.equal(deploymentSwitch('byosEnrollment', { MIKKA_BYOS_ENROLLMENT_ENABLED: '1' }), false)
+  assert.equal(deploymentSwitch('issueTools', { MIKKA_EDITION: 'cloud' }), false)
+  assert.equal(deploymentSwitch('byosEnrollment', { MIKKA_EDITION: 'cloud', MIKKA_BYOS_ENROLLMENT_ENABLED: '1' }), false)
   overrideDeploymentSwitch('issueTools', undefined)
   overrideDeploymentSwitch('byosEnrollment', undefined)
-  assert.equal(deploymentSwitch('issueTools', {}), true)
-  assert.equal(deploymentSwitch('byosEnrollment', {}), true)
+  assert.equal(deploymentSwitch('issueTools', { MIKKA_EDITION: 'cloud' }), true)
+  assert.equal(deploymentSwitch('byosEnrollment', { MIKKA_EDITION: 'cloud' }), true)
 })
 
 test('the test override is unreachable in production: it throws in a deployment or a production build, and only test code imports it', () => {
@@ -64,47 +66,47 @@ test('the test override is unreachable in production: it throws in a deployment 
 test('PostHog decides once it answers: a kill flag turns a shipped feature off, a gate flag turns one on', async () => {
   const { fetcher, requests } = posthog({ 'mikka-issue-tools-off': flag(true), 'mikka-factory-routing-off': flag(false), 'mikka-skill-model-evaluation': flag(false) })
   await refreshDeploymentSwitches('phc_test', fetcher)
-  assert.equal(deploymentSwitch('issueTools', {}), false)
-  assert.equal(deploymentSwitch('factoryRouting', {}), true)
+  assert.equal(deploymentSwitch('issueTools', { MIKKA_EDITION: 'cloud' }), false)
+  assert.equal(deploymentSwitch('factoryRouting', { MIKKA_EDITION: 'cloud' }), true)
   // An explicit false wins over the old variable that turned it on.
-  assert.equal(deploymentSwitch('skillModelEvaluation', { MIKKA_SKILL_MODEL_EVALUATION: '1' }), false)
+  assert.equal(deploymentSwitch('skillModelEvaluation', { MIKKA_EDITION: 'cloud', MIKKA_SKILL_MODEL_EVALUATION: '1' }), false)
   // A flag PostHog does not have leaves the old variable and default in charge.
-  assert.equal(deploymentSwitch('factoryLifecycle', { MIKKA_FACTORY_LIFECYCLE_ENABLED: '1' }), true)
+  assert.equal(deploymentSwitch('factoryLifecycle', { MIKKA_EDITION: 'cloud', MIKKA_FACTORY_LIFECYCLE_ENABLED: '1' }), true)
   assert.deepEqual(requests, [{ api_key: 'phc_test', distinct_id: 'mikka-deployment', flag_keys_to_evaluate: Object.values(DEPLOYMENT_SWITCHES).map(entry => entry.flag), person_properties: { deployment: deploymentName() } }])
 })
 
 test('a kill flag created inactive never turns a shipped feature off', async () => {
   await refreshDeploymentSwitches('phc_test', posthog({ 'mikka-personal-mailbox-off': flag(false) }).fetcher)
-  assert.equal(deploymentSwitch('personalMailbox', {}), true)
-  assert.equal(deploymentSwitch('cloudComputerTasks', { MIKKA_CLOUD_COMPUTER_TASKS: '0' }), false, 'no flag answer: the old variable still decides')
+  assert.equal(deploymentSwitch('personalMailbox', { MIKKA_EDITION: 'cloud' }), true)
+  assert.equal(deploymentSwitch('cloudComputerTasks', { MIKKA_EDITION: 'cloud', MIKKA_CLOUD_COMPUTER_TASKS: '0' }), false, 'no flag answer: the old variable still decides')
   await refreshDeploymentSwitches('phc_test', posthog({ 'mikka-cloud-computer-tasks-off': flag(false) }).fetcher)
-  assert.equal(deploymentSwitch('cloudComputerTasks', { MIKKA_CLOUD_COMPUTER_TASKS: '0' }), true, 'PostHog answered; the old variable no longer decides')
+  assert.equal(deploymentSwitch('cloudComputerTasks', { MIKKA_EDITION: 'cloud', MIKKA_CLOUD_COMPUTER_TASKS: '0' }), true, 'PostHog answered; the old variable no longer decides')
 })
 
 test('group contribution kill flag restores baseline and the recognized environment policy is only a fallback',async()=>{
-  assert.equal(deploymentSwitch('groupContribution',{}),true)
-  assert.equal(deploymentSwitch('groupContribution',{MIKKA_GROUP_DECISION_POLICY:'group-route-v0'}),false)
-  assert.equal(deploymentSwitch('groupContribution',{MIKKA_GROUP_DECISION_POLICY:'group-contribution-v1'}),true)
-  assert.equal(deploymentSwitch('groupContribution',{MIKKA_GROUP_DECISION_POLICY:'group-contribution-v2'}),true)
-  assert.equal(deploymentSwitch('groupContribution',{MIKKA_GROUP_DECISION_POLICY:'group-contribution-v3'}),true)
+  assert.equal(deploymentSwitch('groupContribution',{ MIKKA_EDITION: 'cloud' }),true)
+  assert.equal(deploymentSwitch('groupContribution',{ MIKKA_EDITION: 'cloud',MIKKA_GROUP_DECISION_POLICY:'group-route-v0'}),false)
+  assert.equal(deploymentSwitch('groupContribution',{ MIKKA_EDITION: 'cloud',MIKKA_GROUP_DECISION_POLICY:'group-contribution-v1'}),true)
+  assert.equal(deploymentSwitch('groupContribution',{ MIKKA_EDITION: 'cloud',MIKKA_GROUP_DECISION_POLICY:'group-contribution-v2'}),true)
+  assert.equal(deploymentSwitch('groupContribution',{ MIKKA_EDITION: 'cloud',MIKKA_GROUP_DECISION_POLICY:'group-contribution-v3'}),true)
   await refreshDeploymentSwitches('phc_test',posthog({'mikka-group-contribution-off':flag(true)}).fetcher)
-  assert.equal(deploymentSwitch('groupContribution',{MIKKA_GROUP_DECISION_POLICY:'group-contribution-v1'}),false)
+  assert.equal(deploymentSwitch('groupContribution',{ MIKKA_EDITION: 'cloud',MIKKA_GROUP_DECISION_POLICY:'group-contribution-v1'}),false)
   await refreshDeploymentSwitches('phc_test',posthog({'mikka-group-contribution-off':flag(false)}).fetcher)
-  assert.equal(deploymentSwitch('groupContribution',{MIKKA_GROUP_DECISION_POLICY:'group-route-v0'}),true,'inactive flag restores the shipped candidate')
+  assert.equal(deploymentSwitch('groupContribution',{ MIKKA_EDITION: 'cloud',MIKKA_GROUP_DECISION_POLICY:'group-route-v0'}),true,'inactive flag restores the shipped candidate')
 })
 
 test('an outage, a partial evaluation or a multivariate flag keeps what was known', async () => {
   await refreshDeploymentSwitches('phc_test', posthog({ 'mikka-agent-kit-off': flag(true) }).fetcher)
-  assert.equal(deploymentSwitch('agentKit', {}), false)
+  assert.equal(deploymentSwitch('agentKit', { MIKKA_EDITION: 'cloud' }), false)
   await refreshDeploymentSwitches('phc_test', posthog({}, { errorsWhileComputingFlags: true }).fetcher)
   await refreshDeploymentSwitches('phc_test', posthog({}, { quotaLimited: ['feature_flags'] }).fetcher)
   await refreshDeploymentSwitches('phc_test', (async () => new Response('', { status: 503 })) as unknown as typeof fetch)
   await assert.rejects(refreshDeploymentSwitches('phc_test', (async () => { throw new Error('network') }) as unknown as typeof fetch))
-  assert.equal(deploymentSwitch('agentKit', {}), false, 'no answer replaced the last one')
+  assert.equal(deploymentSwitch('agentKit', { MIKKA_EDITION: 'cloud' }), false, 'no answer replaced the last one')
   await refreshDeploymentSwitches('phc_test', posthog({ 'mikka-agent-kit-off': { enabled: true, variant: 'b' } }).fetcher)
-  assert.equal(deploymentSwitch('agentKit', {}), true, 'a variant is not a switch answer')
+  assert.equal(deploymentSwitch('agentKit', { MIKKA_EDITION: 'cloud' }), true, 'a variant is not a switch answer')
   await refreshDeploymentSwitches(undefined, posthog({ 'mikka-agent-kit-off': flag(true) }).fetcher)
-  assert.equal(deploymentSwitch('agentKit', {}), true, 'no project key asks nothing')
+  assert.equal(deploymentSwitch('agentKit', { MIKKA_EDITION: 'cloud' }), true, 'no project key asks nothing')
 })
 
 test('every kill flag ends in -off and ships on; every gate ships off', () => {
@@ -125,4 +127,16 @@ test('the deployment says which one it is, so a flag can be on for production on
   assert.equal(deploymentName({ VERCEL_ENV: 'preview' }), 'local')
   assert.equal(deploymentName({ VERCEL_ENV: 'development' }), 'local')
   assert.equal(deploymentName({}), 'local')
+})
+
+test('community ignores remote deployment answers and never sends a project key', async () => {
+  const remote = posthog({ 'mikka-issue-tools-off': flag(true) })
+  await refreshDeploymentSwitches('test-key', remote.fetcher)
+  assert.equal(deploymentSwitch('issueTools', { MIKKA_EDITION: 'cloud' }), false)
+  process.env.MIKKA_EDITION = 'community'
+  process.env.MIKKA_PUBLIC_POSTHOG_KEY = 'test-key'
+  await refreshDeploymentSwitches('test-key', remote.fetcher)
+  assert.equal(remote.requests.length, 1)
+  assert.equal(deploymentSwitch('issueTools'), true)
+  assert.equal(deploymentSwitch('byosEnrollment'), true)
 })

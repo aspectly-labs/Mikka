@@ -13,9 +13,10 @@ const personalHomes = new Set<string>()
 const membershipReads: unknown[][] = []
 let sessionHeaders: Headers | undefined
 let route: typeof import('../../app/api/live/ticket/route')
-const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
+const previous = { edition: process.env.MIKKA_EDITION, url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
 
 before(async () => {
+  process.env.MIKKA_EDITION = 'cloud'
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.test'
   process.env.DEVICE_GATEWAY_PUSH_SECRET = secret
   mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async (input: { headers: Headers; query: { disableCookieCache: boolean } }) => {
@@ -37,6 +38,7 @@ before(async () => {
 })
 
 after(() => {
+  if (previous.edition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previous.edition
   if (previous.url === undefined) delete process.env.DEVICE_GATEWAY_URL; else process.env.DEVICE_GATEWAY_URL = previous.url
   if (previous.secret === undefined) delete process.env.DEVICE_GATEWAY_PUSH_SECRET; else process.env.DEVICE_GATEWAY_PUSH_SECRET = previous.secret
 })

@@ -20,7 +20,7 @@ const CODES = new Set(['options_invalid', 'acceptance_aborted', 'team_unavailabl
   'native_file_mismatch', 'files_api_refused', 'files_response_invalid', 'files_identity_mismatch', 'files_revision_mismatch',
   'files_observation_invalid', 'files_range_mismatch', 'files_hash_mismatch', 'mention_invalid', 'release_unconfirmed',
   'release_denial_missing', 'fixture_delete_failed', 'execution_unproved', 'cleanup_failed', 'acceptance_failed'])
-const OPERATIONS = new Set(['teams', 'issue_create', 'policy', 'identity', 'tree', 'search', 'file', 'mention_create', 'mention_resolve',
+const OPERATIONS = new Set(['teams', 'issue_create', 'team_attach', 'team_check', 'policy', 'identity', 'tree', 'search', 'file', 'mention_create', 'mention_resolve',
   'window_status', 'window_machine', 'released_identity', 'released_file', 'released_mention', 'issue_read', 'issue_delete'])
 const hash = value => createHash('sha256').update(value).digest('hex')
 const iso = value => new Date(value).toISOString()
@@ -301,18 +301,37 @@ export function createWorkspaceProbe(options, { client, record, scope, now = Dat
       try {
         active()
         const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: this.instructions }] }] }
-        if (scope.workspaceKind === 'personal') return await rpc('issue_create', 'issues.saveIssue', [{ ...input, content }])
-        const teams = await rpc('teams', 'teams.listTeams', [])
-        check(Array.isArray(teams), 'team_unavailable')
-        const team = teams.find(team => UUID.test(team?.id ?? '') && team.workspaceId === scope.workspaceId)
-        check(team, 'team_unavailable')
-        evidence.teamId = team.id
+        let teamId
+        if (scope.workspaceKind !== 'personal') {
+          const teams = await rpc('teams', 'teams.listTeams', [])
+          check(Array.isArray(teams), 'team_unavailable')
+          teamId = teams.find(team => UUID.test(team?.id ?? '') && team.workspaceId === scope.workspaceId)?.id
+          check(teamId, 'team_unavailable')
+        }
+        const { issue } = await rpc('issue_create', 'issues.saveIssue', [{ ...input, content, workspaceId: scope.workspaceId }])
+        const owned = task => task?.userId === scope.ownerId && task.workspaceId === scope.workspaceId && task.title === input.title
+          && UUID.test(task.id) && Number.isSafeInteger(task.revision) && task.revision > 0
+        check(owned(issue), 'fixture_invalid')
+        record.issueId = issue.id
+        if (!teamId) return { issue }
         const requestId = randomUUID()
-        const receipt = await rpc('issue_create', 'issues.createTaskOnly', [{
-          ...input, content, version: 1, intent: 'create_only', workspaceId: scope.workspaceId, teamId: team.id, requestId,
-        }], { headers: { 'Idempotency-Key': requestId } })
-        check(receipt.version === 1 && UUID.test(receipt.taskId) && receipt.dispatch === null, 'fixture_invalid')
-        return { issue: { id: receipt.taskId } }
+        try {
+          const attached = await rpc('team_attach', 'issues.promoteIssueToTeam', [{
+            issueId: issue.id, revision: issue.revision, requestId, teamId, expectedTeamId: null,
+          }], { headers: { 'Idempotency-Key': requestId } })
+          check(owned(attached.issue) && attached.issue.id === issue.id && attached.issue.revision > issue.revision, 'fixture_invalid')
+          check(await rpc('team_check', 'team-relations.getIssueTeam', [issue.id]) === teamId, 'fixture_invalid')
+          evidence.teamId = teamId
+          return attached
+        } catch (error) {
+          // No dispatch has happened. Clean up this verified tracker record even
+          // if the promotion committed and only its response was lost.
+          const current = await rpc('issue_read', 'issues.getIssue', [issue.id])
+          check(owned(current.issue) && current.issue.id === issue.id, 'fixture_invalid')
+          await rpc('issue_delete', 'issue-operations.setIssueDeleted', [{ id: issue.id, revision: current.issue.revision }])
+          delete record.issueId
+          throw error
+        }
       } catch (error) { return rememberFailure(error) }
     },
     async observe(detail, live) {

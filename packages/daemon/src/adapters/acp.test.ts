@@ -104,13 +104,30 @@ test("queued prompts run in order with one usage report per turn and instruction
   await session.send("third")
   const chunks = await collect(session)
   const heard = chunks.flatMap(c => c.type === "text-delta" && c.delta.startsWith("heard: ") ? [c.delta] : [])
-  assert.match(heard[0], /^heard: .*Rules for this run:.*\n\nfirst sentinel $/s)
+  assert.match(heard[0], /^heard: .*Rules for this run:.*\nfirst sentinel $/s)
   assert.deepEqual(heard.slice(1), ["heard: second ", "heard: third "])
   assert.deepEqual(chunks.filter(c => c.type === "data-usage"), Array(3).fill({
     type: "data-usage", data: { inputTokens: 20, outputTokens: 10, costUsd: null, source: "cursor acp prompt usage" },
   }))
   assert.equal(existsSync(pidFile), false)
   await assert.rejects(session.send("late"), /already ended/)
+})
+
+test("ACP keeps resume and queued message blocks local to each prompt", async () => {
+  const { adapter, options } = await fixture()
+  const initial = await adapter.start({ ...options, prompt: "original" })
+  await collect(initial)
+  const message = 'ACP_CONTRACT {"echoPrompt":true}'
+  const session = await adapter.start({
+    ...options, runId: "next", prompt: "do not replay", inputContext: [{ kind: "task", text: "earlier" }],
+    continueSession: { runId: options.runId, sessionId: initial.sessionId, message, inputContext: [{ kind: "evidence", text: "reference" }] },
+    requireSessionResume: true,
+  })
+  const text = '  /compact\n' + message
+  await session.send(text, { inputContext: [{ kind: "evidence", text: "live source" }] })
+  const chunks = await collect(session)
+  const prompts = chunks.flatMap(chunk => chunk.type === "text-delta" ? [JSON.parse(chunk.delta)] : [])
+  assert.deepEqual(prompts, [["reference", message], ["live source", text]].map(turn => turn.map(text => ({ type: "text", text }))))
 })
 
 test.each(["cancelled", "refusal"])("agent %s stops before queued work", async stopReason => {
@@ -154,15 +171,17 @@ test("a crashed CLI closes its open text part and exits once", async () => {
   assert.equal(existsSync(pidFile), false)
 })
 
-test("a restart or required continuation cannot replace missing history with a fresh prompt", async () => {
+test("a restart or continuation cannot replace missing history with a fresh prompt", async () => {
   const { adapter, options, pidFile } = await fixture()
   await assert.rejects(adapter.resume("gone", options), /Could not start the Cursor agent/)
   assert.equal(existsSync(pidFile), false)
-  await assert.rejects(adapter.start({
-    ...options, prompt: "must not replay", requireSessionResume: true,
-    continueSession: { runId: "earlier", sessionId: "gone", message: "must not send" },
-  }), /Could not start the Cursor agent/)
-  assert.equal(existsSync(pidFile), false)
+  for (const requireSessionResume of [false, true]) {
+    await assert.rejects(adapter.start({
+      ...options, prompt: "must not replay", requireSessionResume,
+      continueSession: { runId: "earlier", sessionId: "gone", message: "must not send" },
+    }), /Could not start the Cursor agent/)
+    assert.equal(existsSync(pidFile), false)
+  }
 })
 
 test("the SDK answers Cursor permissions in option order of preference, including Git commands", async () => {

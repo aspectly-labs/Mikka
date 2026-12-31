@@ -21,8 +21,10 @@ export function cloudTaskIdentity(userId: string, key?: string) {
 /** Task machines use official templates, so parent state and heartbeat are not
  * admission inputs. Only the owner's enabled runtime metadata and repository
  * policy are shared by ordinary tasks and independent Factory checks. */
-export async function cloudTaskTarget(tx: Pick<PoolClient, 'query'>, actor: Actor, input: Input): Promise<FreshTarget | null> {
+export async function cloudTaskTarget(tx: Pick<PoolClient, 'query'>, actor: Actor, input: Input,
+  desktop?: { runId: string; issueId: string }): Promise<FreshTarget | null> {
   const bot = alias(bots, 'b')
+  const repository = desktop ? sql`runtime."repoId"` : sql`${input.deviceRepoId}`
   const { sql: text, params } = new PgDialect().sqlToQuery(sql`SELECT m."deviceId",a.instructions,a.harness,repo."baseBranch",repo."repoPath",repo."remoteUrl" FROM ${bots} b
     JOIN bot_desktops desktop ON desktop."botId"=b.id AND desktop."ownerId"=b."ownerId" AND desktop."workspaceId"=b."workspaceId"
     JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId"
@@ -30,13 +32,23 @@ export async function cloudTaskTarget(tx: Pick<PoolClient, 'query'>, actor: Acto
     JOIN ${agents} a ON a.id=${input.agentId} AND a."userId"=b."ownerId" AND a."deviceId"=dev.id
     JOIN bot_cloud_runtimes runtime ON runtime."botId"=b.id AND runtime."ownerId"=b."ownerId" AND runtime."workspaceId"=b."workspaceId"
       AND runtime."agentId"=a.id AND runtime.harness=a.harness
-    JOIN ${deviceRepos} repo ON repo.id=${input.deviceRepoId} AND repo."deviceId"=dev.id AND repo."userId"=b."ownerId"
+    JOIN ${deviceRepos} repo ON repo.id=${repository} AND repo."deviceId"=dev.id AND repo."userId"=b."ownerId"
     WHERE ${and(eq(bot.id, input.botId), eq(bot.ownerId, actor.userId), eq(bot.workspaceId, actor.workspaceId), isNull(bot.archivedAt))}
       AND (repo."remoteUrl" IS NOT NULL OR repo.id=runtime."repoId")
       AND (repo."remoteUrl" IS NOT NULL OR NOT EXISTS (SELECT 1 FROM workspace_computer_policies p WHERE p."workspaceId"=b."workspaceId" AND p.permission='deny'))
     FOR SHARE OF b,desktop,m,dev,a,runtime,repo`)
   const { rows: [target] } = await tx.query<FreshTarget>(text, params)
-  return target ?? null
+  if (!target || !desktop) return target ?? null
+  // The Bot's registered workspace authorizes desktop use. Only the current
+  // worker's allocated workspace holds the files being continued.
+  if (target.remoteUrl !== null || target.repoPath !== (await import('./bot-workspace')).botWorkspacePath(input.botId)) return null
+  const machine = allocatedTaskMachine(actor, desktop.runId, sql`b.id=${input.botId} AND r."botId"=b.id
+    AND r."issueId"=${desktop.issueId} AND r."finishedAt" IS NOT NULL AND m.state IN ('running','paused') AND repo.id=${input.deviceRepoId}
+    AND r."agentDefinition"#>'{projectExecution,repositoryKey}'='null'::jsonb AND NOT r."agentDefinition" ? 'repositoryAdmission'
+    AND repo."remoteUrl" IS NULL AND repo."localPath" IS NULL AND repo."repoPath"=${target.repoPath}`)
+  const query = new PgDialect().sqlToQuery(sql`SELECT dev.id AS "deviceId",repo."baseBranch" ${machine}`)
+  const { rows: [allocated] } = await tx.query<Pick<Target,'deviceId'|'baseBranch'>>(query.sql, query.params)
+  return allocated ? { ...target, ...allocated } : null
 }
 
 /** Bootstrap transfers the Run and its repository to the task VM. The Agent

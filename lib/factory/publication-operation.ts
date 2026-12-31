@@ -33,18 +33,3 @@ export function publicationBindingHash(input: PublicationInput) {
     authorization: a.data,
   });
 }
-/** Historical publication status surfaced to the original client. */
-export class PublicationDeferred extends FactoryError {
-  constructor(
-    public publicationId: string,
-    public state: "pending" | "uncertain" | "failed",
-  ) {
-    super(
-      state === "pending"
-        ? "factoryPublicationPending"
-        : state === "failed"
-          ? "factoryPublicationFailed"
-          : "factoryPublicationUncertain",
-    );
-  }
-}

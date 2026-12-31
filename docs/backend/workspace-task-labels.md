@@ -57,13 +57,11 @@ association. The existing `labels: [{name,color}]` field remains a
 server-derived display snapshot, preserving older task readers and filters.
 Clients must not use that snapshot to rename or recolor registry entities.
 
-The existing `issue-metadata.updateIssueMetadata` action and Desktop RPC accept
-`patch: {labelIds: [...]}` with the task's current revision. The existing
-create-only command accepts `labelIds` as well. Both use the ordinary task
-authorization and revision/receipt path; they do not add a second task writer.
-Supplying `labels` and `labelIds` together is invalid. An inaccessible task,
-a foreign/deleted label, or an invalid ID does not partially change a task or
-leave a create receipt.
+The `issue-metadata.updateIssueMetadata` action and Desktop RPC accept
+`patch: {labelIds: [...]}` with the task ID and its current revision. The server
+checks task access and validates the entire patch before committing. Supplying
+`labels` and `labelIds` together, a foreign or deleted label, or an invalid ID
+leaves the task unchanged.
 
 For compatibility, a legacy `labels` patch resolves its names to existing
 entities in the task's workspace, ignores the requested display colors, and
@@ -75,9 +73,9 @@ entities; an unknown name is a `LinearSyncConflictError` explaining that a
 workspace admin must register the label. Provider label IDs and colors cannot
 become local label authority.
 
-`getIssuePropertyOptions` and `getNewTaskOptions` expose `labelRecords` for
-ID-aware clients. Their original `labels` field retains the name/color-only
-shape so existing Desktop requests still satisfy their strict input schema.
+`getIssuePropertyOptions` checks task access and returns `labelRecords` for
+ID-aware clients. Its `labels` field retains the name/color-only shape for
+existing Desktop clients.
 
 ## Persistence and concurrent edits
 

@@ -106,7 +106,7 @@ export async function selectedOrderCandidates(
   entry: OrderEntry,
 ): Promise<Candidate[]> {
   // Mikka 额度 is no connected credential; it has no candidates to select.
-  if (entry.source.kind === 'credits') return []
+  if (entry.source.kind === 'credits' || entry.source.kind === 'local_cli') return []
   if (!z.uuid().safeParse(entrySourceId(entry.source)).success) return []
   if (entry.source.kind === 'api_key') {
     const { usableApiKeys } = await import('./model-api-keys')

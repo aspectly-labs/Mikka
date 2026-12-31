@@ -1,5 +1,6 @@
 import 'server-only'
 import { z } from 'zod'
+import { sql } from 'drizzle-orm'
 import { afterJob } from '@/lib/background'
 import { ActionFailureError } from '@/lib/action-error'
 import { db } from '@/lib/db'
@@ -25,14 +26,21 @@ export async function handoffSuggestionToCoordinator(
       const claimed = await claimSuggestion(userId, id.data, tx)
       const item = claimed ?? (await readClaimedSuggestion(userId, id.data, tx))
       if (!item) throw new ActionFailureError('suggestionNotFound')
-      if (!(await coordinatorEnabled(userId, item.botId))) {
+      if (!item.botId || await (await import('@/lib/threads/device-models')).hasDeviceForeman(userId, item.botId)
+        || !(await coordinatorEnabled(userId, item.botId))) {
         throw new ActionFailureError('coordinatorUnavailable')
       }
-      const text = suggestionMessage(item)
+      const message = suggestionMessage(item)
       if (claimed) {
-        await recordPersonalSubmission(tx, userId, text, { submissionId: item.id, botId: item.botId })
+        const { admitHostedBotMessage, botChatLockSql } = await import('@/lib/eve/submission')
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(userId, item.botId)},0))`)
+        const { rows: [bot] } = await tx.execute<{ workspaceId: string }>(sql`SELECT "workspaceId" FROM bots
+          WHERE id=${item.botId} AND "ownerId"=${userId} AND "archivedAt" IS NULL`)
+        if (!bot) throw new ActionFailureError('coordinatorUnavailable')
+        const event = await recordPersonalSubmission(tx, userId, message.text, { submissionId: item.id, botId: item.botId, suggestion: message.suggestion })
+        if (!event.duplicate) await admitHostedBotMessage(tx, { ownerId: userId, workspaceId: bot.workspaceId, botId: item.botId }, event.eventId)
         await suggestionInboxChanged(tx, userId, item.botId)
-      } else if (!(await personalSubmissionRecorded(tx, userId, text, item.id, item.botId))) {
+      } else if (!(await personalSubmissionRecorded(tx, userId, message, item.id, item.botId))) {
         throw new ActionFailureError('suggestionNotFound')
       }
     })

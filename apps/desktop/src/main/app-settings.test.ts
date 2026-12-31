@@ -19,6 +19,9 @@ test('app preferences survive restart and a run holds one sleep blocker', t => {
     tray: (value: boolean) => { tray = value }, block: () => ++starts, unblock: (id: number) => { assert.equal(id, 1); ++stops } }
   const path = join(dir, 'preferences.json')
   const settings = new AppSettings(path, native)
+  const scope = { ownerId: 'alice', serverUrl: 'https://server.test/mikka' }
+  assert.throws(() => settings.write({ startAtLogin: true }), /desktop_session_expired/)
+  settings.select(scope)
   settings.write({ preventSleep: true, startAtLogin: true, menuBarIcon: false })
   assert.deepEqual([login, tray, starts], [true, false, 0])
   settings.setActive(true)
@@ -26,7 +29,15 @@ test('app preferences survive restart and a run holds one sleep blocker', t => {
   assert.equal(starts, 1)
   settings.setActive(false)
   assert.equal(stops, 1)
-  assert.deepEqual(new AppSettings(path, native).read(), { startAtLogin: true, menuBarIcon: false, preventSleep: true, loginSupported: true })
+  const restarted = new AppSettings(path, native)
+  for (const other of [null, { ...scope, ownerId: 'bob' }, { ...scope, serverUrl: 'https://self.example/mikka' }, { ...scope, serverUrl: 'https://server.test/other' }]) {
+    restarted.select(other)
+    assert.equal(login, false)
+    assert.equal(tray, true)
+    assert.deepEqual(restarted.read(), { startAtLogin: false, menuBarIcon: true, preventSleep: false, loginSupported: true })
+    restarted.select(scope)
+    assert.deepEqual(restarted.read(), { startAtLogin: true, menuBarIcon: false, preventSleep: true, loginSupported: true })
+  }
   assert.throws(() => settings.write({ preventSleep: 1 }))
 })
 
@@ -52,6 +63,7 @@ test('the app holds sleep prevention without a window and releases it on run end
     block: () => { observed('blocked'); return ++blocker },
     unblock: id => { assert.equal(id, blocker); observed('released') },
   })
+  settings.select({ ownerId: 'alice', serverUrl: 'https://self.example/mikka' })
   settings.write({ preventSleep: true })
   const connect = () => connectDaemonInDataDir(directory, { name: 'activity-fixture', version: '1' })
   const watcher = watchDaemonRunActivity(directory, connect, active => settings.setActive(active))

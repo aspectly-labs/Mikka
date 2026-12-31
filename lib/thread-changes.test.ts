@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { gzipSync, gunzipSync } from 'node:zlib'
+import { RUN_CHECKPOINT_TURN_MAX_INFLATED } from '@mikka/protocol/device'
+import { createSecretMasker, identityMasker } from './secrets/mask'
+import { prepareTurnPatch, readTurnPatch, turnFiles } from './thread-turn-patch'
 import { parseUnifiedDiff } from './thread-changes'
 
 const DIFF = `diff --git a/app/pricing/components/pricing-table.tsx b/app/pricing/components/pricing-table.tsx
@@ -155,4 +159,41 @@ index 1111111..0000000 100644
 `).files
   assert.equal(file.path, 'foo')
   assert.equal(file.status, 'deleted')
+})
+
+test('a terminal patch owns the visible file list, additions, deletions and masked readback', () => {
+  const value = 'masked-test-value'
+  const mask = createSecretMasker([{ name: 'sample', value }])
+  const text = DIFF.replaceAll('competitors', value)
+  const turn = prepareTurnPatch({ state: 'ready', patch: gzipSync(text).toString('base64') }, mask)
+  assert.ok(turn.patch)
+  assert.ok(!gunzipSync(turn.patch).toString().includes(value))
+  const result = readTurnPatch(turn.patch)
+  assert.equal(result.state, 'ready')
+  assert.ok(!JSON.stringify(result).includes(value))
+  const files = result.changes.files.map(file => file.path)
+  assert.deepEqual(files, ['app/pricing/components/pricing-table.tsx', 'lib/pricing/[secret:sample].ts', 'new-name.ts', 'public/logo.png'])
+  const turnSummary = { state: 'ready', additions: 5, deletions: 2 }
+  assert.deepEqual(turn.summary, { ...turnSummary, files })
+  assert.deepEqual(turnFiles(turn.summary, ['older.txt']), { filesChanged: files, turnSummary })
+})
+
+test('a conversation never uses hidden files, a malformed patch, or a cumulative checkpoint as a preview', () => {
+  const submit = (data: string | Buffer) => prepareTurnPatch({
+    state: 'ready', patch: gzipSync(data).toString('base64'),
+  }, identityMasker)
+  for (const invalid of [Buffer.from([0xff, 0x00]), 'not a diff', DIFF.replace('old-name.ts', '.env').replace('rename from old-name.ts', 'rename from .env'),
+    DIFF.replaceAll('new-name.ts', '.ssh/key'), DIFF.replaceAll('public/logo.png', '/../outside'), DIFF + DIFF]) {
+    assert.deepEqual(submit(invalid), { patch: null, summary: null })
+  }
+  assert.deepEqual(prepareTurnPatch({ state: 'ready', patch: Buffer.from('no gzip').toString('base64') }, identityMasker),
+    { patch: null, summary: null })
+  const tooLarge = { patch: null, summary: { state: 'tooLarge' } }
+  assert.deepEqual(submit(Buffer.alloc(RUN_CHECKPOINT_TURN_MAX_INFLATED + 1)), tooLarge)
+  assert.deepEqual(submit(DIFF + '\n'.repeat(50_001)), tooLarge)
+  assert.deepEqual(prepareTurnPatch({ state: 'tooLarge' }, identityMasker), tooLarge)
+  assert.deepEqual(submit(''), { patch: null, summary: { state: 'none' } })
+  assert.deepEqual(turnFiles(submit('').summary, ['old']), { filesChanged: [], turnSummary: undefined })
+  assert.deepEqual(turnFiles(null, ['a', '.env', '', 'a', 'b']), { filesChanged: ['a', 'b'], turnSummary: { state: 'reported' } })
+  assert.deepEqual(turnFiles({ state: 'tooLarge' }, ['new']), { filesChanged: ['new'], turnSummary: { state: 'tooLarge' } })
 })

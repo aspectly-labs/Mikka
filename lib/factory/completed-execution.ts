@@ -1,8 +1,10 @@
-import { factoryNextStage } from './flow'
-import { factoryBinding, factoryFlowVersion, factoryOutcome, type FactoryEvidence } from './contract'
+import { factoryNextStage, requiresSpecApproval } from './flow'
+import { factoryBinding, factoryOutcome, type FactoryEvidence } from './contract'
 import type { PoolClient } from 'pg'
 import { runCaptureEvidence } from './evidence'
 import { factoryEventId } from './event-id'
+import { factoryExecutionKind } from './execution-kind'
+import { deliveryCommits } from './execution-receipt'
 import type { createFactoryStore, FactoryTask } from './store'
 
 export function executionEvidenceEnvironment(deviceId: string | null, isAnswer: boolean) {
@@ -16,7 +18,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
   const isAnswer = factoryOutcome(task) === 'answer'
   const sha = run.report?.publish?.commit ?? ((run.agentDefinition?.readOnly || !run.remoteUrl) ? run.report?.sourceCommit : undefined);
   const repository = run.remoteUrl ?? run.repoPath;
-  const deliverable = !run.remoteUrl && typeof run.repoPath === 'string' && run.repoPath.startsWith('/home/user/.mikka/bot-workspaces/');
+  const deliverable = factoryExecutionKind(run, run.agentDefinition?.readOnly) === 'deliverable';
   const environment = executionEvidenceEnvironment(run.deviceId, isAnswer);
   if (
     !run.sessionId ||
@@ -25,7 +27,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
     (task.stage === "execute" &&
       !isAnswer &&
       (!repository ||
-        (!deliverable && (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)))))
+        (deliverable ? !deliveryCommits.safeParse(run.report).success : typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha))))
   ) {
     const blocked = await store.apply(
       userId,
@@ -89,7 +91,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
       },
       tx,
     );
-    if (next.task.status !== 'passed' || (task.stage === 'spec' && factoryFlowVersion(task) === 2 && !isAnswer)) return next.task;
+    if (next.task.status !== 'passed' || requiresSpecApproval(task)) return next.task;
     const stage = await factoryNextStage(tx, next.task);
     if (!stage) return next.task;
     const advanced = await store.apply(
@@ -103,7 +105,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
           task.stage === "spec"
             ? "Spec run complete; execution pending"
             : stage === "approval"
-              ? "Implementation and its validation are ready for the person; this task was already reviewed"
+              ? "The repair and its validation are ready for the person. The prior review covered the earlier candidate."
               : "Exact candidate awaits independent review",
       },
       tx,

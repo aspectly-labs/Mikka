@@ -11,6 +11,8 @@ import { runChanged } from '../live/panels'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
 import { taskActivityChanged } from '../factory/activity-live'
+import type { BlueprintGrant } from '../factory/blueprint-authority'
+import { stageWorkerBootstrap, verifyWorkerAssignment } from './thread-machine-assignment'
 import { captureTraceContext } from '@/lib/tracing/context'
 import { daemonTraceSettings } from '@/lib/tracing/config'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
@@ -58,6 +60,7 @@ type UnclaimedQuestionRuntimeRecovery = {
 }
 
 export type ProvisionContext = {
+  blueprint?: BlueprintGrant
   standalone?: boolean; reconnectAllocation?: boolean; retainedStopAcknowledged?: boolean
   pool: Pool; client: PoolClient; actor: Actor; runId: string; leaseId: string
   provider: EnsureThreadMachineProvider; desktop: typeof threadDesktop; refreshRuntime: boolean
@@ -297,6 +300,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
     recovery: Boolean(ctx.unclaimedQuestionRecovery),
     upgradeQuestionId: ctx.questionRuntimeUpgrade ? run.questionContinuation.questionId : undefined,
   })
+  await verifyWorkerAssignment(ctx)
   // Provision and end both lock the parent run before its machine.
   const current = (await client.query(ctx.refreshRuntime ? THREAD_MACHINE_SQL.lockRunWithStop : THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])).rows[0]
   const activeLease = await client.query('SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "workerLeaseId"=$2 AND state<>\'ended\' FOR UPDATE', [runId, leaseId])
@@ -338,7 +342,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
   definition = await rebindExecutionDevice(client, { ...current, agentDefinition: definition }, deviceId)
   await client.query(THREAD_MACHINE_SQL.updateQueuedRunBinding, [runId, deviceId, repoId, actor.userId, definition ? JSON.stringify(definition) : null])
   await client.query(`UPDATE factory_attempts SET output=jsonb_set(jsonb_set(output,'{check,deviceRepoId}',to_jsonb($2::text)),'{check,environment}',to_jsonb($3::text))
-    WHERE "runId"=$1 AND stage IN ('review','verify') AND output ? 'check'`, [runId, repoId, `device:${deviceId}`])
+    WHERE "runId"=$1 AND stage='review' AND output ? 'check'`, [runId, repoId, `device:${deviceId}`])
   await client.query('COMMIT')
   return { alreadyRunning: false as const, current, handoffStartedAt: issuedCredential.now as Date }
 }
@@ -390,20 +394,7 @@ export async function publishAndRegisterThreadWorker(
     // their existing representation for a run with no pre-claim hints.
     { path: `${handoff}.claude`, data: '' }, { path: `${handoff}.codex`, data: '' },
   ]
-  if (ctx.workerBroker?.active) ctx.workerBroker.assertAwaitingUpload()
-  await sandbox!.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(ctx.refreshBudget) })
-  if (ctx.standalone && !ctx.refreshRuntime) {
-    // Upload can outlive the reservation. Check both publication paths
-    // before either one can wake a daemon that has already been replaced.
-    const publication = new PgDialect().sqlToQuery(sql`SELECT 1 FROM thread_machines m
-      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId"
-      WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
-        AND m."sandboxId"=${sandbox!.sandboxId} AND m."workerLeaseId"=${leaseId} AND m."workerLeaseUntil">clock_timestamp()
-        AND m.state<>'ended' AND m."deviceId"=${deviceId} AND m."repoId"=r."deviceRepoId" AND r."deviceId"=m."deviceId"
-        AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL`)
-    if (!(await client.query(publication.sql, publication.params)).rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
-  }
-  ctx.refreshPhase = ctx.timings.next('start_worker')
+  await stageWorkerBootstrap(ctx, deviceId, tokenSha256, uploads)
   try {
     if (ctx.workerBroker?.active) await ctx.workerBroker.commit(uploads, { deviceId, workspaceId: actor.workspaceId, tokenSha256 })
     const publication = ctx.workerBroker?.active

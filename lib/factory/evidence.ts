@@ -1,4 +1,3 @@
-import { factoryFlowVersion } from './contract'
 import { executionMatchesCandidate } from './execution-receipt'
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -16,7 +15,7 @@ import { agentRuns as runs, runCaptures, runCaptureSteps, runChunks } from "../d
 import type { FactoryAttempt } from "./store";
 import { JSONB_UUID_PATTERN } from "../primitives/jsonb-predicates";
 import { maskCredentials } from "../secrets/mask";
-import { completedRecoveryEvidence, readDeliverableSnapshotReceipt } from './deliverable-snapshot';
+import { completedRecoveryEvidence } from './completion-recovery';
 
 export const FACTORY_VISUAL_EVIDENCE_REQUIRED = 'factory_visual_evidence_required';
 export const FACTORY_PUBLIC_EVIDENCE_REQUIRED = 'factory_public_evidence_required';
@@ -42,7 +41,7 @@ export async function hasFactoryVisualEvidence(tx: PoolClient, task: Pick<Factor
   [task.candidateId, task.id, task.userId, task.issueId]);
   if (!producer || !executionMatchesCandidate(producer.report, producer)) return false;
   if (!producer.sessionMatches && !(completedProducer && completedProducer.runId === producer.runId && completedProducer.sessionId === producer.sessionId)) {
-    const recovered = await recoveredExecutionEvidence(tx, task, producer);
+    const recovered = await completedRecoveryEvidence(tx, task, producer);
     if (!recovered || recovered.sessionId !== producer.sessionId) return false;
   }
   const { rowCount } = await tx.query(`SELECT id FROM run_captures WHERE "runId"=$1 AND "userId"=$2 AND status='ready'
@@ -160,7 +159,7 @@ async function attemptArtifacts(tx: PoolClient, task: FactoryTask, candidate: Fa
       run.sessionId !== attempt.sessionId || !run.startedAt || !run.finishedAt)
     throw new FactoryError("factoryEvidenceMismatch");
   if (attempt.stage === "execute" && (run.stopReason !== "submitted" ||
-      (candidate.kind === "deliverable" ? candidate.sha !== null : !executionMatchesCandidate(run.report, candidate))))
+      !executionMatchesCandidate(run.report, candidate)))
     throw new FactoryError("factoryEvidenceMismatch");
 
   const chunkIds: string[] = [], captureIds: string[] = [];
@@ -267,28 +266,6 @@ export async function runCaptureEvidence(
   }));
 }
 
-/** An owner-consumed completion has its own immutable receipt. The old blocked
- * attempt stays blocked; only its canonical completed-run evidence is projected. */
-async function recoveredExecutionEvidence(tx: PoolClient, task: Pick<FactoryTask,'id'|'userId'|'issueId'>, candidate: FactoryCandidate & { runId: string }) {
-  const completed = await completedRecoveryEvidence(tx, task, candidate);
-  if (completed || candidate.kind !== 'deliverable') return completed;
-  const retained = await readDeliverableSnapshotReceipt(tx, task, candidate.id);
-  if (!retained) return null;
-  const original = retained.completion;
-  const evidence = original.evidence.map((value: unknown) => {
-    const parsed = evidenceSchema.safeParse(value);
-    if (!parsed.success || parsed.data.candidateId !== retained.previous.id || parsed.data.sha !== null ||
-      parsed.data.environment !== retained.previous.environment || parsed.data.runId !== original.runId ||
-      parsed.data.sessionId !== original.sessionId) throw new FactoryError('factoryEvidenceMismatch');
-    // This is an explicit projection in the current manifest. The persisted
-    // source receipt and original report remain byte-for-byte unchanged.
-    return { ...parsed.data, candidateId: candidate.id };
-  });
-  return { ...original, evidence, deliverableSnapshotRecoveryEventId: retained.eventId,
-    deliverableSnapshotReceiptDigest: retained.receiptDigest, originalEvidenceCandidateId: retained.previous.id,
-    deliverableSnapshotSha: retained.snapshot.head, deliverableSnapshotTree: retained.snapshot.tree };
-}
-
 export async function approvalEvidence(tx: PoolClient, task: FactoryTask, requestedArtifact?: string) {
   const {
     rows: [candidate],
@@ -298,20 +275,19 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask, reques
   );
   if (!candidate) throw new FactoryError("factoryEvidenceRequired");
   const { rows } = await tx.query(
-    "SELECT * FROM factory_attempts WHERE \"taskId\"=$1 AND \"candidateId\"=$2 AND stage IN ('execute','review','verify') ORDER BY position",
+    "SELECT * FROM factory_attempts WHERE \"taskId\"=$1 AND \"candidateId\"=$2 AND stage IN ('execute','review') ORDER BY position",
     [task.id, candidate.id],
   );
-  const singleReview = factoryFlowVersion(task) === 2;
   // An earlier review is historical feedback on its original candidate. It is
   // shown separately and never becomes evidence that the repaired head passed.
-  const history = singleReview ? (await tx.query(`SELECT a.id,a.status,a."candidateId",c.sha,a."runId",a."sessionId",a.reason,a.output,a.evidence
+  const history = (await tx.query(`SELECT a.id,a.status,a."candidateId",c.sha,a."runId",a."sessionId",a.reason,a.output,a.evidence
     FROM factory_attempts a JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
     WHERE a."taskId"=$1 AND a.stage='review' AND a."candidateId"<>$2 AND a."runId" IS NOT NULL
-      AND a.status IN ('passed','failed','blocked','waiting') ORDER BY a.position`, [task.id, candidate.id])).rows : [];
+      AND a.status IN ('passed','failed','blocked','waiting') ORDER BY a.position`, [task.id, candidate.id])).rows;
   const currentReview = rows.filter(a => a.stage === 'review').at(-1);
-  const stages = singleReview ? ['execute', ...(currentReview ? ['review'] : [])] : ['execute', 'review', 'verify'];
-  if (singleReview && !currentReview && !history.length) throw new FactoryError('factoryIndependentEvidenceRequired');
-  const latest = stages.map(stage => rows.filter(a => a.stage === stage).at(-1));
+  if (!currentReview && !history.length) throw new FactoryError('factoryIndependentEvidenceRequired');
+  const latest = [rows.filter(a => a.stage === 'execute').at(-1)];
+  if (currentReview) latest.push(currentReview);
   const reviewHistory = history.map(a => ({
     attemptId: a.id, candidateId: a.candidateId, sha: a.sha, status: a.status,
     runId: a.runId, sessionId: a.sessionId, appliesToCurrentCandidate: false as const,
@@ -322,7 +298,7 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask, reques
         ref.data.runId === a.runId && ref.data.sessionId === a.sessionId ? [ref.data] : [];
     }),
   }));
-  const recovered = latest[0] ? null : await recoveredExecutionEvidence(tx, task, candidate);
+  const recovered = latest[0] ? null : await completedRecoveryEvidence(tx, task, candidate);
   if (recovered) latest[0] = recovered;
   if (
     latest.some(
@@ -349,10 +325,9 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask, reques
       const entry = {
         stage: attempt.stage,
         attemptId: attempt.id,
-        ...(attempt === recovered ? { completionRecoveryEventId: recovered.completionRecoveryEventId, completionEventId: recovered.completionEventId,
-          ...(recovered.deliverableSnapshotRecoveryEventId ? { deliverableSnapshotRecoveryEventId: recovered.deliverableSnapshotRecoveryEventId,
-            deliverableSnapshotReceiptDigest: recovered.deliverableSnapshotReceiptDigest, originalEvidenceCandidateId: recovered.originalEvidenceCandidateId,
-            deliverableSnapshotSha: recovered.deliverableSnapshotSha, deliverableSnapshotTree: recovered.deliverableSnapshotTree } : {}) } : {}),
+        ...(attempt === recovered ? {
+          completionRecoveryEventId: recovered.completionRecoveryEventId, completionEventId: recovered.completionEventId,
+        } : {}),
         ...ref,
         ...timestamps,
         sha256: digest(raw),
@@ -374,10 +349,11 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask, reques
     candidateId: candidate.id,
     candidate: candidateIdentity(candidate),
     artifacts,
-    ...(singleReview ? { reviewHistory } : {}),
+    reviewHistory,
   };
   return {
     manifest,
+    candidateKind: candidate.kind,
     evidenceDigest: digest(manifest),
     /** What the reviewer sees: the manifest's entries plus the run-capture ones, in order. */
     view: { ...manifest, artifacts: shown },

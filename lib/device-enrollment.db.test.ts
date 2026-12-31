@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { measured } from '../tests/helpers/read-metrics'
 import { Pool } from 'pg'
+import { CLIENT_VERSION_HEADER, DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION } from '@mikka/protocol'
 import { createRequestDatabaseScope } from './db/request-scope'
 import { mintDeviceEnrollment, consumeDeviceEnrollment } from './device-enrollment'
 import { authenticateDevice, hashDeviceToken, linkDeviceToken } from './device-link'
@@ -33,6 +34,12 @@ before(async () => {
     CREATE TABLE device_tokens (id uuid PRIMARY KEY,"userId" text NOT NULL,"tokenHash" text NOT NULL,name text,"createdAt" timestamptz NOT NULL DEFAULT now(),"lastUsedAt" timestamptz,"revokedAt" timestamptz,"boundDeviceId" uuid,"boundWorkspaceId" uuid,"expiresAt" timestamptz);
     CREATE TABLE device_token_devices ("tokenId" uuid,"deviceId" uuid,"userId" text,PRIMARY KEY("tokenId","deviceId"));
     CREATE TABLE agents (id uuid PRIMARY KEY,"userId" text,"deviceId" uuid,"updatedAt" timestamptz);
+    CREATE TABLE device_foremen (device_id uuid PRIMARY KEY,owner_id text);
+    CREATE TABLE factory_thread_turns (workspace_id uuid,thread_id uuid,bot_id uuid,environment_id uuid,attempt_id uuid,execution_device_id uuid,owner_id text,outcome text);
+    CREATE TABLE threads (id uuid PRIMARY KEY,owner_id text,bot_id uuid,workspace_id uuid,environment_id uuid,archived_at timestamptz);
+    CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"environmentId" uuid,"archivedAt" timestamptz);
+    CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text);
+    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"attemptId" uuid,"threadId" uuid,"userId" text,"workspaceId" uuid,"botId" uuid,"issueId" uuid);
     CREATE TABLE agent_runs (id uuid PRIMARY KEY,"deviceId" uuid,status text,"deviceTokenId" uuid,"userId" text,"leaseExpiresAt" timestamptz);`)
     await pool.query(await readFile(new URL('../drizzle/20261030193000_device_enrollment_management.sql', import.meta.url), 'utf8'))
     await pool.query(await readFile(new URL('../drizzle/20261030231122_device_uninstall_command.sql', import.meta.url), 'utf8'))
@@ -227,6 +234,29 @@ test('a failed credential insertion does not consume the enrollment grant', () =
   assert.equal(await consumeDeviceEnrollment(grant), null, 'the successful retry still consumes the grant once')
   const { rows } = await pool.query('SELECT "userId" FROM device_tokens WHERE "tokenHash"=$1', [hashDeviceToken(credential)])
   assert.deepEqual(rows, [{ userId: 'rollback-owner' }])
+}))
+
+test('device login confirms only the active owner without registering or linking a device', () => run(async () => {
+  const { GET } = await import('../app/v1/devices/session/route')
+  const { pool } = await import('./db')
+  const user = randomUUID()
+  const credential = await consumeDeviceEnrollment(await mintDeviceEnrollment(user))
+  assert.ok(credential)
+  const session = (token: string) => GET(new Request('http://localhost/mikka/v1/devices/session', {
+    headers: { authorization: 'Bearer ' + token, [CLIENT_VERSION_HEADER]: '99.0.0', [DEVICE_SESSION_HEADER]: String(DEVICE_SESSION_VERSION) },
+  }))
+  const count = () => pool.query('SELECT (SELECT count(*) FROM devices) AS devices, (SELECT count(*) FROM device_token_devices) AS links')
+  const before = await count()
+  const response = await session(credential)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await response.json(), { ownerId: user })
+  assert.deepEqual((await count()).rows, before.rows)
+  await pool.query("UPDATE device_tokens SET \"expiresAt\"=now()-interval '1 minute' WHERE \"userId\"=$1", [user])
+  assert.equal((await session(credential)).status, 401)
+  await pool.query('UPDATE device_tokens SET "expiresAt"=NULL, "revokedAt"=now() WHERE "userId"=$1', [user])
+  assert.equal((await session(credential)).status, 401)
+  assert.equal((await session('unknown')).status, 401)
 }))
 
 test('local enrollment links only the registering SSH token and keeps devices private to the owner', () => run(async () => {

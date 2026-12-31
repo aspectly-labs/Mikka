@@ -1,7 +1,5 @@
 import 'server-only'
-import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
 import type { ReviewResources } from '../../code-review/contract'
 import { hostedTaskEnabled } from '../../cloud-computer/sponsored-task'
@@ -11,25 +9,6 @@ import { readExecutionThreadId } from '../../thread-lifecycle-owner'
 import { assertCurrentTaskReview, currentTaskReview } from './context'
 import type { TaskReviewHttpInput, TaskReviewHttpResult } from './http'
 import { summarySnapshot } from './read'
-
-/** Only the current candidate produced by this exact Task run can supply a
- * preview. The newest successful receipt is authoritative, even if invalid. */
-async function previewForRun(tx: Pick<PoolClient, 'query'>, input: { taskId: string; ownerId: string; runId: string; repositoryKey: string }) {
-  const { rows } = await tx.query<{ repository: string; previewUrl: unknown }>(`SELECT c.repository,
-      p.receipt->'verifiedTarget'->>'reference' AS "previewUrl"
-    FROM factory_tasks t JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
-    LEFT JOIN LATERAL (SELECT receipt FROM factory_publications p
-      WHERE p."taskId"=t.id AND p."candidateId"=c.id AND p.status='succeeded'
-      ORDER BY p."finishedAt" DESC NULLS LAST,p.id DESC LIMIT 1) p ON true
-    WHERE t."issueId"=$1 AND t."userId"=$2 AND c."runId"=$3`, [input.taskId, input.ownerId, input.runId])
-  if (rows.length !== 1) return null
-  const row = rows[0]!
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row.repository)
-    || !repositoryBindingMatches(input.repositoryKey, `https://github.com/${row.repository}`)
-    || typeof row.previewUrl !== 'string' || row.previewUrl.length > 4096) return null
-  const url = URL.parse(row.previewUrl)
-  return url?.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash ? url.href : null
-}
 
 /** Locators confer no new access to files or private thread contents. Their
  * native endpoints retain their own live source, viewer and PAT checks. */
@@ -58,12 +37,11 @@ export async function readTaskReviewResources(input: TaskReviewHttpInput): Promi
   return { context, render: async (tx, scope) => {
     await assertCurrentTaskReview(tx, input.actor, context)
     if ((await summarySnapshot(tx, scope))?.id !== selected?.id) throw new WorkspaceReviewError('workspace_snapshot_outdated')
-    const { runId, repoId, workspaceId, ownerId, repositoryKey } = scope.identity
+    const { runId, repoId, workspaceId, ownerId } = scope.identity
     const threadId = await readExecutionThreadId(tx, { ownerId, workspaceId, runId })
     const body: ReviewResources = { taskId: input.taskId,
       workspace: { runId, repoId, workspaceId },
       run: threadId ? { id: runId, threadId, status: scope.status } : null,
-      previewUrl: selected ? await previewForRun(tx, { taskId: input.taskId, ownerId, runId, repositoryKey }) : null,
       interactiveTerminalAvailable, live: { workspaceId },
     }
     return { body }

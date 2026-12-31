@@ -32,7 +32,6 @@ export const ACTION_ERROR_CODES = [
   'scheduleBotUnavailable',
   'scheduleRepositoryUnavailable',
   'scheduleDeviceUnavailable',
-  'scheduleProfileUnavailable',
   'scheduleEnvironmentUnavailable',
   'scheduleThreadUnavailable',
   'scheduleRunAsUnavailable',

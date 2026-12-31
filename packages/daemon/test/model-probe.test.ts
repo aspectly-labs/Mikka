@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { runCli } from "../src/cli"
 import { Daemon } from "../src/main"
-import { parseClaudeInitialize, parseCodexModelList, probeHarnessModels, sweepModelProbeHomes } from "../src/model-probe"
+import { installedBinary, parseClaudeInitialize, parseCodexModelList, probeHarnessModels, sweepModelProbeHomes } from "../src/model-probe"
 import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
 
@@ -29,7 +29,10 @@ describe("parsing what the CLIs answer", () => {
   it("Codex: every visible model of model/list, by id, with the one Codex marks default", () => {
     const report = parseCodexModelList(codexAnswer.result)!
     expect(report.models).toEqual(codexAnswer.result.data.filter((m: { hidden: boolean }) => !m.hidden).map((m: { id: string }) => m.id))
-    expect(report.modelSlots![0]).toEqual({ slot: "gpt-6.1-sol", model: "gpt-6.1-sol", name: "GPT-6.1-Sol" })
+    expect(report.modelSlots![0]).toEqual({
+      slot: "gpt-6.1-sol", model: "gpt-6.1-sol", name: "GPT-6.1-Sol",
+      efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "low",
+    })
     expect(report.defaultModelSlot).toBe(codexAnswer.result.data.find((m: { isDefault: boolean }) => m.isDefault).id)
   })
 
@@ -41,10 +44,10 @@ describe("parsing what the CLIs answer", () => {
   })
 
   it("Claude Code: each alias it accepts, the model it resolves to, and its own `default` alias as the default", () => {
-    const models = claudeAnswer.response.response.models as { value: string; resolvedModel: string; displayName: string }[]
+    const models = claudeAnswer.response.response.models as { value: string; resolvedModel: string; displayName: string; supportedEffortLevels: string[] }[]
     const report = parseClaudeInitialize(claudeAnswer.response.response)!
     expect(report.models).toEqual(models.map(m => m.value))
-    expect(report.modelSlots).toEqual(models.map(m => ({ slot: m.value, model: m.resolvedModel, name: m.displayName })))
+    expect(report.modelSlots).toEqual(models.map(m => ({ slot: m.value, model: m.resolvedModel, name: m.displayName, efforts: m.supportedEffortLevels })))
     expect(report.defaultModelSlot).toBe("default")
     const withoutDefault = parseClaudeInitialize({ models: models.filter(m => m.value !== "default") })!
     expect(withoutDefault.defaultModelSlot).toBeUndefined()
@@ -85,6 +88,20 @@ process.stdin.on("data", chunk => {
 }
 
 describe("probing a CLI", () => {
+  it("discovers Windows CLI programs without Unix execute bits and still excludes directories", () => {
+    const bin = tempDir()
+    const cli = join(bin, "codex.exe")
+    writeFileSync(cli, "", { mode: 0o600 })
+    if (process.platform !== "win32") expect(installedBinary("codex", cli)).toBeUndefined()
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }))
+    try {
+      expect(installedBinary("codex", cli)).toBe(cli)
+      expect(installedBinary("claude_code", bin)).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("uses a direct kill for a PID-less spawn fixture and does not signal the daemon's process group", async () => {
     const scratch = tempDir()
     const events = new EventEmitter()
@@ -160,7 +177,7 @@ describe("the device report", () => {
   const daemons: Daemon[] = []
   afterEach(async () => { for (const daemon of daemons.splice(0)) await daemon.stop() })
 
-  it("redetect replaces the whole CLI catalogue, including an omitted default, and keeps it on an empty reply", async () => {
+  it("device startup, redetect and CLI status never launch native model discovery", async () => {
     const dir = tempDir()
     const codex = fakeCli(dir, "codex"), claude = fakeCli(dir, "claude_code")
     const server = new MemoryServer("device-models")
@@ -172,38 +189,23 @@ describe("the device report", () => {
       harnessBinaries: { codex: codex.path, claude_code: claude.path }, modelProbe: true,
     }).start()
     daemons.push(daemon)
-    const last = await waitFor(() => server.reports.find(report => report.harnesses?.filter(info => info.defaultModelSlot).length === 2))
-    const codexInfo = last.harnesses!.find(info => info.harness === "codex")!
-    const claudeInfo = last.harnesses!.find(info => info.harness === "claude_code")!
-    expect(codexInfo.models).toEqual(parseCodexModelList(codexAnswer.result)!.models)
-    expect(codexInfo.defaultModelSlot).toBe(codexAnswer.result.data[0].id)
-    expect(claudeInfo.modelSlots?.map(slot => slot.slot)).toEqual(parseClaudeInitialize(claudeAnswer.response.response)!.models)
-    expect(claudeInfo.defaultModelSlot).toBe("default")
-    const next = codexAnswer.result.data[1]
-    for (const data of [[next], []]) {
-      fakeCli(dir, "codex", { answer: { result: { data } } })
-      const id = randomUUID()
-      read.mockResolvedValueOnce({ commands: [], deviceCommands: [{ id, kind: "redetect" }] })
-      server.pushWork(server.deviceId)
-      const receipt = await waitFor(() => server.reports.find(report => report.completedDeviceCommands?.includes(id)))
-      expect(receipt.completedDeviceCommands).toEqual([id])
-      let output = ""
-      expect(await runCli(["daemon", "status", "--data-dir", daemon.paths.dataDir], {
-        out: line => { output = line }, err: line => { throw new Error(line) },
-      })).toBe(0)
-      const status = daemonStatusSchema.parse(JSON.parse(output))
-      for (const harnesses of [status.harnesses, receipt.harnesses!]) {
-        const info = harnesses.find(item => item.harness === "codex")
-        expect(info).toMatchObject({ models: [next.id], modelSlots: [{ slot: next.id, model: next.model, name: next.displayName }] })
-        expect.soft(info).not.toHaveProperty("defaultModelSlot")
-      }
-    }
-    expect(codex.homes()).toHaveLength(3)
-    expect(claude.homes()).toHaveLength(3)
-  }, 30_000)
+    await waitFor(() => server.reports.length)
+    const id = randomUUID()
+    read.mockResolvedValueOnce({ commands: [], deviceCommands: [{ id, kind: "redetect" }] })
+    server.pushWork(server.deviceId)
+    const receipt = await waitFor(() => server.reports.find(report => report.completedDeviceCommands?.includes(id)))
+    let output = ""
+    expect(await runCli(["daemon", "status", "--data-dir", daemon.paths.dataDir], {
+      out: line => { output = line }, err: line => { throw new Error(line) },
+    })).toBe(0)
+    const status = daemonStatusSchema.parse(JSON.parse(output))
+    expect(receipt.harnesses).toEqual(status.harnesses)
+    expect(status.harnesses.every(info => !info.models && !info.defaultModelSlot)).toBe(true)
+    expect(codex.homes()).toEqual([])
+    expect(claude.homes()).toEqual([])
+  })
 
-  // A cloud machine (hostedSubscriptions) probes its own CLIs too, so its report says which models its runs may use.
-  it.skipIf(process.getuid?.() === 0 || process.platform !== "linux")("a cloud machine's report carries the models its CLI reported", async () => {
+  it.skipIf(process.getuid?.() === 0 || process.platform !== "linux")("an idle hosted machine never launches its CLI for inventory", async () => {
     const dir = tempDir()
     const claude = fakeCli(dir, "claude_code")
     const server = new MemoryServer("cloud-models")
@@ -213,8 +215,8 @@ describe("the device report", () => {
     const daemon = await new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "cred", hostedSubscriptions: true,
       harnessBinaries: { claude_code: claude.path }, quotaSource: null, modelProbe: true }).start()
     daemons.push(daemon)
-    const info = await waitFor(() => server.reports.at(-1)?.harnesses?.find(item => item.harness === "claude_code" && item.modelSlots?.length))
-    expect(info.modelSlots?.map(slot => slot.slot)).toEqual(parseClaudeInitialize(claudeAnswer.response.response)!.models)
-    expect(claude.homes().length).toBeGreaterThan(0)
+    const info = await waitFor(() => server.reports.at(-1)?.harnesses?.find(item => item.harness === "claude_code"))
+    expect(info.modelSlots).toBeUndefined()
+    expect(claude.homes()).toEqual([])
   }, 30_000)
 })

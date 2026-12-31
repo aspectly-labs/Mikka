@@ -58,11 +58,12 @@ const memberKeysAllowed = (query: Query, workspaceId: string | null) => workspac
  * manages workspace keys in `keys` with `shared: true`. Other members see
  * them read-only in `sharedKeys`. A personal key can never be shared. */
 export interface ApiKeysPage {
+  /** Recovery always requires the owner to select a credential explicitly. */
+  readonly quotaRecovery: 'owner_choice'
   keys: (ApiKeyView & { shared: boolean })[]
   sharedKeys: (UsableApiKey & { ownerName: string })[]
   /** A team workspace's admin: 添加工作区连接 shows. */
   canShare: boolean
-  apiKeyAfterQuota: boolean
   apiKeyWebSearch: boolean
 }
 
@@ -82,7 +83,7 @@ export async function listApiKeys(
   const workspaceId = workspace.kind === 'team' ? z.uuid().parse(workspace.id) : null
   const [rows, preferences] = await Promise.all([keyRows(query, userId, workspaceId), apiKeyPreferences(query, userId)])
   const canShare = workspace.kind === 'team' && admin
-  const page: ApiKeysPage = { keys: [], sharedKeys: [], canShare, ...preferences }
+  const page: ApiKeysPage = { keys: [], sharedKeys: [], canShare, ...preferences, quotaRecovery: 'owner_choice' }
   for (const row of rows) {
     const shared = row.workspaceId !== null
     if (shared && !canShare) page.sharedKeys.push({ ...usableKey(row), ownerName: workspace.name })
@@ -136,8 +137,8 @@ const providerSettings = (param: string) => `(COALESCE("modelSettings", '{"autoE
   - 'speedModes' - 'modelInfo') || COALESCE(${param}::jsonb, '{}'::jsonb)`
 
 /** The caller checks workspace admin rights. Multiple keys per preset are
- * supported. A replacement must update an existing row of the same owner and
- * provider, never insert a key that was deleted while verification ran. */
+ * supported. Replacement retires an existing key of the same owner and
+ * provider. A deletion during verification must win. */
 export async function addApiKey(
   pool: Pool, owner: ApiKeyOwner, input: unknown, options: ProviderOptions & { addedBy?: string } = {},
 ): Promise<ApiKeyView> {
@@ -177,8 +178,8 @@ export async function updateApiKey(pool: Pool, owner: ApiKeyOwner, id: string, i
   return editKey(pool, owner, z.uuid().parse(id), updateApiKeyInput.parse(input), options)
 }
 
-/** Endpoint changes stop existing runs. A secret rotation also clears grants
- * verified with the old credential. Neither operation can change the owner. */
+/** A key id names one credential at one endpoint. Neither owner nor
+ * authorization can change under an existing choice, request or grant. */
 async function editKey(
   pool: Pool, owner: ApiKeyOwner, id: string, patch: z.output<typeof updateApiKeyInput>,
   options: ProviderOptions, replacement?: ApiKeyProvider,
@@ -198,38 +199,51 @@ async function editKey(
   const verify = patch.apiKey !== undefined || patch.baseUrl !== undefined || patch.protocol !== undefined || headersChanged
   const baseUrl = custom && verify ? await checkBaseUrl(patch.baseUrl ?? row.baseUrl!, options) : row.baseUrl
   const target = { provider: row.provider, baseUrl, protocol, customHeaders }
-  const sealed = patch.apiKey ? sealApiKeySecret(patch.apiKey, keyAad(id, row), options.env) : null
-  const result = verify
-    ? verifiedModels(await verifyApiKey(target, patch.apiKey ?? openKey(row, options.env), options.fetch))
-    : undefined
+  const secret = verify ? patch.apiKey ?? openKey(row, options.env) : undefined
+  const result = secret ? verifiedModels(await verifyApiKey(target, secret, options.fetch)) : undefined
+  const rotate = Boolean(replacement || patch.apiKey || baseUrl !== row.baseUrl || protocol !== row.protocol || headersChanged)
   // An explicit list wins. A replacement can reset an empty custom catalogue,
   // while a refresh keeps the last known models for that same credential.
   let models = result?.models
   if (patch.models && (!result || patch.models.length)) models = [...new Set(patch.models)]
-  else if (custom && !replacement && !models?.length) models = undefined
-  const endpointChanged = baseUrl !== row.baseUrl || protocol !== row.protocol || headersChanged
+  else if (custom && !rotate && !models?.length) models = undefined
   const where = sameTarget(owner, row)
-  const save = async (tx: Query) => {
-    if (endpointChanged) {
+  if (rotate) {
+    if (!secret || !result) throw new WorkspaceError('apiKeyInvalid')
+    const next = randomUUID()
+    const sealed = sealApiKeySecret(secret, keyAad(next, row), options.env)
+    return withKeyRunLock(pool, id, 'revoke', async tx => {
       const current = await tx.query(`SELECT 1 FROM model_api_keys WHERE ${where.sql}`, where.values)
       if (!current.rowCount) throw new WorkspaceError('apiKeyNotFound')
+      // Unclaimed runs must still reach claim admission, where the missing
+      // frozen id ends the run with apiKeyUnavailable. Stop every registered use.
       await stopRunsUsingApiKeys(tx, { keyId: id })
-    }
-    const { rows: [saved] } = await tx.query<Row>(
-      `UPDATE model_api_keys SET name=$9,"baseUrl"=$10,protocol=$11,"customHeaders"=$12,
-         ciphertext=COALESCE($13,ciphertext),iv=COALESCE($14,iv),"keyVersion"=COALESCE($15,"keyVersion"),
-         last4=COALESCE($16,last4),daybreak=CASE WHEN $13 IS NULL THEN daybreak END,
-         models=COALESCE($17::jsonb,models),"modelsError"=CASE WHEN NOT $18 THEN "modelsError" END,
-         "modelSettings"=CASE WHEN $18 THEN ${providerSettings('$19')} ELSE "modelSettings" END,
-         "responsesApi"="responsesApi" OR $20,"updatedAt"=now()
-       WHERE ${where.sql} RETURNING ${COLUMNS}`,
-      [...where.values, name, baseUrl, protocol, customHeaders, sealed?.ciphertext, sealed?.iv, sealed?.keyVersion,
-        patch.apiKey?.slice(-4), JSON.stringify(models), verify, result?.evidence, Boolean(replacement)],
-    )
-    if (!saved) throw new WorkspaceError('apiKeyNotFound')
-    return view(saved)
+      // Never migrate stored choices or grants. Retain display preferences,
+      // but only fresh provider evidence can authorize the new target.
+      const { rows: [saved] } = await tx.query<Row>(
+        `WITH retired AS (DELETE FROM model_api_keys WHERE ${where.sql}
+           RETURNING "ownerId","workspaceId","addedBy",provider,name,features,"modelSettings")
+         INSERT INTO model_api_keys (id,"ownerId","workspaceId","addedBy",provider,name,"baseUrl",protocol,
+           ciphertext,iv,"keyVersion",last4,models,"responsesApi",features,"modelSettings","customHeaders")
+         SELECT $9,"ownerId","workspaceId","addedBy",provider,CASE WHEN $10 THEN $11 ELSE name END,$12,$13,
+           $14,$15,$16,$17,$18::jsonb,true,features,${providerSettings('$19')},$20::jsonb
+         FROM retired RETURNING ${COLUMNS}`,
+        [...where.values, next, patch.name !== undefined, name, baseUrl, protocol, sealed.ciphertext, sealed.iv, sealed.keyVersion,
+          secret.slice(-4), JSON.stringify(models ?? []), result.evidence, customHeaders ?? null],
+      )
+      if (!saved) throw new WorkspaceError('apiKeyNotFound')
+      return view(saved)
+    })
   }
-  return endpointChanged ? withKeyRunLock(pool, id, 'revoke', save) : save(pool)
+  const { rows: [saved] } = await pool.query<Row>(
+    `UPDATE model_api_keys SET name=CASE WHEN $9 THEN $10 ELSE name END, models=COALESCE($11::jsonb,models),
+       "modelsError"=CASE WHEN NOT $12 THEN "modelsError" END,
+       "modelSettings"=CASE WHEN $12 THEN ${providerSettings('$13')} ELSE "modelSettings" END,"updatedAt"=now()
+     WHERE ${where.sql} RETURNING ${COLUMNS}`,
+    [...where.values, patch.name !== undefined, name, JSON.stringify(models), verify, result?.evidence],
+  )
+  if (!saved) throw new WorkspaceError('apiKeyNotFound')
+  return view(saved)
 }
 
 /** Recheck DNS on every custom refresh. Preserve the last good list on a
@@ -307,21 +321,14 @@ export async function apiKeyOwnerOf(query: Query, id: string) {
 
 /** 订阅额度用完后，自动改用 API Key. On unless the person turned it off. */
 export async function apiKeyPreferences(query: Query, ownerId: string) {
-  const { rows: [row] } = await query.query<Pick<ApiKeysPage, 'apiKeyAfterQuota' | 'apiKeyWebSearch'>>(
-    'SELECT "apiKeyAfterQuota","apiKeyWebSearch" FROM "user" WHERE id=$1', [ownerId],
+  const { rows: [row] } = await query.query<Pick<ApiKeysPage, 'apiKeyWebSearch'>>(
+    'SELECT "apiKeyWebSearch" FROM "user" WHERE id=$1', [ownerId],
   )
-  return row ?? { apiKeyAfterQuota: true, apiKeyWebSearch: false }
+  return row ?? { apiKeyWebSearch: false }
 }
 
 export async function setApiKeyWebSearch(query: Query, ownerId: string, on: boolean) {
   await query.query('UPDATE "user" SET "apiKeyWebSearch"=$2 WHERE id=$1', [ownerId, z.boolean().parse(on)])
-}
-
-export async function apiKeyAfterQuota(query: Query, ownerId: string): Promise<boolean> {
-  return (await apiKeyPreferences(query, ownerId)).apiKeyAfterQuota
-}
-export async function setApiKeyAfterQuota(query: Query, ownerId: string, on: boolean) {
-  await query.query('UPDATE "user" SET "apiKeyAfterQuota"=$2 WHERE id=$1', [ownerId, z.boolean().parse(on)])
 }
 
 /** A key a person's runs may use in a workspace, as the model picker lists it. */

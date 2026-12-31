@@ -1,9 +1,9 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { connectForCommitEffects } from './db/commit-effects'
+import { afterDatabaseCommit, connectForCommitEffects } from './db/commit-effects'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
-import { runControlChanged } from './device-gateway-notify'
+import { notifyDeviceWork, runControlChanged } from './device-gateway-notify'
 import { reviewSessionsRevoked } from './coding-workspace/review-sessions'
 
 /** Account-scoped tokens can act as several devices. Stop only runs whose
@@ -24,6 +24,9 @@ export async function revokeDeviceCredential(database: Pick<Pool, 'connect'>, ow
       for (const { id } of stopped.rows) { await runListChanged(client, id); await runChanged(client, id) }
       // The revoked daemon may still hold its gateway socket: wake it to stop now.
       runControlChanged(client, { runIds: stopped.rows.map(row => row.id) })
+      const { rows } = await client.query<{ device_id: string }>(`UPDATE device_foremen SET token_id=NULL
+        WHERE token_id=$1 AND owner_id=$2 RETURNING device_id`, [tokenId, ownerId])
+      for (const { device_id } of rows) afterDatabaseCommit(client, 'foreman:' + device_id, () => notifyDeviceWork(device_id))
       await client.query(`UPDATE run_tokens SET "revokedAt"=COALESCE("revokedAt",clock_timestamp())
         WHERE "runId" IN (SELECT id FROM agent_runs WHERE "deviceTokenId"=$1 AND "userId"=$2)`, [tokenId, ownerId])
       await client.query(`INSERT INTO device_credential_revocations ("tokenId","ownerId","actorId","revokedAt") VALUES($1,$2,$2,$3) ON CONFLICT ("tokenId") DO NOTHING`, [tokenId, ownerId, token.revokedAt])

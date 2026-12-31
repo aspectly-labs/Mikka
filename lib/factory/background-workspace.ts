@@ -62,9 +62,12 @@ async function persistedWorkspace(query: Query, userId: string, target: FactoryW
     const question = target.kind === 'question'
     const { rows } = await query.query<{ workspaceId: string | null }>(
       `SELECT t."workspaceId" FROM factory_tasks t
-        JOIN issues i ON i.id=t."issueId" AND i."ownershipState"='bound' AND i."workspaceId"=t."workspaceId"
+        LEFT JOIN issues i ON i.id=t."issueId" AND i."ownershipState"='bound' AND i."workspaceId"=t."workspaceId"
+        LEFT JOIN threads th ON th.id=t."threadId" AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
+          AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM t."botId"
         ${question ? 'JOIN factory_questions q ON q."taskId"=t.id AND q."userId"=t."userId" AND q."issueId"=t."issueId"' : ''}
         WHERE ${question ? 'q' : 't'}.id=$1 AND t."userId"=$2
+          AND (${question ? 'i.id IS NOT NULL' : '(i.id IS NOT NULL OR (t."issueId" IS NULL AND th.id IS NOT NULL))'})
           AND ($3::boolean OR t."botId" IS NOT DISTINCT FROM $4::uuid)
           AND (t."botId" IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=t."botId" AND b."ownerId"=$2
             AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL))`,
@@ -122,7 +125,6 @@ export function bindFactoryStoreWorkspace(pool: Pick<Pool, 'query'>, store: Stor
       { kind: 'issue', id: factoryBackgroundReference(args[1], 'issueId'), botId }, () => store.route(...args), args[2]),
     read: (...args: Parameters<Store['read']>) => task(args[0], args[1], () => store.read(...args)),
     apply: async (...args: Parameters<Store['apply']>) => task(args[0], bindingTaskId(args[1]), () => store.apply(...args), args[4]),
-    recheckCandidate: async (...args: Parameters<Store['recheckCandidate']>) => task(args[0], bindingTaskId(args[1]), () => store.recheckCandidate(...args)),
     retry: async (...args: Parameters<Store['retry']>) => task(args[0], bindingTaskId(args[1]), () => store.retry(...args)),
     listForIssue: (...args: Parameters<Store['listForIssue']>) => withFactoryBackgroundWorkspace(pool, args[0],
       { kind: 'issue', id: args[1], ...(args[2]?.anyBot ? {} : { botId }) }, () => store.listForIssue(...args)),

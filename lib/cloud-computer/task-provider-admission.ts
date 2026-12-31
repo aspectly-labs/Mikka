@@ -17,7 +17,7 @@ export const taskProviderUnavailableMessage = (provider: MachineProvider) =>
   `${provider === 'cloudflare' ? 'Cloudflare' : 'E2B'} coding task unavailable. Retry the run.`
 
 export class TaskProviderAdmissionUnavailable extends ComputerError {
-  constructor(readonly provider: MachineProvider, readonly allowLocalRecovery = false, options?: ErrorOptions) {
+  constructor(readonly provider: MachineProvider, options?: ErrorOptions) {
     super(503, taskProviderUnavailableMessage(provider))
     this.cause = options?.cause
   }
@@ -40,13 +40,15 @@ export async function selectTaskProvider(
   explicitCloudflare: boolean,
   previous?: MachineProvider,
 ): Promise<{ provider: MachineProvider; source: 'remote' | 'legacy_workspace' | 'legacy_explicit' | 'previous' | 'default' }> {
+  // Rollouts select a platform only for new work. A replacement instance
+  // must stay with the platform already admitted for this task.
+  if (previous) return { provider: previous, source: 'previous' }
   const remote = await serverTaskProviderVariant(actor.userId, actor.workspaceId)
   if (remote) return { provider: remote, source: 'remote' }
   if (explicitCloudflare) return { provider: 'cloudflare', source: 'legacy_explicit' }
   if (legacyCloudflareWorkspace(actor.workspaceId)) {
     return { provider: 'cloudflare', source: 'legacy_workspace' }
   }
-  if (previous) return { provider: previous, source: 'previous' }
   const fallback = productionFlagDefault(taskProviderFlag)
   return { provider: fallback === 'cloudflare' ? fallback : 'e2b', source: 'default' }
 }

@@ -294,4 +294,5 @@ it("records an accepted oversize marker as unavailable instead of recoverable", 
   })
   expect(checkpoint?.unavailableReason).toBe("too_large")
   expect(completion?.report.providerCheckpoint).toBe("unavailable")
+  expect(completion?.report.safePoint).toEqual({ session: "exited", checkpoint: "unavailable", observedAt: checkpoint?.takenAt })
 })

@@ -33,7 +33,7 @@ export type CaptureError = { error: 'invalid' | 'too_large' | 'not_found' | 'con
 const UPLOAD_TTL_MS = 15 * 60_000
 /** Uploads a run may have open at once. */
 const MAX_OPEN_UPLOADS = 10
-/** The server receives the bytes itself only without a bucket (previews, tests), below the platform's request limit. */
+/** Inline storage and self-hosted relays stay below the platform's request limit. */
 export const INLINE_UPLOAD_MAX_BYTES = 4_000_000
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -98,15 +98,15 @@ async function dropStaleUploads(owner: CaptureOwner) {
 }
 
 /** Reserves a capture for a file the daemon is about to send and says where to send it. */
-export async function beginUpload(owner: CaptureOwner, input: CaptureUploadRequest): Promise<CaptureUploadResponse | CaptureError> {
-  return withAccountWrite(owner.userId, () => writableBeginUpload(owner, input))
+export async function beginUpload(owner: CaptureOwner, input: CaptureUploadRequest, buffered = false): Promise<CaptureUploadResponse | CaptureError> {
+  return withAccountWrite(owner.userId, () => writableBeginUpload(owner, input, buffered))
 }
 
-async function writableBeginUpload(owner: CaptureOwner, input: CaptureUploadRequest): Promise<CaptureUploadResponse | CaptureError> {
+async function writableBeginUpload(owner: CaptureOwner, input: CaptureUploadRequest, buffered: boolean): Promise<CaptureUploadResponse | CaptureError> {
   const kind = captureKind(input.contentType)
   if (input.size > CAPTURE_MAX_BYTES[kind]) return { error: 'too_large', message: `At most ${CAPTURE_MAX_BYTES[kind]} bytes for a ${kind}.` }
-  const storage = artifactStorage()
-  if (storage === 'inline' && input.size > INLINE_UPLOAD_MAX_BYTES) return { error: 'too_large', message: `At most ${INLINE_UPLOAD_MAX_BYTES} bytes without object storage.` }
+  const throughServer = buffered || artifactStorage() === 'inline'
+  if (throughServer && input.size > INLINE_UPLOAD_MAX_BYTES) return { error: 'too_large', message: `At most ${INLINE_UPLOAD_MAX_BYTES} bytes for a server upload.` }
   const title = cleanCaptureTitle(input.title)
   if (!title) return { error: 'invalid', message: 'A title is required.' }
   await dropStaleUploads(owner)
@@ -136,7 +136,7 @@ async function writableBeginUpload(owner: CaptureOwner, input: CaptureUploadRequ
     return null
   })
   if (reserved) return { error: reserved, message: reserved === 'conflict' ? 'Too many uploads in progress for this run.' : 'Run is no longer accepting uploads.' }
-  if (storage === 'inline') return { captureId: id, upload: { target: 'server' } }
+  if (throughServer) return { captureId: id, upload: { target: 'server' } }
   const seconds = Math.floor((expiresAt.getTime() - Date.now()) / 1000)
   if (seconds < 1) return { error: 'unavailable', message: 'Upload expired.' }
   const signed = await presignArtifactPut(key, input.contentType, seconds, input.size)
@@ -154,25 +154,28 @@ async function openUpload(owner: CaptureOwner, captureId: string) {
 }
 
 /** Reissue a target only for the same already-reserved, unexpired upload. */
-export async function resumeUpload(owner: CaptureOwner, captureId: string): Promise<CaptureUploadResponse | CaptureError> {
-  return withAccountWrite(owner.userId, () => writableResumeUpload(owner, captureId))
+export async function resumeUpload(owner: CaptureOwner, captureId: string, buffered = false): Promise<CaptureUploadResponse | CaptureError> {
+  return withAccountWrite(owner.userId, () => writableResumeUpload(owner, captureId, buffered))
 }
 
-async function writableResumeUpload(owner: CaptureOwner, captureId: string): Promise<CaptureUploadResponse | CaptureError> {
+async function writableResumeUpload(owner: CaptureOwner, captureId: string, buffered: boolean): Promise<CaptureUploadResponse | CaptureError> {
   const row = await openUpload(owner, captureId)
   // A reservation without an announced size could never be checked at completion.
   if (!row || row.source !== 'local' || !row.storageKey || !row.expiresAt || !row.size) return { error: 'not_found', message: 'No open upload with that id for this run.' }
-  if (artifactStorage() === 'inline') return { captureId, upload: { target: 'server' } }
+  if (buffered && row.size > INLINE_UPLOAD_MAX_BYTES) return { error: 'too_large', message: 'Too large for a server upload.' }
+  if (buffered || artifactStorage() === 'inline') return { captureId, upload: { target: 'server' } }
   const seconds = Math.floor((row.expiresAt.getTime() - Date.now()) / 1000)
   if (seconds < 1) return { error: 'not_found', message: 'Upload expired.' }
   return { captureId, upload: { target: 'storage', ...await presignArtifactPut(row.storageKey, row.contentType, seconds, row.size) } }
 }
 
-/** The bytes of an upload sent to the server (no bucket configured). */
-export async function receiveUpload(owner: CaptureOwner, captureId: string, bytes: Uint8Array): Promise<{ ok: true } | CaptureError> {
-  if (artifactStorage() !== 'inline') return { error: 'conflict', message: 'Send the file to the upload URL instead.' }
+/** Stage bounded bytes until completeUpload checks the hash and media type,
+ * then publishes the verified file in the configured storage. */
+export async function receiveUpload(owner: CaptureOwner, captureId: string, bytes: Uint8Array, buffered = false): Promise<{ ok: true } | CaptureError> {
+  if (!buffered && artifactStorage() !== 'inline') return { error: 'conflict', message: 'Send the file to the upload URL instead.' }
+  if (bytes.length > INLINE_UPLOAD_MAX_BYTES) return { error: 'too_large', message: 'Too large for a server upload.' }
   const row = await openUpload(owner, captureId)
-  if (!row) return { error: 'not_found', message: 'No open upload with that id for this run.' }
+  if (!row || row.source !== 'local') return { error: 'not_found', message: 'No open upload with that id for this run.' }
   if (bytes.length !== row.size) return { error: 'invalid', message: `Expected ${row.size} bytes.` }
   const updated = await db.update(runCaptures).set({ inlineContent: Buffer.from(bytes), updatedAt: new Date() })
     .where(and(eq(runCaptures.id, row.id), eq(runCaptures.status, 'uploading'))).returning({ id: runCaptures.id })

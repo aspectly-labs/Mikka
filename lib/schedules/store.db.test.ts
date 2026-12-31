@@ -292,6 +292,24 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
    await store().command(actor,{action:'cancel',scheduleId:row.id,version:4})
    await assert.rejects(store().command(actor,{action:'resume',scheduleId:row.id,version:5}),/scheduleCancelled/)
   })
+  await t.test('changing an interval schedule after its start preserves the original cadence', async () => {
+   const d = def()
+   const start = new Date(now.getTime() + 60_000)
+   d.timing = {kind:'interval', start:start.toISOString(), minutes:30}
+   const row = await create(d)
+   const original = now
+   now = new Date(start.getTime() + 10_000)
+   await store().tick()
+   const edit = async (version:number, definition:Definition) => {
+    const result = await store().command(actor,{action:'update', scheduleId:row.id, version, definition}) as {schedule:{next_at:Date}}
+    return result.schedule.next_at
+   }
+   assert.equal((await edit(1, {...d,title:'Renamed'})).getTime(),start.getTime()+30*60_000)
+   assert.equal((await edit(2, {...d,timing:{...d.timing,minutes:45}})).getTime(),start.getTime()+45*60_000)
+   await assert.rejects(edit(3, {...d,timing:{...d.timing,start:original.toISOString()}}),/scheduleTimeMustBeFuture/)
+   await store().command(actor,{action:'cancel',scheduleId:row.id,version:3})
+   now=original
+  })
   await t.test('legacy protocol rows are projected by their persisted operation identity without rewriting history',async()=>{
    const scheduled=await create(def({kind:'reminder',text:'Legacy useful reminder'}))
    now=new Date(now.getTime()+60_000);await store().tick()
@@ -422,6 +440,8 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
    now=new Date(now.getTime()+60_000);await store().tick();const h=(await history(row.id))[0];assert.equal(h.status,'running')
    assert.equal(await store().inbox(other,null,[h.event_id]),null)
    const bound=await store().inbox(owner,botId,[h.event_id]);assert.ok(bound?.scope)
+   assert.equal(bound.scope.prompt,'Read the controlled issue status')
+   assert.equal((await pool.query("SELECT payload ? 'text' AS copied FROM coordinator_events WHERE id=$1",[h.event_id])).rows[0].copied,false)
    await store().assertRead(owner,botId,bound.scope)
    const {assertNativeToolScope}=await import('../../workflows/coordinator/tool-scope')
    await assertNativeToolScope(owner,{scheduledRead:{botId,occurrence:bound.scope}})
@@ -464,12 +484,9 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     const streamId='wrun_schedule-fixture:0'
     await store().completeRead(owner,botId,inbox.scheduledRead!,'Read-only result',streamId)
     assert.equal((await pool.query('SELECT message FROM coordinator_messages WHERE id=$1',[read.operation_id])).rows[0].message.mikkaStreamId,streamId,'scheduled reply and stream identity persist atomically')
-    assert.ok((await request.run(()=>coordinator.chatView(owner,200,botId))).persistedStreamIds?.includes(streamId))
-    const {priorHistory}=await import('../eve/history')
-    const modelHistory=await request.run(()=>priorHistory({ownerId:owner,botId,workspaceId:workspace,surface:'web'}))
-    assert.deepEqual(modelHistory.find(message=>message.id===read.operation_id),{id:read.operation_id,role:'assistant',text:'Read-only result'})
-    assert.ok(modelHistory.every(message=>!('mikkaStreamId' in message)&&!('mikkaScheduleResult' in message)))
-    assert.ok(modelHistory.every(message=>message.text?.trim()),'status-only receipts do not become empty model messages')
+    const resultView=await request.run(()=>coordinator.chatView(owner,200,botId))
+    assert.ok(resultView.persistedStreamIds?.includes(streamId))
+    assert.ok(resultView.items.some(item=>item.text==='Read-only result'))
     const holder=(await pool.query('SELECT "leaseHolder" FROM coordinator_sessions WHERE "userId"=$1 AND "botId"=$2',[owner,botId])).rows[0].leaseHolder
     await request.run(()=>coordinator.releaseLease(owner,holder,botId))
     const human=randomUUID();await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'user_message',$4,'{"text":"Create a reminder"}','attention')`,[human,owner,botId,human])

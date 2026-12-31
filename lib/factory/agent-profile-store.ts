@@ -1,4 +1,6 @@
 import 'server-only'
+import { checkReplayRouting, saveWorkerRoute, workerPreferences } from './worker-route'
+import type { WorkerRouting } from './worker-contract'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
@@ -77,6 +79,10 @@ export class AgentProfileStore {
       },
     )
   }
+  async routes(scope:AgentProfileScope, id?:string) { return this.transaction(scope, client => workerPreferences(client,scope,id)) }
+  async setStageRoute(scope:AgentProfileScope, id:string, version:number, route:WorkerRouting) {
+    return this.transaction(scope, client => saveWorkerRoute(client,scope,id,route,version))
+  }
   async list(scope: AgentProfileScope) { return this.transaction(scope, async client => (await readProfileRows(client, scope)).map(profileView)) }
   async get(scope: AgentProfileScope, id: string) { return this.transaction(scope, async client => profileView(await readProfileRow(client, scope, id))) }
   async history(scope: AgentProfileScope, id: string) {
@@ -89,8 +95,8 @@ export class AgentProfileStore {
     await client.query('INSERT INTO factory_agent_profile_versions ("profileId","ownerId","workspaceId",version,definition,skills,digest,action) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [row.id, row.ownerId, row.workspaceId, row.version, JSON.stringify(row.definition), JSON.stringify(row.skills), row.digest, action])
   }
   /** The mark is presentation only: it is outside the definition and its digest, and an unchosen part is derived and stored. */
-  async create(scope: AgentProfileScope, input: unknown, requestId?: string, markInput?: ProfileMarkInput) {
-    const definition = contentOnlyAgentProfile(parseAgentProfile(input))
+  async create(scope: AgentProfileScope, input: unknown, requestId?: string, markInput?: ProfileMarkInput, routing?: WorkerRouting, stage: 'spec' | 'execute' = 'execute') {
+    const definition = contentOnlyAgentProfile(parseAgentProfile(input), stage)
     const chosen = profileMarkInputSchema.parse(markInput ?? {}), derived = deriveProfileMark(definition)
     const mark = { icon: chosen.icon ?? derived.icon, color: chosen.color ?? derived.color }
     const id = requestId ? z.uuid().parse(requestId) : randomUUID()
@@ -103,6 +109,7 @@ export class AgentProfileStore {
           // later source edit must not turn the replay into a new request.
           if (existing.version !== 1 || existing.archivedAt || digest(existing.definition) !== digest(definition) ||
             existing.digest !== agentProfileDigest(definition, existing.skills)) throw new AgentProfileError('agentProfileRequestConflict')
+          if (routing) await checkReplayRouting(client,scope,id,routing)
           return profileView(existing)
         }
       }
@@ -113,19 +120,22 @@ export class AgentProfileStore {
       const full = await client.query(`SELECT 1 ${activeProfiles} OFFSET 99 LIMIT 1`, [scope.ownerId, scope.workspaceId])
       if (full.rowCount) throw new AgentProfileError('agentProfileLimit', 400)
       const { rows: [row] } = await client.query<ProfileRow>('INSERT INTO factory_agent_profiles (id,"ownerId","workspaceId",version,definition,skills,digest,icon,color) VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8) RETURNING *', [id, scope.ownerId, scope.workspaceId, JSON.stringify(definition), JSON.stringify(skills), hash, mark.icon, mark.color])
+      if (routing && routing.harness!=='inherit') await saveWorkerRoute(client,scope,id,routing)
       await this.insertVersion(client, row, 'create'); return profileView(row)
     })
   }
   /** A left-out mark keeps the stored one; null clears a part back to the derived default. */
-  async update(scope: AgentProfileScope, id: string, version: number, input: unknown, markInput?: ProfileMarkInput) {
+  async update(scope: AgentProfileScope, id: string, version: number, input: unknown, markInput?: ProfileMarkInput, routing?: WorkerRouting) {
     // Saving keeps the content only; an older row's model settings are dropped.
-    const definition = contentOnlyAgentProfile(parseAgentProfile(input))
+    const content = contentOnlyAgentProfile(parseAgentProfile(input))
     const chosen = markInput === undefined ? undefined : profileMarkInputSchema.parse(markInput)
     z.number().int().positive().parse(version)
     return this.transaction(scope, async client => {
       const current = await readProfileRow(client, scope, id, 'update')
       if (current.archivedAt) throw new AgentProfileError('agentProfileArchived')
       if (current.version !== version) throw new AgentProfileError('agentProfileVersionConflict')
+      // Preserve the locked role even if a legacy Profile client sends a different tag.
+      const definition = { ...content, roles: current.definition.roles }
       // A disconnected old source must not prevent disabling its profile. An
       // unchanged reference set keeps the exact pinned envelope; changing a
       // Skill reference re-resolves against current entitlements.
@@ -134,6 +144,7 @@ export class AgentProfileStore {
       const icon = chosen && 'icon' in chosen ? chosen.icon ?? null : current.icon ?? null
       const color = chosen && 'color' in chosen ? chosen.color ?? null : current.color ?? null
       const { rows: [row] } = await client.query<ProfileRow>('UPDATE factory_agent_profiles SET version=version+1,definition=$4,skills=$5,digest=$6,icon=$7,color=$8,"updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 RETURNING *', [id, scope.ownerId, scope.workspaceId, JSON.stringify(definition), JSON.stringify(skills), agentProfileDigest(definition, skills), icon, color])
+      if (routing) await saveWorkerRoute(client,scope,id,routing)
       await this.insertVersion(client, row, 'update'); return profileView(row)
     })
   }

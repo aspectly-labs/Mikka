@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { githubReviewMutation, reviewBatchRequest, taskReviewSendSubmission, WorkspaceReviewError,
   type DiffSnapshot, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
+import { WORKING_RUN_STATUSES } from '../../agent-run-statuses'
 import { factoryEventId } from '../../factory/event-id'
 import { readRunChain } from '../../threads/read'
 import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
@@ -65,6 +66,11 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
   const context = await selectedTaskReview(deps, actor, taskId, submission.reviewRef, request.signal)
   requireOwner(actor, context)
   const { runId, repoId } = context.scope.identity, snapshot = context.snapshot
+  // A line comment for a live worker must not start a repair if it finished while the owner was typing.
+  const assertTarget = (scope: ReviewScope) => {
+    if (submission.targetRunId && (scope.identity.runId !== submission.targetRunId || scope.stopped
+      || !WORKING_RUN_STATUSES.some(status => status === scope.status))) throw outdated()
+  }
   const { idempotencyKey, ...payload } = submission
   const requestId = factoryEventId('workspace-task-send', JSON.stringify([taskId, actor.userId, idempotencyKey]))
   const fingerprint = diffDigest(JSON.stringify(payload))
@@ -77,10 +83,12 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
     // stored full-source policy and anchors are verified again at COMMIT.
     for (const path of new Set(submission.comments.map(comment => comment.path)))
       await diffFile(deps, actor, runId, repoId, snapshot.id, path, request.signal)
-    const native = snapshot.pullRequest && snapshot.sourceAccess ? await nativeReviewUserGrant(actor.userId,
+    if (submission.githubEvent && (!snapshot.pullRequest || !snapshot.sourceAccess)) throw outdated()
+    const native = submission.githubEvent && snapshot.sourceAccess ? await nativeReviewUserGrant(actor.userId,
       context.scope.identity.repositoryKey, snapshot.sourceAccess.repositoryId, { deadline: Date.now() + 25_000, signal: request.signal }) : undefined
     plan = await withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (tx, scope) => {
       return retainTaskSendPlan(tx, actor, scope, { requestId, fingerprint, submissionDigest }, async revision => {
+        assertTarget(scope)
         await assertCurrentTaskReview(tx, actor, context)
         await assertPull(tx, scope, snapshot)
         const current = await readDiffSnapshot(tx, scope, snapshot.id)
@@ -121,6 +129,8 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
     }, { signal: request.signal, beforeRunLock: tx => lockReviewFeedbackTarget(tx, context.scope) })
   }
   const frozen = plan
+  // A replay must never publish when the current request only targets the worker.
+  if (Boolean(frozen.github) !== Boolean(submission.githubEvent)) throw new WorkspaceReviewError('workspace_review_conflict')
   const agent = await readReviewBatch(deps.database, actor, context.scope, frozen.agent.batchId)
   let github = frozen.github ? await readReviewBatch(deps.database, actor, context.scope, frozen.github.batchId) : undefined
   requireLegacyReviewBatch(agent)
@@ -138,6 +148,7 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
   }
   if ((!github || github.state === 'accepted') && agent.state === 'prepared')
     await deliverAgentReview(deps, actor, runId, repoId, agentRequest(frozen, agent), request.signal, async (tx, scope) => {
+      assertTarget(scope)
       await assertCurrentTaskReview(tx, actor, context)
       await assertPull(tx, scope, snapshot)
     })

@@ -30,7 +30,7 @@ fcntl.flock(l,fcntl.LOCK_EX)
 # Do not touch the receipt until the supervisor commits the acquisition.
 print('locked',flush=True)
 if sys.stdin.readline()!='acquire\n':raise SystemExit(1)
-receipt={'version':1,'runId':run,'deviceId':device,'phase':'active','worktreePath':None,'nativeExited':False}
+receipt={'version':1,'runId':run,'deviceId':device,'phase':'active','worktreePath':None,'nativeExited':False,'sessionIdle':False}
 def save():
  data=json.dumps(receipt,separators=(',',':')).encode()
  os.ftruncate(s,0);os.lseek(s,0,0);os.write(s,data);os.fsync(s)
@@ -42,14 +42,15 @@ for line in sys.stdin:
   receipt['worktreePath']=os.path.realpath(value['path']);save()
  elif value.get('type')=='release':
   receipt['nativeExited']=value.get('nativeExited') is True
-  receipt['phase']='idle' if receipt['nativeExited'] and receipt['worktreePath'] else 'unsafe'
+  receipt['sessionIdle']=value.get('sessionIdle') is True
+  receipt['phase']='idle' if (receipt['nativeExited'] or receipt['sessionIdle']) and receipt['worktreePath'] else 'unsafe'
   save();print('released',flush=True);break
 os.close(s);os.close(l);os.close(d)
 `
 
 export type WorkspaceControl = {
   setWorktree(path: string): void
-  release(nativeExited: boolean): Promise<void>
+  release(nativeExited: boolean, options?: { sessionIdle?: boolean }): Promise<void>
 }
 
 /** No acquire command was sent and the waiting child has closed. */
@@ -116,10 +117,10 @@ export async function acquireCloudWorkspaceControl(input: {
   })
   return {
     setWorktree(path) { send({ type: 'worktree', path }) },
-    async release(nativeExited) {
+    async release(nativeExited, options) {
       if (!settled && !releasing) {
         releasing = true
-        child.stdin.end(JSON.stringify({ type: 'release', nativeExited }) + '\n')
+        child.stdin.end(JSON.stringify({ type: 'release', nativeExited, sessionIdle: Boolean(options?.sessionIdle) }) + '\n')
       }
       if (!await done) throw new CodedError('terminal_control_unavailable', { detail: 'fence_lost', cause: failure })
     },

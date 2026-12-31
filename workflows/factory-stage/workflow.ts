@@ -5,15 +5,15 @@ import { workflowWakes } from '../wake'
 import { maintainUntilCap } from '../thread-machine/lifecycle'
 import type { QuestionWake } from '@/lib/factory/questions/schema'
 
-export async function factoryCloudStageHandoff(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake) {
+export async function factoryCloudStageHandoff(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, questionWake?: QuestionWake) {
   'use workflow'
   const workflowRunId = questionWake ? getWorkflowMetadata().workflowRunId : undefined
   const until = workflowWakes(wakeTokens.threadMachine(runId))
   try {
-    let handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId)
+    let handoff = await handoffStage(actor, previousRunId, runId, questionWake, workflowRunId)
     while (typeof handoff === 'object') {
       await until(handoff.retryAt)
-      handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId, handoff.planner)
+      handoff = await handoffStage(actor, previousRunId, runId, questionWake, workflowRunId, handoff.planner)
     }
     if (!handoff) return
   } catch (error) {

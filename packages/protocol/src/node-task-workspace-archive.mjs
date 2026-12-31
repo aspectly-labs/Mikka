@@ -247,11 +247,49 @@ class TarReader {
   }
 }
 
+async function waitWritable(stream, event) {
+  await new Promise((resolve, reject) => {
+    const done = error => {
+      stream.off(event, onDone)
+      stream.off('close', onDone)
+      stream.off('error', onError)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onDone = () => done()
+    const onError = error => done(error)
+    stream.once(event, onDone)
+    stream.once('close', onDone)
+    stream.once('error', onError)
+  })
+}
+
 async function consumeTaskArchive(packed, visit) {
   const { createZstdDecompress } = await import('node:zlib')
   const inflater = createZstdDecompress()
-  const piping = pipeline(Readable.from(packed), inflater)
-  void piping.catch(() => undefined)
+  let consumerAborted = false
+  // Node 22's stream pipeline aborts ZstdDecompress with ABORT_ERR when the
+  // Zstd frame finishes slightly before a chunked HTTP/TransformStream source
+  // delivers EOF. Pump chunks explicitly so upstream flush checks always run.
+  const pump = (async () => {
+    try {
+      for await (const chunk of packed) {
+        if (consumerAborted) return
+        if (!inflater.destroyed && !inflater.writableEnded && !inflater.write(chunk)) {
+          await waitWritable(inflater, 'drain')
+        }
+      }
+      if (!consumerAborted && !inflater.destroyed && !inflater.writableEnded) {
+        const finished = waitWritable(inflater, 'finish')
+        inflater.end()
+        await finished
+      }
+    } catch (error) {
+      inflater.destroy(error)
+      throw error
+    }
+  })()
+  void pump.catch(() => undefined)
   const tar = new TarReader(inflater)
   const paths = new Set(), parents = new Set()
   try {
@@ -274,8 +312,8 @@ async function consumeTaskArchive(packed, visit) {
       await visit({ path, mode, link, body: tar.body(size) })
       await tar.take((block - size % block) % block)
     }
-    await piping
-  } finally { inflater.destroy() }
+    await pump
+  } finally { consumerAborted = true; inflater.destroy() }
 }
 
 export async function verifyTaskArchive(packed, mask) {

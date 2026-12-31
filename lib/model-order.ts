@@ -3,9 +3,11 @@ import type { Pool, PoolClient } from 'pg'
 import type { HarnessInfo } from '@mikka/protocol/harness'
 import { ActionFailureError } from './action-error'
 import { cloudModelSupport, type CloudModelState } from './cloud-template-models'
+import { defaultModelConfigured } from './default-model-config'
 import { deviceOnlineStates } from './device-presence'
 import { deviceSchedulingView, type SchedulingNode } from './device-scheduling'
 import { providerHealthStates, providerSourceKey } from './model-provider-health'
+import { accountDisplayLabels, maskedKeyLabel } from './model-account-labels'
 import type { ModelRoutingEffort, ModelServiceTier, ModelSpeedMode } from './model-routing'
 import { hasStaleOfficialAllowance, shownSubscriptionAvailability, subscriptionAvailability } from './subscription-quota'
 import {
@@ -61,7 +63,7 @@ export interface OrderRow extends Omit<OrderEntry, 'source'> {
   agents: OrderHarness[]
   /** Why it cannot run now, or null when it can. noDevice when no place of 运行位置 runs it, with what the closest computer lacks. */
   block: null
-    | { reason: 'checking' | 'quota' | 'expired' | 'paused' | 'missing' | 'removed' | 'modelGone' | 'keyRefused' | 'balance' | 'providerUnavailable'; resetsAt?: string | null }
+    | Omit<Extract<CredentialState, { usable: false }>, 'usable'>
     | { reason: 'noDevice'; device: NoDeviceWhy }
 }
 
@@ -81,7 +83,7 @@ export interface OrderView {
   /** Connected subscriptions and usable API keys here: none means 优先使用的模型 says to connect one (C8). */
   credentials: number
   entries: OrderRow[]
-  candidates: (OrderCandidate & { provider: string; credentialOwnerId: string; added: boolean; speedModes?: readonly ModelSpeedMode[]; capabilities?: import('./model-capabilities').ModelCapabilities })[]
+  candidates: (OrderCandidate & { provider: string; credentialOwnerId: string; workerCloudAvailable: boolean; accountLabel?: string; added: boolean; speedModes?: readonly ModelSpeedMode[]; capabilities?: import('./model-capabilities').ModelCapabilities })[]
   /** Devices that take part (参与调度 on). */
   devices: number
   /** 云端: the person's own E2B cloud would take a run now. */
@@ -94,13 +96,12 @@ export interface OrderView {
   places: { cloud: 'ready' | 'noKey' | null; devices: { id: string; name: string; server: boolean; stage: DeviceStage; lastSeenAt: number | null }[] }
   /** 会先用: where a new run would go now, by the same plan as dispatch; null when nowhere. */
   first: { kind: 'cloud' } | { kind: 'device'; id: string; name: string; server: boolean } | null
-  /** Devices that can run the same list now, including credential readiness. */
-  readyDeviceIds: string[]
+  /** Explicit thread choices, independent of the account's automatic dispatch preference. */
 }
 
 /** The prompt's display facts; never a model admission or dispatch authority. */
 export type OrderContextView = Pick<OrderView, 'location' | 'preferredHarness' | 'entries' | 'cloudReady' | 'cloudModels'> & {
-  candidates: Omit<OrderView['candidates'][number], 'capabilities' | 'speedModes'>[]
+  candidates: Omit<OrderView['candidates'][number], 'capabilities' | 'speedModes' | 'workerCloudAvailable'>[]
 }
 
 export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal) => Promise<void>
@@ -158,12 +159,15 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
       JOIN unnest($1::text[],$2::text[]) AS authorized(id,owner) ON k.id::text=authorized.id AND COALESCE(k."ownerId",k."workspaceId"::text)=authorized.owner
       WHERE (k."ownerId"=$3 AND ${memberCredentialsAllowedSql('$4')}) OR k."workspaceId"::text=$4`,
     [[...keyOwners.keys()], [...keyOwners.values()], scope.ownerId, scope.workspaceId])).rows : []).map(row => [row.id, row]))
+  // Claim admission requires the same gateway for key and credits runs. Subscriptions have their own broker.
+  const gateway: CredentialState = defaultModelConfigured() ? { usable: true } : { usable: false, reason: 'gatewayNotConfigured' }
   const health = await providerHealthStates(query, scope, authorizedCandidates, checkedAt)
   const states = new Map<string, { credential: CredentialState; provider: string; quotaCheckPending?: true }>()
   for (const entry of entries) {
     // A Mikka 额度 model runs through the model gateway, which charges or refuses
     // each request itself (decision 2026-11-15-2000).
-    if (entry.source.kind === 'credits') { states.set(entry.id, { credential: { usable: true }, provider: 'mikka' }); continue }
+    if (entry.source.kind === 'local_cli') { states.set(entry.id, { credential: { usable: false, reason: 'missing' }, provider: 'local_cli' }); continue }
+    if (entry.source.kind === 'credits') { states.set(entry.id, { credential: gateway, provider: 'mikka' }); continue }
     if (entry.source.kind === 'subscription') {
       const row = connections.get(entry.source.connectionId)
       const provider = row?.provider ?? (entry.harness === 'codex' ? 'codex' : 'claude')
@@ -191,7 +195,7 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
         : row.modelsError === 'invalid' ? { usable: false, reason: 'keyRefused' }
         // The provider's /models still answers, without this one (重新获取模型): kept in the list, marked.
         : !available.has(entryKey(entry)) ? { usable: false, reason: candidates.some(candidate => candidate.source.kind === 'api_key' && candidate.source.keyId === keyId) ? 'modelGone' : 'missing' }
-          : health.get(providerSourceKey(entry.source)) ?? health.get(entryKey(entry)) ?? { usable: true }
+          : health.get(providerSourceKey(entry.source)) ?? health.get(entryKey(entry)) ?? gateway
       states.set(entry.id, { credential, provider: row?.provider ?? 'custom' })
     }
   }
@@ -226,6 +230,30 @@ export async function poolDevices(query: Query, ownerId: string): Promise<(PoolD
   }))
 }
 
+/** Only the authenticated owner's settings and model pickers get labels.
+ * The names and suffixes are display text, never credential selectors. */
+export async function modelAccountLabels(query: Query, scope: OrderScope) {
+  const { usableApiKeys } = await import('./model-api-keys')
+  const { rows } = await query.query<{ id: string; accountLabel: string | null }>(
+    `SELECT id::text AS id,"accountLabel" FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
+  const keys = await usableApiKeys(query, scope.ownerId, scope.workspaceId)
+  return accountDisplayLabels([
+    ...rows.map(row => ['subscription:' + row.id, row.accountLabel] as const),
+    ...keys.map(key => ['api_key:' + key.id, maskedKeyLabel(key)] as const),
+  ])
+}
+
+/** A Worker's explicit location is independent of the account's preferred
+ * location. Only a configured provider and supported image may be offered. */
+export async function workerCloudAvailable(query: Query, scope: OrderScope, entry: Pick<OrderEntry,'harness'|'model'|'source'>) {
+  const { cloudReady } = await import('./rule-dispatch')
+  const target = {...scope,botId:null,harness:entry.harness}
+  if (cloudModelSupport(entry,'task')==='ready' && await cloudReady(query,target,'task')) return true
+  const { taskProviderSelectionConfigured } = await import('./cloud-computer/task-provider-admission')
+  return taskProviderSelectionConfigured(scope.workspaceId) && cloudModelSupport(entry,'cloudflare_task')==='ready' &&
+    await cloudReady(query,target,'cloudflare_task')
+}
+
 /** The page: credentials' candidates, the list with each entry's status, and 运行位置.
  * A display caller may share its own device read; execution/dispatch never consumes this projection. */
 export function orderView(query: Query, scope: OrderScope, readDevices?: () => Promise<PoolDevice[]>): Promise<OrderView>
@@ -237,15 +265,8 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const devices = await readDevices()
   const added = new Set(order.entries.map(entryKey))
   const agents = agentsByOffer(candidates)
-  let credentials: number | undefined
-  // Only Settings consumes this count. Prompt facts already derive their
-  // credential kinds from the freshly authorized candidates above.
-  if (projection !== 'context') {
-    const { usableApiKeys } = await import('./model-api-keys')
-    const { rows: connected } = await query.query<{ id: string }>(`SELECT id::text AS id FROM byos_connections WHERE "ownerId"=$1 AND state='connected'`, [scope.ownerId])
-    credentials = connected.length + (await usableApiKeys(query, scope.ownerId, scope.workspaceId)).length
-  }
-  // 会先用 and the ready devices follow single-Agent dispatch for the selected Agent (decision 2026-11-17-1800).
+  const accountLabels = projection === 'context' ? undefined : await modelAccountLabels(query, scope)
+  // Automatic dispatch keeps its single-Agent policy. The thread picker can also select another Agent explicitly.
   const viewHarness = effectiveAgentHarness(order.entries, order.preferredHarness)
   const runnable = entriesForAgent(order.entries, viewHarness)
   const ready = order.location === 'cloud' && await (await import('./rule-dispatch')).cloudReady(query, { ...scope, botId: null, harness: runnable[0]?.harness ?? viewHarness })
@@ -256,10 +277,13 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const firstDevice = plan.kind === 'device' ? devices.find(device => device.id === plan.deviceId) : undefined
   const menuCandidates = candidates.map(candidate => {
     const { capabilities: routeCapabilities, keyOwnerId, ...listed } = candidate
+    const { source } = listed
+    const accountLabel = accountLabels?.get(providerSourceKey(source))
     const capabilities = projection === 'context' ? undefined : routeCapabilities
     return {
       ...listed,
       credentialOwnerId: keyOwnerId ?? scope.ownerId,
+      ...(accountLabel ? { accountLabel } : {}),
       added: added.has(entryKey(candidate)),
       ...(capabilities ? { capabilities } : {}),
       ...(capabilities?.speedModes.length ? { speedModes: capabilities.speedModes } : {}),
@@ -280,30 +304,40 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
     candidates: menuCandidates,
   }
   if (projection === 'context') return context
+  // Template support is shared by a harness and credential kind. A BYOK
+  // entry cannot inherit eligibility from an available subscription.
+  const availability = new Map<string, Promise<boolean>>()
+  const workerCandidates = await Promise.all(menuCandidates.map(async candidate => {
+    const key = candidate.harness + ':' + candidate.source.kind
+    const ready = availability.get(key) ?? workerCloudAvailable(query, scope, candidate)
+    availability.set(key, ready)
+    return { ...candidate, workerCloudAvailable: await ready }
+  }))
   const usable = runnable.filter(entry => credential(entry).usable)
+  const names = accountDisplayLabels(devices.map(device => [device.id, device.name] as const))
+  const visibleDevices = devices.map(device => ({ ...device, name: names.get(device.id)! }))
   return {
-    dispatchOrder: deviceSchedulingView({ location: order.location, entries: runnable, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] }),
+    dispatchOrder: deviceSchedulingView({ location: order.location, entries: runnable, devices: visibleDevices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] }),
     location: order.location,
     customized: order.customized,
     autoModelRouting: order.autoModelRouting,
     preferredHarness: order.preferredHarness,
     defaultEffort: order.defaultEffort,
     defaultServiceTier: order.defaultServiceTier,
-    credentials: credentials!,
+    credentials: accountLabels!.size,
     devices: devices.filter(device => device.enabled).length,
     cloudReady: ready,
     cloudModels,
     places: {
       cloud: order.location === 'cloud' ? ready ? 'ready' : 'noKey' : null,
-      devices: [...devices].sort((a, b) => Number(b.server) - Number(a.server)).map(device => {
+      devices: visibleDevices.slice().sort((a, b) => Number(b.server) - Number(a.server)).map(device => {
         const lastSeenAt = device.lastSeenAt instanceof Date ? device.lastSeenAt.getTime() : typeof device.lastSeenAt === 'number' ? device.lastSeenAt : Date.parse(device.lastSeenAt ?? '')
         return { id: device.id, name: device.name, server: device.server,
           stage: placeStage(device, usable, viewHarness), lastSeenAt: Number.isFinite(lastSeenAt) ? lastSeenAt : null }
       }),
     },
-    first: plan.kind === 'cloud' ? { kind: 'cloud' } : firstDevice ? { kind: 'device', id: firstDevice.id, name: firstDevice.name, server: firstDevice.server } : null,
-    readyDeviceIds: devices.filter(device => planDispatch({ entries: runnable, location: 'local', devices: [device], credential, cloudReady: false }).kind === 'device').map(device => device.id),
+    first: plan.kind === 'cloud' ? { kind: 'cloud' } : firstDevice ? { kind: 'device', id: firstDevice.id, name: names.get(firstDevice.id)!, server: firstDevice.server } : null,
     entries: context.entries,
-    candidates: menuCandidates,
+    candidates: workerCandidates,
   }
 }

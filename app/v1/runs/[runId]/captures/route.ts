@@ -1,4 +1,4 @@
-import { withDeviceRoute } from '@/lib/device-route'
+import { bufferedDeviceTransfer, withDeviceRoute } from '@/lib/device-route'
 import { captureUploadRequest } from '@mikka/protocol/capture'
 import { beginUpload } from '@/lib/captures/store'
 import { maskFor } from '@/lib/secrets/runtime'
@@ -19,7 +19,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   const scope = { workspaceId: found.caller.scopeWorkspaceId, ownerId: found.owner.userId }
   const input = { ...parsed.data, title: await maskFor(scope, parsed.data.title),
     ...(parsed.data.steps ? { steps: await Promise.all(parsed.data.steps.map(async step => ({ ...step, label: await maskFor(scope, step.label) }))) } : {}) }
-  const result = await beginUpload(found.owner, input)
+  const result = await beginUpload(found.owner, input, bufferedDeviceTransfer(request))
   return 'error' in result ? captureFailure(result) : captureJson(result, 201)
 }
 

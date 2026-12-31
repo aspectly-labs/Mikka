@@ -73,6 +73,22 @@ describe("local RPC handshake", () => {
     )
   })
 
+  it("rejects local Eve controls missing a registered target before looking up the session", async () => {
+    const client = await connectDaemonInDataDir(dataDir, CLIENT)
+    const target = { serverUrl: 'https://team.example/mikka', ownerId: 'owner', deviceId: 'device' }
+    try {
+      for (const action of ['status', 'start', 'stop'] as const) {
+        for (const field of ['serverUrl', 'ownerId', 'deviceId'] as const) {
+          const expected = { ...target, [field]: '' }
+          await expect(client.request('device.foreman', { action, expected })).rejects.toMatchObject({
+            code: ErrorCodes.InvalidParams,
+            data: [{ path: ['expected', field] }],
+          })
+        }
+      }
+    } finally { client.close() }
+  })
+
   it("rejects empty messages before looking up the run", async () => {
     const client = await connectDaemonInDataDir(dataDir, CLIENT)
     const runId = "missing"

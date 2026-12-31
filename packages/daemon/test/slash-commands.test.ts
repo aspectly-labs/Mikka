@@ -392,6 +392,8 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     const adapter = new CodexAdapter({ stateDir, spawnCli, binary })
     const options = {
       cwd,
+      github: { endpoint: 'https://example.test/token', repository: 'fixture/repo', branch: 'delivery', issueId: 'issue' },
+      githubEnvironment: {},
       env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }), FAKE_CODEX_LOG_FILE: logFile },
       log: createLogger({ level: 'silent' }),
     }
@@ -434,8 +436,15 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
       toolApproval: new ToolApprovalGate('implementation', { isLive: () => true }),
     })
     for await (const event of implementation.events()) expect(event.type).toBeTruthy()
-    const turns = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-      .filter(call => call.method === 'turn/start').map(call => call.params)
+    const calls = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const threads = calls.filter(call => call.method === 'thread/start' || call.method === 'thread/resume')
+    expect(threads.map(call => call.params.sandbox)).toEqual(['read-only', 'read-only', 'danger-full-access'])
+    const instructions = threads.map(call => call.params.developerInstructions)
+    for (const plan of instructions.slice(0, 2))
+      expect(plan).not.toMatch(/submit|report_blocked|pull request|push HEAD|full access|Network access is open/)
+    expect(instructions[2]).toMatch(/push HEAD to delivery/)
+    expect(instructions[2]).toContain('submit')
+    const turns = calls.filter(call => call.method === 'turn/start').map(call => call.params)
     expect(turns).toEqual([
       expect.objectContaining({
         input: [{ type: 'text', text: 'Fix the workspace tests', text_elements: [] }],
@@ -467,41 +476,71 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     expect(clarificationEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
     expect(clarificationEvents).toContainEqual({ type: 'chunk', chunk: { type: 'text-delta', id: 'msg-1', delta: 'Codex received: Check which workflow to plan' } })
 
-    const pending = await adapter.start({
-      ...options,
-      env: { ...options.env, FAKE_CODEX_PLAN_CLARIFICATION: 'native' },
-      runId: 'native-question',
-      prompt: 'Check which workflow to plan',
-      planTask: 'Check which workflow to plan',
-      canAskPlanQuestion: true,
-      toolApproval: new ToolApprovalGate('native-question', { isLive: () => true }),
+  })
+
+  it.each(['codex', 'claude'])('resumes native /plan after a daemon restart without asking for delivery (%s)', async harness => {
+    const stateDir = tempDir()
+    const runId = 'restart-plan-' + harness
+    const adapter = harness === 'codex'
+      ? new CodexAdapter({ stateDir, spawnCli, binary: resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs') })
+      : new ClaudeAdapter({ stateDir, binary: resolve(import.meta.dirname, 'fakes/fake-claude.mjs') })
+    const session = await adapter.resume(harness === 'codex' ? 'codex-cmd-thread-1' : crypto.randomUUID(), {
+      runId, cwd: await makeRepo(), planTask: 'Plan the release',
+      env: buildChildEnv(), log: createLogger({ level: 'silent' }),
+      toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
     })
-    const questionEvents: AgentEvent[] = []
-    for await (const event of pending.events()) questionEvents.push(event)
-    expect(questionEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human', report: {
-      question: { kind: 'decision', question: 'Which workflow should the plan cover?', options: ['Build', 'Release'] },
-    } })
-    for (const clarification of ['native', 'foreign', 'secret']) {
-      const runId = `blocked-${clarification}`
-      const ordinary = await adapter.start({
-        ...options,
-        env: { ...options.env, FAKE_CODEX_PLAN_CLARIFICATION: clarification },
-        runId,
-        prompt: 'Check which workflow to plan',
-        planTask: 'Check which workflow to plan',
-        canAskPlanQuestion: clarification !== 'native',
-        toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
-      })
-      const ended: AgentEvent[] = []
-      for await (const event of ordinary.events()) ended.push(event)
-      expect(ended.at(-1)).toEqual({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
-      const clarificationReply = ended.find(event => event.type === 'chunk' && event.chunk.type === 'text-delta')
-      if (clarification === 'native') {
-        expect(clarificationReply).toMatchObject({ chunk: { delta: expect.stringContaining('`/plan …`') } })
-      } else {
-        expect(clarificationReply).toBeUndefined()
+    const events: AgentEvent[] = []
+    for await (const event of session.events()) events.push(event)
+    const output = events.flatMap(event => event.type === 'chunk' && event.chunk.type === 'text-delta' ? [event.chunk.delta] : []).join('')
+    expect(output).toContain('read-only plan')
+    expect(output).not.toContain('submit')
+    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
+  })
+
+  it.each(['plan', 'default', 'foreign', 'stale', 'secret', 'unattended', 'revoked'])('answers only a live Codex request on its own RPC (%s)', async scenario => {
+    const stateDir = tempDir()
+    const logFile = join(stateDir, 'rpc.jsonl')
+    const adapter = new CodexAdapter({ stateDir, spawnCli, binary: resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs') })
+    const runId = 'question-' + scenario
+    const plan = scenario !== 'default' && scenario !== 'unattended'
+    let live = true
+    const session = await adapter.start({
+      runId, cwd: await makeRepo(), prompt: 'Check the workflow', planTask: plan ? 'Check the workflow' : undefined,
+      nativeInput: scenario !== 'unattended',
+      env: { ...buildChildEnv(), FAKE_CODEX_LOG_FILE: logFile,
+        FAKE_CODEX_PLAN_CLARIFICATION: ['foreign', 'stale', 'secret'].includes(scenario) ? scenario : 'native' },
+      log: createLogger({ level: 'silent' }),
+      toolApproval: new ToolApprovalGate(runId, { isLive: () => live }),
+    })
+    const answers = { location: { answers: ['In CI'] }, scope: { answers: ['Release'] } }
+    const method = 'item/tool/requestUserInput'
+    let asked = 0
+    try {
+      const events: AgentEvent[] = []
+      for await (const event of session.events()) {
+        events.push(event)
+        if (event.type !== 'input') continue
+        asked++
+        expect(event.pending.request).toEqual({ method, requestId: 'fixture-question', params: {
+          threadId: session.sessionId, turnId: 'turn-1', itemId: 'fixture-question', isBlocking: true, autoResolutionMs: null,
+          questions: [
+            { id: 'scope', header: 'Scope', question: 'Which workflow should the plan cover?', isSecret: false, isOther: false,
+              options: [{ label: 'Build', description: 'Compile the project' }, { label: 'Release', description: 'Publish the build' }] },
+            { id: 'location', header: 'Location', question: 'Where?', isSecret: false, isOther: true, options: null },
+          ],
+        } })
+        if (scenario === 'revoked') live = false
+        expect(event.pending.reply({ method, requestId: 'fixture-question', answers })).toBe(true)
       }
-    }
+      expect(asked).toBe(['plan', 'default', 'revoked'].includes(scenario) ? 1 : 0)
+      const calls = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      expect(calls.filter(call => call.id === 'native-question')).toEqual([
+        { id: 'native-question', result: { answers: ['plan', 'default'].includes(scenario) ? answers : {} } },
+      ])
+      expect(calls.filter(call => call.method === 'turn/start' || call.method === 'turn/steer')).toHaveLength(1)
+      expect(calls).toContainEqual({ nativeInputEnabled: scenario === 'default' })
+      expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', ...(plan && { stopReason: 'plan_finished' }) })
+    } finally { await session.detach?.() }
   })
 
   it("CodexAdapter rewrites discovered skills/list /<skill> invocations to $<skill> on active send and resumed continuation (#3333)", async () => {

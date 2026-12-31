@@ -39,8 +39,10 @@ export const GET = defineRoute(
         token: session.session.token, expiresAt: new Date(now.getTime() + DESKTOP_AUTH_EXCHANGE_TTL_MS),
       }).where(and(eq(desktopAuthRequests.stateHash, webAuthStateHash(state)), eq(desktopAuthRequests.callback, callback), isNull(desktopAuthRequests.boundAt), isNull(desktopAuthRequests.usedAt), gt(desktopAuthRequests.expiresAt, now))).returning({ stateHash: desktopAuthRequests.stateHash })
       if (!bound.length) return fail()
-      const target = new URL(callback)
-      target.hash = new URLSearchParams({ state, code }).toString()
+      // The exact approved callback identifies the opener. Complete on this
+      // installation so the browser never navigates to a different server.
+      const target = new URL(withBasePath('/api/web/complete'), url.origin)
+      target.hash = new URLSearchParams({ state, code, opener: new URL(callback).origin }).toString()
       return RouteResponse.redirect(target, { status: 303, headers: webAuthHeaders })
     } catch { return fail() }
   },

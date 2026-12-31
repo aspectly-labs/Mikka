@@ -72,7 +72,7 @@ export async function readThreadRuntimeCommands(
   const { runIds, rootRunId } = thread
   const latestRunId = runIds.at(-1)!
   const meta = await readHumanControlTarget(drizzle(database), userId, latestRunId, rootRunId)
-  if (!meta) return null
+  if (!meta?.harness) return null
   const { harness } = meta
   const payload = await readLatestThreadCommandPayload(database, userId, runIds)
   const active = UNFINISHED_RUN_STATUSES.some(status => status === meta.status)
@@ -241,11 +241,12 @@ const TERMINAL_FAILED_SIDE_STATUSES = new Set(['failed', 'stopped', 'cancelled',
  * chunk fallback when `lastReply`/`report.summary` is absent). Scoped strictly
  * to the thread owner's runs (`"userId"=$ownerId`).
  */
-export async function enrichSideNoteEvents<T extends { systemEvent?: SystemEventData }>(
+export async function enrichSideNoteEvents<T extends { sourceRunId?: string | null; systemEvent?: SystemEventData }>(
   database: ThreadDatabase,
   ownerUserId: string,
   items: T[],
 ): Promise<T[]> {
+  items = await (await import('./thread-side-answers')).readSideAnswers(database, ownerUserId, items)
   const sideRunIds = [...new Set(
     items.flatMap(item => item.systemEvent?.kind === 'side_note' && typeof item.systemEvent.sideRunId === 'string' && UUID_RE.test(item.systemEvent.sideRunId)
       ? [item.systemEvent.sideRunId]
@@ -347,36 +348,20 @@ export type PreparedThreadSlashMessage =
   | {
       kind: 'send'
       control: import('@/lib/thread-continue').ThreadMessageControl | undefined
-      runtime: ThreadRuntimeCommands | null
     }
 
-/**
- * Shared server-side slash-command & skill preflight used by both Web RPC
- * (`sendIssueThreadMessage`) and Mobile REST (`POST /api/mobile/threads/[id]`).
- * Blocks dangerous/terminal/host-owned Claude commands with a durable
- * `command_blocked` event, routes `/compact` and allowed runtime slash commands
- * via typed `control`, and honors explicit `sendAsText` (`client_composed`).
- */
+/** Resolve native controls, leaving user text and skill mentions to the harness. */
 export async function prepareThreadSlashMessage(
   database: ThreadDatabase,
   userId: string,
   runId: string,
   text: string,
-  options?: { sendAsText?: boolean; hasSkillMentions?: boolean },
+  options?: { sendAsText?: boolean },
 ): Promise<PreparedThreadSlashMessage> {
   const sendAsText = Boolean(options?.sendAsText)
   const leadingSlash = !sendAsText ? parseLeadingSlashCommand(text) : null
-  const hasSkillSignal = Boolean(
-    !sendAsText &&
-    (options?.hasSkillMentions || /\$[a-z][a-z0-9-]*/.test(text)),
-  )
-  let runtime: ThreadRuntimeCommands | null = null
-  if (leadingSlash || hasSkillSignal) {
-    runtime = await readThreadRuntimeCommands(database, userId, runId)
-  }
-  if (sendAsText) {
-    return { kind: 'send', control: { kind: 'client_composed' }, runtime }
-  }
+  if (sendAsText) return { kind: 'send', control: { kind: 'client_composed' } }
+  const runtime = leadingSlash ? await readThreadRuntimeCommands(database, userId, runId) : null
   let control: import('@/lib/thread-continue').ThreadMessageControl | undefined
   if (leadingSlash && runtime) {
     const cmdLower = leadingSlash.name.toLowerCase()
@@ -385,7 +370,7 @@ export async function prepareThreadSlashMessage(
       if (!runtime.canPlan || !runtime.commands.some(isThreadPlanCommand)) {
         throw new ActionFailureError('threadDeliveryUnavailable')
       }
-      return { kind: 'send', control: { kind: 'plan', task: leadingSlash.args }, runtime }
+      return { kind: 'send', control: { kind: 'plan', task: leadingSlash.args } }
     }
     if (runtime.harness === 'claude_code') {
       const blockedCheck = isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands)
@@ -418,6 +403,6 @@ export async function prepareThreadSlashMessage(
       }
     }
   }
-  return { kind: 'send', control, runtime }
+  return { kind: 'send', control }
 }
 

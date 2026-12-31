@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { accountFile, officialAccount, sameAccount, type DesktopScope } from './server-policy'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { sanitizeAnalyticsEvent } from '../../../../lib/analytics-policy'
@@ -11,9 +11,8 @@ import type { BundledTelemetryState } from '@mikka/protocol/bridge'
 //
 // Nothing is sent when the build has no PostHog project (self-hosted and
 // community builds), while the current account is on a self-hosted server, or
-// once the person turns sharing off in Settings. The choice is remembered in
-// telemetry.json beside the session vault, with the anonymous id used before
-// sign-in; neither is a credential.
+// once the person turns sharing off in Settings. Only an authenticated
+// Cloud account can read or change its own saved preference.
 
 export type TelemetryConfig = {
   /** The PostHog project's public ingestion key; empty means this build sends nothing. */
@@ -25,16 +24,18 @@ export type TelemetryConfig = {
   overlaySha: string
 }
 
-export type TelemetryIdentity = {
-  /** The signed-in account's user id, the web's distinct id for the same person. */
-  userId(): string | null
-  /** Whether the current account's server is the build's own (Mikka Cloud). */
-  cloud(): boolean
-}
-
 type Sender = (url: string, init: RequestInit) => Promise<Response>
 type QueuedEvent = { event: string; properties: Record<string, unknown>; timestamp: string }
-type Preferences = { enabled: boolean; anonymousId: string }
+type Preferences = { enabled: boolean }
+
+async function readPreferences(file: string): Promise<Preferences | undefined> {
+  try {
+    const value: unknown = JSON.parse(await readFile(file, 'utf8'))
+    return { enabled: !!value && typeof value === 'object' && 'enabled' in value && value.enabled === true }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : { enabled: false }
+  }
+}
 
 const FLUSH_AT = 20
 const FLUSH_AFTER_MS = 10_000
@@ -76,7 +77,8 @@ function withoutErrorMessages<T extends { event: string; properties: Record<stri
 }
 
 export class DesktopTelemetry {
-  private preferences: Preferences | null = null
+  private controller = new AbortController()
+  private owner: DesktopScope | null = null
   private loading: Promise<Preferences> | null = null
   private readonly queue: QueuedEvent[] = []
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -86,47 +88,58 @@ export class DesktopTelemetry {
   /** The renderer's sent-event times in the last hour, oldest first. */
   private readonly rendererEvents: number[] = []
 
-  constructor(private readonly config: TelemetryConfig, private readonly identity: TelemetryIdentity, private readonly options: {
+  constructor(private readonly config: TelemetryConfig, private readonly identity: () => DesktopScope | null, private readonly options: {
     file: string
     send?: Sender
     now?: () => number
   }) {}
 
-  private async load(): Promise<Preferences> {
-    if (this.preferences) return this.preferences
-    this.loading ??= (async () => {
-      let stored: Partial<Preferences> = {}
-      try { stored = JSON.parse(await readFile(this.options.file, 'utf8')) as Partial<Preferences> } catch { /* First run, or an unreadable file: defaults. */ }
-      const preferences: Preferences = {
-        enabled: stored.enabled !== false,
-        anonymousId: typeof stored.anonymousId === 'string' && /^[0-9a-f-]{36}$/.test(stored.anonymousId) ? stored.anonymousId : randomUUID(),
-      }
-      if (stored.anonymousId !== preferences.anonymousId) await this.save(preferences).catch(() => {})
-      this.preferences = preferences
-      return preferences
-    })()
-    return this.loading
+  /** Cancel pending sends and forget the previous account's queue and choice. */
+  scopeChanged(): void {
+    this.controller.abort()
+    this.controller = new AbortController()
+    this.loading = null
+    this.owner = null
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    this.queue.length = this.rendererEvents.length = this.reports.length = 0
+    this.reported.clear()
   }
 
-  private async save(preferences: Preferences): Promise<void> {
-    await mkdir(dirname(this.options.file), { recursive: true })
-    const temporary = `${this.options.file}.${process.pid}.tmp`
-    await writeFile(temporary, JSON.stringify(preferences), { mode: 0o600 })
-    await rename(temporary, this.options.file)
+  private active() {
+    const scope = this.identity()
+    if (this.owner && !sameAccount(scope, this.owner)) this.scopeChanged()
+    if (!scope || !this.config.key || !officialAccount(scope)) return null
+    this.owner = scope
+    return { file: accountFile(this.options.file, scope), signal: this.controller.signal, scope }
   }
 
-  /** Whether this build and account can send at all, and the person's choice. */
+  private load(file: string): Promise<Preferences> {
+    // Respect a pre-upgrade installation opt-out. Only an explicit choice
+    // for this official account can override it. Never migrate the shared file.
+    return this.loading ??= readPreferences(file).then(async choice =>
+      choice ?? await readPreferences(this.options.file) ?? { enabled: true })
+  }
+
   async state(): Promise<BundledTelemetryState> {
-    const { enabled } = await this.load()
-    return { available: Boolean(this.config.key) && this.identity.cloud(), enabled }
+    const active = this.active()
+    if (active) {
+      const { enabled } = await this.load(active.file)
+      if (!active.signal.aborted && sameAccount(active.scope, this.identity())) return { available: true, enabled }
+    }
+    return { available: false, enabled: false }
   }
 
   async setEnabled(enabled: unknown): Promise<BundledTelemetryState> {
     if (typeof enabled !== 'boolean') throw new TypeError('telemetry_choice_invalid')
-    const preferences = { ...await this.load(), enabled }
-    await this.save(preferences)
-    this.preferences = preferences
-    if (!enabled) this.queue.length = 0
+    const active = this.active()
+    if (!active) return this.state()
+    if (!enabled) { this.scopeChanged(); this.owner = active.scope }
+    this.loading = Promise.resolve({ enabled })
+    await mkdir(dirname(active.file), { recursive: true })
+    const temporary = `${active.file}.${process.pid}.tmp`
+    await writeFile(temporary, JSON.stringify({ enabled }), { mode: 0o600 })
+    await rename(temporary, active.file)
     return this.state()
   }
 
@@ -143,18 +156,20 @@ export class DesktopTelemetry {
   private enqueue(event: unknown, properties: unknown, budget?: number[], limit = 0): void {
     if (!this.config.key || typeof event !== 'string' || event.length > 100) return
     const input = properties && typeof properties === 'object' && !Array.isArray(properties) ? properties as Record<string, unknown> : {}
-    void this.load().then(preferences => {
-      if (!preferences.enabled || !this.identity.cloud()) return
+    const active = this.active()
+    if (!active) return
+    void this.load(active.file).then(preferences => {
+      if (!preferences.enabled || active.signal.aborted || !sameAccount(active.scope, this.identity())) return
       const now = this.now()
       if (budget) {
         while (budget.length && now - budget[0]! >= REPORT_LIMIT_WINDOW_MS) budget.shift()
         if (budget.length >= limit) return
       }
-      const userId = this.identity.userId()
+      const distinctId = active.scope.ownerId
       // Main's tags win over anything the renderer put under the same names.
       const sanitized = sanitizeAnalyticsEvent({ event, properties: {
         ...input,
-        token: this.config.key, distinct_id: userId ?? preferences.anonymousId, $process_person_profile: userId !== null,
+        token: this.config.key, distinct_id: distinctId, $process_person_profile: true,
         $lib: 'mikka-desktop', $lib_version: this.config.version,
         app: 'mikka', runtime: 'electron', environment: this.config.flavor === 'prod' ? 'production' : 'development',
         platform: 'desktop', app_version: this.config.version,
@@ -178,8 +193,10 @@ export class DesktopTelemetry {
    */
   private report(key: string, event: string, properties: Record<string, unknown>): void {
     if (!this.config.key) return
-    void this.load().then(preferences => {
-      if (!preferences.enabled || !this.identity.cloud()) return
+    const active = this.active()
+    if (!active) return
+    void this.load(active.file).then(preferences => {
+      if (!preferences.enabled || active.signal.aborted || !sameAccount(active.scope, this.identity())) return
       const now = this.now()
       while (this.reports.length && now - this.reports[0]! >= REPORT_LIMIT_WINDOW_MS) this.reports.shift()
       for (const [kind, at] of this.reported) if (now - at >= REPEAT_WINDOW_MS) this.reported.delete(kind)
@@ -212,13 +229,14 @@ export class DesktopTelemetry {
   /** Sends what is queued; a failed send is dropped rather than retried. */
   async flush(): Promise<void> {
     if (this.timer) { clearTimeout(this.timer); this.timer = null }
-    if (!this.queue.length || !this.config.key) return
+    const active = this.active()
+    if (!active || !this.queue.length) return
     const batch = this.queue.splice(0, this.queue.length)
     const send = this.options.send ?? ((url, init) => fetch(url, init))
     try {
       await send(`${this.config.host.replace(/\/$/, '')}/batch/`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error', cache: 'no-store', credentials: 'omit',
-        body: JSON.stringify({ api_key: this.config.key, batch }), signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ api_key: this.config.key, batch }), signal: AbortSignal.any([active.signal, AbortSignal.timeout(10_000)]),
       })
     } catch {
       // Telemetry must never disturb the app; the next events start a fresh batch.

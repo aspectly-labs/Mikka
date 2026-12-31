@@ -8,9 +8,6 @@ import { workspacePool } from '@/lib/workspace-db';
 import { factoryLiveScopes } from '@/lib/live/factory';
 import { defineRoute } from '@/lib/primitives/define-route'
 
-// A retained-delivery retry has a bounded provider inspection and pause step,
-// followed by the locked receipt transaction and durable review handoff.
-export const maxDuration = 120;
 async function respond(
   request: Request,
   taskId: string,

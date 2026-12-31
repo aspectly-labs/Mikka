@@ -9,12 +9,14 @@
 // releases it, masked, with the next delta of that part, at the part's end, or at the run's end. A secret split between two outbox
 // batches is therefore masked before either half leaves the machine. Secret values are never logged
 // or written anywhere; `dispose()` drops them when the run ends.
+import { isUtf8 } from "node:buffer"
 import { gunzipSync, gzipSync } from "node:zlib"
 
-import type { RunCheckpoint } from "@mikka/protocol"
+import { RUN_CHECKPOINT_TURN_MAX_INFLATED, type RunCheckpoint } from "@mikka/protocol"
 import { TASK_SECRET_CAPABILITY_PREFIX, maskTaskSecretCapabilities, taskSecretCapabilityHoldback } from '@mikka/protocol/task-secrets'
 
 import type { RunChunk } from "./chunks"
+import { encodeTurnPatch } from "./agents/checkpoint"
 
 export const MASK_MIN_LENGTH = 8
 
@@ -22,10 +24,12 @@ type Chunk = Record<string, unknown>
 
 const DELTAS: Record<string, { prefix: string; idField: string; textField: string }> = {
   "text-delta": { prefix: "text", idField: "id", textField: "delta" },
+  "data-plan-delta": { prefix: "plan", idField: "id", textField: "data" },
   "reasoning-delta": { prefix: "reasoning", idField: "id", textField: "delta" },
   "tool-input-delta": { prefix: "tool", idField: "toolCallId", textField: "inputTextDelta" },
 }
 const ENDS: Record<string, { prefix: string; idField: string; deltaType: string }> = {
+  "text-start": { prefix: "plan", idField: "id", deltaType: "data-plan-delta" },
   "text-end": { prefix: "text", idField: "id", deltaType: "text-delta" },
   "reasoning-end": { prefix: "reasoning", idField: "id", deltaType: "reasoning-delta" },
   "tool-input-available": { prefix: "tool", idField: "toolCallId", deltaType: "tool-input-delta" },
@@ -36,6 +40,34 @@ const DELTA_FOR_PREFIX: Record<string, string> = { text: "text-delta", reasoning
 
 /** Inflated-size cap for masking a checkpoint (the wire cap is on the gzipped bytes). */
 const CHECKPOINT_MAX_INFLATED = 64 * 1024 * 1024
+
+function maskTurn(patch: string, mask: (value: string) => string): RunCheckpoint['turn'] {
+  try {
+    const raw = gunzipSync(Buffer.from(patch, 'base64'), { maxOutputLength: RUN_CHECKPOINT_TURN_MAX_INFLATED })
+    const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw)
+    return encodeTurnPatch(Buffer.from(mask(source)))
+  } catch (error) {
+    // Discard unreadable display bytes independently of the recovery patch.
+    if (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE') return { state: 'tooLarge' }
+    return undefined
+  }
+}
+
+function maskCheckpoint(checkpoint: RunCheckpoint, text: (value: string) => string): RunCheckpoint {
+  // Deletions may contain secrets absent from the cumulative patch.
+  if (checkpoint.turn?.state === 'ready')
+    checkpoint = { ...checkpoint, turn: maskTurn(checkpoint.turn.patch, text) }
+  const raw = Buffer.from(checkpoint.patch, "base64")
+  const gzipped = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b
+  const body = gzipped ? gunzipSync(raw, { maxOutputLength: CHECKPOINT_MAX_INFLATED }) : raw
+  // Non-UTF-8 content (git binary hunks are base85) is left as is.
+  if (!isUtf8(body)) return checkpoint
+  const source = body.toString("utf8")
+  const masked = text(source)
+  if (masked === source) return checkpoint
+  const out = Buffer.from(masked, "utf8")
+  return { ...checkpoint, patch: (gzipped ? gzipSync(out) : out).toString("base64") }
+}
 
 export interface RunMasker {
   /** Register a renewed run credential before it reaches a CLI. */
@@ -124,6 +156,7 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
     const sep = key.indexOf(":")
     const prefix = key.slice(0, sep), id = key.slice(sep + 1)
     const masked = text(held)
+    if (prefix === "plan") return { type: "data-plan-delta", id, data: masked, transient: true }
     return (prefix === "tool"
       ? { type: "tool-input-delta", toolCallId: id, inputTextDelta: masked }
       : { type: DELTA_FOR_PREFIX[prefix], id, delta: masked }) as RunChunk
@@ -158,18 +191,7 @@ export function createRunMasker(secrets: ReadonlyArray<{ name: string; value: st
       if (RUN_ENDS.has(type)) return [...flush(), deep(input)]
       return [deep(input)]
     },
-    checkpoint(checkpoint) {
-      const raw = Buffer.from(checkpoint.patch, "base64")
-      const gzipped = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b
-      const body = gzipped ? gunzipSync(raw, { maxOutputLength: CHECKPOINT_MAX_INFLATED }) : raw
-      const source = body.toString("utf8")
-      // Non-UTF-8 content (git binary hunks are base85) is left as is.
-      if (!Buffer.from(source, "utf8").equals(body)) return checkpoint
-      const masked = text(source)
-      if (masked === source) return checkpoint
-      const out = Buffer.from(masked, "utf8")
-      return { ...checkpoint, patch: (gzipped ? gzipSync(out) : out).toString("base64") }
-    },
+    checkpoint: checkpoint => maskCheckpoint(checkpoint, text),
     dispose() {
       needles = []
       maskCapabilities = false

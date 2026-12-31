@@ -20,7 +20,7 @@ or download a file they sent.
 | --- | --- | --- |
 | Bot chat, web and desktop | Shared Bot chat and `ChatComposer`; Bot message submission | Attachments in immutable submission identity, send, retry, history and reload; connect existing server image support |
 | Group chat, web and desktop | `components/workspace/group-chat-view.tsx`; shared `ChatComposer`; group message transport | Store and authorize attachments with the group's message; all answering bots receive content |
-| Agent thread, web and desktop | `components/workspace/issue-thread-panel.tsx`; shared `ChatComposer`; `sendIssueThreadReply` | Carry file references through live input and ended-thread continuation; materialize files for the actual harness, including image input |
+| Agent thread, web and desktop | `components/workspace/issue-thread-panel.tsx`; shared `ChatComposer`; `replyToThread` | Carry file references through live input and ended-thread continuation; materialize files for the actual harness, including image input |
 | Mobile bot chat | `apps/mobile/lib/attachments.ts`; image outbox and text-file picker | Match supported formats, preserve native camera/library/file pickers and failed-message retry |
 | Mobile Agent thread | Native thread composer and thread message transport | Same files and delivery behavior as web threads; native selection and clipboard where available |
 | Mobile group chat | Native group composer and message transport | Same private file contract, upload lifecycle and history downloads |

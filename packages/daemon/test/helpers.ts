@@ -8,6 +8,11 @@ import { DEVICE_SESSION_LOCAL_GRACE_MS } from "@mikka/protocol"
 
 const dirs: string[] = []
 
+export function blueprintGrant(stage: 'spec' | 'execute' | 'review' = 'execute') {
+  return { taskId: randomUUID(), attemptId: randomUUID(), stage,
+    workerId: { spec: 'planner', execute: 'implementer', review: 'reviewer' }[stage], digest: 'a'.repeat(64) }
+}
+
 export function subscriptionClaim(protocol: 'anthropic' | 'openai') {
   return {
     modelCredential: gatewayCredential(protocol),

@@ -4,6 +4,7 @@
  */
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
+import { workerPath } from './workers.mjs'
 import { CASES, fixtureTask, observabilityBotName, ORIGIN } from './run-observability.mjs'
 import { ACCEPTANCE_REPLAY_MARKER } from '../../lib/analytics-policy.ts'
 
@@ -59,10 +60,12 @@ function configuration(ready, env, now) {
     && typeof env.ACME_DEMO_PASSWORD === 'string' && env.ACME_DEMO_PASSWORD.length > 0, 'browser_configuration')
   const fixture = fixtureTask(revision, item), deadline = Date.parse(ready?.expiresAt)
   check(ready && UUID.test(ready.workspaceId ?? '') && UUID.test(ready.botId ?? '')
+    && typeof ready.profileId === 'string' && UUID.test(ready.profileId)
+    && ![ready.workspaceId, ready.botId, fixture.requestId].includes(ready.profileId)
     && Number.isFinite(deadline) && ready.expiresAt === new Date(deadline).toISOString(), 'browser_ready_invalid')
   check(deadline > now + 10_000 && deadline <= now + timeoutMs, 'browser_expired')
   check(isDeepStrictEqual(ready, { type: 'mikka_observability_browser_ready', version: 1, revision, case: item.id,
-    workspaceId: ready.workspaceId, botId: ready.botId, profileId: fixture.profileId, marker: fixture.marker,
+    workspaceId: ready.workspaceId, botId: ready.botId, profileId: ready.profileId, marker: fixture.marker,
     harness: item.harness, destination: 'cloud', input: fixture.input,
     artifact: { title: fixture.title, content: fixture.content }, expiresAt: ready.expiresAt }), 'browser_ready_invalid')
   return { revision, item, deadline }
@@ -169,7 +172,7 @@ export async function startObservabilityBrowser({ ready, env = process.env, sign
     await run(ms => menu.waitFor({ state: 'hidden', timeout: ms }))
   }
   async function read(path, method = 'GET', cleanupUntil) {
-    check(['/api/version', '/api/auth/get-session', '/api/workspace', '/api/workspace/switcher', '/api/auth/sign-out'].includes(path)
+    check(['/api/version', '/api/auth/get-session', '/api/workspace', '/api/workspace/switcher', '/api/auth/sign-out', workerPath(ready.workspaceId, ready.profileId)].includes(path)
       && (method === 'GET' && path !== '/api/auth/sign-out' || method === 'POST' && path === '/api/auth/sign-out'), 'browser_configuration')
     const action = async ms => {
       const url = ORIGIN + '/mikka' + path
@@ -409,6 +412,11 @@ export async function startObservabilityBrowser({ ready, env = process.env, sign
       await click(owned.page.getByRole('option').filter({ has: owned.page.getByText(ready.marker, { exact: true }) }), 'browser_selection_failed')
     }
     await unique(profile.getByText(ready.marker, { exact: true }), 'browser_selection_failed')
+    const { worker } = await read(workerPath(ready.workspaceId, ready.profileId))
+    check(worker?.id === ready.profileId && worker.kind === 'custom' && worker.enabled === true && !worker.archivedAt
+      && worker.version === 1 && worker.name === ready.marker && worker.capabilityRole === 'implementer'
+      && worker.routing?.place === 'cloud' && worker.routing.harness === ready.harness && worker.routing.source?.kind === 'subscription',
+    'browser_selection_failed')
     report.profileMatched = true
     await run(ms => dialog.getByLabel('Task description', { exact: true }).fill(ready.input, { timeout: ms }))
     report.stage = 'submit'

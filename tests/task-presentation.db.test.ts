@@ -122,7 +122,7 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       try {
         await client.query('BEGIN')
         await client.query(`INSERT INTO factory_tasks(id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason,"updatedAt")
-          VALUES($1,$2,$3,$4,$5,$6,'{"flowVersion":2}',$7,$8,$9,'private reason must stay in APP',$10)`,
+          VALUES($1,$2,$3,$4,$5,$6,'{}',$7,$8,$9,'private reason must stay in APP',$10)`,
         [id, userId, options.workspaceId ?? shared, botId, issueId, source, options.stage ?? 'clarify', options.status ?? 'waiting', attempt, options.updatedAt ?? '2026-11-08T00:00:00Z'])
         await client.query('INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason) VALUES($1,$2,$3,1,1,$4,\'Synthetic\')',
           [attempt, id, options.stage ?? 'clarify', options.status ?? 'waiting'])
@@ -628,7 +628,8 @@ test('Task presentation batches keep current tenant authority and one Factory pr
         const candidate = randomUUID()
         await application.query('INSERT INTO factory_candidates(id,"taskId",sha,kind,repository,environment,scope,"runId") VALUES($1,$2,$3,$4,\'example/report\',\'fixture\',\'repo\',$5)', [candidate, factory.id, kind === 'deliverable' ? null : 'a'.repeat(40), kind, randomUUID()])
         await application.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [factory.id, candidate])
-        if (kind === 'repository') await application.query('INSERT INTO factory_merges(id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source) VALUES($1,$2,$3,$4,$5,\'https://github.com/example/report/pull/1\',$6,\'merged\',\'mikka\')', [randomUUID(), factory.id, candidate, owner, randomUUID(), 'a'.repeat(40)])
+        if (kind === 'repository') await application.query(`INSERT INTO factory_merges(id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,"headSha",status,source)
+          VALUES($1,$2,$3,$4,$5,'https://github.com/example/report/pull/1',$6,$6,'merged','mikka')`, [randomUUID(), factory.id, candidate, owner, randomUUID(), 'a'.repeat(40)])
         else await application.query('INSERT INTO factory_deliverable_acceptances(id,"taskId","candidateId","userId","sessionId","eventId") VALUES($1,$2,$3,$4,\'synthetic-session\',$5)', [randomUUID(), factory.id, candidate, owner, randomUUID()])
         const result = await batch([issue])
         assert.deepEqual(result.items[issue], expected({ factoryStage: 'completed', completion: kind === 'repository' ? 'merged' : 'accepted' }))

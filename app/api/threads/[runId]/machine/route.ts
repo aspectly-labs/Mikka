@@ -4,7 +4,9 @@ import { pool } from '@/lib/db'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { sameOriginMutationAllowed, workspaceErrorStatus } from '@/lib/http-security'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { defineRoute, routeError } from '@/lib/primitives/define-route'
+import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
+import { PaidResourceError } from '@/lib/abuse/policy'
 import { ComputerError } from '@/lib/computer/store'
 import { threadMachineAction } from '@/lib/cloud-computer/thread-machines'
 import { readThreadMachineDetail, rerunThreadMachineSetup } from '@/lib/cloud-computer/thread-machine-detail'
@@ -44,7 +46,7 @@ export const POST = defineRoute<'session', 'none', { runId: string }>(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
   },
-  async ({ request, session, params }) => {
+  async ({ request, requestId, session, params }) => {
     const respond = (body: unknown, status: number) => RouteResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
     try {
       if (!sameOriginMutationAllowed(request)) return respond({ error: 'Invalid origin' }, 403)
@@ -62,6 +64,7 @@ export const POST = defineRoute<'session', 'none', { runId: string }>(
       }
       return respond(await threadMachineAction(pool, { userId: session.user.id, workspaceId: context.workspace.id }, runId, action), 200)
     } catch (error) {
+      if (error instanceof PaidResourceError) return routeError(toMikkaErrorContract(error), { requestId })
       if (error instanceof ComputerError) return respond({ error: error.message }, error.status)
       if (error instanceof WorkspaceError) return respond({ error: error.code }, workspaceErrorStatus(error))
       if (error instanceof z.ZodError) return respond({ error: 'Invalid request' }, 400)

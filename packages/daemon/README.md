@@ -22,6 +22,60 @@ daemon subcommands. The workspace package has `private: true`.
 protocol bundled. The release workflow uses npm trusted publishing and verifies
 the published registry metadata.
 
+## Device-local Mikka
+
+Install a package containing `mikka-local/eve`. Sign in to Mikka Cloud or
+your own Mikka server, then register this computer. Use the same full server
+address for login and startup. Give each server and account its own directory.
+For Mikka Cloud use `https://app.aspectlylabs.com/mikka`.
+
+```sh
+server=https://mikka.example.com/mikka
+mikka daemon login --server "$server" --data-dir "$HOME/.mikka-work"
+mikka daemon --server "$server" --data-dir "$HOME/.mikka-work"
+```
+
+Keep that daemon running and connected. Start an OpenAI-compatible local
+model server with a tool-capable model. In another terminal replace
+`local-model` with its exact installed ID.
+
+```sh
+mikka local start --data-dir "$HOME/.mikka-work" --model local-model --model-url http://127.0.0.1:11434/v1
+mikka local status --data-dir "$HOME/.mikka-work" --json
+mikka local stop --data-dir "$HOME/.mikka-work"
+mikka local start --data-dir "$HOME/.mikka-work"
+```
+
+Eve runs on the device. The daemon sends the available model names to the
+signed-in server and checks that a requested model is still available before
+each turn. Set the model server to use local inference. The device keeps the
+endpoint and its workflow history in the account's data directory. Only that
+server, owner and registered device can resume this profile. Signing out or
+losing the gateway connection stops the local runner.
+
+For all three local commands, select the profile explicitly. You can pass
+`--server` or set `MIKKA_PUBLIC_URL` instead of specifying a directory if the
+daemon uses the default directory for that server. Repeat `--owner-id` if
+enrollment used that option. The CLI checks the server, account and device
+again on the live connection before it starts or stops Eve.
+
+### Upgrading a computer that previously ran Mikka
+
+Finish or stop work on the old installation first. Quit a foreground daemon
+with Ctrl+C. If you installed a background service, stop it before changing
+servers. On Linux use `systemctl --user disable --now mikka-daemon.service`.
+On macOS, `launchctl bootout "gui/$(id -u)/com.aspectlylabs.mikka.daemon"`
+stops the agent for the current login. Reinstall the service with the
+selected server and profile before the next login.
+
+Sign in and enroll again in a fresh directory using the example above.
+An old directory with unknown ownership cannot supply settings, pending work
+or a login. Leave it separate. A desktop sign-out does not stop an independent
+CLI service. In the desktop app select your server, sign in and connect the
+computer in device settings.
+
+## Connect a daemon to an existing server
+
 Install the public package and start the daemon.
 
 ```sh
@@ -41,13 +95,21 @@ mikka daemon --server https://mikka.example.com/mikka
 ```
 
 `mikka daemon status` reports an already running daemon. `Ctrl+C` shuts it down.
-Manual test setup can use `mikka daemon login --token <device-token>`; keep the
-token out of screenshots, logs and shell history.
+Manual test setup can use `mikka daemon login --server "$server" --token <device-token>`.
+Select the issuing server for all externally supplied tokens. Keep them out of
+screenshots, logs and shell history. The CLI confirms the account on that server
+before replacing a login. A different account needs its own device directory.
 
-For background operation, install a service after signing in:
+A local device belongs to the signed-in account. Choose the workspace in Mikka
+when you start work. The server checks access to that workspace for each job.
+
+For background operation, install a service after signing in. Use the same
+server URL and any `--data-dir` and `--owner-id` options you used for login.
 
 ```sh
-mikka daemon service install --server https://app.aspectlylabs.com/mikka --device-type laptop
+server=https://mikka.example.com/mikka
+mikka daemon service install --server "$server" --device-type laptop
+mikka daemon status --server "$server"
 ```
 
 ## The device session
@@ -77,10 +139,14 @@ is online and that its runs are alive. There is no heartbeat and no fallback.
 - A cloud worker asks for its next token once, an hour before the current one
   expires.
 
-The daemon's local timer checks run deadlines and the watchdog, rescans agent
-CLIs every 5 minutes and asks them for models every 6 hours. It sends nothing
-unless the result changed and the session is open. Run checkpoints are sent
-only when a run's work changed.
+With local Eve enabled, the daemon checks for new turns on the same server
+every five seconds while idle and one second after a completed turn. It
+checks a running job's lease every ten seconds. The device session must
+stay open. An unavailable server interrupts local inference.
+
+The daemon's local timer checks run deadlines and the watchdog and rescans
+agent CLIs every 5 minutes. Background vendor model probes and automatic
+updates are disabled on self-hosted servers.
 
 ## Updates
 
@@ -91,8 +157,8 @@ then stops connecting and claims no work; `mikka daemon status` shows
 `npm install -g @aspectlylabs/mikka@latest` (or update Mikka Desktop), then sign
 in again if asked.
 
-For public npm installations running under launchd or systemd, updates are
-automatic. The server names a newer stable release in a report answer or a
+For Mikka Cloud users running the public npm installation under launchd or
+systemd, updates are automatic. The server names a newer stable release in a report answer or a
 commands read; a daemon the server refused installs the release named in the
 refusal, or else npm's `latest`. The daemon installs that exact version when no
 run is active. A failed install keeps the running version, waits 5 minutes,

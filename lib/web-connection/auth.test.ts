@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { GET } from '../../app/api/web/complete/route'
 import { webAuthSignInPath } from './auth'
 import { webAuthConfirmedNavigation, webAuthStateHash, webBearer } from './auth-server'
-import { officialWebCallback } from './policy'
+import { officialWebCallback, webConnectionURL } from './policy'
 import { desktopAuthState } from '../desktop-auth'
 import { sha256Hex } from '../desktop-auth-server'
 
@@ -28,8 +28,9 @@ test('binding requires same-origin confirmation; bearer parsing never accepts co
   assert.equal(webBearer(request({ authorization: 'Bearer token, Bearer other' })), null)
 })
 
-test('completion clears fragments before posting only code and state to its own origin and nonce channel', async () => {
-  const response = await GET(new Request(flow.callback, { headers: { 'X-Request-Id': 'web-complete' } }))
+test('completion posts code and state only to the configured opener from the selected installation', async () => {
+  const path = '/tenant/api/web/complete'
+  const response = await GET(new Request('https://selfhost.example' + path, { headers: { 'X-Request-Id': 'web-complete' } }))
   assert.equal(response.headers.get('X-Request-Id'), 'web-complete')
   const html = await response.text()
   const script = /<script>([\s\S]+)<\/script>/.exec(html)![1]
@@ -37,20 +38,31 @@ test('completion clears fragments before posting only code and state to its own 
   assert.ok(response.headers.get('content-security-policy')?.includes(`'sha256-${digest}'`))
   assert.equal(response.headers.has('set-cookie'), false)
   assert.match(response.headers.get('cache-control')!, /no-store/)
-  const calls: unknown[] = []
+  const origin = new URL(webConnectionURL()!).origin
   const code = 'x'.repeat(43)
-  runInNewContext(script, {
-    location: { hash: `#state=${flow.state}&code=${code}&token=ignored`, pathname: '/mikka/api/web/complete', search: '', origin: 'https://app.aspectlylabs.com' },
-    history: { replaceState: (...args: unknown[]) => calls.push(['clear', ...args]) },
-    URLSearchParams,
-    BroadcastChannel: class { constructor(name: string) { calls.push(['channel', name]) } postMessage(message: unknown) { calls.push(['broadcast', JSON.parse(JSON.stringify(message))]) } close() {} },
-    window: { opener: { postMessage: (message: unknown, origin: string) => calls.push(['message', JSON.parse(JSON.stringify(message)), origin]) }, close: () => calls.push(['close']) },
-  })
-  assert.deepEqual(calls, [
-    ['clear', null, '', '/mikka/api/web/complete'],
-    ['message', { type: 'mikka.web.handoff', state: flow.state, code }, 'https://app.aspectlylabs.com'],
-    ['channel', `mikka.web.handoff:${flow.state}`],
-    ['broadcast', { type: 'mikka.web.handoff', state: flow.state, code }],
+  const proof = '#' + new URLSearchParams({ state: flow.state, code, opener: origin, token: 'ignored' })
+  const cleared = ['clear', null, '', path]
+  function run(fragment: string, mode = 'opener') {
+    const calls: unknown[] = []
+    const opener = { closed: mode === 'closed', postMessage: (message: unknown, to: string) => calls.push(['message', JSON.parse(JSON.stringify(message)), to]) }
+    const window = { opener: mode === 'missing' ? null : opener, close: () => calls.push(['close']), top: {} }
+    if (mode !== 'iframe') window.top = window
+    runInNewContext(script, {
+      location: { hash: fragment, pathname: path, search: '?ignored', origin: 'https://selfhost.example' },
+      history: { replaceState: (...args: unknown[]) => calls.push(['clear', ...args]) },
+      URLSearchParams, window,
+      BroadcastChannel: class { constructor() { assert.fail('cross-window broadcast') } },
+    })
+    return calls
+  }
+  assert.deepEqual(run(proof), [
+    cleared,
+    ['message', { type: 'mikka.web.handoff', state: flow.state, code }, origin],
     ['close'],
   ])
+  for (const mode of ['missing', 'closed', 'iframe']) assert.deepEqual(run(proof, mode), [cleared])
+  for (const fragment of [proof + '&state=other', proof + '&code=other', proof + '&opener=other',
+    proof.replace(encodeURIComponent(origin), 'https://foreign.test'), '#state=' + flow.state + '&code=' + code]) {
+    assert.deepEqual(run(fragment), [cleared])
+  }
 })

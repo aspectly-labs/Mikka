@@ -13,7 +13,7 @@ import type { FactoryQueue } from '../dispatch';
 import { factoryRunBotMatches } from '../run-scope';
 import type { FactoryTask } from '../store';
 import { unclaimedPlanQuestionContinuation } from './execution-continuation';
-import { resolveRunOrigin } from '../../run-origin';
+import { runOriginEntrySchema } from '../../run-origin';
 import { assertRunProjectResources } from '../../project-resources/run-lease';
 
 /** A question resumes its server-bound executor, not the Bot's local queue.
@@ -69,6 +69,8 @@ export async function admitCloudQuestionContinuation(
           AND t."issueId"=r."issueId" AND t."attemptId"=$8 AND t."sourceEventId"=$9 AND t."botId" IS NOT DISTINCT FROM $6::uuid)
     FOR UPDATE OF r,m FOR SHARE OF b,bot,a,d,repo,credential,c`, [originId,userId,input.issueId,input.agentId,input.deviceRepoId,botId,binding.workspaceId,context.attemptId,context.sourceEventId,context.questionHistoryRunId ?? null,questionOriginId,questionStatus,hostedSnapshot]);
   if (!origin?.agentDefinition || !(await factoryRunBotMatches(tx, { userId, botId }, origin))) return fail();
+  const entry = runOriginEntrySchema.safeParse({ origin: origin.origin, originRef: origin.originRef });
+  if (!entry.success) return fail();
   if (origin.snapshotId === hostedSnapshot) {
     const choice = origin.agentDefinition.taskMachine;
     if (!choice || choice.provider !== 'cloudflare' || choice.payer !== 'mikka' || choice.ownerId !== userId ||
@@ -87,7 +89,7 @@ export async function admitCloudQuestionContinuation(
     if (!edge || edge.questionOriginRunId !== questionOriginId) return fail();
   }
   await assertRunProjectResources(tx, origin);
-  return { origin, binding };
+  return { origin, binding, entry: entry.data };
 }
 
 export async function queueCloudQuestionContinuation(
@@ -96,13 +98,10 @@ export async function queueCloudQuestionContinuation(
 ): Promise<{ runId: string } | null> {
   const admitted = await admitCloudQuestionContinuation(tx,userId,input,botId,context);
   if (!admitted) return null;
-  const { origin, binding } = admitted, originId = origin.id;
+  const { origin, binding, entry } = admitted, originId = origin.id;
   const runId = randomUUID();
-  const copied = copyRunPrompt(origin, `${origin.prompt}\n\n${input.note ?? ''}`);
+  const copied = copyRunPrompt(origin);
   const { prompt } = copied;
-  // The answered question resumes the same entry. A legacy origin row keeps
-  // the host recovery origin instead of inventing one.
-  const entry = resolveRunOrigin({ sourceRun: origin, defaultOrigin: origin.source === 'mcp' ? 'api' : 'automation' });
   // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
   scheduleThreadTitle(tx, runId, userId, 'created')
   await drizzle(tx).insert(agentRuns).values({
@@ -110,7 +109,7 @@ export async function queueCloudQuestionContinuation(
     agentId: origin.agentId, deviceId: origin.deviceId, deviceRepoId: origin.deviceRepoId, botId: origin.botId,
     source: origin.source, status: 'queued', kind: origin.kind, baseBranch: origin.baseBranch, attempt: origin.attempt,
     ...copied, agentDefinition: retryWorkerDefinition(origin.agentDefinition, prompt),
-    origin: entry.origin, originRef: entry.originRef ?? null,
+    origin: entry.origin, originRef: entry.originRef,
   });
   await tx.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId,binding.botId,binding.workspaceId,userId]);
   // Same transfer shape as adoptTaskMachine: history retains its scope; only

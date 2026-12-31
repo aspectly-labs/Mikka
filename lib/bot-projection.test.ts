@@ -19,6 +19,7 @@ test('projectOwnerBotRow preserves the first Bot’s stored Environment and visi
   const coordinatorRow = {
     id: BOT_ID,
     name: 'Coordinator',
+    factoryName: null,
     color: 'encre',
     shape: 'clover',
     coordinator: true,
@@ -31,6 +32,7 @@ test('projectOwnerBotRow preserves the first Bot’s stored Environment and visi
   assert.deepEqual(projectedCoordinator, {
     id: BOT_ID,
     name: 'Coordinator',
+    factoryName: null,
     color: 'encre',
     shape: 'clover',
     coordinator: true,
@@ -43,6 +45,7 @@ test('projectOwnerBotRow preserves the first Bot’s stored Environment and visi
   const standardRow = {
     id: '6f1d1e7a-1111-4a6b-9c2d-000000000021',
     name: 'Release Bot',
+    factoryName: 'Mobile engineering',
     color: 'look:c=blue',
     shape: 'droid',
     coordinator: false,
@@ -55,6 +58,7 @@ test('projectOwnerBotRow preserves the first Bot’s stored Environment and visi
   assert.deepEqual(projectedStandard, {
     id: standardRow.id,
     name: 'Release Bot',
+    factoryName: 'Mobile engineering',
     color: 'look:c=blue',
     shape: 'droid',
     coordinator: false,
@@ -72,6 +76,7 @@ test('projectOwnedBotSettings preserves the saved Environment for every Bot', ()
     crewTarget: { kind: 'cloud' },
     defaultAgent: 'codex',
     defaultProfileId: null,
+    defaultPlannerId: null,
     runsOn: { kind: 'cloud' },
     instructions: 'Triage workspace questions',
     effort: 'medium',
@@ -88,6 +93,7 @@ test('projectOwnedBotSettings preserves the saved Environment for every Bot', ()
     crewTarget: null,
     defaultAgent: 'claude_code',
     defaultProfileId: null,
+    defaultPlannerId: null,
     runsOn: null,
     effort: 'high',
     coordinator: false,
@@ -220,6 +226,7 @@ test('production wiring: parseBotSettings, readOwnedBotSettings, use a single Bo
           crewTarget: null,
           defaultAgent: isCoordinator ? null : 'codex',
           defaultProfileId: null,
+          defaultPlannerId: null,
           runsOn: null,
           instructions: isCoordinator ? '' : 'Own web',
           effort,

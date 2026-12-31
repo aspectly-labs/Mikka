@@ -32,7 +32,6 @@ export class WebConnectionError extends Error {
 export class WebServerDirectory {
   private servers = new Map<string, WebServer>()
   private credentials = new Map<string, Credential>()
-  private cloudUsers = new Set<string>()
   private probed = new Map<string, number>()
   private pending = new Map<string, Pending>()
   private activeId: string | null = null
@@ -47,7 +46,7 @@ export class WebServerDirectory {
   private snapshot: { version: number; account: WebServerAccount | null; expiredServer: string | null } = { version: 0, account: null, expiredServer: null }
   readonly app: URL
 
-  constructor(private options: { appUrl: string; fetch: WebFetch; storage?: StorageLike; sessionStorage?: StorageLike; startOnSite?: boolean; now?: () => number; onChange?: () => Promise<void> | void }) {
+  constructor(private options: { appUrl: string; fetch: WebFetch; storage?: StorageLike; sessionStorage?: StorageLike; isSiteLink?: () => boolean; now?: () => number; onChange?: () => Promise<void> | void }) {
     const app = canonicalWebServer(options.appUrl)
     if (!app) throw new WebConnectionError('web_connection_app_invalid')
     this.app = new URL(app)
@@ -60,24 +59,30 @@ export class WebServerDirectory {
     try {
       const saved = JSON.parse(this.options.storage?.getItem(directoryKey) ?? 'null')
       if (saved?.version === 1 && Array.isArray(saved.servers)) for (const server of saved.servers.slice(0, 20)) {
-        if (canonicalWebServer(server?.url) === server.url && validText(server.name) && validText(server.version) && ['cloud', 'community'].includes(server.edition)
+        if (validText(server?.url, 2048) && canonicalWebServer(server.url) === server.url && server.url !== this.app.href.replace(/\/$/, '') && validText(server.name) && validText(server.version) && ['cloud', 'community'].includes(server.edition)
           && server.signIn && ['email', 'google', 'github'].every(key => typeof server.signIn[key] === 'boolean')) this.servers.set(server.url, server)
       }
-      if (Array.isArray(saved?.cloudUsers)) for (const id of saved.cloudUsers) if (validText(id)) this.cloudUsers.add(id)
+    } catch { /* A broken public directory cannot authorize a server. */ }
+    try {
       const sessions = JSON.parse(this.options.sessionStorage?.getItem(sessionKey) ?? 'null')
-      if (sessions?.version === 1 && Array.isArray(sessions.credentials)) for (const credential of sessions.credentials.slice(0, 20)) {
-        if (!this.validCredential(credential) || this.conflicts(credential.server, credential.user.id)) continue
+      if (sessions?.version !== 1) return
+      if (Array.isArray(sessions.credentials)) for (const credential of sessions.credentials.slice(0, 20)) {
+        if (!this.validCredential(credential)) continue
         this.credentials.set(this.key(credential.server, credential.user.id), credential)
       }
-      // Select the site before any request. Keep accounts, preferences and
-      // drafts intact: this new document has no previous view to retire.
-      if (this.options.startOnSite && (sessions?.active || sessions?.expiredServer)) this.persistSession()
-      else if (typeof sessions?.active === 'string' && this.credentials.has(sessions.active)) this.activeId = sessions.active
-      else if (sessions?.version === 1 && this.servers.has(sessions.expiredServer)) this.expiredServer = sessions.expiredServer
-    } catch { /* A malformed directory cannot select an origin or invent authority. */ }
+      if (typeof sessions.active === 'string' && this.credentials.has(sessions.active)) {
+        this.activeId = sessions.active
+      } else {
+        // A disconnect in this or another tab may have removed the directory
+        // entry. Preserve the selected installation as a signed-out pin only.
+        const active = typeof sessions.active === 'string' ? JSON.parse(sessions.active) : null
+        const selected = canonicalWebServer(Array.isArray(active) ? active[0] : sessions.expiredServer)
+        if (selected && selected !== this.app.href.replace(/\/$/, '')) this.expiredServer = selected
+      }
+    } catch { /* Malformed session storage cannot invent authority. */ }
   }
   private persist() {
-    try { this.options.storage?.setItem(directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()], cloudUsers: [...this.cloudUsers] })) } catch { /* Memory remains usable when storage is unavailable. */ }
+    try { this.options.storage?.setItem(directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()] })) } catch { /* Memory remains usable when storage is unavailable. */ }
     this.persistSession()
   }
   private persistSession() {
@@ -92,9 +97,6 @@ export class WebServerDirectory {
     return (this.servers.has(item.server) || pendingServer !== undefined && item.server === pendingServer) && validSessionToken(item.token) && validText(item.user?.id) && typeof item.user.name === 'string'
       && typeof item.user.email === 'string' && typeof item.user.emailVerified === 'boolean' && validText(item.session?.id)
       && (item.workspaceId === undefined || selectedWorkspaceId(item.workspaceId) === item.workspaceId)
-  }
-  private conflicts(server: string, userId: string) {
-    return this.cloudUsers.has(userId) || [...this.credentials.values()].some(item => item.user.id === userId && item.server !== server)
   }
   private updateSnapshot() { const active = this.active(); this.snapshot = { version: this.generation, account: active ? safeSession(active) : null, expiredServer: this.expiredServer } }
   private async changed(expired?: Response) {
@@ -126,21 +128,6 @@ export class WebServerDirectory {
     const version = this.responseVersions.get(response)
     return version?.account === this.generation && version.workspace === this.workspaceGeneration
   }
-  /** Reserve identities from site cookie sessions, never from remote response claims. */
-  async rememberCloudAccounts(userIds: readonly string[]) {
-    for (const id of userIds) if (validText(id)) this.cloudUsers.add(id)
-    let collision = false
-    for (const [key, account] of this.credentials) {
-      if (!this.cloudUsers.has(account.user.id)) continue
-      this.credentials.delete(key)
-      if (this.activeId === key) {
-        this.activeId = null
-        this.expiredServer = account.server
-      }
-      collision = true
-    }
-    if (collision) await this.changed(); else this.persist()
-  }
   async addServer(input: unknown): Promise<WebServerProbe> {
     const result = await probeWebServer(input, { fetch: this.options.fetch })
     if (result.status === 'ok') {
@@ -157,14 +144,16 @@ export class WebServerDirectory {
     const state = b64(crypto.getRandomValues(new Uint8Array(24))), verifier = b64(crypto.getRandomValues(new Uint8Array(32)))
     const challenge = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))))
     const callback = `${this.app.href.replace(/\/$/, '')}/api/web/complete`
-    const response = await this.options.fetch(`${server.url}/api/web/begin`, { method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+    const response = await this.options.fetch(`${server.url}/api/web/begin`, { method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ state, challenge, callback }) })
     if (!response.ok) throw new WebConnectionError('web_connection_handoff_rejected')
     const value = await response.json() as { signInUrl?: unknown }
     const serverBase = new URL(server.url)
     const target = typeof value.signInUrl === 'string' ? URL.parse(value.signInUrl, serverBase) : null
     if (!target || target.origin !== serverBase.origin || target.pathname !== `${serverBase.pathname.replace(/\/$/, '')}/sign-in`
-      || target.username || target.password || target.hash) throw new WebConnectionError('web_connection_handoff_rejected')
+      || target.username || target.password || target.hash || target.searchParams.size !== 3
+      || target.searchParams.get('web') !== '1' || target.searchParams.get('web_state') !== state
+      || target.searchParams.get('web_callback') !== callback) throw new WebConnectionError('web_connection_handoff_rejected')
     if (version !== this.generation) throw new WebConnectionError('web_connection_session_changed')
     this.pending.set(state, { state, verifier, callback, server, expiresAt: this.now() + 600_000, version })
     return { state, signInUrl: target.href }
@@ -173,17 +162,15 @@ export class WebServerDirectory {
     const pending = this.pending.get(input.state)
     this.pending.delete(input.state)
     if (!pending || pending.version !== this.generation || pending.expiresAt <= this.now() || !/^[A-Za-z0-9_-]{32,128}$/.test(input.code)) throw new WebConnectionError('web_connection_handoff_expired')
-    const response = await this.options.fetch(`${pending.server.url}/api/web/exchange`, { method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+    const response = await this.options.fetch(`${pending.server.url}/api/web/exchange`, { method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ state: pending.state, code: input.code, verifier: pending.verifier, callback: pending.callback }) })
     if (!response.ok) throw new WebConnectionError('web_connection_handoff_rejected')
     const value = await response.json() as Record<string, unknown>
     const account = { token: value.token, user: value.user, session: value.session, server: pending.server.url }
     if (!this.validCredential(account, pending.server.url)) throw new WebConnectionError('web_connection_session_invalid')
-    const rejected = pending.version !== this.generation || !this.servers.has(account.server) ? 'web_connection_session_changed'
-      : this.conflicts(account.server, account.user.id) ? 'web_connection_account_conflict' : null
-    if (rejected) {
-      await this.revoke(account).catch(() => {})
-      throw new WebConnectionError(rejected)
+    if (pending.version !== this.generation || !this.servers.has(account.server)) {
+      await this.revoke(account)
+      throw new WebConnectionError('web_connection_session_changed')
     }
     this.credentials.set(this.key(account.server, account.user.id), account)
     this.activeId = this.key(account.server, account.user.id)
@@ -202,13 +189,21 @@ export class WebServerDirectory {
     await this.changed()
   }
   private async revoke(account: Credential) {
-    const response = await this.options.fetch(`${account.server}/api/web/revoke`, { method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store', headers: { authorization: `Bearer ${account.token}` } })
+    let response: Response
+    try {
+      response = await this.options.fetch(`${account.server}/api/web/revoke`, {
+        method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+        headers: { authorization: `Bearer ${account.token}` },
+      })
+    } catch (cause) {
+      throw new WebConnectionError('web_connection_revoke_unconfirmed', { cause })
+    }
     if (!response.ok && response.status !== 401) throw new WebConnectionError('web_connection_revoke_unconfirmed')
   }
   async signOut() {
     const account = this.active()
-    this.expiredServer = null
     if (!account) { await this.changed(); return }
+    this.expiredServer = account.server
     this.credentials.delete(this.activeId!); this.activeId = null
     await this.changed()
     await this.revoke(account)
@@ -217,68 +212,73 @@ export class WebServerDirectory {
     const accounts = [...this.credentials.values()].filter(account => account.server === serverUrl)
     for (const account of accounts) this.credentials.delete(this.key(account.server, account.user.id))
     for (const [state, pending] of this.pending) if (pending.server.url === serverUrl) this.pending.delete(state)
-    if (this.activeId && !this.credentials.has(this.activeId)) this.activeId = null
-    if (this.expiredServer === serverUrl) this.expiredServer = null
+    if (this.activeId && !this.credentials.has(this.activeId)) {
+      this.activeId = null
+      this.expiredServer = serverUrl
+    }
     this.servers.delete(serverUrl); this.probed.delete(serverUrl)
     await this.changed()
     const results = await Promise.allSettled(accounts.map(account => this.revoke(account)))
     if (results.some(result => result.status === 'rejected')) throw new WebConnectionError('web_connection_revoke_unconfirmed')
   }
+
+  private refuse(status: 401 | 403) {
+    const error = status === 401 ? 'web_auth_session_expired' : 'web_connection_origin_refused'
+    const response = Response.json({ error }, { status, headers: { 'cache-control': 'no-store' } })
+    this.responseVersions.set(response, { account: this.generation, workspace: this.workspaceGeneration })
+    return response
+  }
+
   /** Existing shared RPC/REST/upload/stream calls keep their API paths. Only
    * this selected account can supply the bearer; redirects always fail closed. */
   fetch: WebFetch = async (input, init) => {
     const account = this.active()
+    const selected = account?.server ?? this.expiredServer
     const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const url = new URL(raw, this.app)
     const localBase = this.app.pathname.replace(/\/$/, '')
     const localApi = url.origin === this.app.origin && url.pathname.startsWith(`${localBase}/api/`)
-    // This checks the installed official renderer, not the selected backend's
-    // independently released revision. Otherwise any self-hosted build would
-    // permanently trigger the cloud page's required-refresh guard.
-    // Browser sign-in also belongs to this origin, even with a remote workspace selected.
-    if (localApi && (url.pathname === `${localBase}/api/version` || url.pathname === `${localBase}/api/desktop/config`)) {
-      const source = new Request(input instanceof Request ? input : url, init), headers = new Headers(source.headers)
-      for (const name of ['authorization', 'cookie', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
-      return this.options.fetch(new Request(source, { headers, credentials: 'omit', redirect: 'error' }))
+    const remote = selected ? new URL(selected) : null
+    const remoteBase = remote?.pathname.replace(/\/$/, '') ?? ''
+    const remoteApi = url.origin === remote?.origin && url.pathname.startsWith(`${remoteBase}/api/`)
+    if (!localApi && !remoteApi) {
+      if (selected && url.protocol !== 'blob:' && url.protocol !== 'data:') return this.refuse(403)
+      return this.options.fetch(input, init)
     }
-    // Share tokens belong to the link origin. Restricted artifacts additionally
-    // need this site's viewer cookie, never the selected server's bearer.
-    const siteShare = localApi && (init?.method ?? (input instanceof Request ? input.method : 'GET')) === 'GET'
-      && /^\/api\/(?:artifacts\/shared\/mks_[\w-]{1,124}(?:\/frame)?|threads\/shared\/mkt_[\w-]{32})$/.test(url.pathname.slice(localBase.length))
-    if (!account || siteShare) {
-      if (!localApi || url.pathname.startsWith(`${localBase}/api/auth/`)) return this.options.fetch(input, init)
-      if (this.expiredServer && !siteShare) {
-        const refusal = Response.json({ error: 'web_auth_session_expired' }, { status: 401, headers: { 'cache-control': 'no-store' } })
-        this.responseVersions.set(refusal, { account: this.generation, workspace: this.workspaceGeneration })
-        return refusal
+    if (!account && selected) return this.refuse(401)
+    const fromSite = localApi && (!remoteApi || localBase.length > remoteBase.length)
+    let path = url.pathname.slice(fromSite ? localBase.length : remoteBase.length)
+    const cookieAuth = /^\/api\/(?:auth|web)(?:\/|$)/.test(path)
+    const siteShare = /^\/api\/(?:artifacts|threads)\/shared(?:\/|$)/.test(path)
+    // A site link may carry a share, invitation, OAuth or billing capability.
+    // Wait for an explicit site selection before using it on its issuer.
+    if (account && (cookieAuth || (fromSite && (siteShare || this.options.isSiteLink?.())))) return this.refuse(403)
+    if (!account && cookieAuth) return this.options.fetch(input, init)
+
+    const source = new Request(input instanceof Request ? input : url, init)
+    const metadata = path === '/api/version' || path === '/api/desktop/config'
+    if (!account || metadata) {
+      const version = this.generation, workspace = this.workspaceGeneration
+      const signal = AbortSignal.any([source.signal, this.requests.signal])
+      if (metadata && !['GET', 'HEAD'].includes(source.method)) return this.refuse(403)
+      const response = metadata
+        ? await this.options.fetch(account ? account.server + path : url, {
+          method: source.method, signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+        })
+        : await this.options.fetch(new Request(source, { signal, ...(siteShare && { credentials: 'same-origin', redirect: 'error' }) }))
+      if (version !== this.generation || workspace !== this.workspaceGeneration) {
+        await response.body?.cancel()
+        throw new WebConnectionError('web_connection_session_changed')
       }
-      const source = new Request(input instanceof Request ? input : url, init), version = this.generation, workspace = this.workspaceGeneration
-      const response = await this.options.fetch(new Request(source, {
-        signal: AbortSignal.any([source.signal, this.requests.signal]),
-        ...(siteShare && { credentials: 'same-origin', redirect: 'error' }),
-      }))
-      if (version !== this.generation) { await response.body?.cancel(); throw new WebConnectionError('web_connection_session_changed') }
       this.responseVersions.set(response, { account: version, workspace })
       return response
     }
-    const remote = new URL(account.server), remoteBase = remote.pathname.replace(/\/$/, '')
-    const remoteApi = url.origin === remote.origin && url.pathname.startsWith(`${remoteBase}/api/`)
-    if (!localApi && !remoteApi) return this.options.fetch(input, init)
-    let path = url.pathname.slice(localApi ? localBase.length : remoteBase.length)
-    // Better Auth's cookie SDK remains bound to the official origin. Remote
-    // session reads/sign-out use the explicit web adapter, never cookie auth.
-    if (path.startsWith('/api/auth/')) return this.options.fetch(input, init)
     if (path === '/api/rpc') path = '/api/desktop/rpc'
     const target = `${account.server}${path}${url.search}`
-    if (URL.parse(target)?.origin !== remote.origin) throw new WebConnectionError('web_connection_origin_refused')
-    const source = new Request(input instanceof Request ? input : url, init)
+    if (URL.parse(target)?.origin !== remote?.origin) throw new WebConnectionError('web_connection_origin_refused')
     const headers = new Headers(source.headers)
-    for (const name of ['cookie', 'authorization', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', 'x-mikka-rpc', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
-    // A late cloud tracing wrapper can decorate the official URL before this
-    // adapter selects another origin. Its person/session IDs stay on the cloud.
-    if (remote.origin !== this.app.origin) {
-      for (const name of ['x-posthog-session-id', 'x-posthog-window-id', 'x-posthog-distinct-id']) headers.delete(name)
-    }
+    for (const name of ['cookie', 'authorization', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', 'x-mikka-rpc',
+      'x-posthog-session-id', 'x-posthog-window-id', 'x-posthog-distinct-id', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
     const requestToken = account.token
     headers.set('authorization', `Bearer ${requestToken}`)
     if (account.workspaceId) headers.set(WORKSPACE_SELECTION_HEADER, account.workspaceId)

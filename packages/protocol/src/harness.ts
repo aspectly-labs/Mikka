@@ -12,10 +12,14 @@ export const SUBSCRIPTION_PREFLIGHT_FAILURES = ["env_not_clean", "cli_missing", 
 export const subscriptionPreflightSchema = z.enum(SUBSCRIPTION_PREFLIGHT_FAILURES)
 export type SubscriptionPreflightFailure = z.infer<typeof subscriptionPreflightSchema>
 
+const modelEffort = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
+
 /** One harness CLI as detected on a device. */
 export const harnessInfoSchema = z.object({
   harness: harnessSchema,
   installed: z.boolean(),
+  /** This device can run its own CLI with the user's existing local login. */
+  localCli: z.literal(true).optional(),
   models: z.array(z.string().trim().min(1).max(128)).max(500).optional(),
   modelSlots: z
     .array(
@@ -28,6 +32,8 @@ export const harnessInfoSchema = z.object({
           .refine((v) => v !== "auto"),
         model: z.string().trim().min(1).max(128),
         name: z.string().trim().min(1).max(200),
+        efforts: z.array(modelEffort).max(5).optional(),
+        defaultEffort: modelEffort.optional(),
       }),
     )
     .max(500)

@@ -33,6 +33,7 @@ type PreviousTaskSource = {
   runId: string
   state: string
   snapshotId: string
+  templateKind: string | null
   capture: string | null
   size: string | null
   hardwareVerified: boolean
@@ -41,18 +42,9 @@ type PreviousTaskSource = {
 /** Queries bind r to the source Run. An explicit continuation with no
  * durable Thread may still inherit its exact historical predecessor. */
 export function taskMachineContinuationSource(continuesRunId: SQL, threadId: SQL) {
-  return sql`(${continuesRunId}::uuid IS NULL OR CASE WHEN ${threadId}::uuid IS NULL
-    THEN r.id=${continuesRunId}::uuid ELSE r.thread_id=${threadId}::uuid END)`
-}
-
-/** A Fork may only inherit its selected parent. A transferred VM can no
- * longer finish the old Run's unarchived writing, even if its marker remains. */
-export function taskWorkspaceArchiveSource(continuesRunId: SQL, threadId: SQL, forkParentRunId: SQL) {
-  return sql`(CASE WHEN ${forkParentRunId}::uuid IS NOT NULL THEN r.id=${forkParentRunId}::uuid
-    AND NOT (m.state='ended' AND m."sandboxId" IS NULL
-      AND m.lifecycle->>'phase' IS NOT DISTINCT FROM 'transferred'
-      AND m.lifecycle->>'portableWorkspaceCapture' IS NOT DISTINCT FROM 'writing')
-    ELSE ${taskMachineContinuationSource(continuesRunId, threadId)} END)`
+  return sql`(r."threadRelation" IS DISTINCT FROM 'fork' AND
+    (${continuesRunId}::uuid IS NULL OR CASE WHEN ${threadId}::uuid IS NULL
+      THEN r.id=${continuesRunId}::uuid ELSE r.thread_id=${threadId}::uuid END))`
 }
 
 export const recordedMachineSize = sql`COALESCE(m.lifecycle->>'sponsoredSize', l.size, r."agentDefinition"#>>'{taskCompute,size}')`
@@ -68,7 +60,7 @@ export async function previousTaskComputeSource(query: Pool | PoolClient, scope:
   repositoryKey: string
 }): Promise<PreviousTaskSource | null> {
   const { rows: [source] } = await drizzle(query).execute<PreviousTaskSource>(sql`
-    SELECT m."runId",m.state,m."snapshotId",m.lifecycle->>'portableWorkspaceCapture' AS capture,
+    SELECT m."runId",m.state,m."snapshotId",m."templateKind",m.lifecycle->>'portableWorkspaceCapture' AS capture,
       ${recordedMachineSize} AS size,
       (l."operationId" IS NOT NULL OR COALESCE(r."agentDefinition"#>'{taskCompute,requireVerifiedHardware}'='true'::jsonb,false)) AS "hardwareVerified"
     FROM thread_machines m
@@ -78,8 +70,7 @@ export async function previousTaskComputeSource(query: Pool | PoolClient, scope:
     ${machineLeaseJoin}
     WHERE m."ownerId"=${scope.ownerId} AND m."workspaceId"=${scope.workspaceId} AND m."issueId"=${scope.issueId}
       AND r."workspaceId"=${scope.workspaceId} AND repo."repoPath"=${scope.repositoryKey}
-      AND ${taskWorkspaceArchiveSource(sql`target."continuesRunId"`, sql`target.thread_id`,
-        sql`CASE WHEN target."threadRelation"='fork' THEN target."parentRunId" END`)}
+      AND ${taskMachineContinuationSource(sql`target."continuesRunId"`, sql`target.thread_id`)}
       AND r."agentDefinition"->'readOnly' IS DISTINCT FROM 'true'::jsonb
       AND (r."createdAt",r.id)<(target."createdAt",target.id)
       AND (m."sandboxId" IS NOT NULL OR m."runningSince" IS NOT NULL OR m.lifecycle ? 'portableWorkspaceCapture')

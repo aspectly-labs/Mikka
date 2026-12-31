@@ -26,10 +26,10 @@ export async function getReviewRepositories(context: SettingsContext) {
   return workspaceDb.transaction(async tx => { await requireWorkspace(tx, context.workspaceId, context.userId); return readRepositories(context) })
 }
 
-function reviewAutomation(repository: string, agent: 'claude_code' | 'codex', botId: string): Definition {
+function reviewAutomation(repository: string, botId: string): Definition {
   return {
     title: `Code review: ${repository.replace('v2/github.com/', '')}`, timezone: 'UTC', timing: { kind: 'manual' },
-    task: { kind: 'dispatch_task', botId, agent, prompt: 'Review the pull request named in the GitHub event. Inspect the current diff and report concrete findings without modifying source, pushing commits, approving or merging.' },
+    task: { kind: 'dispatch_task', botId, prompt: 'Review the pull request named in the GitHub event. Inspect the current diff and report concrete findings without modifying source, pushing commits, approving or merging.' },
     events: ['pull_request_opened', 'pull_request_pushed'].map(event => ({ source: 'github' as const, event: event as 'pull_request_opened' | 'pull_request_pushed', repositories: [repository] })),
     eachRun: 'new_task', misfire: 'skip', maxLatenessMinutes: 60, maxConcurrent: 1,
   }
@@ -52,8 +52,7 @@ export async function saveReviewRepository(context: SettingsContext, raw: unknow
         const actor = { ownerId: context.userId, workspaceId: context.workspaceId, botId: null, direct: true as const }
         let scheduleId = schedule?.id ?? null, ownerId = schedule?.owner_id ?? context.userId
         if (input.enabled && (!schedule || schedule.status_before_delete || schedule.status === 'cancelled')) {
-          const { rows: [preference] } = await tx.query<{ preferredHarness: 'claude_code' | 'codex' }>('SELECT "preferredHarness" FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2', [context.userId, context.workspaceId])
-          const created = await schedules().command(actor, { action: 'create', requestId: `code-review:${randomUUID()}`, definition: reviewAutomation(input.repository, preference?.preferredHarness ?? 'claude_code', coordinator!.botId) }, tx)
+          const created = await schedules().command(actor, { action: 'create', requestId: `code-review:${randomUUID()}`, definition: reviewAutomation(input.repository, coordinator!.botId) }, tx)
           if (!('schedule' in created) || !created.schedule) throw new ScheduleError('scheduleDispatchUnavailable', 503)
           scheduleId = created.schedule.id; ownerId = created.schedule.owner_id
         } else if (input.enabled && schedule?.status === 'paused') {

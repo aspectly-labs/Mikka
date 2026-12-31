@@ -1,5 +1,6 @@
 // No acceptance work is started here. Recovery uses the same human APIs and
 // the same provider identity, restricted to this invocation's durable IDs.
+import { workerPath } from './workers.mjs'
 import { createHash } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 import { cleanupCase, createSessionClient, restoreAcceptanceWorkspace, selectAcceptanceTeam, smokeAcceptanceAccount } from './cloud-startup.mjs'
@@ -139,13 +140,13 @@ export async function cleanupTaskSecrets(options, { env = process.env, fetchImpl
           await saved()
         })
         if (record.profileId) await step(`profile_${record.caseId}`, async () => {
-          const endpoint = `/api/factory/agent-profiles/${record.profileId}`
-          const { profile } = await client.json(`${endpoint}?workspaceId=${scope.workspaceId}`)
-          check(profile?.id === record.profileId && profile.name === record.profileName && profile.harness === record.harness, 'identity')
-          if (profile.archivedAt && profile.enabled === false) return
-          check(profile.version === record.profileVersion, 'identity')
-          const value = await client.json(endpoint, { ...post({ workspaceId: scope.workspaceId, version: profile.version }), method: 'DELETE' })
-          check(value.profile?.id === record.profileId && !!value.profile.archivedAt && value.profile.enabled === false)
+          const endpoint = workerPath(scope.workspaceId, record.profileId)
+          const { worker } = await client.json(endpoint)
+          check(worker?.id === record.profileId && worker.kind === 'custom' && worker.name === record.profileName, 'identity')
+          if (worker.archivedAt && worker.enabled === false) return
+          check(worker.routing.harness === record.harness && worker.version === record.profileVersion, 'identity')
+          const value = await client.json(endpoint, { ...post({ version: worker.version }), method: 'DELETE' })
+          check(value.worker?.id === record.profileId && !!value.worker.archivedAt && value.worker.enabled === false)
         })
       }
       if (canary) await step('secretDeleted', async () => { check((await canary.close()).deleted) })

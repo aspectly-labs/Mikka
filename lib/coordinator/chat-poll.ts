@@ -1,8 +1,9 @@
+import type { ThreadFactoryFlow } from '@/lib/factory/thread-turn'
 import type { ListLiveRead } from '@/lib/live/list-read'
 import type { ChatView } from './store'
 
 /** A poll whose version matched: only the chat's live state, the conversation itself is as before. */
-export type UnchangedChat = { unchanged: true; version: string; cursor: number; streamRunId?: string; working: boolean; error: string | null; cause?: string; botId: string; enabled: boolean; live?: ListLiveRead; metadata?: Pick<ChatView, 'sources' | 'artifacts'> }
+export type UnchangedChat = Pick<ChatView, 'expectedQuestionId'> & { deviceTurn?: {threadId:string;attemptId:string}; unchanged: true; version: string; cursor: number; streamRunId?: string; working: boolean; error: string | null; cause?: string; factoryFlow?: ThreadFactoryFlow; botId: string; enabled: boolean; live?: ListLiveRead; metadata?: Pick<ChatView, 'sources' | 'artifacts'> }
 
 function currentChatMetadata(chat: Pick<ChatView, 'sources' | 'artifacts'> | UnchangedChat): Pick<ChatView, 'sources' | 'artifacts'> | undefined {
   return 'unchanged' in chat ? chat.metadata : chat

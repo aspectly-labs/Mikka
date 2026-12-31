@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { PaidResourceError } from '../abuse/policy'
 import { createComputerHandler } from './handler'
 import { ComputerError } from './store'
 import { E2BKeyError } from '../secrets/flag'
@@ -123,4 +124,14 @@ test('a failed worker start logs its code and sandbox, and the response stays ge
     { event: 'cloud_computer_failed', action: 'wake', botId, code: 'SandboxError' },
   ])
   assert.ok(!logged.join('').includes('secret'))
+})
+
+test('desktop wake preserves a billing refusal and never sends provider details', async () => {
+  const f = fixture()
+  f.store.operate = async () => { throw new PaidResourceError('billing_authorization_revoked', { cause: new Error('private') }) }
+  const response = await f.handle(request(), botId, 'wake')
+  assert.equal(response.status, 403)
+  const data = await response.json()
+  assert.equal(data.error.sourceCode, 'billing_authorization_revoked')
+  assert.doesNotMatch(JSON.stringify(data), /private|add_credits/)
 })
