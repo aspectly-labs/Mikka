@@ -162,6 +162,13 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
   const created = await saveRepository({ repository })
   assert.equal(created.status, 200, JSON.stringify(await created.clone().json()))
   let schedule = await readSchedule()
+  const reviewTarget = async (deleted = false) => {
+    const result = await runtime.schedules().command({ ownerId: member, workspaceId, botId: null, direct: true },
+      { action: 'list', scheduleId: schedule.id, deleted })
+    assert.ok('schedules' in result)
+    return result.schedules[0]?.code_review
+  }
+  assert.deepEqual(await reviewTarget(), { repository, enabled: true })
   assert.equal(schedule.owner_id, owner)
   assert.equal(schedule.definition.timing.kind, 'manual')
   assert.equal(schedule.definition.task.kind, 'dispatch_task')
@@ -356,6 +363,7 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
     assert.equal((await saveRepository({ repository, enabled: false })).status, 200)
     schedule = await readSchedule()
     assert.equal(schedule.status, 'paused')
+    assert.deepEqual(await reviewTarget(), { repository, enabled: false })
     assert.equal((await pool.query('SELECT status FROM schedule_occurrences WHERE id=$1', [occurrence.id])).rows[0].status, 'succeeded', 'pausing preserves completed native history')
     assert.equal((await pool.query('SELECT status FROM schedule_occurrences WHERE id=$1', [pending.id])).rows[0].status, 'cancelled')
     assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' })
@@ -363,6 +371,7 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
     assert.equal((await repositories.DELETE(request(path, 'DELETE', { repository }), context())).status, 200)
     const deleted = (await pool.query('SELECT status,status_before_delete FROM user_schedules WHERE id=$1', [schedule.id])).rows[0]
     assert.equal(deleted.status, 'cancelled')
+    assert.equal(await reviewTarget(true), 'unavailable')
     assert.ok(deleted.status_before_delete, 'the native automation preserves its deletion history')
     assert.equal((await pool.query('SELECT 1 FROM workspace_code_review_repositories WHERE "workspaceId"=$1', [workspaceId])).rowCount, 0)
     assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' }, 'deletion does not turn an old managed request into an unrestricted GitHub call')
