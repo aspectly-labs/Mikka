@@ -8,6 +8,7 @@ import { suggestionCardSchema } from '../suggestions/card'
 import { enterprisePrincipal } from '../enterprise/principal'
 import { tokenWorkspace } from '../tokens/principal'
 import { artifactQuoteSchema } from '../artifacts/quote'
+import { readArtifactContent } from '../artifacts/store-reads'
 import { browserNotesSchema } from '../browser/note'
 import { MESSAGE_MAX } from '../message-limits'
 import { userImageContent } from '../coordinator/user-attachments'
@@ -197,7 +198,6 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     if (quoteReceipt) {
       await (await import('../task-workspace')).requireTaskWorkspace(reader, scope.workspaceId)
     } else {
-      const { readArtifactContent } = await import('../artifacts/store-reads')
       const source = await readArtifactContent(reader, quote.artifactId, quote.version, scope.botId)
       if (!source || !quote.text.trim() || !source.content.replace(/\r\n?/g, '\n').includes(quote.text)) {
         throw new ActionFailureError('referenceBroken')
