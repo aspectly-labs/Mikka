@@ -33,10 +33,10 @@ export async function handleFactoryFlow(pool: Pool, store: ReturnType<typeof cre
       await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
       const task = await store.readFlowTask(tx,req.actor.userId,req.taskId);
       const flow = await readFactoryFlow(tx,task);
-      const specification = task.issueId && flow.needsYou?.kind === 'spec_review'
+      const preview = task.issueId && flow.needsYou?.kind === 'spec_review'
         ? await publicFactorySpecification(tx, task) : null;
       await tx.query('COMMIT');
-      return { status: 200, body: specification ? { ...flow, specification } : flow };
+      return { status: 200, body: preview ? { ...flow, ...preview } : flow };
     } catch (error) { await tx.query('ROLLBACK'); throw error; }
     finally { tx.release(); }
   } catch (error) {
