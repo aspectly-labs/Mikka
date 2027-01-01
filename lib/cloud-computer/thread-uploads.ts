@@ -9,15 +9,16 @@ import type { Actor } from './subagents'
  * thread, each with an authorized download URL (#2940). */
 export async function readThreadUploads(pool: Pool, actor: Actor, runId: string) {
   const run = (await pool.query(
-    `SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`,
+    `SELECT id,thread_id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`,
     [runId, actor.userId, actor.workspaceId],
   )).rows[0]
   if (!run) throw new ComputerError(404, 'Thread unavailable')
 
   const rows = (await pool.query<FileRow>(
     `SELECT id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"
-     FROM chat_attachments WHERE "runId"=$1 AND "userId"=$2 AND state='ready' AND "removedAt" IS NULL ORDER BY "usedAt" DESC NULLS LAST, id`,
-    [runId, actor.userId],
+     FROM chat_attachments WHERE ("runId"=$1 OR ("foremanThreadId"=$3 AND "usedAt" IS NOT NULL AND "workspaceId"=$4))
+       AND "userId"=$2 AND state='ready' AND "removedAt" IS NULL ORDER BY "usedAt" DESC NULLS LAST, id`,
+    [runId, actor.userId, run.thread_id, actor.workspaceId],
   )).rows
 
   const uploads = await Promise.all(rows.map(async file => ({

@@ -437,7 +437,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "9f159a7642e85a231ecf37d91e521d06f6549eeac0d146c65955828a1b9fbd9c"
+      "sourceHash": "deee3183b60c389544b3ec23c0efbfe9b9905212cc472397e35c5674c41ee4a7"
     },
     {
       "path": "/mikka/api/chat/attachments/[id]",
@@ -3891,7 +3891,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "57d334814eccab838a22c4375a5fb55270e40ea5824fa2167fcfe14338a81feb"
+      "sourceHash": "031b56e2655d826fbb0750de638ead27c1682c5ef8dad5ed801f9a5bd9c33a50"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",

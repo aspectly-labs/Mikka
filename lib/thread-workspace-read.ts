@@ -58,7 +58,7 @@ export async function readBotChatUploads(
   if (!bot) return null
   const { rows } = await pool.query<{ id: string; name: string; mediaType: string; size: number; createdAt: Date }>(
     `SELECT id::text,name,"mediaType",size,"createdAt" FROM chat_attachments
-      WHERE "botId"=$1 AND "userId"=$2 AND state='ready' AND "removedAt" IS NULL AND "usedAt" IS NOT NULL
+      WHERE "botId"=$1 AND "userId"=$2 AND "foremanDraftId" IS NULL AND state='ready' AND "removedAt" IS NULL AND "usedAt" IS NOT NULL
       ORDER BY "createdAt" DESC,id LIMIT 200`, [input.botId, input.ownerId])
   return rows.map(row => ({ id: row.id, name: row.name, mediaType: row.mediaType, size: row.size, createdAt: row.createdAt.toISOString() }))
 }

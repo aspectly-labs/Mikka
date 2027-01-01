@@ -1508,6 +1508,49 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await queue(), { sent: true, runId: source, continued: false })
     await persistRunCompletion(owner.id, child.runId, { stopReason: 'turn_ended' }, deviceId)
     assert.equal((await download(child.runId, attachment.id)).status, 404)
+
+    const { validateChatFiles } = await import('../lib/chat-attachments/store')
+    const { readBotChatUploads } = await import('../lib/thread-workspace-read')
+    const botScope = { kind: 'bot', id: owner.botId } as const
+    const draft = async (id?: string, threadId?: string) => {
+      const file = await beginChatFile(owner.id, botScope, {
+        name: 'new notes.txt', mediaType: 'text/plain', size: bytes.length,
+        foremanDraft: id ? { id, threadId } : undefined,
+      })
+      return completeChatFile(owner.id, file.id, bytes)
+    }
+    const attachmentDraftId = randomUUID()
+    const firstFile = await draft(attachmentDraftId)
+    const first = { ...request, requestId: randomUUID(), botId: owner.botId, attachmentDraftId,
+      foremanModel: { id: 'device:' + deviceId + ':test-foreman' },
+      message: withChatFiles('Inspect my notes', [firstFile]) }
+    const start = (patch = {}) => session.run(() => startThread({ ...first, ...patch }))
+    await assert.rejects(validateChatFiles(owner.id, botScope, first.message), { code: 'notFound' })
+    await assert.rejects(start({ attachmentDraftId: randomUUID() }), { code: 'messageRequired' })
+    await assert.rejects(start({ message: withChatFiles('Wrong file', [await draft()]) }), { code: 'messageRequired' })
+    await assert.rejects(start({ message: withChatFiles('Wrong name', [{ ...firstFile, name: 'wrong.txt' }]) }), { code: 'messageRequired' })
+    const receipt = await start()
+    assert.deepEqual(await start(), { ...receipt, duplicate: true })
+    await assert.rejects(start({ requestId: randomUUID() }), { code: 'messageRequired' })
+    const scope = { ownerId: owner.id, workspaceId: owner.ws.id, botId: owner.botId }
+    assert.deepEqual(await readBotChatUploads(appPool, scope), [])
+    const worker1 = await finishNativeDelegation(owner.id, receipt.threadId, deviceId, first.message, 'Inspect.', 'research')
+    await claim(worker1.runId)
+    assert.equal((await download(worker1.runId, firstFile.id)).status, 200)
+    await persistRunCompletion(owner.id, worker1.runId, { stopReason: 'turn_ended' }, deviceId)
+    const { rows: [turn] } = await pool.query('SELECT attempt_id FROM factory_thread_turns WHERE request_id=$1', [first.requestId])
+    const followId = randomUUID()
+    const next = { ...request, requestId: randomUUID(), threadId: receipt.threadId, expectedTurnId: turn.attempt_id,
+      expectedLatestRunId: worker1.runId, attachmentDraftId: followId }
+    const follow = (text: string) => session.run(() => replyToThread({ ...next, text }))
+    assert.equal((await follow(withChatFiles('Wrong thread', [await draft(followId, threadId)]))).error, 'messageRequired')
+    const secondFile = await draft(followId, receipt.threadId)
+    const followText = withChatFiles('', [secondFile]).trim()
+    assert.equal((await follow(followText)).sent, true)
+    const worker2 = await finishNativeDelegation(owner.id, receipt.threadId, deviceId, followText, 'Inspect.', 'research')
+    await claim(worker2.runId)
+    assert.equal((await download(worker2.runId, secondFile.id)).status, 200)
+    await persistRunCompletion(owner.id, worker2.runId, { stopReason: 'turn_ended' }, deviceId)
   })
 
   await t.test('native steer requires current device support and exposes refused or acknowledged delivery on that same device', async () => {

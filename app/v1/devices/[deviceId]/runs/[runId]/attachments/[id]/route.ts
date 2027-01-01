@@ -49,6 +49,16 @@ async function handleGET(
     JOIN devices d ON d.id=r."deviceId"
     JOIN chat_attachments f ON f.id=$5::uuid AND f."userId"=r."userId" AND f."usedAt" IS NOT NULL
       AND (f."runId" IS NOT NULL OR f."botId"=r."botId")
+      AND (f."foremanDraftId" IS NULL OR (f."workspaceId"=r."workspaceId" AND (
+        f."foremanThreadId"=r.thread_id OR EXISTS (
+          SELECT 1 FROM factory_thread_turns parent JOIN factory_thread_turns child
+            ON child.worker_run_id=parent.worker_run_id AND child.message=parent.message
+          WHERE parent.thread_id=f."foremanThreadId" AND child.thread_id=r.thread_id
+            AND parent.owner_id=r."userId" AND child.owner_id=parent.owner_id
+            AND parent.workspace_id=r."workspaceId" AND child.workspace_id=parent.workspace_id
+            AND parent.bot_id=r."botId" AND child.bot_id=parent.bot_id
+            AND position(f.id::text in lower(parent.message))>0
+        ))))
     WHERE r.id=$1 AND r."userId"=$2 AND r."deviceId"=$3 AND d."ownerId"=$2 AND d.enabled=true AND d."removedAt" IS NULL
       AND ${admitsRunDeviceTokenSql('r', '$4')} AND r.status IN ('preparing','running','waiting_input','paused')`,
       [runId, actor.userId, deviceId, actor.tokenId, id.toLowerCase()],
