@@ -59,7 +59,7 @@ export async function readDeviceForemanCommand(actor: Actor, supportsReferences 
         if (supportsReferences) {
           const [block] = await ownerReferences(input.ownerId, workspaceId, input.message)
           if (!block) return { ...input, ...previous }
-          if (block.text.length <= 100_000) return { ...input, ...previous, referenceContext: block.text }
+          return { ...input, ...previous, referenceContext: block.text.length <= 100_000 ? block.text : 'References unavailable' }
         }
         // Older daemons strictly reject unknown job fields. Keep URLs readable.
         let message = input.message

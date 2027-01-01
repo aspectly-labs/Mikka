@@ -95,12 +95,17 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
 
   await t.test('Bot references resolve only active, owned Bots in this workspace', async () => {
     const bot = await seedBot(pool, workspace.id, owner, 'Review')
+    const { resolveThreadReferences } = await import('../lib/thread-references-server')
+    const structured = async (id: string) => (await resolveThreadReferences(pool, id, workspace.id, [{ type: 'bot', id: bot }]))[0]
+    assert.equal((await structured(owner)).title, 'Review')
+    assert.equal((await structured(teammate)).state, 'broken')
     const text = `Ask [[bot:${bot}]]`
     const reader = { userId: owner, workspaceId: workspace.id }
     assert.equal((await resolveMessageReferences(reader, text))[0].title, 'Review')
     assert.equal((await unavailableReferences({ ...reader, userId: teammate }, text)).length, 1)
     assert.equal((await unavailableReferences({ ...reader, workspaceId: other.id }, text)).length, 1)
     await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [bot])
+    assert.equal((await structured(owner)).state, 'broken')
     assert.equal((await unavailableReferences(reader, text)).length, 1)
   })
 

@@ -76,11 +76,13 @@ async function closePeer(child: ChildProcess) {
 
 function openAttempt(directory: string, job: Job, model: Model) {
   const path = join(directory, job.attemptId + '.json')
-  const fingerprint = hash([job, model.model, model.baseURL])
+  // The server reauthorizes and refreshes reference titles and status on each read.
+  const { referenceContext, ...intent } = job
+  const fingerprint = hash([intent, model.model, model.baseURL])
   const state: z.infer<typeof stateSchema> = existsSync(path)
     ? stateSchema.parse(JSON.parse(readFileSync(path, 'utf8'))) : { fingerprint, sessionId: null, result: null }
   if (state.fingerprint !== fingerprint) throw new Error('threadDeliveryUnavailable')
-  const { message, quote, previousWork, referenceContext, ...input } = job
+  const { message, quote, previousWork, ...input } = intent
   return {
     input, state,
     exchange(raw: unknown, interruption: ThreadForemanResult | null) {

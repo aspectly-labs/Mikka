@@ -6,18 +6,41 @@ import { notifyDeviceWork } from '../device-gateway-notify'
 import { factoryEventId } from '../factory/event-id'
 import { lockFactoryCompletionTasks } from '../run-completion-effects'
 import { readRunChain } from '../threads/read'
-import { sendOwnedRunMessageInTransaction } from '../run-control'
+import { ActionFailureError } from '../action-error'
+import { assertActiveTurnSteer, sendOwnedRunMessageInTransaction } from '../run-control'
 import { acquireWorkspaceMembership } from '../workspace-membership-guard'
 import { MailboxError } from '../mailbox-error'
 import { writeTransaction } from '../operations/write-transaction'
-import { resolveRunWorktree, type WorkspaceActor } from './identity'
+import { resolveRunWorktree, type WorkspaceActor, type WorkspaceQuery } from './identity'
 import type { resolveFileMentions } from './mentions'
 import { assertWorkspaceResultMaskPolicy } from './requests'
+
+type Submission = { runId: string; repoId: string; text: string; requestId: string; delivery?: 'steer' }
+
+function submission(actor: WorkspaceActor, input: Submission, ids: readonly string[]) {
+  const messageId = factoryEventId('coding-workspace-message', `${actor.userId}:${input.requestId}`)
+  const binding = { mode: 'message', requestId: input.requestId, requestedRunId: input.runId, delivery: input.delivery,
+    fileSelection: { workspaceId: actor.workspaceId, repoId: input.repoId, ids: [...new Set(ids)] } }
+  return { messageId, binding }
+}
+
+// Check the committed owner message and its immutable selection before rereading
+// mutable files. A receipt never returns file contents.
+export async function fileMentionReceipt(database: WorkspaceQuery, actor: WorkspaceActor, input: Submission, ids: readonly string[]) {
+  const { messageId, binding } = submission(actor, input, ids)
+  const { rows: [prior] } = await database.query<{ matches: boolean }>(`
+    SELECT m."runId"=$3 AND m.origin='owner' AND m.text=$4 AND (e.payload->'threadSubmission')-'rootRunId'=$5::jsonb AS matches
+    FROM run_messages m LEFT JOIN coordinator_events e ON e.id=m.id AND e."userId"=m."userId"
+    WHERE m.id=$1 AND m."userId"=$2`, [messageId, actor.userId, input.runId, input.text, JSON.stringify(binding)])
+  if (!prior) return null
+  if (!prior.matches) throw new ActionFailureError('submissionConflict')
+  return { runId: input.runId, continued: false as const, messageId }
+}
 
 /** Supplement the exact observed Run. A stale selection never follows a chain
  * successor or advances a Factory request epoch. Those are separate actions. */
 export async function submitFileMentions(database: Pool, membership: Pool,
-  actor: WorkspaceActor & { sessionId: string }, input: { runId: string; repoId: string; text: string; requestId: string },
+  actor: WorkspaceActor & { sessionId: string }, input: Submission,
   resolved: Awaited<ReturnType<typeof resolveFileMentions>>, signal?: AbortSignal) {
   if (resolved.identity.runId !== input.runId || resolved.identity.repoId !== input.repoId ||
     resolved.identity.ownerId !== actor.userId || resolved.identity.workspaceId !== actor.workspaceId)
@@ -27,7 +50,7 @@ export async function submitFileMentions(database: Pool, membership: Pool,
     runId: input.runId, repoId: input.repoId, headSha: resolved.revision.headSha,
     path: file.path, sha256: file.contentSha256, startLine: file.startLine, endLine: file.endLine, content: file.content,
   }) }))
-  const messageId = factoryEventId('coding-workspace-message', `${actor.userId}:${input.requestId}`)
+  const { messageId, binding: threadSubmission } = submission(actor, input, resolved.ids)
   let deviceId: string | null = null
   try {
     await writeTransaction(database, async client => {
@@ -70,9 +93,21 @@ export async function submitFileMentions(database: Pool, membership: Pool,
           ON a.id=t."attemptId" AND a."taskId"=t.id AND a.stage=t.stage
           WHERE a."runId"=$1 AND t."userId"=$2 AND t.status='running' AND a.status='running'`,
         [input.runId, actor.userId])).rowCount) throw new CodingWorkspaceError('workspace_version_conflict')
-        if ((await readRunChain(client, actor.userId, input.runId))?.latestRunId !== input.runId)
-          throw new CodingWorkspaceError('workspace_version_conflict')
-        deviceId = await sendOwnedRunMessageInTransaction(drizzle(client), actor.userId, { runId: input.runId, text: input.text, fileContext, messageId })
+        if (await fileMentionReceipt(client, actor, input, resolved.ids)) return state
+        const chain = await readRunChain(client, actor.userId, input.runId)
+        if (chain?.latestRunId !== input.runId) throw new CodingWorkspaceError('workspace_version_conflict')
+        const tx = drizzle(client)
+        if (input.delivery === 'steer') {
+          if (chain.codexPlanEnabled) throw new ActionFailureError('threadDeliveryUnavailable')
+          await assertActiveTurnSteer(tx, actor.userId, input.runId)
+        }
+        deviceId = await sendOwnedRunMessageInTransaction(tx, actor.userId, { runId: input.runId, text: input.text, fileContext, messageId })
+        // Bind the receipt to the Run only. It must not wake or advance the Factory.
+        await client.query(`INSERT INTO coordinator_events (id,"userId","botId","runId",kind,"dedupeKey",payload,tier,"deliveredAt")
+          SELECT $1,"userId","botId",id,'user_message',$2,$3::jsonb,'background',now() FROM agent_runs WHERE id=$4 AND "userId"=$5`,
+        [messageId, `coding-workspace-message:${messageId}`, JSON.stringify({
+          text: input.text, postedToChat: true, threadSubmission: { ...threadSubmission, rootRunId: chain.rootRunId },
+        }), input.runId, actor.userId])
         txSignal.throwIfAborted()
         await assertWorkspaceResultMaskPolicy(resolved, actor)
         return state

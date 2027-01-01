@@ -53,10 +53,10 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
           return row ? { ...ref, state: 'ok', title: row.title, detail: row.status } : broken(ref)
         }
         case 'bot': {
-          if (!workspaceId) return broken(ref)
-          const { rows: [row] } = await database.query<{ name: string; archivedAt: Date | null }>(
-            `SELECT name,"archivedAt" FROM bots WHERE id=$1 AND "workspaceId"=$2`, [ref.id, workspaceId])
-          return row ? { ...ref, state: 'ok', title: row.name, detail: row.archivedAt ? 'archived' : 'active' } : broken(ref)
+          if (!workspaceId || !z.guid().safeParse(ref.id).success) return broken(ref)
+          const { resolveMessageReferences } = await import('./message-references')
+          const [bot] = await resolveMessageReferences({ userId: ownerId, workspaceId }, `[[bot:${ref.id}]]`)
+          return bot?.title ? { ...ref, state: 'ok', title: bot.title, detail: 'active' } : broken(ref)
         }
         case 'file': {
           const { rows: [row] } = await database.query<{ files: { path?: string; range?: { startLine?: number; endLine?: number } }[] }>(
