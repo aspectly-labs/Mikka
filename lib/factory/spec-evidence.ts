@@ -4,7 +4,7 @@ import { runReport } from '@mikka/protocol/run';
 import { sql } from 'drizzle-orm';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
-import { agentRuns, agents, attentionSettings, factoryAttempts, factoryTasks, issues } from '../db/schema';
+import { agentRuns, agents, attentionSettings, factoryAttempts, factoryEvents, factoryTasks, issues, threads } from '../db/schema';
 import { jsonbPath, jsonbText } from '../primitives/jsonb-predicates';
 import { pgStatement } from '../tenant-data/pg-statement';
 import { maskFactoryNote } from './note-mask';
@@ -22,6 +22,7 @@ const submission = z.object({
 
 interface SpecRow {
   id: string; botId: string | null; summary: unknown; plan: unknown;
+  continuesRunId: string | null; threadId: string | null;
   issueTitle: string; author: string; locale: string;
 }
 
@@ -30,7 +31,8 @@ interface SpecRow {
 export async function readFactorySpecEvidence(tx: PoolClient, task: FactoryTaskRecord, use: 'preview' | 'approval' | 'artifact') {
   const lock = use === 'approval' ? sql`FOR UPDATE OF attempt,r` : use === 'artifact' ? sql`FOR UPDATE OF attempt` : sql``;
   const { rows: [row] } = await tx.query<SpecRow>(...pgStatement(sql`
-    SELECT r.id,r."botId",${jsonbPath(sql`r.report`, 'summary')} AS summary,${jsonbPath(sql`r.report`, 'plan')} AS plan,
+    SELECT r.id,r."botId",r."continuesRunId",r.thread_id AS "threadId",
+      ${jsonbPath(sql`r.report`, 'summary')} AS summary,${jsonbPath(sql`r.report`, 'plan')} AS plan,
       left(i.title,500) AS "issueTitle",left(agent.name,200) AS author,COALESCE(settings.locale,'zh-CN') AS locale
     FROM ${factoryAttempts} attempt JOIN ${factoryTasks} task ON task.id=attempt."taskId" AND task."attemptId"=attempt.id
     JOIN ${agentRuns} r ON r.id=attempt."runId" AND r."userId"=task."userId" AND r."issueId"=task."issueId"
@@ -63,12 +65,19 @@ export async function readFactorySpecEvidence(tx: PoolClient, task: FactoryTaskR
     sections: spec?.sections.map(section => ({ heading: text(section.heading), items: section.items.map(text) })) ?? [],
     criteria: split?.issues.map(issue => ({ heading: text(issue.title), items: issue.criteria.map(item => text(item.body)) })) ?? [],
   };
-  return { plan: { ...plan, digest: digestFor(plan) }, issueTitle: text(row.issueTitle), author: text(row.author), locale: row.locale };
+  const comparison = use === 'preview' && row.continuesRunId && row.threadId
+    ? await previousRevision(tx, task, row.continuesRunId, row.threadId, text) : null;
+  return { plan: { ...plan, digest: digestFor(plan) }, comparison, issueTitle: text(row.issueTitle), author: text(row.author), locale: row.locale };
 }
 
 /** Only the browser and desktop approval surface receives the submitted text. */
 export async function publicFactorySpecification(tx: PoolClient, task: FactoryTaskRecord) {
-  return (await readFactorySpecEvidence(tx, task, 'preview'))?.plan ?? null;
+  const evidence = await readFactorySpecEvidence(tx, task, 'preview');
+  if (!evidence) return null;
+  const { plan, comparison } = evidence;
+  return comparison
+    ? { threadId: comparison.threadId, specification: { ...plan, previousRevision: comparison.previousRevision } }
+    : { specification: plan };
 }
 
 // The text visible to a person is also the content the Workers receive. In
@@ -81,6 +90,35 @@ const specification = z.object({
 const approvedSubmission = specification.extend({ digest: z.string().regex(/^[0-9a-f]{64}$/) });
 type Specification = z.infer<typeof specification>;
 type Criteria = Pick<Specification, 'runId' | 'criteria'>;
+
+// Bind the saved draft to the actual predecessor, including for issue-backed
+// tasks without their own threadId. Never give the old draft decision fields.
+const revisionSnapshot = z.object({ feedback: z.string().min(1), plan: specification });
+async function previousRevision(tx: PoolClient, task: FactoryTaskRecord, runId: string, threadId: string,
+  text: (value: string) => string) {
+  const { rows: [row] } = await tx.query<{ id: string; botId: string | null; request: unknown }>(...pgStatement(sql`
+    SELECT r.id,r."botId",e.request FROM ${factoryEvents} e
+    JOIN ${factoryAttempts} a ON a."taskId"=e."taskId" AND a."runId"=${runId} AND a.stage='spec' AND a.status='passed'
+    JOIN ${agentRuns} r ON r.id=a."runId" AND r."sessionId"=a."sessionId" AND r.kind='plan'
+      AND r."userId"=${task.userId} AND r."workspaceId"=${task.workspaceId ?? null} AND r."issueId"=${task.issueId}
+      AND r.thread_id=${threadId} AND r."deletedAt" IS NULL
+    JOIN ${threads} th ON th.id=r.thread_id AND th.owner_id=r."userId" AND th.workspace_id=r."workspaceId"
+      AND th.issue_id=r."issueId" AND th.bot_id IS NOT DISTINCT FROM ${task.botId}::uuid
+      AND th.kind='work' AND th.archived_at IS NULL
+    WHERE e."taskId"=${task.id} AND ${jsonbText(sql`e.request`, 'kind')}='spec_revision'
+      AND ${jsonbText(sql`e.request`, 'attemptId')}=${task.attemptId}
+      AND ${jsonbText(sql`e.request`, 'sourceEventId')}=${task.sourceEventId}
+      AND ${jsonbText(sql`a.output`, 'requestEpoch')}=${task.sourceEventId}`));
+  if (!row || !await factoryRunBotMatches(tx, task, row)) return null;
+  const snapshot = revisionSnapshot.safeParse(row.request);
+  if (!snapshot.success || snapshot.data.plan.runId !== runId) return null;
+  const { feedback, plan: { title, summary, sections, criteria } } = snapshot.data;
+  const groups = (values: Specification['sections']) => values.map(({ heading, items }) =>
+    ({ heading: text(heading), items: items.map(text) }));
+  return { threadId, previousRevision: { feedback: text(feedback), plan: {
+    title: title && text(title), summary: summary && text(summary), sections: groups(sections), criteria: groups(criteria),
+  } } };
+}
 
 function workerCriteria(plan: Criteria) {
   return plan.criteria.map(({ heading, items }, section) => ({
