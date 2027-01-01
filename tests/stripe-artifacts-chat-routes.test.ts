@@ -32,6 +32,7 @@ import {
 } from '@/lib/primitives/define-route'
 import { isMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { tokenWorkspace } from '@/lib/tokens/principal'
+import { createWebTransport } from '@/lib/web-connection/transport'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 
@@ -975,6 +976,27 @@ test('chat/attachments preserves binary streaming + JSON control flow while enfo
 // ---------------------------------------------------------------------------
 // 5. GET & DELETE /api/chat/attachments/[id]
 // ---------------------------------------------------------------------------
+
+test('connected Web attachment downloads return bytes without following a storage redirect', async () => {
+  state.downloadUrl = 'https://r2.mikka.example/signed/diagram.png'
+  const prepare = createWebTransport({
+    env: { MIKKA_OFFICIAL_WEB_URL: 'https://app.test/mikka' },
+    authenticate: async () => ({ user: { id: OWNER_ID }, session: { id: 'sess-stripe-1' } }),
+  })
+  const get = async (query: string) => {
+    const transport = await prepare(new Request(`https://mikka.test/mikka/api/chat/attachments/${FILE_ID}?${query}`, {
+      headers: { origin: 'https://app.test', authorization: `Bearer ${'s'.repeat(40)}` },
+    }), '/api/chat/attachments/[id]')
+    assert.ok(transport && !(transport instanceof Response))
+    return transport.response(await attachmentByIdGET(transport.request, { params: Promise.resolve({ id: FILE_ID }) }))
+  }
+  const response = await get('download')
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.has('location'), false)
+  assert.match(response.headers.get('content-disposition') ?? '', /^attachment;/)
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), state.downloadBody)
+  assert.deepEqual(await (await get('download-url')).json(), { downloadUrl: state.downloadUrl })
+})
 
 test('chat/attachments/[id] preserves binary download & security headers while enforcing query/redirect/PAT/idempotency bounds', async () => {
   const getReq = (id: string, query = '', headers: Record<string, string> = {}) =>

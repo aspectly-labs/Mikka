@@ -127,7 +127,9 @@ export const GET = defineRoute<'session', 'pat-scoped', P>(
       if (chatFileExpired(file)) return routeJson({ error: 'expired' }, 410, headers)
 
       const download = query.has('download') || query.has('download-url')
-      const candidateUrl = await chatFileBrowserDownloadUrl(file, download)
+      const candidateUrl = request.redirect === 'error' && !query.has('download-url')
+        ? null
+        : await chatFileBrowserDownloadUrl(file, download)
       const downloadUrl = candidateUrl && isSafeDownloadRedirectUrl(candidateUrl) ? candidateUrl : null
 
       if (query.has('download-url')) {
