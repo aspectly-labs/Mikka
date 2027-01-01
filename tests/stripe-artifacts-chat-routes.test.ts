@@ -1027,6 +1027,11 @@ test('chat/attachments/[id] preserves binary download & security headers while e
 
   // Safe presigned HTTPS redirect returns 307; loopback HTTP gated on !isProductionEnv(); unsafe URL falls back safely
   state.downloadUrl = 'https://r2.mikka.example/signed/diagram.png?sig=abc'
+  const desktop = await getReq(FILE_ID, '?download', { 'x-mikka-desktop-protocol': '1' })
+  assert.equal(desktop.status, 200)
+  assert.equal(desktop.headers.get('location'), null)
+  assert.match(desktop.headers.get('content-disposition') ?? '', /^attachment;/)
+  assert.deepEqual(Array.from(new Uint8Array(await desktop.arrayBuffer())), [0x89, 0x50, 0x4e, 0x47])
   const redir = await getReq(FILE_ID, '?download')
   assert.equal(redir.status, 307)
   assert.equal(redir.headers.get('location'), state.downloadUrl)

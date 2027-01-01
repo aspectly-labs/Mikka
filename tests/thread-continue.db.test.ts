@@ -1534,9 +1534,14 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(start({ requestId: randomUUID() }), { code: 'messageRequired' })
     const scope = { ownerId: owner.id, workspaceId: owner.ws.id, botId: owner.botId }
     assert.deepEqual(await readBotChatUploads(appPool, scope), [])
-    const worker1 = await finishNativeDelegation(owner.id, receipt.threadId, deviceId, first.message, 'Inspect.', 'research')
+    const worker1 = await finishNativeDelegation(owner.id, receipt.threadId, deviceId, first.message, 'Inspect.', 'execution')
     await claim(worker1.runId)
     assert.equal((await download(worker1.runId, firstFile.id)).status, 200)
+    const { readThreadUploads } = await import('../lib/cloud-computer/thread-uploads')
+    const uploads = async (runId: string) => (await readThreadUploads(appPool,
+      { userId: owner.id, workspaceId: owner.ws.id }, runId)).uploads.map(file => file.id)
+    assert.deepEqual(await uploads(worker1.runId), [firstFile.id])
+    assert.ok(!(await uploads(child.runId)).includes(firstFile.id))
     await persistRunCompletion(owner.id, worker1.runId, { stopReason: 'turn_ended' }, deviceId)
     const { rows: [turn] } = await pool.query('SELECT attempt_id FROM factory_thread_turns WHERE request_id=$1', [first.requestId])
     const followId = randomUUID()
@@ -1550,6 +1555,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const worker2 = await finishNativeDelegation(owner.id, receipt.threadId, deviceId, followText, 'Inspect.', 'research')
     await claim(worker2.runId)
     assert.equal((await download(worker2.runId, secondFile.id)).status, 200)
+    assert.notEqual((await readRunChain(appPool, owner.id, worker2.runId))?.threadId, receipt.threadId)
+    assert.deepEqual(await uploads(worker2.runId), [secondFile.id])
+    assert.ok(!(await uploads(child.runId)).includes(secondFile.id))
     await persistRunCompletion(owner.id, worker2.runId, { stopReason: 'turn_ended' }, deviceId)
   })
 

@@ -13,3 +13,15 @@ export function referencesRunFile(
   return [...(input.inputContext ?? []), ...(input.followUpContext ?? [])].some(block =>
     (block.kind === 'request' || block.kind === 'message' || block.kind === 'task') && matches(block.text))
 }
+
+// Files (f) follow a delegated turn to its worker thread (r), never the entire parent history.
+export const foremanFileForRunSql = `(f."workspaceId"=r."workspaceId" AND (
+  f."foremanThreadId"=r.thread_id OR EXISTS (
+    SELECT 1 FROM factory_thread_turns parent JOIN factory_thread_turns child
+      ON child.worker_run_id=parent.worker_run_id AND child.message=parent.message
+    WHERE parent.thread_id=f."foremanThreadId" AND child.thread_id=r.thread_id
+      AND parent.owner_id=r."userId" AND child.owner_id=parent.owner_id
+      AND parent.workspace_id=r."workspaceId" AND child.workspace_id=parent.workspace_id
+      AND parent.bot_id=r."botId" AND child.bot_id=parent.bot_id
+      AND strpos(lower(parent.message), '[mikka-file:' || f.id::text || ':')>0
+)))`
