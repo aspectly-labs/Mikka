@@ -85,6 +85,21 @@ export type ResolvedStructuredMention = {
   detail: string | null
 }
 
+async function resolvePathMention(
+  database: Pick<Pool, 'query'>,
+  ownerId: string,
+  workspaceId: string | null,
+  { kind, id, label }: { kind: 'file' | 'folder'; id: string; label?: string },
+): Promise<ResolvedStructuredMention | null> {
+  const clean = id.trim()
+  if (kind === 'file' && z.guid().safeParse(clean).success) {
+    const [res] = await resolveThreadReferences(database, ownerId, workspaceId, [{ type: 'file', id }])
+    return res?.state === 'ok' ? { kind, id, state: 'ok', title: res.title, detail: res.detail } : null
+  }
+  if (!clean || clean.startsWith('/') || clean.includes('..') || clean.includes('\0')) return null
+  return { kind, id: clean, state: 'ok', title: label ?? clean, detail: kind }
+}
+
 /**
  * Resolve typed `mentions[]` sent alongside composer text (#3333).
  * Never throws per mention; unavailable or cross-tenant entities stay `'broken'`.
@@ -144,24 +159,9 @@ export async function resolveStructuredMentions(
           if (m.kind === 'bot' && res?.detail !== 'active') return fail
           return res ? { kind: m.kind, id: m.id, state: res.state, title: res.title, detail: res.detail } : fail
         }
-        case 'file': {
-          if (z.guid().safeParse(m.id.trim()).success) {
-            const [res] = await resolveThreadReferences(database, ownerId, workspaceId, [{ type: 'file', id: m.id }])
-            return res?.state === 'ok' ? { kind: 'file', id: m.id, state: 'ok', title: res.title, detail: res.detail } : fail
-          }
-          const clean = m.id.trim()
-          if (clean && !clean.startsWith('/') && !clean.includes('..') && !clean.includes('\0')) {
-            return { kind: 'file', id: clean, state: 'ok', title: m.label ?? clean, detail: 'file' }
-          }
-          return fail
-        }
-        case 'folder': {
-          const clean = m.id.trim()
-          if (clean && !clean.startsWith('/') && !clean.includes('..') && !clean.includes('\0')) {
-            return { kind: 'folder', id: clean, state: 'ok', title: m.label ?? clean, detail: 'folder' }
-          }
-          return fail
-        }
+        case 'file':
+        case 'folder':
+          return await resolvePathMention(database, ownerId, workspaceId, { kind: m.kind, id: m.id, label: m.label }) ?? fail
         case 'chat': {
           if (!workspaceId) return fail
           const { rows: [row] } = await database.query<{ title: string | null }>(
