@@ -8,6 +8,7 @@ import { workspaceDb } from '@/lib/workspace-db'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { ActionFailureError } from '@/lib/action-error'
+import { cancelDeviceForemanTurns } from '@/lib/device-removal'
 import { deviceIsOnline } from '@/lib/device-presence'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ownerListChanged } from '@/lib/live/lists'
@@ -206,6 +207,7 @@ export async function writeDevicePolicy(
          WHERE id=$1`,
         [deviceId, nextScheduling, nextComputerUse],
       )
+      if (parsed.schedulingEnabled === false) await cancelDeviceForemanTurns(client, current.ownerId, deviceId)
       if (current.computerUseEnabled && !nextComputerUse) {
         const active = await client.query<{ id: string }>(
           `SELECT id FROM agent_runs
