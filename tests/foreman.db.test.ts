@@ -742,11 +742,13 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
           [sessionId, randomUUID(), ownerId])
         const approve = createFactorySpecApproval(pool, runtime.store, automaticFactoryDispatch(pool))
         const origin = 'https://mikka.example'
-        const preview = await withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
-          actor: { userId: ownerId, sessionId }, authorization: null, method: 'GET', taskId: task.id,
+        const readPreview = (userId = ownerId) => withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
+          actor: { userId, sessionId }, authorization: null, method: 'GET', taskId: task.id,
           origin, url: origin + '/api/factory/tasks/' + task.id + '/flow',
         }))
+        const preview = await readPreview()
         assert.equal(preview.status, 200)
+        assert.equal(preview.body.specification.previousRevision, undefined)
         const decide = (operation: string, input: object) =>
           withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
             actor: { userId: ownerId, sessionId }, authorization: null, method: 'POST', origin, url: origin + '/api/factory/tasks/' + task.id + '/flow',
@@ -790,10 +792,15 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
           openQuestions: [], nextStep: 'Approve this revised plan.',
         } })
         await runtime.reconcile.run(ownerId, revised.id)
-        const fresh = await withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
-          actor: { userId: ownerId, sessionId }, authorization: null, method: 'GET', taskId: task.id, origin,
-          url: origin + '/api/factory/tasks/' + task.id + '/flow',
-        }))
+        const fresh = await readPreview()
+        assert.equal(fresh.body.threadId, threadId)
+        assert.deepEqual(fresh.body.specification.previousRevision, {
+          feedback, plan: { title: null, summary: preview.body.specification.summary, sections: [], criteria: [] },
+        })
+        assert.deepEqual(await readPreview(randomUUID()), { status: 404, body: { error: 'factoryNotFound' } })
+        await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [plan.id])
+        assert.equal((await readPreview()).body.specification.previousRevision, undefined)
+        await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [plan.id])
         assert.equal(fresh.body.specification.runId, revised.id)
         assert.notEqual(fresh.body.specification.digest, original.specificationDigest)
         assert.equal((await decide('approve_spec', { ...original, eventId: randomUUID() })).status, 409)
@@ -801,6 +808,7 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
         assert.equal((await decide('approve_spec', { ...original, binding: current, eventId: randomUUID() })).status, 409)
         const result = await decide('approve_spec', { specificationDigest: fresh.body.specification.digest, binding: current, eventId: randomUUID() })
         assert.equal(result.status, 200, JSON.stringify(result.body))
+        assert.equal((await readPreview()).body.specification, undefined)
         const { rows: [implementation] } = await pool.query(`SELECT r.* FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
           WHERE a."taskId"=$1 AND a.stage='execute'`, [task.id])
         assert.partialDeepStrictEqual(implementation, { kind: 'implement', deviceId, continuesRunId: null, retryOf: null, sessionId: null,
