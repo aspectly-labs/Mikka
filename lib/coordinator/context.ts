@@ -1,5 +1,5 @@
 import { modelMessage, summaryMessage, type SourcedMessage, type SummaryTrust } from './message-safety'
-import { pruneMessages, type ModelMessage, type ToolResultPart } from 'ai'
+import { pruneMessages, type AssistantContent, type ModelMessage, type ToolResultPart } from 'ai'
 import { HANDOFF_PREFIX, QUIET_REPLY } from '@/lib/attention/handoff'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
 import type { ArtifactQuote } from '@/lib/artifacts/quote'
@@ -271,19 +271,10 @@ function appendAssistantMessageItem(
     }
   }
   const parts = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content
-  const cited = takeArtifacts(parts.flatMap(part => part.type === 'text' && part.text.trim() && part.text.trim() !== QUIET_REPLY ? [part.text.trim()] : []).join('\n\n'))
-  const steps = parts.flatMap((part): ChatTool[] => {
-    if (part.type !== 'tool-call' || HIDDEN_TOOLS.has(part.toolName) || state.invalidParts.has(part)) return []
-    const compact = part as ProjectedToolMetadata
-    return [{ call: part.toolCallId, name: part.toolName, state: 'running', ...toolCallMetadata(part.toolName, compact),
-      ...withPreview('input', compact.inputPreview), ...withPreview('quote', quotePreview(compact.quotePreview)) }]
-  })
-  const tools = steps.map(step => step.name)
   // Any reasoning means it thought; only readable text (not encrypted or empty) can be opened.
   const thought = parts.some(part => part.type === 'reasoning')
   const readable = parts.some(part => part.type === 'reasoning' && (Number((part as { chars?: unknown }).chars) > 0 || Boolean((part as { text?: unknown }).text?.toString().trim())))
   const last = state.items.at(-1)
-  const shown = [...state.waiting.ids, ...cited.ids]
   // 停止 cut this reply short (lib/coordinator/stop.ts); the mark may sit on an empty message.
   const stopped = (message as { mikkaStopped?: unknown }).mikkaStopped === true
   // The stream that first showed this reply: its first text, tool or thinking.
@@ -292,15 +283,29 @@ function appendAssistantMessageItem(
   const modelLabel = row.message.role === 'assistant' ? historyModelLabel((row.message as SourcedMessage).mikkaModel) : undefined
   const handoff = (message as { mikkaFactoryRunId?: unknown }).mikkaFactoryRunId
   const runs = typeof handoff === 'string' && /^[0-9a-f-]{36}$/i.test(handoff) ? [handoff] : []
-  const shows = Boolean(cited.text || steps.length || thought || stopped || runs.length)
   // Native Eve stream IDs identify whole turns. Legacy streams can span several rounds of one reply.
   const nextEveTurn = streamId?.startsWith('eve:') && last?.streamId?.startsWith('eve:') && last.streamId !== streamId
   // A stopped-only round must keep its own identity and position, even after an older reply.
   const merges = last?.from === 'coordinator' && !state.waiting.ids.length && !state.briefingBoundary
     && last.modelLabel === modelLabel && !nextEveTurn && !(stopped && streamId && last.streamId !== streamId)
-  // A step's tools run after its words: they sit after the reply's text so far, this step's included.
-  const at = (merges ? [last.text, cited.text].filter(Boolean).join('\n\n') : cited.text).length
-  for (const step of steps) step.at = at
+  const cited = { text: '', ids: [] as string[] }
+  const steps: ChatTool[] = []
+  const previous = merges ? last.text : ''
+  for (const part of parts) {
+    if (part.type === 'text' && part.text.trim() !== QUIET_REPLY) {
+      const block = takeArtifacts(part.text.trim())
+      cited.ids.push(...block.ids)
+      if (block.text) cited.text += (cited.text ? '\n\n' : '') + block.text
+    }
+    if (part.type !== 'tool-call' || HIDDEN_TOOLS.has(part.toolName) || state.invalidParts.has(part)) continue
+    const compact = part as ProjectedToolMetadata
+    const at = [previous, cited.text].filter(Boolean).join('\n\n').length
+    steps.push({ call: part.toolCallId, name: part.toolName, state: 'running', at, ...toolCallMetadata(part.toolName, compact),
+      ...withPreview('input', compact.inputPreview), ...withPreview('quote', quotePreview(compact.quotePreview)) })
+  }
+  const tools = steps.map(step => step.name)
+  const shown = [...state.waiting.ids, ...cited.ids]
+  const shows = Boolean(cited.text || steps.length || thought || stopped || runs.length)
   if (last && merges) {
     if (!last.streamId && shows && streamId) last.streamId = streamId
     if (steps.length || thought) last.activity = { tools: [...last.activity?.tools ?? [], ...steps], thought: Boolean(last.activity?.thought || thought),
@@ -337,6 +342,15 @@ function applyToolResults(state: ChatProjectionState, message: Extract<ModelMess
   }
 }
 
+function stoppedContent(parts: Exclude<AssistantContent, string>, text: string) {
+  // A stopped frame can omit the final interrupted part. Only reuse words confirmed by the display.
+  const committed = parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n\n')
+  if (text === committed) return parts
+  const prefix = committed ? committed + '\n\n' : ''
+  if (text.startsWith(prefix)) return [...parts, { type: 'text' as const, text: text.slice(prefix.length) }]
+  return [{ type: 'text' as const, text }, ...parts.filter(part => part.type !== 'text')]
+}
+
 /**
  * The conversation as the person sees it: their messages, Mikka's events, and
  * one entry per Coordinator reply, with its compactChatMessage tool previews. An
@@ -358,7 +372,7 @@ export function chatItems(rows: readonly (StoredMessage & { createdAt: Date; pen
     if ((storedMessage as { mikkaSuperseded?: unknown }).mikkaSuperseded) continue
     const display = messageDisplay(storedMessage)
     const message = display?.kind === 'reply' ? { ...storedMessage, role: 'assistant' as const, content: storedMessage.role === 'assistant' && (storedMessage as { mikkaStopped?: unknown }).mikkaStopped === true && Array.isArray(storedMessage.content)
-      ? [...storedMessage.content.filter(part => part.type !== 'text'), { type: 'text' as const, text: display.text }] : display.text }
+      ? stoppedContent(storedMessage.content, display.text) : display.text }
       : display?.kind === 'person' ? { ...storedMessage, role: 'user' as const, content: Array.isArray(storedMessage.content) ? [{ type: 'text' as const, text: display.text }, ...storedMessage.content.filter(part => part.type === 'file')] : display.text } : storedMessage
     if (display?.kind === 'hidden') { state.briefingBoundary = true; continue }
     if (display?.kind === 'reply') { flushWaitingArtifacts(state); state.briefingBoundary = true }

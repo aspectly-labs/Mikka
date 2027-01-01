@@ -17,6 +17,7 @@ export const turnRequest = defineState<{
   sourceEventId?: string
   scheduledRead: ScheduledRead | null
   startIndex?: number
+  displayOrder?: string[]
   planMode?: boolean
   goal?: { id: string; generation: number; objective: string }
 }>('mikka.request', () => ({ scheduledRead: null }))
