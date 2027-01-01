@@ -43,8 +43,9 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
         }
         case 'pr': {
           const { rows: [row] } = await database.query<{ title: string | null; state: string | null }>(
-            `SELECT "pullRequest"->>'title' AS title,"pullRequest"->>'state' AS state FROM run_publications
-              WHERE "userId"=$1 AND "pullRequest"->>'url'=$2 LIMIT 1`, [ownerId, ref.id])
+            `SELECT p."pullRequest"->>'title' AS title,p."pullRequest"->>'state' AS state FROM run_publications p
+              JOIN issues i ON i.id=p."issueId"
+              WHERE p."userId"=$1 AND p."pullRequest"->>'url'=$2 AND i."workspaceId"=$3 LIMIT 1`, [ownerId, ref.id, workspaceId])
           return row ? { ...ref, state: 'ok', title: row.title, detail: row.state } : broken(ref)
         }
         case 'thread': {
@@ -141,8 +142,10 @@ export async function resolveStructuredMentions(
           return res ? { kind: m.kind, id: m.id, state: res.state, title: res.title, detail: res.detail } : fail
         }
         case 'file': {
-          const [res] = await resolveThreadReferences(database, ownerId, workspaceId, [{ type: 'file', id: m.id }])
-          if (res?.state === 'ok') return { kind: 'file', id: m.id, state: 'ok', title: res.title, detail: res.detail }
+          if (z.guid().safeParse(m.id.trim()).success) {
+            const [res] = await resolveThreadReferences(database, ownerId, workspaceId, [{ type: 'file', id: m.id }])
+            return res?.state === 'ok' ? { kind: 'file', id: m.id, state: 'ok', title: res.title, detail: res.detail } : fail
+          }
           const clean = m.id.trim()
           if (clean && !clean.startsWith('/') && !clean.includes('..') && !clean.includes('\0')) {
             return { kind: 'file', id: clean, state: 'ok', title: m.label ?? clean, detail: 'file' }
