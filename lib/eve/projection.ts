@@ -38,7 +38,10 @@ export function projectEveTurn(view:SessionView,sessionId:string,turnId:string,o
     if (ordered.every(part => rank.has(part.id))) ordered.sort((a,b) => rank.get(a.id)! - rank.get(b.id)!)
   }
   const stopped = outcome === 'cancelled' ? { mikkaStopped:true, ...(stoppedText ? {mikkaDisplay:{version:1, kind:'reply', text:stoppedText}} : {}) } : {}
-  const output = tools.filter(call => ['completed','failed','cancelled','rejected'].includes(call.state)).map(call => ({type:'tool-result',toolCallId:call.callId,toolName:call.name,output:{type:'json',value:call.output ?? {error:call.error?.code ?? call.state}}}))
+  const output = tools.filter(call => ['completed','failed','cancelled','rejected'].includes(call.state)).map(call => ({
+    type:'tool-result',toolCallId:call.callId,toolName:call.name,
+    output:{type:'json',value:call.output ?? (call.state === 'completed' ? null : {error:call.error?.code ?? call.state})},
+  }))
   return [
     {role:'assistant',content:ordered.map(part => part.value),mikkaStreamId:eveStreamId(sessionId,turnId),
       ...(mikkaModel ? { mikkaModel } : {}),...stopped,...(outcome === 'failed' ? {mikkaFailure:failure} : {})},

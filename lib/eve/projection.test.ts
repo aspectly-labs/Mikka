@@ -65,6 +65,9 @@ test('saved chat keeps tool boundaries across Eve commits with identical timesta
         await hook.events[event.type]!(event as never, { view, position: event.meta.position } as never)
     }
     const messages = projectEveTurn(view, 's', turnId, 'completed', { displayOrder: turnRequest.get().displayOrder })
+    assert.deepEqual(messages[1]?.content, [
+      { type: 'tool-result', toolCallId: 'a', toolName: 'web_search', output: { type: 'json', value: null } },
+    ])
     const [reply] = chatItems(messages.map((message, position) => ({
       message: message as unknown as ModelMessage, position, createdAt: new Date(0),
     })))
