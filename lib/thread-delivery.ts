@@ -2,7 +2,7 @@ export type ThreadDeliveryMode = 'queue' | 'steer'
 type ThreadDeliveryIntent = ThreadDeliveryMode | 'afterRun'
 export type ThreadDeliveryView = {
   modes: ThreadDeliveryMode[]
-  queued: { id: string; text: string; status: 'queued' | 'delivering' | 'sent' | 'cancelled' | 'failed'; failureCode: string | null; requestId: string; canSendNow?: boolean }[]
+  queued: { id: string; text: string; status: 'queued' | 'delivering' | 'sent' | 'cancelled' | 'failed'; failureCode: string | null; requestId: string; canSendNow?: boolean; moveUpToken?: string | null; moveDownToken?: string | null }[]
 }
 
 /**

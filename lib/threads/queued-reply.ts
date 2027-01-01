@@ -1,12 +1,12 @@
 import 'server-only'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { and, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { ActionFailureError } from '../action-error'
 import { agentRuns } from '../db/schema'
 import { writeTransaction } from '../operations/write-transaction'
-import { factoryReplyTarget, readQueuedControl } from '../tenant-data/standalone-replies'
+import { factoryReplyTarget, pendingReplyRows, readQueuedControl, replySlot } from '../tenant-data/standalone-replies'
 import { readOwnedThread, type OwnedThread } from '../thread-lifecycle-owner'
 
 export type QueueRow = {
@@ -25,23 +25,51 @@ export type QueueRow = {
   systemEvent: GitHubThreadEvent | null
 }
 
-// The root serializes claims, even across worker changes. A claim can be
-// replayed using only its original delivery target, mode and request key.
+// Claims and moves serialize on the same root, even across worker changes.
+async function lockQueueRoot(client: PoolClient, userId: string, chain: OwnedThread) {
+  const [root] = await drizzle(client).select({
+    workspaceId: agentRuns.workspaceId, threadReplacedBy: agentRuns.threadReplacedBy,
+    codexPlanEnabled: agentRuns.codexPlanEnabled,
+  }).from(agentRuns).where(and(
+    eq(agentRuns.id, chain.rootRunId), eq(agentRuns.userId, userId),
+    eq(agentRuns.threadId, chain.threadId),
+  )).for('update')
+  if (!root?.workspaceId || root.threadReplacedBy) throw new ActionFailureError('threadReplaced')
+  return { workspaceId: root.workspaceId, codexPlanEnabled: root.codexPlanEnabled }
+}
+
+export function moveQueuedReply(pool: Pool, userId: string, chain: OwnedThread, messageId: string,
+  action: 'moveUp' | 'moveDown', neighborToken: string) {
+  return writeTransaction(pool, async client => {
+    const root = await lockQueueRoot(client, userId, chain)
+    const args = [userId, root.workspaceId, chain.rootRunId, messageId, neighborToken]
+    // Lock both rows before checking adjacency. A concurrent cancellation must never leave a half-swap.
+    const pair = await client.query(`SELECT id FROM thread_queued_messages q
+      WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3
+        AND q.status='queued' AND q."systemEvent" IS NULL
+        AND (q.id=$4 OR coalesce(q."slotRevision",q.id)=$5) ORDER BY q.id FOR UPDATE`, args)
+    if (pair.rowCount !== 2) return 'tooLate' as const
+    // Rotate both revisions so a delayed retry cannot undo a later move back to the same slots.
+    const swapped = await client.query(`WITH visible AS (${pendingReplyRows})
+      UPDATE thread_queued_messages q SET ("slotAt","slotId","slotRevision") =
+        (coalesce(other."slotAt",other."createdAt"),coalesce(other."slotId",other.id),gen_random_uuid())
+      FROM thread_queued_messages other, visible v
+      WHERE v.id=$4 AND (CASE WHEN $6='moveUp' THEN v."moveUpToken" ELSE v."moveDownToken" END)=$5
+        AND q.id=ANY($7::uuid[]) AND other.id=ANY($7::uuid[]) AND q.id<>other.id`,
+      [...args, action, pair.rows.map(row => row.id)])
+    return swapped.rowCount === 2 ? 'moved' as const : 'tooLate' as const
+  })
+}
+
+// A claim can be replayed using only its original delivery target, mode and request key.
 export async function claimQueuedReply(pool: Pool, userId: string, chain: OwnedThread,
   options: { recoverOnly: boolean; failedThrough: number; sendNowId?: string }) {
   const { recoverOnly, failedThrough, sendNowId } = options
   return writeTransaction(pool, async client => {
-    const [root] = await drizzle(client).select({
-      workspaceId: agentRuns.workspaceId, threadReplacedBy: agentRuns.threadReplacedBy,
-      codexPlanEnabled: agentRuns.codexPlanEnabled,
-    }).from(agentRuns).where(and(
-      eq(agentRuns.id, chain.rootRunId), eq(agentRuns.userId, userId),
-      eq(agentRuns.threadId, chain.threadId),
-    )).for('update')
-    if (!root?.workspaceId || root.threadReplacedBy) throw new ActionFailureError('threadReplaced')
+    const root = await lockQueueRoot(client, userId, chain)
     const { rows: [inFlight] } = await client.query<QueueRow>(
-      `SELECT * FROM thread_queued_messages WHERE "userId"=$1 AND "workspaceId"=$2 AND "rootRunId"=$3
-         AND status='delivering' ORDER BY "createdAt",id LIMIT 1`, [userId, root.workspaceId, chain.rootRunId])
+      `SELECT * FROM thread_queued_messages q WHERE "userId"=$1 AND "workspaceId"=$2 AND "rootRunId"=$3
+         AND status='delivering' ORDER BY ${replySlot} LIMIT 1`, [userId, root.workspaceId, chain.rootRunId])
     if (inFlight) return !sendNowId || inFlight.id === sendNowId ? inFlight : undefined
     if (recoverOnly) return
     const current = await readOwnedThread(client, {
@@ -61,7 +89,7 @@ export async function claimQueuedReply(pool: Pool, userId: string, chain: OwnedT
       WHERE status='queued' AND id=(SELECT id FROM thread_queued_messages q WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3
         AND q.status='queued' AND ($4::uuid IS NULL OR (q.id=$4 AND q."systemEvent" IS NULL))
         AND (q."systemEvent" IS NOT NULL OR q."runId"=ANY($8::uuid[]))
-        AND ($7::boolean IS NOT TRUE OR q."systemEvent" IS NULL) ORDER BY q."createdAt",q.id LIMIT 1) RETURNING *`,
+        AND ($7::boolean IS NOT TRUE OR q."systemEvent" IS NULL) ORDER BY ${replySlot} LIMIT 1) RETURNING *`,
       [userId, root.workspaceId, chain.rootRunId, sendNowId ?? null, chain.latestRunId,
         sendNowId ? 'steer' : 'afterRun', root.codexPlanEnabled, eligibleRuns])
     return rows[0]
