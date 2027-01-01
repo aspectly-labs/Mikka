@@ -30,7 +30,7 @@ async function command<T>(input: Command, workspaceId?: string, finish?: (worksp
     if (actingContext.getStore()) throw new ActionFailureError('authRequired')
     const actor = await automationActor(workspaceId)
     const [{ chatBotId }, { executeScheduleCommand }] = await Promise.all([import('@/lib/coordinator/coordinator-bot'), import('@/lib/schedules/runtime')])
-    const coordinator = await chatBotId(actor.userId, null, actor.workspaceId, { backfill: false })
+    const coordinator = await chatBotId(actor.userId, null, actor.workspaceId)
     try {
       const result = await executeScheduleCommand(actor.userId, coordinator, undefined, input, { direct: true }) as T
       return finish ? await finish(actor.workspaceId, result) : result

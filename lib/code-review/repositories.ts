@@ -41,7 +41,7 @@ export async function saveReviewRepository(context: SettingsContext, raw: unknow
   return workspaceDb.transaction(async workspaceTx => {
     await requireWorkspace(workspaceTx, context.workspaceId, context.userId, true)
     if (input.enabled && !await repositoryAvailable(context.workspaceId, input.repository)) throw new WorkspaceError('botDefaultRepositoryUnavailable')
-    const coordinator = input.enabled ? await coordinatorBot(context.userId, context.workspaceId, { backfill: false }) : null
+    const coordinator = input.enabled ? await coordinatorBot(context.userId, context.workspaceId) : null
     const tx = await connectForCommitEffects(pool)
     try {
       await tx.query('BEGIN')
