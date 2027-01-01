@@ -143,7 +143,7 @@ export class ScheduleStore {
     await this.safeMessage(tx, actor.ownerId, cmd)
     if (cmd.action === 'list') return listSchedules(tx, actor, access, cmd)
     if (cmd.action === 'create') return createSchedule(host, tx, actor, cmd)
-    const row = (await tx.query<Schedule>('SELECT * FROM user_schedules WHERE id=$1 AND workspace_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE', [cmd.scheduleId, actor.workspaceId])).rows[0]
+    const row = (await tx.query<Schedule & { request_id: string }>('SELECT * FROM user_schedules WHERE id=$1 AND workspace_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE', [cmd.scheduleId, actor.workspaceId])).rows[0]
     if (!row) throw new ScheduleError('scheduleNotFound', 404)
     if (row.visibility === 'owner' && (row.owner_id !== actor.ownerId || row.bot_id !== actor.botId)) throw new ScheduleError('scheduleNotFound', 404)
     if (row.visibility === 'workspace' && !actor.workspaceId) throw new ScheduleError('scheduleNotFound', 404)
