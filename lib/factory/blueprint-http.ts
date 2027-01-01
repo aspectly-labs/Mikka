@@ -30,7 +30,7 @@ type BlueprintQuery = Pick<Pool, 'query'>
 type CoreBlueprintStageId = Exclude<FactoryPublicStage, 'completed' | 'cancelled'>
 interface StageCountBucket { active: number; waiting: number; failed: number; total: number }
 interface BlueprintStageRun {
-  id: string; issueId: string | null; threadId: string | null; title: string; stage: CoreBlueprintStageId
+  id: string; issueId: string | null; threadId: string | null; homeBotId: string | null; title: string; stage: CoreBlueprintStageId
   internalStage: FactoryStage; status: FactoryStatus; workStatus: UserWorkStatus; workerId: string | null; updatedAt: string
   transitionIds: string[]
 }
@@ -63,7 +63,7 @@ const flowFacts = z.object({
 const count = { cnt: z.number().int().positive() }
 const stageAggRowSchema = flowFacts.extend(count)
 const recentFields = {
-  id: z.uuid(), issueId: z.uuid().nullable(), threadId: z.uuid().nullable(), title: z.string(),
+  id: z.uuid(), issueId: z.uuid().nullable(), threadId: z.uuid().nullable(), homeBotId: z.uuid().nullable(), title: z.string(),
   workerId: z.string().max(64).nullable(), updatedAt: timestamp,
   transitionIds: z.array(z.string().max(80)).max(64),
 }
@@ -89,6 +89,7 @@ authorized AS (
     t."sourceEventId", CASE WHEN t."issueId" IS NOT NULL THEN i.status END AS "issueStatus",
     t.stage, CASE WHEN ${sql.raw(directTurnOffline)} THEN 'blocked' ELSE t.status END AS status,
     t.outcome, t.entrypoint, t.delegated, t."issueId" IS NULL AS "threadOnly",
+    CASE WHEN th.kind='bot_home' THEN th.bot_id END AS "homeBotId",
     t."updatedAt", th.title AS "threadTitle", i.title AS "issueTitle",
     ${sql.raw(issueTurnState)} AS "turnKind", turn."updatedAt" AS "turnSince",
     (SELECT min(q."updatedAt") FROM factory_questions q
@@ -131,7 +132,7 @@ stage_agg AS (
   FROM scoped_tasks GROUP BY stage, status, outcome, "threadOnly", entrypoint, delegated, merged, "mergeIssue", accepted, ("questionSince" IS NULL), "turnKind"
 ),
 recent AS (
-  SELECT t.id, t."issueId", coalesce(t."threadId", work.thread_id) AS "threadId",
+  SELECT t.id, t."issueId", t."homeBotId", coalesce(t."threadId", work.thread_id) AS "threadId",
     left(coalesce(work.title, nullif(t."threadTitle",''), t."issueTitle", ''), 200) AS title,
     t.stage, t.status, t.outcome, t."threadOnly", t.entrypoint, t.delegated, t.merged, t."mergeIssue", t.accepted, t."questionSince", t."turnKind", t."turnSince", t."updatedAt",
     ARRAY(
@@ -227,7 +228,7 @@ export async function readWorkspaceBlueprints(pool: BlueprintQuery, rawScope: Bl
   const recentRuns: BlueprintStageRun[] = recentRows.map(row => {
     const { stage, workStatus } = projectStage(row)
     return {
-      id: row.id, issueId: row.issueId, threadId: row.threadId, title: row.title,
+      id: row.id, issueId: row.issueId, threadId: row.threadId, homeBotId: row.homeBotId, title: row.title,
       stage, internalStage: row.stage, status: row.status, workStatus,
       transitionIds: row.transitionIds,
       workerId: row.workerId === BUILTIN_AGENT_PROFILE_ID || (!row.workerId && !row.threadOnly && workStatus === 'working')
