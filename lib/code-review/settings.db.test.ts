@@ -162,13 +162,17 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
   const created = await saveRepository({ repository })
   assert.equal(created.status, 200, JSON.stringify(await created.clone().json()))
   let schedule = await readSchedule()
-  const reviewTarget = async (deleted = false) => {
+  const actor = { ownerId: owner, workspaceId, botId: null, direct: true as const }
+  const runNow = (item: Pick<Schedule, 'id' | 'version'>) => runtime.schedules().command(actor,
+    { action: 'run_now', scheduleId: item.id, version: item.version, requestId: randomUUID() })
+  const reviewTarget = async (deleted = false, scheduleId = schedule.id) => {
     const result = await runtime.schedules().command({ ownerId: member, workspaceId, botId: null, direct: true },
-      { action: 'list', scheduleId: schedule.id, deleted })
+      { action: 'list', scheduleId, deleted })
     assert.ok('schedules' in result)
     return result.schedules[0]?.code_review
   }
   assert.deepEqual(await reviewTarget(), { repository, enabled: true })
+  await assert.rejects(runNow(schedule), { code: 'scheduleDispatchUnavailable', status: 403 })
   assert.equal(schedule.owner_id, owner)
   assert.equal(schedule.definition.timing.kind, 'manual')
   assert.equal(schedule.definition.task.kind, 'dispatch_task')
@@ -369,7 +373,7 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
     assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' })
     await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleDispatchUnavailable/)
     assert.equal((await repositories.DELETE(request(path, 'DELETE', { repository }), context())).status, 200)
-    const deleted = (await pool.query('SELECT status,status_before_delete FROM user_schedules WHERE id=$1', [schedule.id])).rows[0]
+    const deleted = (await pool.query('SELECT status,status_before_delete,version FROM user_schedules WHERE id=$1', [schedule.id])).rows[0]
     assert.equal(deleted.status, 'cancelled')
     assert.equal(await reviewTarget(true), 'unavailable')
     assert.ok(deleted.status_before_delete, 'the native automation preserves its deletion history')
@@ -377,6 +381,22 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
     assert.deepEqual(await reviewGitHubCall(owner, caller, call, execute), { error: 'githubActionDenied' }, 'deletion does not turn an old managed request into an unrestricted GitHub call')
     assert.deepEqual(await reviewGitHubCall(owner, { ...caller, sourceEventId: followUp }, call, execute), { error: 'githubActionDenied' }, 'a continuation keeps its original managed authority after deletion')
     assert.equal(written, 1)
+
+    const restored = await runtime.schedules().command(actor, { action: 'restore', scheduleId: schedule.id, version: deleted.version })
+    assert.ok('schedule' in restored && restored.schedule)
+    const resumed = await runtime.schedules().command(actor, { action: 'resume', scheduleId: schedule.id, version: restored.schedule.version })
+    assert.ok('schedule' in resumed && resumed.schedule)
+    assert.equal(resumed.schedule.status, 'active')
+    assert.equal(await reviewTarget(), 'unavailable')
+    await assert.rejects(runNow(resumed.schedule), { code: 'scheduleDispatchUnavailable', status: 403 })
+
+    const ordinarySchedule = await runtime.schedules().command(actor, {
+      action: 'create', requestId: randomUUID(), definition: schedule.definition,
+    })
+    assert.ok('schedule' in ordinarySchedule && ordinarySchedule.schedule)
+    assert.equal(await reviewTarget(false, ordinarySchedule.schedule.id), null)
+    const queued = await runNow(ordinarySchedule.schedule)
+    assert.ok('occurrence' in queued && queued.occurrence.status === 'pending')
   } finally {
     await (await import('@/lib/builtin-gateway/runtime')).builtinGateway()?.stop()
     globalThis.fetch = prevFetch
