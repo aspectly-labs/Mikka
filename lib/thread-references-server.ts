@@ -54,9 +54,11 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
         }
         case 'bot': {
           if (!workspaceId || !z.guid().safeParse(ref.id).success) return broken(ref)
-          const { resolveMessageReferences } = await import('./message-references')
-          const [bot] = await resolveMessageReferences({ userId: ownerId, workspaceId }, `[[bot:${ref.id}]]`)
-          return bot?.title ? { ...ref, state: 'ok', title: bot.title, detail: 'active' } : broken(ref)
+          const { withConversationWorkspace } = await import('./conversation-workspace')
+          const result = await withConversationWorkspace(ownerId, workspaceId, () => database.query<{ name: string; archivedAt: Date | null }>(
+            'SELECT name,"archivedAt" FROM bots WHERE id=$1 AND "workspaceId"=$2 AND "ownerId"=$3', [ref.id, workspaceId, ownerId]))
+          const bot = result?.rows[0]
+          return bot ? { ...ref, state: 'ok', title: bot.name, detail: bot.archivedAt ? 'archived' : 'active' } : broken(ref)
         }
         case 'file': {
           const { rows: [row] } = await database.query<{ files: { path?: string; range?: { startLine?: number; endLine?: number } }[] }>(
@@ -139,6 +141,7 @@ export async function resolveStructuredMentions(
         case 'thread':
         case 'bot': {
           const [res] = await resolveThreadReferences(database, ownerId, workspaceId, [{ type: m.kind, id: m.id }])
+          if (m.kind === 'bot' && res?.detail !== 'active') return fail
           return res ? { kind: m.kind, id: m.id, state: res.state, title: res.title, detail: res.detail } : fail
         }
         case 'file': {
