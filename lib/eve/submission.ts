@@ -215,7 +215,10 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
       // Check admitted events under the same lock as a normal submission.
       // The next message can be accepted before its transcript row exists.
       const { rows: [latest] } = await db.execute(sql`SELECT latest.id
-        FROM (SELECT id FROM coordinator_events WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND kind='user_message' ORDER BY "createdAt" DESC,id DESC LIMIT 1) latest
+        FROM (SELECT id FROM coordinator_events
+          WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid
+            AND kind='user_message' AND NOT payload ? 'threadSubmission'
+          ORDER BY "createdAt" DESC,id DESC LIMIT 1) latest
         WHERE EXISTS (
           SELECT 1 FROM coordinator_messages m WHERE m."userId"=${scope.ownerId} AND m."botId"=${scope.botId}::uuid
             AND m.position=${product.retryOf} AND m.message->>'role'='user'
