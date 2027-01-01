@@ -15,7 +15,7 @@ let sessionReads = 0
 let revoked = false
 let sendFails = false
 let refusalReason: string | undefined
-let refusal: 'messageRequired' | 'validationGeneric' | 'threadReplaced' | 'threadModelUnavailable' | undefined
+let refusal: 'messageRequired' | 'validationGeneric' | 'referenceBroken' | 'threadReplaced' | 'threadModelUnavailable' | undefined
 let savedPlanReceipt: { sessionId: string; deliveryId: string } | undefined
 let scopeReadFailure: Error | undefined
 let taskWorkspaceError: Error | undefined
@@ -235,7 +235,7 @@ test('model admission returns only known billing reasons without sending a turn'
 })
 
 test('native admission exposes typed planning validation errors without sending a turn', async () => {
-  for (const code of ['messageRequired', 'validationGeneric'] as const) {
+  for (const code of ['messageRequired', 'validationGeneric', 'referenceBroken'] as const) {
     refusal = code
     const response = await sendRoute.handler(request(sessionId, {}, '/plan'), args)
     assert.equal(response.status, 400)
