@@ -42,9 +42,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
   const other = await seedWorkspace(pool, outsider, [{ userId: outsider, role: 'admin' }])
   const me = { ownerId: owner, workspaceId: ws.id }
   const actor = { userId: owner, workspaceId: ws.id }
-  // Created a moment apart: the oldest live Environment is the workspace default.
   const defaultEnv = await environment(ws.id, 'Default', ['v2/github.com/acme/web'])
-  await new Promise(resolve => setTimeout(resolve, 5))
   const apiEnv = await environment(ws.id, 'API', ['v2/github.com/acme/api', 'v2/github.com/acme/shared'])
   const archivedEnv = await environment(ws.id, 'Old', [], true)
   const foreignEnv = await environment(other.id, 'Theirs', [])
@@ -52,7 +50,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
   await t.test('Bot creation commits inherited and explicit visibility and rejects disallowed private work', async () => {
     const { writeSettings } = await import('../lib/settings/store')
     const settings = { userId: owner, workspaceId: ws.id }
-    const look = { color: 'encre', shape: 'cercle' }
+    const look = { environmentId: defaultEnv, color: 'encre', shape: 'cercle' }
     const set = (values: Record<string, boolean | string | null>) => writeSettings(settings, 'workspace', { values })
     await set({ newWorkVisibility: 'shared' })
     try {
@@ -75,38 +73,74 @@ test('bot settings', { skip: !dbUrl }, async t => {
   await t.test('the computer tool creates an ordinary bound Bot and replays only its own request', async () => {
     const { ComputerStore } = await import('../lib/computer/store')
     const store = new ComputerStore(pool), id = randomUUID()
-    const result = await store.createBot(actor, 'Computer work', { id })
+    const result = await store.createBot(actor, 'Computer work', { id, environmentId: defaultEnv })
     assert.equal(result.id, id)
     assert.equal((await row(id)).environmentId, defaultEnv)
-    assert.deepEqual(await store.createBot(actor, 'Computer work', { id }), result)
-    await assert.rejects(store.createBot(actor, 'Changed name', { id }), { status: 409 })
-    await assert.rejects(store.createBot({ userId: outsider, workspaceId: other.id }, 'Computer work', { id }))
+    assert.deepEqual(await store.createBot(actor, 'Computer work', { id, environmentId: defaultEnv }), result)
+    await assert.rejects(store.createBot(actor, 'Changed name', { id, environmentId: defaultEnv }), { status: 409 })
+    await assert.rejects(store.createBot(actor, 'Computer work', { id, environmentId: apiEnv }), { status: 409 })
+    await assert.rejects(store.createBot({ userId: outsider, workspaceId: other.id }, 'Computer work', { id, environmentId: foreignEnv }))
   })
 
   await t.test('a new Bot binds an Environment and never writes the retired repository', async () => {
-    const plain = await createOwnedBot(me, { name: 'Plain', color: 'encre', shape: 'cercle' })
-    assert.equal((await row(plain.id)).environmentId, defaultEnv, 'no choice: the workspace default')
+    const sharedKey = 'v2/github.com/acme/shared'
+    const another = await environment(ws.id, 'Other shared checkout', [sharedKey])
+    const input = { name: 'Ambiguous', shape: 'cercle', repository: 'acme/shared' }
+    await rejects(createOwnedBot(me, input), 'botEnvironmentUnavailable')
+    await rejects(createOwnedBot(me, { name: 'Missing', shape: 'cercle' }), 'botEnvironmentUnavailable')
+    const plain = await createOwnedBot(me, { name: 'Plain', shape: 'cercle', environmentId: another })
+    assert.equal((await row(plain.id)).environmentId, another)
     assert.equal((await row(plain.id)).repository, null)
     assert.equal(plain.factoryName, 'Plain')
     const picked = await createOwnedBot(me, { name: 'Picked', color: 'encre', shape: 'cercle', environmentId: apiEnv })
     assert.equal((await row(picked.id)).environmentId, apiEnv)
-    assert.equal(await botRepository({ workspaceId: ws.id, environmentId: apiEnv, repository: 'acme/legacy' }), 'v2/github.com/acme/api', 'the Environment wins over the retired value')
-    assert.equal(await botRepository({ workspaceId: ws.id, environmentId: archivedEnv, repository: 'acme/legacy' }), 'acme/legacy', 'a gone Environment falls back until the backfill')
+    assert.equal(await botRepository({ workspaceId: ws.id, environmentId: apiEnv }), 'v2/github.com/acme/api')
+    await rejects(botRepository({ workspaceId: ws.id, environmentId: archivedEnv }), 'botEnvironmentUnavailable')
+    await rejects(botRepository({ workspaceId: ws.id, environmentId: null }), 'botEnvironmentUnavailable')
     await rejects(createOwnedBot(me, { name: 'Archived', color: 'encre', shape: 'cercle', environmentId: archivedEnv }), 'botEnvironmentUnavailable')
     await rejects(createOwnedBot(me, { name: 'Foreign', color: 'encre', shape: 'cercle', environmentId: foreignEnv }), 'botEnvironmentUnavailable')
     assert.equal((await pool.query('select count(*)::int as n from bots where name in ($1,$2) and "workspaceId"=$3', ['Archived', 'Foreign', ws.id])).rows[0].n, 0)
   })
 
-  await t.test('a workspace with no Environment gets a Default one, once, with its history', async () => {
+  await t.test('only first-use onboarding creates a paired empty Environment, once under concurrent requests', async () => {
+    const { ensureCoordinatorBot } = await import('../lib/computer/auto-runtime')
     const empty = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: member, role: 'member' }])
-    const first = await createOwnedBot({ ownerId: member, workspaceId: empty.id }, { name: 'First', color: 'encre', shape: 'cercle' })
-    const made = (await row(first.id)).environmentId
-    assert.ok(made, 'any member\'s new Bot gets an Environment')
-    assert.deepEqual((await pool.query(`select name,"createdBy" from workspace_environments where id=$1`, [made])).rows[0], { name: 'Default', createdBy: member })
+    const who = { userId: owner, workspaceId: empty.id }
+    await rejects(ensureCoordinatorBot(pool, { userId: member, workspaceId: empty.id }), 'botNotFound')
+    await rejects(createOwnedBot({ ownerId: member, workspaceId: empty.id }, { name: 'First', shape: 'cercle' }), 'botEnvironmentUnavailable')
+    await rejects(createOwnedBot({ ownerId: member, workspaceId: empty.id },
+      { name: 'Denied seed', shape: 'cercle', visibility: 'private', subscribers: [owner] }, { seed: true }), 'botSubscriberNoAccess')
+    const { withWorkspaceConnection } = await import('../lib/workspace-db')
+    const { COMMIT_EXECUTOR } = await import('../lib/db/commit-effects')
+    await withWorkspaceConnection(async () => {
+      const client = Reflect.get(workspacePool, COMMIT_EXECUTOR) as import('pg').PoolClient
+      const query = client.query
+      const failure = new Error('workspace commit failed')
+      const fault = t.mock.method(client, 'query', (...args: unknown[]) => {
+        const statement = typeof args[0] === 'string' ? args[0] : (args[0] as { text: string }).text
+        if (/^commit$/i.test(statement)) throw failure
+        return Reflect.apply(query, client, args)
+      })
+      try { await assert.rejects(ensureCoordinatorBot(pool, who), (error: unknown) => error === failure || error instanceof Error && error.cause === failure) }
+      finally { fault.mock.restore() }
+    })
+    const count = async () => (await pool.query(`select
+      (select count(*)::int from workspace_environments where "workspaceId"=$1) as environments,
+      (select count(*)::int from bots where "workspaceId"=$1) as bots`, [empty.id])).rows[0]
+    assert.deepEqual(await count(), { environments: 0, bots: 0 })
+    const { db, withDatabaseTransaction } = await import('../lib/db')
+    await assert.rejects(db.transaction(tx => withDatabaseTransaction(tx, async () => {
+      await ensureCoordinatorBot(pool, who)
+      throw new Error('app rolled back')
+    })), /app rolled back/)
+    assert.deepEqual(await count(), { environments: 1, bots: 0 })
+    const [first, second] = await Promise.all([ensureCoordinatorBot(pool, who), ensureCoordinatorBot(pool, who)])
+    assert.equal(first, second)
+    assert.equal(await ensureCoordinatorBot(pool, who), first)
+    const made = (await row(first)).environmentId
+    assert.ok(made)
+    assert.deepEqual((await pool.query(`select id,"createdBy",configuration->'repositoryKeys' as keys from workspace_environments where "workspaceId"=$1`, [empty.id])).rows, [{ id: made, createdBy: owner, keys: [] }])
     assert.equal((await pool.query(`select count(*)::int as n from workspace_resource_events where "resourceId"=$1 and kind='environment.saved'`, [made])).rows[0].n, 1)
-    const second = await createOwnedBot({ ownerId: owner, workspaceId: empty.id }, { name: 'Second', color: 'encre', shape: 'cercle' })
-    assert.equal((await row(second.id)).environmentId, made, 'the next Bot reuses it')
-    assert.equal((await pool.query(`select count(*)::int as n from workspace_environments where "workspaceId"=$1`, [empty.id])).rows[0].n, 1)
   })
 
   await t.test('binding an Environment needs the binder to reach it', async () => {
@@ -122,7 +156,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
   })
 
   await t.test('alias: lowercase, unique in the workspace, cleared with null', async () => {
-    const a = await createOwnedBot(me, { name: 'Alias A', color: 'encre', shape: 'cercle', alias: 'Release' })
+    const a = await createOwnedBot(me, { environmentId: defaultEnv, name: 'Alias A', color: 'encre', shape: 'cercle', alias: 'Release' })
     assert.equal((await row(a.id)).alias, 'release')
     const b = await seedBot(pool, ws.id, member, 'Alias B')
     await rejects(updateOwnedBot({ ownerId: member, workspaceId: ws.id }, { botId: b, alias: 'RELEASE' }), 'botAliasTaken')
@@ -327,7 +361,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
   })
 
   await t.test('access, followers and the Coordinator', async () => {
-    const bot = (await createOwnedBot(me, { name: 'Shared', color: 'encre', shape: 'cercle' })).id
+    const bot = (await createOwnedBot(me, { environmentId: defaultEnv, name: 'Shared', color: 'encre', shape: 'cercle' })).id
     const memberActor = { userId: member, workspaceId: ws.id }
     await rejects(access.followBot(memberActor, bot, true), 'botNotFound')
     await rejects(access.setBotSubscribers(actor, bot, [member]), 'botSubscriberNoAccess')
@@ -339,8 +373,8 @@ test('bot settings', { skip: !dbUrl }, async t => {
     await rejects(access.setBotVisibility(memberActor, bot, 'private'), 'botNotFound')
     // Private again: followers who can no longer find it go.
     assert.deepEqual((await access.setBotVisibility(actor, bot, 'private')).subscribers, [])
-    await rejects(createOwnedBot(me, { name: 'Early follower', color: 'encre', shape: 'cercle', subscribers: [member] }), 'botSubscriberNoAccess')
-    const created = await createOwnedBot(me, { name: 'Born shared', color: 'encre', shape: 'cercle', visibility: 'shared', subscribers: [member] })
+    await rejects(createOwnedBot(me, { environmentId: defaultEnv, name: 'Early follower', color: 'encre', shape: 'cercle', subscribers: [member] }), 'botSubscriberNoAccess')
+    const created = await createOwnedBot(me, { environmentId: defaultEnv, name: 'Born shared', color: 'encre', shape: 'cercle', visibility: 'shared', subscribers: [member] })
     assert.deepEqual(await access.botAccess(actor, created.id), { visibility: 'shared', ownerId: owner, subscribers: [member] })
     // The sidebar's row menu reads each Bot's access and Environment from the owner's list (Share ›, Move to ›).
     const { listOwnerBots } = await import('../lib/coordinator/coordinator-bot')
@@ -352,7 +386,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
     const personal = { id: randomUUID() }
     await pool.query(`insert into mikka_workspaces (id,"userId",name,slug,kind) values ($1,$2,'Solo',$3,'personal')`, [personal.id, member, `ws-${personal.id.slice(0, 8)}`])
     await pool.query(`insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,$2,$3,'admin','active')`, [personal.id, member, `${member}@example.invalid`])
-    await rejects(createOwnedBot({ ownerId: member, workspaceId: personal.id }, { name: 'Solo', color: 'encre', shape: 'cercle', visibility: 'shared' }), 'botShareUnavailable')
+    await rejects(createOwnedBot({ ownerId: member, workspaceId: personal.id }, { name: 'Solo', environmentId: await environment(personal.id, 'Solo', []), color: 'encre', shape: 'cercle', visibility: 'shared' }), 'botShareUnavailable')
     // listOwnerBots above made the owner's Coordinator here.
     const coordinator = listed.find(item => item.coordinator)!.id
     assert.equal((await access.setBotVisibility(actor, coordinator, 'shared')).visibility, 'shared')
@@ -363,7 +397,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
   await t.test('transfer hands the Bot and its access policy to another member', async () => {
     const planner = await createWorkspaceWorker(profiles, me, { name: 'Scoped plan', capabilityRole: 'analyst' })
     const worker = await createWorkspaceWorker(profiles, me, { name: 'Scoped implementation' })
-    const bot = (await createOwnedBot(me, { name: 'Handed', color: 'encre', shape: 'cercle', visibility: 'shared', subscribers: [member],
+    const bot = (await createOwnedBot(me, { environmentId: defaultEnv, name: 'Handed', color: 'encre', shape: 'cercle', visibility: 'shared', subscribers: [member],
       defaultPlannerId: planner.id, defaultProfileId: worker.id })).id
     await rejects(access.transferBotOwnership(actor, bot, outsider), 'workspaceAccessDenied')
     assert.deepEqual(await access.transferBotOwnership(actor, bot, member), { id: bot, ownerId: member })

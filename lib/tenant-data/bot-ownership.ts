@@ -39,7 +39,7 @@ export async function readOwnedBotConfiguration(q: Query, owner: Owner, botId: s
 }
 
 export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: string, lock?: 'share') {
-  const { rows: [bot] } = await rows<{environmentId: string | null; repository: string | null}>(q, sql`SELECT "environmentId",repository FROM ${bots}
+  const { rows: [bot] } = await rows<{environmentId: string | null}>(q, sql`SELECT "environmentId" FROM ${bots}
     WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid AND "archivedAt" IS NULL${lock === 'share' ? sql` FOR SHARE` : sql``}`)
   return bot
 }

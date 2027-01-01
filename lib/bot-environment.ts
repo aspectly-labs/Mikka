@@ -1,15 +1,11 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
-import { projectBotDispatchEnvironment } from '@/lib/bot-projection'
-import { legacyRepositoryKey } from '@/lib/bot-settings'
 import { workspaceDb } from '@/lib/workspace-db'
 
 export interface BotEnvironmentRef {
   workspaceId: string
   environmentId: string | null
-  /** Retired column (drizzle/20261120044916): read only when the Bot has no Environment yet. */
-  repository: string | null
 }
 
 /** Called only when neither the user nor an existing task supplied a repository. */
@@ -33,42 +29,18 @@ async function environmentRepositories(workspaceId: string, environmentId: strin
   return keysOf(row.repositoryKeys)
 }
 
-/** The workspace's live shared Environments, oldest first: the first is the workspace default (scripts/bot-environment-backfill.mjs).
- * A Bot works for the whole workspace, so a personal 「仅我」 environment is never one of its options. */
+// A personal Environment can never be shared by a workspace Bot.
 export async function botEnvironmentOptions(workspaceId: string): Promise<BotEnvironmentOption[]> {
   const { rows } = await workspaceDb.execute<{ id: string; name: string; repositoryKeys: unknown }>(sql`select id,name,configuration->'repositoryKeys' as "repositoryKeys"
     from workspace_environments where "workspaceId"=${workspaceId} and "archivedAt" is null and scope='workspace' order by "createdAt",id`)
   return rows.map(row => ({ id: row.id, name: row.name, repositoryKeys: keysOf(row.repositoryKeys) }))
 }
 
-/**
- * The Environment a new Bot binds when the person picked none: the oldest one
- * listing `repository` (an older client's 仓库 choice or the workspace's 新 Bot
- * 默认值), else the workspace default. A workspace with no Environment gets a
- * Default one now, listing that repository, so a new Bot always has one
- * (lib/project-resources/store.ts ensureBotEnvironment).
- */
-export async function defaultBotEnvironment(ownerId: string, workspaceId: string, repository?: string | null): Promise<string> {
-  const options = await botEnvironmentOptions(workspaceId)
-  const key = legacyRepositoryKey(repository)
-  const chosen = (key ? options.find(option => option.repositoryKeys.includes(key)) : undefined)?.id ?? options[0]?.id
-  if (chosen) return chosen
-  const { ensureBotEnvironment } = await import('@/lib/project-resources/store')
-  return ensureBotEnvironment(ownerId, workspaceId, 'Default', key ? [key] : [])
-}
-
-/**
- * The repository a Bot's work starts in: its Environment's first repository.
- * A Bot not yet moved to an Environment, or whose Environment is gone, keeps
- * its retired `repository` value until scripts/bot-environment-backfill.mjs runs.
- */
+// An empty live Environment allows repository-free work. A missing binding does not.
 export async function botRepository(bot: BotEnvironmentRef): Promise<string | null> {
-  const effective = projectBotDispatchEnvironment(bot)
-  if (effective.environmentId) {
-    const keys = await environmentRepositories(bot.workspaceId, effective.environmentId)
-    if (keys) return keys[0] ?? null
-  }
-  return effective.repository
+  const keys = bot.environmentId && await environmentRepositories(bot.workspaceId, bot.environmentId)
+  if (!keys) throw new ActionFailureError('botEnvironmentUnavailable')
+  return keys[0] ?? null
 }
 
 /**

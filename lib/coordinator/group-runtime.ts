@@ -1,4 +1,5 @@
 import 'server-only'
+import { ActionFailureError } from '@/lib/action-error'
 import { hostedModel } from '@/lib/abuse/model'
 import { hostedBillingScope } from '@/lib/abuse/context'
 import { CodedError } from '@mikka/protocol/coded-error'
@@ -40,7 +41,13 @@ export const groupRuntime: GroupRuntime = {
       const { agentProfileDispatchAvailability }=await import('@/lib/factory/agent-profile')
       return withDatabaseClient(client,async()=>{
         const executionBotId=bot.ownerId===ownerId ? bot.id : await (await import('./coordinator-bot')).chatBotId(ownerId,null,workspaceId)
-        const repository=await (await import('@/lib/bot-environment')).botRepository({workspaceId,environmentId:bot.environmentId,repository:bot.repository})
+        let repository: string | null
+        try {
+          repository = await (await import('@/lib/bot-environment')).botRepository({ workspaceId, environmentId: bot.environmentId })
+        } catch (error) {
+          if (error instanceof ActionFailureError && error.code === 'botEnvironmentUnavailable') return { available: false, reason: error.code }
+          throw error
+        }
         const key=JSON.stringify([executionBotId,repository])
         const cached=availability.get(key)
         if (cached) return cached

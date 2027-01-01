@@ -51,7 +51,6 @@ const VALIDATION_ACTION_CODES = new Set([
   'validationNameRequired',
   'validationGeneric',
   'botEnvironmentUnavailable',
-  'botDefaultRepositoryUnavailable',
 ])
 
 function handleStoreError(error: unknown, requestId: string): Response {
@@ -114,12 +113,9 @@ export const POST = defineRoute<'session', 'member', Record<string, string>, unk
     const actor = { userId: user.id, workspaceId: workspace.id }
     const derivedId = idempotencyKey ? deriveScopedRequestUuid(user.id, workspace.id, idempotencyKey) : undefined
     try {
-      const created = derivedId === undefined && body.visibility === undefined
-        ? await getStore().createBot(actor, body.name)
-        : await getStore().createBot(actor, body.name, {
-            ...(derivedId !== undefined ? { id: derivedId } : {}),
-            ...(body.visibility !== undefined ? { visibility: body.visibility } : {}),
-          })
+      const created = await getStore().createBot(actor, body.name, {
+        environmentId: body.environmentId, id: derivedId, visibility: body.visibility,
+      })
       return routeJson(created, 201)
     } catch (error) {
       return handleStoreError(error, requestId)

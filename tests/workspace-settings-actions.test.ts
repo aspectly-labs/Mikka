@@ -19,6 +19,7 @@ const auditContext = { ip: null, geoCity: null, geoCountry: null, geoRegion: nul
 const cookieJar = new Map<string, string>()
 let failure: Error | null = null
 const actor = { userId: 'admin-1', email: 'a@example.invalid', name: 'A', workspaceId: '11111111-1111-4111-8111-111111111111', role: 'admin' as const }
+const environmentId = '33333333-3333-4333-8333-333333333333'
 const teamId = '44444444-4444-4444-8444-444444444444'
 const auditId = '55555555-5555-4555-8555-555555555555'
 const emptyTeamImpact = { teamId, name: 'Platform', tasks: 0, projects: 0, runs: 0, pullRequests: 0, archivedAt: null, canDelete: true, recovery: 'restore_archive' as const }
@@ -76,6 +77,12 @@ before(async () => {
   mock.module('@/lib/issue-access', { namedExports: { requireUser: async () => ({ id: actor.userId, email: actor.email, name: actor.name, [tokenWorkspace]: tokenWorkspaceId }) } })
   mock.module('@/lib/workspace-db', { namedExports: { workspaceDb: {
     transaction: async (work: (tx: unknown) => Promise<unknown>) => work({
+      execute: async (statement: SQL) => {
+        const query = dialect.sqlToQuery(statement)
+        assert.match(query.sql, /from workspace_environments/)
+        assert.deepEqual(query.params, [environmentId, actor.workspaceId])
+        return { rowCount: 1 }
+      },
       select: (fields: Record<string, unknown>) => {
         const chain = { from: () => chain, leftJoin: () => chain, where: () => chain, for: async () => 'ownerId' in fields
           ? [{ id: actor.workspaceId, kind: 'team', ownerId: actor.userId }]
@@ -83,8 +90,6 @@ before(async () => {
         return chain
       },
     }),
-    // The workspace's Environments a new Bot binds (lib/bot-environment.ts): the default first, then the one listing acme/app.
-    execute: async () => ({ rows: [{ id: 'env-default', name: 'Default', repositoryKeys: ['v2/github.com/acme/other'] }, { id: 'env-app', name: 'App', repositoryKeys: ['v2/github.com/acme/app'] }] }),
     select: (fields: Record<string, unknown>) => {
       assert.deepEqual(Object.keys(fields), ['workspaceId'])
       assert.equal(fields.workspaceId, teams.workspaceId)
@@ -161,7 +166,6 @@ before(async () => {
     workspaceBotDefaults: async (workspaceId: string) => { calls.push(['workspaceBotDefaults', workspaceId]); return defaults },
     botDefaultOptions: respond('botDefaultOptions', { defaultModel: 'codex', defaultRepository: null, models: ['mikka', 'codex', 'claude'], repositories: ['acme/app'] }),
     saveBotDefaults: respond('saveBotDefaults', { defaultModel: 'claude', defaultRepository: null }),
-    repositoryAvailable: async (workspaceId: string, repository: string) => { calls.push(['repositoryAvailable', workspaceId, repository]); return repository === 'acme/app' },
     workspaceBots: respond('workspaceBots', [{ id: 'b', name: 'Bot', status: 'running', runningThreads: 2 }]),
     BotDefaultsConflictError: class extends WorkspaceError {},
   } })
@@ -254,35 +258,30 @@ test('team lifecycle actions refuse a PAT bound to a different workspace before 
   assert.deepEqual(relevant(), [['teamWorkspace', teamId], ['teamWorkspace', teamId]])
 })
 
-test('createBot uses the workspace defaults only for omitted fields', async () => {
+test('createBot uses only the workspace model default and keeps the chosen Environment', async () => {
   reset(); inserted.length = 0
-  await botActions.createBot({ name: 'Scout', color: 'encre', shape: 'cercle' })
+  await botActions.createBot({ environmentId, name: 'Scout', color: 'encre', shape: 'cercle' })
   assert.equal(inserted[0].model, 'codex')
-  // The retired repository is never written: the Bot binds the Environment that lists the default repository.
   assert.equal(inserted[0].repository, undefined)
-  assert.equal(inserted[0].environmentId, 'env-app')
+  assert.equal(inserted[0].environmentId, environmentId)
   assert.equal(inserted[0].workspaceId, actor.workspaceId)
-  await botActions.createBot({ name: 'Scout 2', color: 'encre', shape: 'cercle', model: 'mikka', repository: null })
+  await botActions.createBot({ environmentId, name: 'Scout 2', color: 'encre', shape: 'cercle', model: 'mikka' })
   assert.equal(inserted[1].model, 'mikka')
-  assert.equal(inserted[1].environmentId, 'env-default', 'no repository: the workspace default Environment')
+  assert.equal(inserted[1].environmentId, environmentId)
   assert.equal(calls.filter(call => call[0] === 'workspaceBotDefaults').length, 1, 'explicit values skip the defaults read')
   defaults = { defaultModel: null, defaultRepository: null }
-  await botActions.createBot({ name: 'Scout 3', color: 'encre', shape: 'cercle' })
+  await botActions.createBot({ environmentId, name: 'Scout 3', color: 'encre', shape: 'cercle' })
   assert.equal(inserted[2].model, null)
   await import('../lib/live/notify')
   assert.ok(scheduledLive.length > 0, 'committed Bot creations register live work')
   await assert.rejects(botActions.createBot({ name: 'Bad', color: 'encre', shape: 'cercle', model: 'gpt-x' }), /validationGeneric/)
 })
 
-test('createBot refuses a repository the workspace has not installed', async () => {
+test('createBot rejects an omitted Environment before writing or publishing', async () => {
   reset(); inserted.length = 0
-  await botActions.createBot({ name: 'Scout', color: 'encre', shape: 'cercle', repository: 'acme/app' })
-  assert.equal(inserted[0].environmentId, 'env-app', 'an older client\'s repository binds the Environment that lists it')
-  await assert.rejects(botActions.createBot({ name: 'Elsewhere', color: 'encre', shape: 'cercle', repository: 'other/secret' }), /botDefaultRepositoryUnavailable/)
-  assert.equal(inserted.length, 1)
-  assert.deepEqual(calls.filter(call => call[0] === 'repositoryAvailable').map(call => call[2]), ['acme/app', 'other/secret'])
-  await import('../lib/live/notify')
-  assert.equal(scheduledLive.length, 1, 'only the accepted Bot creation registers live work')
+  await assert.rejects(botActions.createBot({ name: 'Scout', shape: 'cercle' }), /botEnvironmentUnavailable/)
+  assert.equal(inserted.length, 0)
+  assert.equal(scheduledLive.length, 0)
 })
 
 test('the Bot list for a shown workspace is read from that workspace, not the session active one', async () => {

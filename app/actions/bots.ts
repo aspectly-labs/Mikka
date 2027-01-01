@@ -88,7 +88,7 @@ export async function getBotSettings(botId: string, workspaceId?: string): Promi
   })
 }
 
-/** The Environments a Bot can work in here, the workspace default first. */
+/** The live shared Environments a Bot can work in here. */
 export async function listBotEnvironments(workspaceId?: string): Promise<ActionResult<{ environments: import('@/lib/bot-environment').BotEnvironmentOption[]; shareable: boolean }>> {
   return workspaceAction(async () => {
     const shown = (await getOwner(workspaceId)).workspaceId

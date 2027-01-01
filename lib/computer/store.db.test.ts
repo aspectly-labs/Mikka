@@ -167,10 +167,11 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     // The Computer API now uses the same full Bot creation service as web/mobile.
     await pool.query(`CREATE TABLE workspace_settings ("workspaceId" uuid PRIMARY KEY, "defaultModel" text, "defaultRepository" text)`)
     await syncColumns('bots', bots)
+    const environmentId = randomUUID()
     await pool.query(`INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy")
-      VALUES ($1,$2,'Shared environment','{}',$3,$3)`, [randomUUID(), actor.workspaceId, actor.userId])
+      VALUES ($1,$2,'Shared environment','{}',$3,$3)`, [environmentId, actor.workspaceId, actor.userId])
     const store = new ComputerStore(pool, runtime)
-    const bot = await store.createBot(actor, 'Desktop')
+    const bot = await store.createBot(actor, 'Desktop', { environmentId })
     const computer = createComputerHandler(store).bind(null, actor)
     const computerUrl = `http://localhost/api/bots/${bot.id}/computer`
     async function stateView() {
@@ -312,7 +313,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
         assert.ok(renewedUnderFence, 'the renewal succeeds while the requesting token is held FOR SHARE')
       } finally { await fence.query('ROLLBACK'); fence.release(); await fenced.end() }
     }
-    const bobBot = await store.createBot(bob, 'Other owner')
+    const bobBot = await store.createBot(bob, 'Other owner', { environmentId })
     await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [worker.deviceId, JSON.stringify([{ harness: 'codex', installed: true, computerBroker: true, subscriptionBroker: true }, { harness: 'claude_code', installed: true, computerBroker: true, subscriptionBroker: true }])])
     let repoSetupCalls = 0
     const botSandbox = { sandboxId: 'sandbox-test', commands: { run: async (_command: string, options: { user: string }) => { assert.equal(options.user, 'user'); repoSetupCalls++ } } } as unknown as import('e2b').Sandbox
@@ -590,11 +591,11 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     assert.ok(epoch > failedEpoch, 'failed synchronization cannot reuse an old generation')
     assert.equal((await restarted.state(actor, bot.id)).machine, 'sleeping', 'provider pause is reflected')
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM bot_desktops')).rows[0].n, 2)
-    const interrupted = await store.createBot(actor, 'Interrupted start')
+    const interrupted = await store.createBot(actor, 'Interrupted start', { environmentId })
     failStart = true
     await assert.rejects(store.operate(actor, interrupted.id, 'wake'))
     failStart = false
-    const later = await store.createBot(actor, 'Later bot')
+    const later = await store.createBot(actor, 'Later bot', { environmentId })
     await store.operate(actor, later.id, 'wake')
     const displays = (await pool.query(`SELECT display FROM bot_desktops WHERE "ownerId"='alice' ORDER BY display`)).rows.map(row => row.display)
     assert.deepEqual(displays, [1, 2, 3], 'uncertain start keeps its binding rather than leaking its desktop to a later bot')
