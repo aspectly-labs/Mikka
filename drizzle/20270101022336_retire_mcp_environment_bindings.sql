@@ -1,4 +1,5 @@
 -- target: MIKKA_DATABASE_URL
+-- migrate: reviewed-data #5221 Disable connections previously restricted to an Environment before deleting their mappings. Credentials remain stored, and rollback does not recreate the mappings.
 
 -- Keep the old storage readable for rollback, but fence legacy writers before
 -- retiring scopes. No previously restricted credential becomes global by default.
