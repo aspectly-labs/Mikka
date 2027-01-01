@@ -168,9 +168,9 @@ const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
  * Run Chain root, creates missing `threads` rows, and sets `agent_runs.thread_id`.
  *
  * @param {{ query: (...args: any[]) => Promise<any>, connect: () => Promise<any> }} application
- * @param {{ workspaceId?: string | null, heldBotIds?: Set<string> }} [options]
+ * @param {{ workspaceId?: string | null }} [options]
  */
-export async function backfillRunThreads(application, { workspaceId = null, heldBotIds = new Set() } = {}) {
+export async function backfillRunThreads(application, { workspaceId = null } = {}) {
   const { rows: [ready] } = await application.query(`
     SELECT
       EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'threads')
@@ -187,13 +187,14 @@ export async function backfillRunThreads(application, { workspaceId = null, held
     AND ${parent}."workspaceId" = ${child}."workspaceId"`
 
   const scopeClause = workspaceId ? `r."workspaceId" = $2::uuid` : `r."workspaceId" IS NOT NULL`
-  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : []), [...heldBotIds]]
+  const params = [RUN_CHAIN_MAX_DEPTH, ...(workspaceId ? [workspaceId] : [])]
 
   const chainCte = `
     WITH RECURSIVE up AS (
       SELECT
         r.id AS start_id,
         r.id AS node_id,
+        r."botId",
         r."userId",
         r."issueId",
         r."workspaceId",
@@ -209,6 +210,7 @@ export async function backfillRunThreads(application, { workspaceId = null, held
       SELECT
         u.start_id,
         p.id AS node_id,
+        p."botId",
         p."userId",
         p."issueId",
         p."workspaceId",
@@ -236,15 +238,15 @@ export async function backfillRunThreads(application, { workspaceId = null, held
       FROM up u
       ORDER BY u.start_id, u.depth DESC, u."createdAt" ASC, u.node_id ASC
     ),
-    -- Thread Environments are immutable. Defer the entire chain, even continuations
-    -- without a Bot, unless a concurrent writer already bound the root or its Bot.
+    -- A Thread's Environment is immutable. Never split an unbound Bot's chain
+    -- into independent Threads for retries or continuations without a Bot.
     resolved AS (
       SELECT run_id, root_id FROM roots
       WHERE NOT EXISTS (
-        SELECT 1 FROM agent_runs root
-        JOIN bots b ON b.id = root."botId" AND b."workspaceId" = root."workspaceId"
-        WHERE root.id = roots.root_id AND root.thread_id IS NULL
-          AND b."environmentId" IS NULL AND b.id = ANY($${params.length}::uuid[])
+        SELECT 1 FROM roots member
+        JOIN up node ON node.start_id = member.run_id
+        LEFT JOIN bots b ON b.id = node."botId" AND b."workspaceId" = node."workspaceId"
+        WHERE member.root_id = roots.root_id AND node."botId" IS NOT NULL AND b."environmentId" IS NULL
       )
     )`
 

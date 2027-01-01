@@ -3571,7 +3571,7 @@
     "environment": [],
     "test": "tests/bot-settings.db.test.ts",
     "suite": "test:bot-threads-db",
-    "behavior": "Adds the Bot's Environment, alias, task defaults, run location, followers, model effort and Slack thread routes to the installation PostgreSQL database; scripts/bot-environment-backfill.mjs moves each old repository into a workspace Environment during the normal migration."
+    "behavior": "Adds the Bot's Environment, alias, task defaults, run location, followers, model effort and Slack thread routes to the installation PostgreSQL database. Existing Bots without an Environment remain unbound."
   },
   "lib/bot-settings.ts": {
     "mode": "built-in",

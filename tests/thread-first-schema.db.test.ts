@@ -2,14 +2,15 @@
 // first-class `threads`, `agent_runs.thread_id`, DB-level Bot/Thread/Environment
 // invariants, reparenting matrix, and idempotent Run Chain -> thread_id backfill.
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import test, { after } from 'node:test'
+import { promisify } from 'node:util'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { admitWorkThread, createThread, ensureBotHomeThread } from '../lib/threads/store'
 import { createBillingDualDatabase } from './support/billing-dual-db'
-import { backfillBotEnvironments } from '../scripts/bot-environment-backfill.mjs'
 import { backfillRunThreads } from '../scripts/migration-steps.mjs'
 
 // Production operations use shared pools.
@@ -418,7 +419,7 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
   assert.equal(second.runsLinked, 0)
 })
 
-test('APP/WS backfill preserves historical Bot chains through account deletion holds and cancellation', { skip: !dbUrl }, async t => {
+test('APP/WS deploy leaves unbound Bot chains untouched before and after account deletion cancellation', { skip: !dbUrl }, async t => {
   const fixture = await createBillingDualDatabase()
   const app = new Pool({ connectionString: fixture.appDatabaseUrl })
   const workspace = new Pool({ connectionString: fixture.workspaceDatabaseUrl })
@@ -431,7 +432,11 @@ test('APP/WS backfill preserves historical Bot chains through account deletion h
   const agentId = await seedAgent(app, userId)
   const botId = await seedCoordinator(app, workspaceId, userId, null)
   const runId = await seedRun(app, { userId, agentId, workspaceId, botId })
-  // The preceding migration skips Bots whose workspace is no longer present.
+  await app.query(`UPDATE bots SET repository='Acme/API' WHERE id=$1`, [botId])
+  const plain = await seedRun(app, { userId, agentId, workspaceId })
+  const mixedRoot = await seedRun(app, { userId, agentId, workspaceId })
+  const mixedRetry = await seedRun(app, { userId, agentId, workspaceId, botId, retryOf: mixedRoot })
+  const mixedTail = await seedRun(app, { userId, agentId, workspaceId, continuesRunId: mixedRetry })
   const removed = randomUUID()
   const unbound = await seedCoordinator(app, removed, userId, null)
   const historical = await seedRun(app, { userId, agentId, workspaceId: removed, botId: unbound })
@@ -445,53 +450,27 @@ test('APP/WS backfill preserves historical Bot chains through account deletion h
   const retry = await seedRun(app, { userId, agentId, workspaceId, retryOf: ownerRoot })
   const workspaceRoot = await seedRun(app, { userId, agentId, workspaceId: solo.id, botId: workspaceBot })
   const continuation = await seedRun(app, { userId, agentId, workspaceId: solo.id, continuesRunId: workspaceRoot })
-  const heldRuns = [ownerRoot, retry, workspaceRoot, continuation]
+  const unboundRuns = [runId, mixedRoot, mixedRetry, mixedTail, historical, ownerRoot, retry, workspaceRoot, continuation]
   const job = randomUUID()
   await app.query('INSERT INTO account_deletion_guards ("subjectId","jobId") VALUES ($1,$2)', [frozen, job])
   await workspace.query('INSERT INTO account_deletion_workspace_guards ("workspaceId","jobId") VALUES ($1,$2)', [solo.id, job])
+  await assert.rejects(seedBot(app, workspaceId, frozen), { code: '55000' })
+  await assert.rejects(workspace.query(`UPDATE mikka_workspace_members SET name='blocked' WHERE "workspaceId"=$1 AND "userId"=$2`, [solo.id, frozen]), { code: '55000' })
 
-  const migrate = async () => {
-    const heldBotIds = new Set<string>()
-    const environments = await backfillBotEnvironments(app, workspace, { batch: 1, heldBotIds })
-    const threads = await backfillRunThreads(app, { heldBotIds })
-    return { ...environments, ...threads }
-  }
-  const assertHeld = async () => {
-    await assert.rejects(seedBot(app, workspaceId, frozen), { code: '55000' })
-    await assert.rejects(workspace.query('UPDATE mikka_workspace_members SET name=\'blocked\' WHERE "workspaceId"=$1 AND "userId"=$2', [solo.id, frozen]), { code: '55000' })
-    assert.equal((await app.query('SELECT 1 FROM bots WHERE id=ANY($1) AND "environmentId" IS NULL', [[ownerBot, workspaceBot]])).rowCount, 2)
-    assert.equal((await workspace.query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=$1', [solo.id])).rowCount, 0)
-    assert.equal((await app.query('SELECT 1 FROM agent_runs WHERE id=ANY($1) AND thread_id IS NULL', [heldRuns])).rowCount, heldRuns.length)
-    assert.equal((await app.query('SELECT 1 FROM threads WHERE id=ANY($1)', [heldRuns])).rowCount, 0)
-  }
-  const defaultEnvironment = async (id: string) => {
-    const { rows } = await workspace.query('SELECT id, name FROM workspace_environments WHERE "workspaceId"=$1', [id])
-    assert.equal(rows.length, 1)
-    assert.equal(rows[0].name, 'Default')
-    return rows[0].id
-  }
-  const assertChain = async (runs: string[], workspaceId: string, botId: string | null, environmentId: string | null) => {
-    const { rows } = await app.query(`SELECT t.id, t.owner_id, t.workspace_id, t.bot_id, t.environment_id, b."environmentId" AS bot_env
-      FROM threads t JOIN agent_runs r ON r.thread_id=t.id LEFT JOIN bots b ON b.id=t.bot_id WHERE r.id=ANY($1)`, [runs])
-    assert.equal(rows.length, runs.length)
-    for (const row of rows) assert.deepEqual(row, {
-      id: runs[0], owner_id: userId, workspace_id: workspaceId, bot_id: botId, environment_id: environmentId, bot_env: environmentId,
+  const checkDeploy = async () => {
+    await promisify(execFile)(process.execPath, ['scripts/migrate.mjs'], {
+      cwd: new URL('../', import.meta.url),
+      env: { MIGRATE: '1', MIKKA_DATABASE_URL: fixture.appDatabaseUrl, DATABASE_URL: fixture.workspaceDatabaseUrl },
     })
+    assert.equal((await app.query('SELECT thread_id FROM agent_runs WHERE id=$1', [plain])).rows[0].thread_id, plain)
+    assert.equal((await app.query('SELECT repository FROM bots WHERE id=$1', [botId])).rows[0].repository, 'Acme/API')
+    assert.equal((await app.query('SELECT 1 FROM bots WHERE id=ANY($1) AND "environmentId" IS NULL', [[botId, unbound, ownerBot, workspaceBot]])).rowCount, 4)
+    assert.equal((await workspace.query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=ANY($1)', [[workspaceId, solo.id]])).rowCount, 0)
+    assert.equal((await app.query('SELECT 1 FROM agent_runs WHERE id=ANY($1) AND thread_id IS NULL', [unboundRuns])).rowCount, unboundRuns.length)
+    assert.equal((await app.query('SELECT 1 FROM threads WHERE id=ANY($1)', [unboundRuns])).rowCount, 0)
   }
-
-  await assertHeld()
-  assert.deepEqual(await migrate(), { bound: 1, created: 1, skipped: 3, threadsCreated: 2, runsLinked: 2 })
-  await assertHeld()
-  const sharedEnv = await defaultEnvironment(workspaceId)
-  await assertChain([runId], workspaceId, botId, sharedEnv)
-  await assertChain([historical], removed, null, null)
-  assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 3, threadsCreated: 0, runsLinked: 0 })
-  await assertHeld()
-
+  await checkDeploy()
   await app.query('DELETE FROM account_deletion_guards WHERE "subjectId"=$1 AND "jobId"=$2', [frozen, job])
   await workspace.query('DELETE FROM account_deletion_workspace_guards WHERE "workspaceId"=$1 AND "jobId"=$2', [solo.id, job])
-  assert.deepEqual(await migrate(), { bound: 2, created: 1, skipped: 1, threadsCreated: 2, runsLinked: 4 })
-  await assertChain([ownerRoot, retry], workspaceId, ownerBot, sharedEnv)
-  await assertChain([workspaceRoot, continuation], solo.id, workspaceBot, await defaultEnvironment(solo.id))
-  assert.deepEqual(await migrate(), { bound: 0, created: 0, skipped: 1, threadsCreated: 0, runsLinked: 0 })
+  await checkDeploy()
 })

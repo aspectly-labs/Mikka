@@ -468,7 +468,7 @@ test('migration execution inputs reject file and parent symlinks and an incomple
 test('the checked-in migration execution identity contains the actual runner, checker, helper closure and pg runtime', async () => {
   const context = await buildContexts()
   for (const file of [...migrationRoots,
-    'scripts/bot-environment-backfill.mjs', 'scripts/task-workspace-evidence.mjs', 'scripts/preview-database-url.mjs',
+    'scripts/resource-acl-backfill.mjs', 'scripts/task-workspace-evidence.mjs', 'scripts/preview-database-url.mjs',
     'scripts/integration-migration-history.mjs']) {
     assert.ok(context.migrations.execution.files.includes(file), file)
   }
