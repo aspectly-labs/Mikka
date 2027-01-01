@@ -806,7 +806,26 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
         assert.equal((await decide('approve_spec', { ...original, eventId: randomUUID() })).status, 409)
         const current = { taskId: task.id, revision: fresh.body.revision }
         assert.equal((await decide('approve_spec', { ...original, binding: current, eventId: randomUUID() })).status, 409)
-        const result = await decide('approve_spec', { specificationDigest: fresh.body.specification.digest, binding: current, eventId: randomUUID() })
+        const latestFeedback = 'Also check the empty workspace.'
+        const again = await decide('revise_spec', { binding: current, eventId: randomUUID(),
+          specificationDigest: fresh.body.specification.digest, runId: revised.id, feedback: latestFeedback })
+        assert.equal(again.status, 200, JSON.stringify(again.body))
+        const { rows: [latestPlan] } = await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now()-interval '1 second'
+          WHERE "continuesRunId"=$1 AND thread_id=$3 AND kind='plan' RETURNING id`, [revised.id, plans.rows[0].sessionId, threadId])
+        assert.ok(latestPlan)
+        await persistRunCompletion(ownerId, latestPlan.id, { stopReason: 'submitted', report: {
+          summary: 'Check signed-out visitors and empty workspaces.', filesChanged: [], verify: { status: 'not_run' },
+          openQuestions: [], nextStep: 'Approve the updated plan.',
+        } })
+        await runtime.reconcile.run(ownerId, latestPlan.id)
+        const latest = await readPreview()
+        assert.equal(latest.body.threadId, threadId)
+        assert.deepEqual(latest.body.specification.previousRevision, {
+          feedback: latestFeedback, plan: { title: null, summary: fresh.body.specification.summary, sections: [], criteria: [] },
+        })
+        const binding = { taskId: task.id, revision: latest.body.revision }
+        assert.equal((await decide('approve_spec', { specificationDigest: fresh.body.specification.digest, binding, eventId: randomUUID() })).status, 409)
+        const result = await decide('approve_spec', { specificationDigest: latest.body.specification.digest, binding, eventId: randomUUID() })
         assert.equal(result.status, 200, JSON.stringify(result.body))
         assert.equal((await readPreview()).body.specification, undefined)
         const { rows: [implementation] } = await pool.query(`SELECT r.* FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
