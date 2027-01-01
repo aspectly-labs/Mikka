@@ -928,7 +928,7 @@ test('personal and workspace MCP routes enforce human-only/PAT boundaries, zero 
   await assertValidationError(await mcpSearchRoute.GET(makeReq(`/api/integrations/mcp/search?environmentId=${ENV_1}`)), 'environmentId')
   await assertValidationError(await workspaceMcpRoute.POST(makeReq(`/api/workspaces/${WS_A}/mcp-servers`, {
     method: 'POST', body: { name: 'Scoped', url: 'https://mcp.example.com', environmentId: ENV_1 },
-  }), wsParams), 'body')
+  }), wsParams), 'environmentId')
   await assertValidationError(await workspaceMcpDetailRoute.PATCH(makeReq(`/api/workspaces/${WS_A}/mcp-servers/${WS_MCP_1}`, {
     method: 'PATCH', body: { enabled: true, environmentId: ENV_1 },
   }), wsServerParams), 'body')
@@ -980,9 +980,10 @@ test('personal and workspace MCP routes enforce human-only/PAT boundaries, zero 
   const wsCreateOk = await workspaceMcpRoute.POST(makeReq(`/api/workspaces/${WS_A}/mcp-servers`, {
     method: 'POST',
     headers: { [IDEMPOTENCY_KEY_HEADER]: 'idem-wsmcp-create-1' },
-    body: { name: 'Sentry', url: 'https://mcp.sentry.io/sse', transport: 'sse', enabled: true, auth: { name: 'Authorization', value: SYNTHETIC_SECRET } },
+    body: { name: 'Sentry', url: 'https://mcp.sentry.io/sse', transport: 'sse', enabled: true, environmentId: null, auth: { name: 'Authorization', value: SYNTHETIC_SECRET } },
   }), wsParams)
   assert.equal(wsCreateOk.status, 201)
+  assert.equal(Object.hasOwn(actionCalls.at(-1)![3] as object, 'environmentId'), false)
   assertStripeHeaders(wsCreateOk, undefined, null)
   const wsCreateText = await wsCreateOk.text()
   assert.equal(wsCreateText.includes(SYNTHETIC_SECRET), false)

@@ -101,6 +101,7 @@ test('MCP settings persist real discovery, owner-only tools, and SDK OAuth witho
     await t.test('real check persists status and tools, and repeat check preserves switches', async () => {
       assert.equal((await connections.detail(owner, installed.id)).status, 'needs_connect')
       const checked = await connections.check(owner, installed.id)
+      assert.deepEqual(checked.environmentIds, [])
       assert.equal(checked.status, 'connected'); assert.ok(checked.lastCheckedAt)
       assert.deepEqual(checked.tools.map(tool => tool.name), ['read_docs', 'write_docs'])
       assert.equal(checked.tools.find(tool => tool.name === 'write_docs')?.description, 'd'.repeat(4000))
@@ -116,7 +117,9 @@ test('MCP settings persist real discovery, owner-only tools, and SDK OAuth witho
     await t.test('a member never sees or changes another person\'s server; other workspaces see nothing', async () => {
       await assert.rejects(connections.detail(member, installed.id, workspace), /mcpNotFound/)
       assert.equal((await connections.search(member, { workspaceId: workspace })).count, 0)
-      assert.equal((await connections.search(owner, { workspaceId: workspace, query: 'write_docs' })).count, 1)
+      const result = await connections.search(owner, { workspaceId: workspace, query: 'write_docs' })
+      assert.equal(result.count, 1)
+      assert.deepEqual(result.servers[0].environmentIds, [])
       assert.equal('canShare' in await connections.search(owner, { workspaceId: workspace }), false)
       await assert.rejects(connections.detail(outsider, installed.id, elsewhere), /mcpNotFound/)
       await assert.rejects(connections.search(outsider, { workspaceId: workspace }), /workspaceAccessDenied/)
@@ -203,7 +206,7 @@ test('MCP settings persist real discovery, owner-only tools, and SDK OAuth witho
       assert.equal(await revision(), before)
     })
     await t.test('a global personal connection remains private to its owner', async () => {
-      assert.equal('environmentIds' in await connections.detail(owner, installed.id), false)
+      assert.deepEqual((await connections.detail(owner, installed.id)).environmentIds, [])
       const snapshot = await personal.snapshot(owner, pool, workspace)
       assert.deepEqual(snapshot.servers, (await personal.snapshot(owner)).servers)
       assert.equal('environmentId' in snapshot.mcpAuthority!, false)

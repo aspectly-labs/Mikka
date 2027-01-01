@@ -105,6 +105,7 @@ export const updateWorkspaceMcpSchema = z.object({
   .refine(value => Object.keys(value).some(key => key !== 'expectedRevision'))
 type WorkspaceMcpConnectionMode = 'shared' | 'member'
 export type WorkspaceMcpServerView = {
+  environmentId: null;
   id: string; workspaceId: string; serverKey: string; name: string; url: string; transport: 'http' | 'sse';
   connectionMode: WorkspaceMcpConnectionMode; authKind: 'none' | 'header' | 'oauth';
   enabled: boolean; revision: number; createdBy: string | null; createdAt: string; updatedAt: string;

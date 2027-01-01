@@ -9,6 +9,6 @@ export type McpConnectionStatus = 'connected' | 'needs_connect' | 'check_failed'
 export type McpToolView = { name: string; enabled: boolean; description: string; available: boolean }
 export type McpConnectionDetails = {
   id: string; status: McpConnectionStatus; lastCheckedAt: string | null; failureReason: string | null;
-  authorizationUrl: string | null; tools: McpToolView[];
+  authorizationUrl: string | null; environmentIds: []; tools: McpToolView[];
   deviceCheck: { id: string; deviceId: string; expiresAt: string; status: 'pending' | 'expired' } | null;
 }

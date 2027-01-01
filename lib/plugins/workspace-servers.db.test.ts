@@ -95,11 +95,13 @@ test('workspace MCP servers: any member manages them, threads resolve by their s
     let docs = await servers.create(alice, workspace, docsInput)
 
     await t.test('a new server is Shared, as Capy, and any active member can edit, switch tools and see it', async () => {
+      assert.equal(docs.environmentId, null)
       assert.equal(docs.connectionMode, 'shared'); assert.equal(docs.group, 'organization'); assert.equal(docs.serverKey, 'docs'); assert.equal(docs.authKind, 'header')
       assert.ok(!JSON.stringify(docs).includes('workspace-account'))
       const checked = await servers.check(bob, workspace, docs.id)
       assert.equal(checked.status, 'connected'); assert.deepEqual(checked.tools.map(tool => tool.name), ['read', 'write'])
       const renamed = await servers.update(carol, workspace, docs.id, { name: 'Team docs', expectedRevision: docs.revision })
+      assert.equal(renamed.environmentId, null)
       assert.equal(renamed.name, 'Team docs'); assert.equal(renamed.revision, docs.revision + 1)
       await assert.rejects(servers.update(bob, workspace, docs.id, { name: 'Stale', expectedRevision: docs.revision }), /mcpConnectionChanged/)
       const before = renamed.revision
@@ -107,7 +109,10 @@ test('workspace MCP servers: any member manages them, threads resolve by their s
       await assert.rejects(servers.setTool(carol, workspace, docs.id, 'write', false, { expectedEnabled: true }), /mcpConnectionChanged/)
       docs = await servers.detail(alice, workspace, docs.id)
       assert.equal(docs.revision, before); assert.equal(docs.tools.find(tool => tool.name === 'write')?.enabled, false)
-      assert.equal((await servers.list(carol, workspace)).count, 1)
+      assert.equal(docs.environmentId, null)
+      const list = await servers.list(carol, workspace)
+      assert.equal(list.count, 1)
+      assert.equal(list.servers[0].environmentId, null)
       // A second server derives the next free key; a named key that is taken is refused.
       const other = await servers.create(bob, workspace, createWorkspaceMcpSchema.parse({ name: 'Docs', url: 'https://docs.example.com/other' }))
       assert.equal(other.serverKey, 'docs-2')
