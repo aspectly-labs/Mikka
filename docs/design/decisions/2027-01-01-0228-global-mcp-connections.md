@@ -15,7 +15,8 @@ Ship the frontend reader that omits bindings first. Apply the [migration](../../
 It disables only previously scoped servers, increments their revisions and clears their bindings.
 The owner or a workspace member can re-enable the corresponding connection globally with the existing switch.
 This preserves credentials and tool switches without silently granting broader access.
-Old snapshots carrying a scope fail closed. Start fresh work to obtain current grants.
+Older snapshots recorded the Bot's Environment even for global connections. Discard that metadata on read.
+Existing grants for unrestricted servers stay valid. A changed revision blocks the old grant even after re-enabling a server.
 
 The old binding route returns 404. Scoped imports and workspace edits fail validation.
 Rollback keeps the empty legacy table and nullable column readable. Database constraints block writes that would recreate a binding.

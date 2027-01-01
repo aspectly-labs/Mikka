@@ -201,6 +201,7 @@ export async function activeExecutionIdentity(query: Query, runId: string, userI
 export async function runMcpAuthority(query: Query, runId: string, userId: string) {
   const run = await activeRun(query, runId, userId)
   if (!run?.agentDefinition?.customMcp) return null
-  if (!await revalidateExecutionIdentity(query, run)) throw new PluginError('mcpUnavailable', 403)
-  return run.agentDefinition.customMcp
+  const identity = await revalidateExecutionIdentity(query, run)
+  if (!identity) throw new PluginError('mcpUnavailable', 403)
+  return { requester: userId, workspaceId: identity.workspaceId, servers: run.agentDefinition.customMcp.servers }
 }

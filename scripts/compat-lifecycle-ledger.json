@@ -3,6 +3,15 @@
   "description": "R4 Compatibility-Shim Lifecycle Ledger: every temporary compatibility shim must declare an owner, reason, falsifiable retireCondition, verifyDeleteBy date, and single canonicalReplacement (docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8).",
   "shims": [
     {
+      "id": "frozen-mcp-environment-metadata",
+      "path": "lib/plugins/contracts.ts",
+      "owner": "#5177",
+      "reason": "Pre-cutover execution snapshots stored environmentId even for global MCP connections. Read and discard it without changing the frozen grants.",
+      "retireCondition": "No resumable worker or parent snapshot carries MCP environmentId and the rollback window for the previous writer has closed.",
+      "verifyDeleteBy": "2027-03-01",
+      "canonicalReplacement": "Thread starter and workspace grants from WorkspaceMcpStore.freeze"
+    },
+    {
       "id": "desktop-2513-thread-list",
       "path": "lib/desktop-rpc/schemas.ts",
       "owner": "#4626",
