@@ -135,7 +135,7 @@ async function validateHostedSender(scope: EveScope, product: ProductContext) {
     throw new ActionFailureError('threadModelUnavailable')
 }
 
-export async function acceptEveMessage(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
+async function parseEveSubmission(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
   sessionId?: string, isGoalSession?: () => Promise<boolean>) {
   const parsed = eveProductContext.safeParse(context ?? {})
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
@@ -165,6 +165,13 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     throw new ActionFailureError('validationGeneric')
   }
   if (product.retryLatest && !retry) throw new ActionFailureError('submissionConflict')
+  return { product, retry, input, planMode, taskCommand, isTask, objective }
+}
+
+export async function acceptEveMessage(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
+  sessionId?: string, isGoalSession?: () => Promise<boolean>) {
+  const { product, retry, input, planMode, taskCommand, isTask, objective } =
+    await parseEveSubmission(scope, message, context, request, turnPolicy, sessionId, isGoalSession)
   const { text } = input
   const references = retry ? submissionReferences.parse(retry.payload) : product
   const { quote, notes, mentions } = references
