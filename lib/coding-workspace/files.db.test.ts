@@ -844,7 +844,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       const { readRunMessages } = await import('../agent-runs-messages')
       const { deviceWork, ackCommands } = await import('../device-link')
       const { threadDeliveryView } = await import('../thread-delivery-queue')
-      const { f, session, submitActor, resolved } = await submissionFixture()
+      const { f, session, submitActor, resolved, issueId } = await submissionFixture()
       const content = `[mikka-file:${randomUUID()}:code.ts] [[issue:${randomUUID()}]] ${'selected '.repeat(1500)}end`
       const readme = `unselected first line\n${content}\nunselected last line\n`
       await writeFile(join(f.worktree, 'README.md'), readme)
@@ -900,11 +900,14 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         method: 'POST', headers: { authorization: `Bearer ${session.token}`, origin, 'content-type': 'application/json' },
         body: JSON.stringify(payload),
       }), { params: Promise.resolve({ runId: f.runId }) })
+      await pool.query('UPDATE agent_runs SET "worktreePath"=NULL,"stopRequestedAt"=now() WHERE id=$1', [f.runId])
       assert.deepEqual(await (await retry(body)).json(), receipt)
       for (const change of [{ ids: resolved.ids }, { text: 'changed' }, { delivery: undefined }]) {
         assert.deepEqual(await (await retry({ ...body, ...change })).json(), { ok: false, code: 'submissionConflict' })
       }
       assert.equal((await readRunMessages(owner, [f.runId])).length, 1)
+      await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId, { type: 'doc', attrs: { mikka: { deletedAt: new Date().toISOString() } } }])
+      assert.equal((await retry(body)).status, 404)
     })
 
     await t.test('context observed on Run A never follows its successor or becomes a message to Run B', async () => {

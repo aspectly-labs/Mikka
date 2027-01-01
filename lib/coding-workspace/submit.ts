@@ -11,7 +11,7 @@ import { assertActiveTurnSteer, sendOwnedRunMessageInTransaction } from '../run-
 import { acquireWorkspaceMembership } from '../workspace-membership-guard'
 import { MailboxError } from '../mailbox-error'
 import { writeTransaction } from '../operations/write-transaction'
-import { resolveRunWorktree, type WorkspaceActor, type WorkspaceQuery } from './identity'
+import { assertRunVisibility, resolveRunWorktree, type WorkspaceActor, type WorkspaceQuery } from './identity'
 import type { resolveFileMentions } from './mentions'
 import { assertWorkspaceResultMaskPolicy } from './requests'
 
@@ -26,13 +26,16 @@ function submission(actor: WorkspaceActor, input: Submission, ids: readonly stri
 
 // Check the committed owner message and its immutable selection before rereading
 // mutable files. A receipt never returns file contents.
-export async function fileMentionReceipt(database: WorkspaceQuery, actor: WorkspaceActor, input: Submission, ids: readonly string[]) {
+export async function fileMentionReceipt(database: WorkspaceQuery, membership: WorkspaceQuery, actor: WorkspaceActor, input: Submission, ids: readonly string[]) {
   const { messageId, binding } = submission(actor, input, ids)
-  const { rows: [prior] } = await database.query<{ matches: boolean }>(`
-    SELECT m."runId"=$3 AND m.origin='owner' AND m.text=$4 AND (e.payload->'threadSubmission')-'rootRunId'=$5::jsonb AS matches
+  const { rows: [prior] } = await database.query<{ matches: boolean; authorized: boolean; issueId: string | null }>(`
+    SELECT r.id IS NOT NULL AS authorized,r."issueId",m."runId"=$3 AND m.origin='owner' AND m.text=$4 AND (e.payload->'threadSubmission')-'rootRunId'=$5::jsonb AS matches
     FROM run_messages m LEFT JOIN coordinator_events e ON e.id=m.id AND e."userId"=m."userId"
-    WHERE m.id=$1 AND m."userId"=$2`, [messageId, actor.userId, input.runId, input.text, JSON.stringify(binding)])
+    LEFT JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."userId" AND r."workspaceId"=$6 AND r."deletedAt" IS NULL
+    WHERE m.id=$1 AND m."userId"=$2`, [messageId, actor.userId, input.runId, input.text, JSON.stringify(binding), actor.workspaceId])
   if (!prior) return null
+  if (!prior.authorized) throw new CodingWorkspaceError('workspace_not_found')
+  await assertRunVisibility(database, membership, actor, prior.issueId)
   if (!prior.matches) throw new ActionFailureError('submissionConflict')
   return { runId: input.runId, continued: false as const, messageId }
 }
@@ -93,7 +96,7 @@ export async function submitFileMentions(database: Pool, membership: Pool,
           ON a.id=t."attemptId" AND a."taskId"=t.id AND a.stage=t.stage
           WHERE a."runId"=$1 AND t."userId"=$2 AND t.status='running' AND a.status='running'`,
         [input.runId, actor.userId])).rowCount) throw new CodingWorkspaceError('workspace_version_conflict')
-        if (await fileMentionReceipt(client, actor, input, resolved.ids)) return state
+        if (await fileMentionReceipt(client, lease!.workspaceClient!, actor, input, resolved.ids)) return state
         const chain = await readRunChain(client, actor.userId, input.runId)
         if (chain?.latestRunId !== input.runId) throw new CodingWorkspaceError('workspace_version_conflict')
         const tx = drizzle(client)

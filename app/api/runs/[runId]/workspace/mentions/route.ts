@@ -3,7 +3,6 @@ import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
 import { createFileMention, resolveFileMentions, mentionCommand } from '@/lib/coding-workspace/mentions'
-import { resolveRunWorktree } from '@/lib/coding-workspace/identity'
 import { fileMentionReceipt, submitFileMentions } from '@/lib/coding-workspace/submit'
 import { workspaceReadResponse } from '@/lib/coding-workspace/response'
 import { assertCredentialSafeChat } from '@/lib/credentials/chat-guard'
@@ -39,9 +38,8 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
       }
       if (input.action === 'submit' && session.tokenWorkspaceId) return Response.json({ ok: false, code: 'workspace_not_found' }, { status: 403, headers })
       if (input.action === 'submit') {
-        const receipt = await fileMentionReceipt(pool, actor, { ...input, runId }, input.ids)
+        const receipt = await fileMentionReceipt(pool, workspacePool, actor, { ...input, runId }, input.ids)
         if (receipt) {
-          await resolveRunWorktree(pool, workspacePool, actor, runId, input.repoId)
           if (!await workspaceSessionStillValid(request, session)) return Response.json({ ok: false, code: 'authRequired' }, { status: 401, headers })
           return Response.json({ ok: true, ...receipt }, { headers })
         }
