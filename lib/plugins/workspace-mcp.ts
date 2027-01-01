@@ -39,10 +39,7 @@ export async function validateMcpAuthority(query: Query, userId: string, raw: Mc
   await validateWorkspaceMcpGrants(query, authority, authority.servers.filter(server => server.source === 'workspace'))
   const ownIds = own.map(server => server.id)
   const { rows } = await query.query<Row>(`SELECT ${columns} FROM personal_mcp_servers s WHERE s.id=ANY($1::uuid[]) AND s.user_id=$2`, [ownIds, userId])
-  const { rows: bindings } = await query.query<{ server_id: string; workspace_id: string; environment_id: string }>('SELECT server_id,workspace_id,environment_id FROM mcp_server_environments WHERE server_id=ANY($1::uuid[])', [ownIds])
   for (const grant of own) {
-    const scoped = bindings.filter(binding => binding.server_id === grant.id)
-    if (scoped.length && !scoped.some(binding => binding.workspace_id === authority.workspaceId && binding.environment_id === authority.environmentId)) throw unavailable()
     const row = rows.find(server => server.id === grant.id)
     if (!row?.enabled || row.revision !== grant.revision) throw unavailable()
   }
@@ -107,50 +104,24 @@ export class WorkspaceMcpStore {
   }
 
   /** Freeze IDs, revisions and the owner (always the requester); no URL, headers, skills or private instructions. */
-  async freeze(userId: string, workspaceId: string | null, query: Query = this.pool, environmentId?: string | null): Promise<McpAuthority> {
+  async freeze(userId: string, workspaceId: string | null, query: Query = this.pool): Promise<McpAuthority> {
     // A connection whose OAuth consent is still pending has no usable credential: freezing it
     // would fail every claim, including a task that needs no MCP tool at all.
     if (workspaceId) await this.workspace(userId, workspaceId)
-    const available = (await this.personalServers(userId, query))
+    const rows = (await this.personalServers(userId, query))
       .filter(row => row.enabled && !(row.oauth_enabled && row.connection_status === 'needs_connect')).slice(0, 64)
-    const { rows: bindings } = await query.query<{ server_id: string; workspace_id: string; environment_id: string }>('SELECT server_id,workspace_id,environment_id FROM mcp_server_environments WHERE server_id=ANY($1::uuid[])', [available.map(row => row.id)])
-    const rows = available.filter(row => { const scoped = bindings.filter(binding => binding.server_id === row.id); return !scoped.length || scoped.some(binding => binding.workspace_id === workspaceId && binding.environment_id === environmentId) })
     const personal: McpServerGrant[] = rows.map(row => ({ id: row.id, name: row.name, revision: row.revision, ownerId: row.user_id, grantId: null }))
     // The workspace's servers join the requester's own (Capy: "a thread uses the organization's
     // servers plus the private servers of the person who started it"); on a key clash the
     // requester's own server wins. Membership was checked before listing servers.
-    const workspaceGrants = workspaceId ? await workspaceMcpGrants(query, userId, workspaceId, environmentId, new Set(rows.map(row => mcpServerKey(row.name)))) : []
-    return { requester: userId, workspaceId, ...(environmentId ? { environmentId } : {}), servers: [...personal, ...workspaceGrants].slice(0, 64) }
+    const workspaceGrants = workspaceId ? await workspaceMcpGrants(query, userId, workspaceId, new Set(rows.map(row => mcpServerKey(row.name)))) : []
+    return { requester: userId, workspaceId, servers: [...personal, ...workspaceGrants].slice(0, 64) }
   }
 
   /** No grant discovery here: an old execution can use only the exact references frozen by its host. */
   async validate(userId: string, raw: McpAuthority, query: Query = this.pool): Promise<McpAuthority> {
     return validateMcpAuthority(query, userId, raw, this.membership)
   }
-}
-
-/**
- * The grants a frozen authority still has in this scope. A host freezes the bot's environment,
- * while the task may have selected another one: a connection left outside that scope is simply
- * not offered to the task, instead of failing a task that may not use it at all.
- */
-export async function scopedMcpAuthority(query: Query, authority: McpAuthority): Promise<McpAuthority> {
-  const ids = authority.servers.map(server => server.id)
-  if (!ids.length) return authority
-  const { rows: bindings } = await query.query<{ server_id: string; workspace_id: string; environment_id: string }>(
-    'SELECT server_id,workspace_id,environment_id FROM mcp_server_environments WHERE server_id=ANY($1::uuid[])', [ids])
-  const workspaceIds = authority.servers.filter(grant => grant.source === 'workspace').map(grant => grant.id)
-  const { rows: workspaceScopes } = workspaceIds.length ? await query.query<{ id: string; environment_id: string | null }>(
-    'SELECT id,environment_id FROM workspace_mcp_servers WHERE id=ANY($1::uuid[])', [workspaceIds]) : { rows: [] }
-  return { ...authority, servers: authority.servers.filter(grant => {
-    if (grant.source === 'workspace') {
-      const scope = workspaceScopes.find(row => row.id === grant.id)
-      // A deleted server stays in the list, so validation reports it unavailable.
-      return !scope || scope.environment_id === null || scope.environment_id === (authority.environmentId ?? null)
-    }
-    const scoped = bindings.filter(binding => binding.server_id === grant.id)
-    return !scoped.length || scoped.some(binding => binding.workspace_id === authority.workspaceId && binding.environment_id === authority.environmentId)
-  }) }
 }
 
 /** One connection's grant is rechecked without widening the frozen catalogue. */

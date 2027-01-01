@@ -23,14 +23,14 @@ const database = process.env.E2E_DATABASE_URL
 if (database) assert.ok(isE2eTarget(database), E2E_DB_RULE)
 else if (process.env.REQUIRE_DB === '1') throw Error('MCP connection settings require an isolated E2E_DATABASE_URL')
 
-test('MCP settings persist real discovery, owner-only tools and environment scope, and SDK OAuth without model calls', { skip: !database }, async t => {
+test('MCP settings persist real discovery, owner-only tools, and SDK OAuth without model calls', { skip: !database }, async t => {
   const isolatedDatabase = `mcp_settings_${randomUUID().replaceAll('-', '')}_e2e`
   const admin = new Pool({ connectionString: database })
   await createTestDatabase(admin, isolatedDatabase, 'template0')
   const target = new URL(database!); target.pathname = `/${isolatedDatabase}`
   const pool = new Pool({ connectionString: target.toString(), max: 8 })
   const owner = 'settings-owner', member = 'settings-member', outsider = 'settings-outsider'
-  const workspace = randomUUID(), elsewhere = randomUUID(), environment = randomUUID(), wrongEnvironment = randomUUID()
+  const workspace = randomUUID(), elsewhere = randomUUID()
   const fixtureToken = `synthetic-mcp-${randomUUID()}`
   let requireAuth = false, failCheck = false, toolCalls = 0, exchanges = 0, refreshes = 0, challenge = ''
   let mismatchedCatalogue = false, failRefresh = false
@@ -92,7 +92,6 @@ test('MCP settings persist real discovery, owner-only tools and environment scop
       await pool.query('INSERT INTO mikka_workspaces(id,"userId",name,kind) VALUES($1,$2,\'MCP settings fixture\',\'team\')', [id, users[0]])
       for (const user of users) await pool.query('INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,$2,$3,$4,\'active\')', [id, user, `${user}@example.invalid`, user === users[0] ? 'admin' : 'member'])
     }
-    for (const [id, ws, user] of [[environment, workspace, owner], [wrongEnvironment, elsewhere, outsider]]) await pool.query('INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy") VALUES($1,$2,\'Fixture\',\'{}\',$3,$3)', [id, ws, user])
     const oauth = new McpOAuthStore(pool, env, transport)
     const personal = new PersonalPluginStore(pool, env, pool, oauth), shares = new WorkspaceMcpStore(pool, pool)
     const connections = new McpConnectionStore(personal, { transport }, oauth)
@@ -123,7 +122,6 @@ test('MCP settings persist real discovery, owner-only tools and environment scop
       await assert.rejects(connections.search(outsider, { workspaceId: workspace }), /workspaceAccessDenied/)
       await assert.rejects(connections.check(member, installed.id), /mcpNotFound/)
       await assert.rejects(connections.setTool(member, installed.id, 'read_docs', false), /mcpNotFound/)
-      await assert.rejects(connections.setEnvironments(member, installed.id, { workspaceId: workspace, environmentIds: [environment] }), /mcpNotFound/)
       await assert.rejects(oauth.start(member, installed.id), /mcpNotFound/)
     })
     await t.test('disabled tools cannot be discovered or executed, and native grants carry the same filter', async () => {
@@ -204,36 +202,13 @@ test('MCP settings persist real discovery, owner-only tools and environment scop
       await connections.setTool(owner, installed.id, 'write_docs', false, { expectedEnabled: true })
       assert.equal(await revision(), before)
     })
-    await t.test('environment bindings narrow personal and workspace references and cannot reference another tenant', async () => {
-      await assert.rejects(connections.setEnvironments(owner, installed.id, { workspaceId: workspace, environmentIds: [wrongEnvironment] }), /environmentAccessDenied/)
-      await assert.rejects(connections.setEnvironments(owner, installed.id, { workspaceId: elsewhere, environmentIds: [wrongEnvironment] }), /workspaceAccessDenied/)
-      await connections.setEnvironments(owner, installed.id, { workspaceId: workspace, environmentIds: [environment] })
-      assert.equal((await personal.snapshot(owner)).servers.length, 0)
-      assert.equal((await personal.snapshot(owner, pool, workspace)).servers.length, 0)
-      const scoped = await personal.snapshot(owner, pool, workspace, environment)
-      assert.equal(scoped.servers.length, 1)
-      assert.equal((await personal.snapshot(member, pool, workspace, environment)).servers.length, 0)
-      const scopedBot = randomUUID(), memberBot = randomUUID()
-      for (const [id, user] of [[scopedBot, owner], [memberBot, member]]) await pool.query('INSERT INTO bots(id,"ownerId","workspaceId","environmentId",name) VALUES($1,$2,$3,$4,\'Scoped MCP fixture\')', [id, user, workspace, environment])
-      const botSnapshot = await personal.snapshotForBot(owner, scopedBot, workspace, pool)
-      assert.deepEqual(botSnapshot.servers.map(server => server.id), [installed.id])
-      assert.equal(botSnapshot.mcpAuthority?.environmentId, environment)
-      assert.equal((await personal.snapshotForBot(member, memberBot, workspace, pool)).servers.length, 0, 'a member\'s Bot in the same environment gets none of the owner\'s servers')
-      await pool.query(`UPDATE workspace_environments SET scope='personal',"ownerId"=$2 WHERE id=$1`, [environment, member])
-      assert.equal((await personal.snapshotForBot(owner, scopedBot, workspace, pool)).servers.length, 0, 'an environment that became another member\'s personal one serves none of the owner\'s servers')
-      await assert.rejects(connections.setEnvironments(owner, installed.id, { workspaceId: workspace, environmentIds: [environment] }), /environmentAccessDenied/)
-      await pool.query(`UPDATE workspace_environments SET scope='workspace' WHERE id=$1`, [environment])
-      await assert.rejects(pool.query('UPDATE bots SET "environmentId"=NULL WHERE id=$1', [scopedBot]), /bot_environment_immutable/)
-      const unboundBot = randomUUID()
-      await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,$4)', [unboundBot, owner, workspace, 'Legacy unbound fixture'])
-      assert.equal((await personal.snapshotForBot(owner, unboundBot, workspace, pool)).servers.length, 0)
-      await assert.rejects(shares.validate(owner, { ...scoped.mcpAuthority!, environmentId: wrongEnvironment }), /mcpUnavailable/)
-      await assert.rejects(shares.validate(member, { ...scoped.mcpAuthority!, requester: member }), /mcpUnavailable/)
-      assert.equal((await personal.nativeMcpConnections(owner, scoped.mcpAuthority!, environment)).length, 1)
-      assert.deepEqual(await personal.nativeMcpConnections(owner, scoped.mcpAuthority!, wrongEnvironment), [])
-      assert.deepEqual(await personal.nativeMcpConnections(owner, scoped.mcpAuthority!, null), [])
-      await connections.setEnvironments(owner, installed.id, { workspaceId: workspace, environmentIds: [] })
-      assert.equal((await personal.snapshot(owner, pool, workspace)).servers.length, 1)
+    await t.test('a global personal connection remains private to its owner', async () => {
+      assert.equal('environmentIds' in await connections.detail(owner, installed.id), false)
+      const snapshot = await personal.snapshot(owner, pool, workspace)
+      assert.deepEqual(snapshot.servers, (await personal.snapshot(owner)).servers)
+      assert.equal('environmentId' in snapshot.mcpAuthority!, false)
+      await assert.rejects(shares.validate(member, { ...snapshot.mcpAuthority!, requester: member }), /mcpUnavailable/)
+      assert.equal((await personal.nativeMcpConnections(owner, snapshot.mcpAuthority!)).length, 1)
     })
     await t.test('SDK authorization code uses PKCE/state, tokens are encrypted, callbacks are single-use and refresh rotates under a row lock', async () => {
       requireAuth = true
@@ -358,7 +333,6 @@ test('MCP settings persist real discovery, owner-only tools and environment scop
       const detail = await import('../../app/api/integrations/mcp/[id]/route')
       const check = await import('../../app/api/integrations/mcp/[id]/check/route')
       const tool = await import('../../app/api/integrations/mcp/[id]/tools/[name]/route')
-      const environments = await import('../../app/api/integrations/mcp/[id]/environments/route')
       const start = await import('../../app/api/integrations/mcp/[id]/oauth/start/route')
       const callback = await import('../../app/api/integrations/mcp/[id]/oauth/callback/route')
       const search = await import('../../app/api/integrations/mcp/search/route')
@@ -368,14 +342,13 @@ test('MCP settings persist real discovery, owner-only tools and environment scop
       actor = null
       for (const result of await Promise.all([
         detail.GET(request('/api/integrations/mcp/id'), context), check.POST(request('/api/integrations/mcp/id/check', 'POST'), context),
-        tool.PATCH(request('/api/integrations/mcp/id/tools/read_docs', 'PATCH', { enabled: false }), context), environments.PATCH(request('/api/integrations/mcp/id/environments', 'PATCH', { workspaceId: workspace, environmentIds: [] }), context),
+        tool.PATCH(request('/api/integrations/mcp/id/tools/read_docs', 'PATCH', { enabled: false }), context),
         start.POST(request('/api/integrations/mcp/id/oauth/start', 'POST', {}), context), callback.GET(request('/api/integrations/mcp/id/oauth/callback'), context),
         search.GET(request('/api/integrations/mcp/search')), catalog.GET(request('/api/integrations/mcp/catalog')), catalog.POST(request('/api/integrations/mcp/catalog', 'POST', { name: 'fixture' })),
       ])) assert.equal(result.status, 401)
       actor = member
       for (const result of await Promise.all([
         check.POST(request('/api/integrations/mcp/id/check', 'POST'), context), tool.PATCH(request('/api/integrations/mcp/id/tools/read_docs', 'PATCH', { enabled: false }), context),
-        environments.PATCH(request('/api/integrations/mcp/id/environments', 'PATCH', { workspaceId: workspace, environmentIds: [] }), context),
         start.POST(request('/api/integrations/mcp/id/oauth/start', 'POST', {}), context), callback.GET(request('/api/integrations/mcp/id/oauth/callback?code=fixture-code&state=wrong'), context),
       ])) assert.equal(result.status, 404)
       assert.equal((await detail.GET(request(`/api/integrations/mcp/id?workspaceId=${workspace}`), context)).status, 404, 'a teammate cannot read the owner\'s server')

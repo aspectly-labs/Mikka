@@ -70,7 +70,7 @@ const mcpServerGrantSchema = z.object({
   mode: z.enum(['shared', 'member']).optional(),
 }).strict().refine(grant => (grant.source === 'workspace') === (grant.mode !== undefined) && (grant.source !== 'workspace' || grant.grantId === null))
 export const mcpAuthoritySchema = z.object({
-  requester: z.string().min(1), workspaceId: z.uuid().nullable(), environmentId: z.uuid().nullable().optional(), servers: z.array(mcpServerGrantSchema).max(64),
+  requester: z.string().min(1), workspaceId: z.uuid().nullable(), servers: z.array(mcpServerGrantSchema).max(64),
 }).strict()
 export type McpServerGrant = z.infer<typeof mcpServerGrantSchema>
 export type McpAuthority = z.infer<typeof mcpAuthoritySchema>
@@ -89,12 +89,12 @@ const workspaceMcpBase = {
 /** As Capy, creating a server takes no connection mode: a new server is shared. */
 export const createWorkspaceMcpSchema = z.object({
   ...workspaceMcpBase, transport: workspaceMcpBase.transport.default('http'),
-  serverKey: mcpServerKeySchema.optional(), environmentId: z.uuid().nullable().optional(),
+  serverKey: mcpServerKeySchema.optional(),
   enabled: z.boolean().default(true), auth: mcpAuthSchema.optional(), headers: mcpHeadersSchema.optional(),
 }).strict().refine(value => !(value.auth && value.headers), 'Use auth or headers, not both')
 export const updateWorkspaceMcpSchema = z.object({
   name: workspaceMcpBase.name.optional(), url: workspaceMcpBase.url.optional(), transport: workspaceMcpBase.transport.optional(),
-  serverKey: mcpServerKeySchema.optional(), environmentId: z.uuid().nullable().optional(), enabled: z.boolean().optional(),
+  serverKey: mcpServerKeySchema.optional(), enabled: z.boolean().optional(),
   auth: mcpAuthSchema.nullable().optional(), headers: mcpHeadersSchema.nullable().optional(),
   connectionMode: z.enum(['shared', 'member']).optional(),
   /** The revision the caller last saw; a different one is a concurrent change (409). */
@@ -104,7 +104,7 @@ export const updateWorkspaceMcpSchema = z.object({
 type WorkspaceMcpConnectionMode = 'shared' | 'member'
 export type WorkspaceMcpServerView = {
   id: string; workspaceId: string; serverKey: string; name: string; url: string; transport: 'http' | 'sse';
-  environmentId: string | null; connectionMode: WorkspaceMcpConnectionMode; authKind: 'none' | 'header' | 'oauth';
+  connectionMode: WorkspaceMcpConnectionMode; authKind: 'none' | 'header' | 'oauth';
   enabled: boolean; revision: number; createdBy: string | null; createdAt: string; updatedAt: string;
   /** Capy's list groups: "Shared by your organization" or "Connect your own account". */
   group: 'organization' | 'member';

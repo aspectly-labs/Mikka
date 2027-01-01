@@ -181,11 +181,26 @@ export async function rebindExecutionDevice(query: Query, run: RunAuthority, dev
   return { ...run.agentDefinition, executionIdentity: next }
 }
 
-/** The last authorization point before a provider call, after discovery/decision IO. */
-export async function activeExecutionIdentity(query: Query, runId: string, userId: string, membership?: Query): Promise<ExecutionIdentity | null> {
+async function activeRun(query: Query, runId: string, userId: string) {
   const { rows: [run] } = await query.query<RunAuthority & { status: string; stopRequestedAt: Date | null; leaseExpiresAt: Date | null }>(
     'SELECT "userId","botId","deviceId","agentDefinition",status,"stopRequestedAt","leaseExpiresAt" FROM agent_runs WHERE id=$1', [runId])
-  if (!run || run.userId !== userId || run.stopRequestedAt || !['queued', 'preparing', 'running', 'waiting_input', 'finishing'].includes(run.status)) return denied()
+  if (!run || run.userId !== userId) return null
+  if (run.stopRequestedAt || !['queued', 'preparing', 'running', 'waiting_input', 'finishing'].includes(run.status)) return denied()
   if (run.deviceId && run.status !== 'queued' && (!run.leaseExpiresAt || new Date(run.leaseExpiresAt).getTime() <= Date.now())) return denied()
+  return run
+}
+
+/** The last authorization point before a provider call, after discovery/decision IO. */
+export async function activeExecutionIdentity(query: Query, runId: string, userId: string, membership?: Query): Promise<ExecutionIdentity | null> {
+  const run = await activeRun(query, runId, userId)
+  if (!run) return denied()
   return revalidateExecutionIdentity(query, run, membership)
+}
+
+/** Read the grants and revalidate the execution from the same frozen definition. */
+export async function runMcpAuthority(query: Query, runId: string, userId: string) {
+  const run = await activeRun(query, runId, userId)
+  if (!run?.agentDefinition?.customMcp) return null
+  if (!await revalidateExecutionIdentity(query, run)) throw new PluginError('mcpUnavailable', 403)
+  return run.agentDefinition.customMcp
 }
