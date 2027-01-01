@@ -66,6 +66,16 @@ export const pollingAllowlist = {
       reason: "Show elapsed time while a tool runs using only the local clock.",
       hits: 1,
     },
+    [rendererRoot + "/packages/patterns/src/ComposerDictationRuntime.tsx"]: {
+      kind: "ui-timer",
+      reason: "Advance elapsed recording seconds in local component state until the microphone stops.",
+      hits: 1,
+    },
+    [rendererRoot + "/packages/patterns/src/WorkerTimeline.tsx"]: {
+      kind: "ui-timer",
+      reason: "Update elapsed time for the active step from the local clock without reading run status.",
+      hits: 1,
+    },
     [rendererRoot + "/packages/patterns/src/settings/ModelsPanel.tsx"]: external(
       "Device authorization polls the provider at its specified interval until expiry or completion.",
       1,
