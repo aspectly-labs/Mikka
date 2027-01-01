@@ -1,4 +1,5 @@
 -- target: MIKKA_DATABASE_URL
+-- migrate: reviewed-data #5225 Add two nullable attachment routing columns, a consistency check and a partial index. Existing attachment rows remain unchanged.
 
 -- A New chat draft has no thread until the first accepted send. Replies
 -- already know their destination. Neither belongs to the Bot chat history.
