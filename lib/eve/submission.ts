@@ -179,15 +179,22 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   if (taskCommand && (!input.submissionId || retry?.payload.text !== text)) throw new SubmissionConflictError()
   await validateTaskSubmissionTargets(scope, product, isTask)
   const humanSessionId = await resolveHumanSessionId(request, scope.ownerId)
-  // Retry quotes come from the already admitted event, never the client's retry context.
+  // Keep object storage outside the chat lock. A receipt can only authorize a replay.
+  const readReceipt = () => input.submissionId && personalSubmissionReceipt(db, scope.ownerId, scope.botId, input.submissionId)
+  const quoteReceipt = !retry && quote?.kind === 'text' && await readReceipt()
   if (!retry && quote?.kind === 'text') {
-    const { readArtifactContent } = await import('../artifacts/store-reads')
-    const source = await readArtifactContent({
+    const reader = {
       id: scope.ownerId, [tokenWorkspace]: scope.workspaceId,
-      [enterprisePrincipal]: humanSessionId ? { kind: 'session', sessionId: humanSessionId } : undefined,
-    }, quote.artifactId, quote.version, scope.botId)
-    if (!source || !quote.text.trim() || !source.content.replace(/\r\n?/g, '\n').includes(quote.text)) {
-      throw new ActionFailureError('referenceBroken')
+      [enterprisePrincipal]: humanSessionId ? { kind: 'session' as const, sessionId: humanSessionId } : undefined,
+    }
+    if (quoteReceipt) {
+      await (await import('../task-workspace')).requireTaskWorkspace(reader, scope.workspaceId)
+    } else {
+      const { readArtifactContent } = await import('../artifacts/store-reads')
+      const source = await readArtifactContent(reader, quote.artifactId, quote.version, scope.botId)
+      if (!source || !quote.text.trim() || !source.content.replace(/\r\n?/g, '\n').includes(quote.text)) {
+        throw new ActionFailureError('referenceBroken')
+      }
     }
   }
   if ((taskCommand?.teamId || taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
@@ -212,10 +219,12 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   async function recordMessage() {
     // Serialize receipt recovery and first reservation on the same Bot lock.
     // A replay never consults a later preference or reclaims a retry marker.
-    const prior = input.submissionId && await personalSubmissionReceipt(db, scope.ownerId, scope.botId, input.submissionId)
+    const prior = quoteReceipt || await readReceipt()
     if (prior) {
       if (scope.surface === 'web') options.expectedModelId ??= prior.expectedModelId
-      return record(db)
+      const replay = await record(db)
+      if (!replay.duplicate) throw new SubmissionConflictError()
+      return replay
     }
     if (scope.surface === 'web' && product.retryOf && !expectedModelId) {
       options.expectedModelId = null

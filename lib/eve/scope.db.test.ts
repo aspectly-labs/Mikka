@@ -129,7 +129,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization through 
         { type: 'text', text }, { type: 'file', data: 'data:image/jpeg;base64,/9j/', mediaType: 'image/jpeg' },
       ] as const
       const submissionId = randomUUID()
-      const request = () => new Request('https://app.example/eve/v1/session/' + sessionId, { headers: { 'x-mikka-submission-id': submissionId } })
+      const request = (id: string = submissionId) => new Request('https://app.example/eve/v1/session/' + sessionId, { headers: { 'x-mikka-submission-id': id } })
       for (const change of [{ version: 1 }, { version: 4 }, { text: 'Latest' }, { artifactId: randomUUID() }]) {
         await assert.rejects(acceptEveMessage(scope, message, { quote: { ...quote, ...change } }, request()), /referenceBroken/)
       }
@@ -146,7 +146,13 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization through 
       assert.equal(accepted.context.filter(entry => entry.includes(skill)).length, 1)
       assert.equal(accepted.context.filter(entry => entry.includes('Eve bot fixture')).length, 1)
       assert.ok(accepted.context.every(entry => !entry.includes('Check the latest release.')))
+      await pool.query('DELETE FROM artifacts WHERE id=$1', [quote.artifactId])
+      const replay = () => acceptEveMessage(scope, message, { quote, notes, mentions }, request(), undefined, sessionId)
+      assert.equal((await replay()).eventId, eventId)
+      await assert.rejects(acceptEveMessage({ ...scope, workspaceId: randomUUID() }, message, { quote, notes, mentions }, request(), undefined, sessionId), /workspaceAccessDenied/)
+      await assert.rejects(acceptEveMessage(scope, message, { quote: { ...quote, text: 'Changed' }, notes, mentions }, request(), undefined, sessionId), /submissionConflict/)
       await assert.rejects(acceptEveMessage(scope, message, { quote, notes: [], mentions }, request(), undefined, sessionId), /submissionConflict/)
+      await assert.rejects(acceptEveMessage(scope, message, { quote, notes, mentions }, request(randomUUID()), undefined, sessionId), /referenceBroken/)
       const receipt = { sessionId, deliveryId: randomUUID() }
       const send = t.mock.fn(async (content: unknown, options: { context: string[]; idempotencyKey: string }) => {
         assert.deepEqual(content, message)
@@ -158,6 +164,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization through 
       const recover = (id = sessionId) => deliverEveEvent(scope, { id, send } as unknown as Parameters<typeof deliverEveEvent>[1], eventId, null)
       assert.equal((await recover('wrun_' + randomUUID())).deferred, true)
       assert.deepEqual(await recover(), receipt)
+      assert.equal((await replay()).eventId, eventId)
       assert.equal((await recover()).deferred, true)
       assert.equal(send.mock.callCount(), 1)
       const { rows } = await pool.query(`SELECT position,message,"createdAt" FROM coordinator_messages
