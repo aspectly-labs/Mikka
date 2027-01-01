@@ -1551,7 +1551,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await follow(withChatFiles('Wrong thread', [await draft(followId, threadId)]))).error, 'messageRequired')
     const secondFile = await draft(followId, receipt.threadId)
     const followText = withChatFiles(`[mikka-file:${firstFile.id}:\n[mikka-file:${firstFile.id}:%ZZ]`, [secondFile])
-    assert.equal((await follow(followText)).sent, true)
+    assert.deepEqual(await follow(followText), { sent: true, threadId: receipt.threadId, duplicate: false })
     const worker2 = await finishNativeDelegation(owner.id, receipt.threadId, deviceId, followText, 'Inspect.', 'research')
     await claim(worker2.runId)
     assert.equal((await download(worker2.runId, secondFile.id)).status, 200)

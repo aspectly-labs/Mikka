@@ -1,5 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { readSentBotChatFiles } from './chat-attachments/store'
 import { readOwnedThread } from './thread-lifecycle-owner'
 import { readThreadMachinePlacement } from './thread-machine-view'
 
@@ -51,14 +52,11 @@ export type BotChatUpload = { id: string; name: string; mediaType: string; size:
  * only the person's own uploads are read, so a teammate's chat with the same Bot stays theirs.
  */
 export async function readBotChatUploads(
-  pool: Pick<Pool, 'query'>,
+  pool: Pool,
   input: { ownerId: string; workspaceId: string; botId: string },
 ): Promise<BotChatUpload[] | null> {
   const { rows: [bot] } = await pool.query<{ id: string }>('SELECT id FROM bots WHERE id=$1 AND "workspaceId"=$2', [input.botId, input.workspaceId])
   if (!bot) return null
-  const { rows } = await pool.query<{ id: string; name: string; mediaType: string; size: number; createdAt: Date }>(
-    `SELECT id::text,name,"mediaType",size,"createdAt" FROM chat_attachments
-      WHERE "botId"=$1 AND "userId"=$2 AND "foremanDraftId" IS NULL AND state='ready' AND "removedAt" IS NULL AND "usedAt" IS NOT NULL
-      ORDER BY "createdAt" DESC,id LIMIT 200`, [input.botId, input.ownerId])
+  const rows = await readSentBotChatFiles(pool, input)
   return rows.map(row => ({ id: row.id, name: row.name, mediaType: row.mediaType, size: row.size, createdAt: row.createdAt.toISOString() }))
 }
