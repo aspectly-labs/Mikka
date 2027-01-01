@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { seedBoundBot } from '../../tests/support/workspace-admin-db'
+import { seedAgent, seedBoundBot, seedWorkRun } from '../../tests/support/workspace-admin-db'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
 import test from 'node:test'
@@ -116,6 +116,13 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization through 
       [randomUUID(), ownerId, skill, body, createHash('sha256').update(body).digest('hex')])
       const text = '  $release-check @bot\nCheck the latest release.  '
       const quote = { artifactId: randomUUID(), version: 2, kind: 'text', text: 'Quoted source' }
+      const runId = await seedWorkRun(pool, { userId: ownerId, workspaceId, botId, agentId: await seedAgent(pool, ownerId) })
+      await pool.query(`INSERT INTO artifacts(id,"userId","workspaceId","runId",kind,title,"latestVersion")
+        VALUES($1,$2,$3,$4,'markdown','Release',3)`, [quote.artifactId, ownerId, workspaceId, runId])
+      for (const [index, value] of ['Earlier', '# Release\nQuoted source', 'Latest'].entries()) {
+        await pool.query(`INSERT INTO artifact_versions(id,"artifactId",version,"storageKey","inlineContent",sha256,size,"authorName")
+          VALUES($1,$2,$3,'fixture',$4,$5,$6,'Fixture')`, [randomUUID(), quote.artifactId, index + 1, value, createHash('sha256').update(value).digest('hex'), value.length])
+      }
       const notes = [{ n: 1, kind: 'element', url: 'https://example.test/review', label: 'Review', note: 'One note' }]
       const mentions = [{ kind: 'skill', id: skill, start: 2, end: 16 }, { kind: 'bot', id: botId, start: 17, end: 21 }]
       const message = [
@@ -123,6 +130,12 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization through 
       ] as const
       const submissionId = randomUUID()
       const request = () => new Request('https://app.example/eve/v1/session/' + sessionId, { headers: { 'x-mikka-submission-id': submissionId } })
+      for (const change of [{ version: 1 }, { version: 4 }, { text: 'Latest' }, { artifactId: randomUUID() }]) {
+        await assert.rejects(acceptEveMessage(scope, message, { quote: { ...quote, ...change } }, request()), /referenceBroken/)
+      }
+      await assert.rejects(acceptEveMessage({ ...scope, ownerId: other, botId: otherBot }, message, { quote }, request()), /referenceBroken/)
+      const peer = await seedBoundBot(pool, workspaceId, ownerId)
+      await assert.rejects(acceptEveMessage({ ...scope, botId: peer }, message, { quote }, request()), /referenceBroken/)
       const accepted = await acceptEveMessage(scope, message, { quote, notes, mentions }, request(), undefined, sessionId)
       const { eventId } = accepted
       const { rows: [event] } = await pool.query('SELECT payload FROM coordinator_events WHERE id=$1', [eventId])

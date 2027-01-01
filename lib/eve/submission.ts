@@ -5,6 +5,8 @@ import type { MessageContent } from 'eve/channels'
 import type { Session } from 'eve/sessions'
 import { eveEventAuth, assertEveScope, type EveScope } from './scope'
 import { suggestionCardSchema } from '../suggestions/card'
+import { enterprisePrincipal } from '../enterprise/principal'
+import { tokenWorkspace } from '../tokens/principal'
 import { artifactQuoteSchema } from '../artifacts/quote'
 import { browserNotesSchema } from '../browser/note'
 import { MESSAGE_MAX } from '../message-limits'
@@ -177,6 +179,17 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   if (taskCommand && (!input.submissionId || retry?.payload.text !== text)) throw new SubmissionConflictError()
   await validateTaskSubmissionTargets(scope, product, isTask)
   const humanSessionId = await resolveHumanSessionId(request, scope.ownerId)
+  // Retry quotes come from the already admitted event, never the client's retry context.
+  if (!retry && quote?.kind === 'text') {
+    const { readArtifactContent } = await import('../artifacts/store-reads')
+    const source = await readArtifactContent({
+      id: scope.ownerId, [tokenWorkspace]: scope.workspaceId,
+      [enterprisePrincipal]: humanSessionId ? { kind: 'session', sessionId: humanSessionId } : undefined,
+    }, quote.artifactId, quote.version, scope.botId)
+    if (!source || !quote.text.trim() || !source.content.replace(/\r\n?/g, '\n').includes(quote.text)) {
+      throw new ActionFailureError('referenceBroken')
+    }
+  }
   if ((taskCommand?.teamId || taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
   const expectedModelId = product.expectedModelId ?? (typeof retry?.payload.expectedModelId === 'string' ? retry.payload.expectedModelId : undefined)
   const threadRunSettings = retry?.original.payload.threadRunSettings
