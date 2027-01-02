@@ -186,7 +186,7 @@ test('the desktop RPC contract rejects unknown actions, unregistered handlers, a
     }]])
   }
 
-  // Valid calls across zero-arg, optional trailing args, union+pipe, conditional tuples, spread, and readBatch.
+  // Valid calls across zero-arg, optional trailing args, z.union, conditional tuples, spread, and readBatch.
   const validSource = [
     "import { rpc, mutateRpc } from './transport'",
     "export function ok(id: string, ws?: string, flag?: boolean, extra?: unknown[]) {",
@@ -195,17 +195,18 @@ test('the desktop RPC contract rejects unknown actions, unregistered handlers, a
     "  rpc(s, 'usage.getUsage', ['2027-01'])",
     "  rpc(s, 'usage.getUsage', ['2027-01', ws])",
     "  rpc(s, 'agents.pollIssueThreads', [id])",
-    "  rpc(s, 'agents.pollIssueThreads', [id, true, {}])",
+    "  rpc(s, 'environments.listEnvironments', [])",
+    "  rpc(s, 'environments.listEnvironments', [id])",
     "  mutateRpc(s, 'artifacts.shareArtifact', flag ? [id, 'link'] : [id])",
     "  rpc(s, 'agents.getThreadChanges', [...(extra ?? [])])",
     "  rpc(s, 'desktop.readBatch', [[{ action: 'desktop.session', args: [] }, { action: 'usage.getUsage', args: ['2027-01'] }]])",
     "}",
   ].join('\n')
   const validCalls = scanRendererRpcCalls(fixtureGraph(validSource))
-  assert.equal(validCalls.length, 11)
+  assert.equal(validCalls.length, 12)
   assert.deepEqual(unmatchedRpcCalls(validCalls, contract), [])
 
-  // Negative cases must fail closed: unknown action, missing registry handler, too few args, too many args, bad batch entry, unresolved action.
+  // Negative cases must fail closed: unknown action, missing registry handler, too few args, too many args, retired 3-arg tuple, bad batch entry, unresolved action.
   const invalidSource = [
     "import { rpc as callRpc, mutateRpc } from './transport'",
     "export function bad(id: string, dynamicName: string) {",
@@ -214,17 +215,21 @@ test('the desktop RPC contract rejects unknown actions, unregistered handlers, a
     "  callRpc(s, 'agents.getThreadChanges', [id])",
     "  callRpc(s, 'usage.getUsage', ['2027-01', id, 'extra'])",
     "  callRpc(s, 'agents.pollIssueThreads', [id, true])",
+    "  callRpc(s, 'agents.pollIssueThreads', [id, true, {}])",
+    "  callRpc(s, 'environments.listEnvironments', [id, 'extra'])",
     "  mutateRpc(s, dynamicName, [id])",
     "  callRpc(s, 'desktop.readBatch', [[{ action: 'desktop.session', args: [id] }, { action: 'agents.unknownBatch', args: [] }]])",
     "}",
   ].join('\n')
   const failures = unmatchedRpcCalls(scanRendererRpcCalls(fixtureGraph(invalidSource)), contract)
-  assert.equal(failures.length, 8, `expected 8 failures, got:\n${failures.join('\n')}`)
+  assert.equal(failures.length, 10, `expected 10 failures, got:\n${failures.join('\n')}`)
   assert.ok(failures.some(msg => msg.includes("unknown RPC action 'agents.nonexistentAction'")))
   assert.ok(failures.some(msg => msg.includes("'desktop.session' called with 1 arg(s); schema accepts 0")))
   assert.ok(failures.some(msg => msg.includes("'agents.getThreadChanges' called with 1 arg(s); schema accepts 2")))
   assert.ok(failures.some(msg => msg.includes("'usage.getUsage' called with 3 arg(s); schema accepts 0..2")))
-  assert.ok(failures.some(msg => msg.includes("'agents.pollIssueThreads' called with 2 arg(s); schema accepts 1 | 3")))
+  assert.ok(failures.some(msg => msg.includes("'agents.pollIssueThreads' called with 2 arg(s); schema accepts 1")))
+  assert.ok(failures.some(msg => msg.includes("'agents.pollIssueThreads' called with 3 arg(s); schema accepts 1")))
+  assert.ok(failures.some(msg => msg.includes("'environments.listEnvironments' called with 2 arg(s); schema accepts 0 | 1")))
   assert.ok(failures.some(msg => msg.includes('could not be resolved statically')))
   assert.ok(failures.some(msg => msg.includes("unknown RPC action 'agents.unknownBatch'")))
 

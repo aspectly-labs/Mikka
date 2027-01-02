@@ -34,7 +34,7 @@ export class McpConnectionStore {
     const expired = deviceCheck && deviceCheck.expires_at.getTime() <= Date.now()
     return { id: serverId, status: state.enabled ? expired ? 'check_failed' : state.connection_status : 'disabled', lastCheckedAt: state.last_checked_at?.toISOString() ?? null,
       failureReason: expired ? 'deviceCheckExpired' : state.check_failure, authorizationUrl: await this.oauth.authorizationUrl(userId, serverId),
-      environmentIds: [], tools, deviceCheck: deviceCheck ? { id: deviceCheck.id, deviceId: deviceCheck.device_id,
+      tools, deviceCheck: deviceCheck ? { id: deviceCheck.id, deviceId: deviceCheck.device_id,
         expiresAt: deviceCheck.expires_at.toISOString(), status: deviceCheck.expires_at.getTime() > Date.now() ? 'pending' : 'expired' } : null }
   }
 

@@ -64,6 +64,19 @@ const actionInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('retry-revocations') }).strict(),
 ])
 
+type IdentitySession = { user: { id: string }; session: { id: string } }
+type IdentityMutate = <T>(work: () => Promise<T>) => Promise<T>
+type IdentityCommit = <T>(audit: OrganizationAuditInput, work: (tx: PoolClient) => Promise<T>) => Promise<T>
+type IdentityActionContext = {
+  organizationId: string
+  actorId: string
+  sessionId: string
+  origin: string
+  role: string
+  mutate: IdentityMutate
+  commit: IdentityCommit
+}
+
 async function administratorInTransaction(tx: WorkspaceTransaction, organizationId: string, userId: string, licensed: boolean) {
   const result = await requireOrganizationAdmin(tx, organizationId, userId)
   if (licensed) {
@@ -92,92 +105,66 @@ export async function identitySummary(organizationId: string, userId: string) {
   return { providers, connections, policy: policies[0] ?? { enforceSso: false, allowMachineCredentials: false } }
 }
 
-export async function manageIdentity(organizationId: string, session: { user: { id: string }; session: { id: string } }, input: unknown, origin: string) {
-  z.uuid().parse(organizationId)
-  const actorId = session.user.id
-  const action = z.object({ action: z.string() }).parse(input).action
-  const recovery = ['break-glass', 'retry-revocations', 'disable-provider', 'revoke-scim'].includes(action)
-    || action === 'policy' && (() => { const value = actionInput.parse(input); return value.action === 'policy' && !value.enforceSso && !value.allowMachineCredentials })()
-  const admin = await administrator(organizationId, actorId, !recovery)
-  if (action !== 'break-glass') await requireEnterpriseOrganization(actorId, organizationId, session.session.id)
-  // Network discovery/proof happens before this short lease. Final authorization
-  // remains locked through the Auth DB commit; delivery starts after its release.
-  const mutate = async <T>(work: () => Promise<T>) => {
-    const result = await workspaceDb.transaction(async tx => {
-      await tx.execute(sql`set local lock_timeout='5s'; set local statement_timeout='10s'`)
-      const current = await administratorInTransaction(tx, organizationId, actorId, !recovery)
-      if (action === 'break-glass' && current.membership.role !== 'owner') throw new GovernanceError('access_denied')
-      if (action !== 'break-glass') await requireEnterpriseOrganization(actorId, organizationId, session.session.id)
-      return work()
-    })
-    if (['configure-provider', 'disable-provider', 'policy', 'revoke-scim'].includes(action)) await drainOrganizationLiveRevocations(organizationId)
-    await deliverIdentityAudits(organizationId)
-    return result
-  }
-  const commit = <T>(audit: OrganizationAuditInput, work: (tx: PoolClient) => Promise<T>) =>
-    mutate(() => commitIdentityChange(audit, async tx => {
-      const changesAuthority = ['configure-provider', 'disable-provider', 'policy'].includes(action)
-      // Org -> session rows/triggers -> remaining cap rows. Native DELETE
-      // already owns its session row before its trigger; taking cap rows
-      // first would deadlock a simultaneous provider reset and sign-out.
-      if (changesAuthority) await lockOrganizationLiveAuthority(tx, organizationId)
-      const result = await work(tx)
-      if (changesAuthority) await revokeOrganizationLiveCapabilities(tx, organizationId)
-      return result
-    }, { deferDelivery: true }))
-  if (action === 'configure-provider') {
-    const value = configureInput.parse(input)
-    const { rows: bound } = await pool.query('select "organizationScopeId",issuer,"samlConfig","oidcConfig" from enterprise_sso_provider where "providerId"=$1', [value.providerId])
-    if (bound[0] && bound[0].organizationScopeId !== organizationId) throw new GovernanceError('access_denied')
-    if (bound[0]) {
-      const beforeAuthority = bound[0].samlConfig
-        ? deriveSAMLIdentityProviderEntityID(JSON.parse(decryptSsoConfig(bound[0].samlConfig, 'samlConfig')) as SAMLConfig) : bound[0].issuer
-      const nextAuthority = value.protocol === 'saml' ? value.idpEntityId : value.issuer
-      if (beforeAuthority !== nextAuthority || Boolean(bound[0].samlConfig) !== (value.protocol === 'saml')) {
-        const { rows } = await pool.query(`select 1 from enterprise_identity where "providerId"=$1
-          union all select 1 from enterprise_scim_user u join enterprise_scim_connection c on c.id=u."connectionId" where c."providerId"=$1 limit 1`, [value.providerId])
-        if (rows.length) throw new GovernanceError('invalid_request')
-      }
+async function buildEncryptedProviderConfig(value: z.output<typeof configureInput>, origin: string): Promise<{ oidc: string | null; saml: string | null }> {
+  if (value.protocol === 'oidc') {
+    const hydrated = await discoverEnterpriseOidcConfig(value.issuer, value.tokenEndpointAuthentication)
+    for (const endpoint of [hydrated.authorizationEndpoint, hydrated.tokenEndpoint, hydrated.jwksEndpoint, hydrated.discoveryEndpoint, hydrated.userInfoEndpoint, hydrated.endSessionEndpoint].filter(Boolean)) publicHttps.parse(endpoint)
+    return {
+      oidc: encryptSsoConfig({ ...hydrated, pkce: true, clientId: value.clientId, clientSecret: value.clientSecret,
+        scopes: ['openid', 'email', 'profile'], allowIdpInitiated: false }, 'oidcConfig'),
+      saml: null,
     }
-    let oidc: string | null = null
-    let saml: string | null = null
-    if (value.protocol === 'oidc') {
-      const hydrated = await discoverEnterpriseOidcConfig(value.issuer, value.tokenEndpointAuthentication)
-      for (const endpoint of [hydrated.authorizationEndpoint, hydrated.tokenEndpoint, hydrated.jwksEndpoint, hydrated.discoveryEndpoint, hydrated.userInfoEndpoint, hydrated.endSessionEndpoint].filter(Boolean)) publicHttps.parse(endpoint)
-      oidc = encryptSsoConfig({ ...hydrated, pkce: true, clientId: value.clientId, clientSecret: value.clientSecret,
-        scopes: ['openid', 'email', 'profile'], allowIdpInitiated: false }, 'oidcConfig')
-    } else {
-      const config: SAMLConfig = { issuer: value.issuer, audience: value.issuer, entryPoint: value.entryPoint, cert: value.cert,
-        idpMetadata: { entityID: value.idpEntityId, cert: value.cert, singleSignOnService: [{ Binding: 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect', Location: value.entryPoint }],
-          ...(value.logoutEntryPoint || value.logoutPostEntryPoint ? { singleLogoutService: [
-            ...(value.logoutEntryPoint ? [{ Binding: 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect', Location: value.logoutEntryPoint }] : []),
-            ...(value.logoutPostEntryPoint ? [{ Binding: 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST', Location: value.logoutPostEntryPoint }] : []),
-          ] } : {}) },
-        wantAssertionsSigned: true, authnRequestsSigned: !!value.spSigning, mapping: value.mapping,
-        ...(value.spSigning ? { spMetadata: { metadata: samlSpMetadata({ issuer: value.issuer, signing: value.spSigning,
-          acsUrl: `${origin}${withBasePath(`/api/auth/sso/saml2/sp/acs/${value.providerId}`)}`,
-          sloUrl: `${origin}${withBasePath(`/api/auth/sso/saml2/sp/slo/${value.providerId}`)}` }),
-          privateKey: value.spSigning.privateKey, privateKeyPass: value.spSigning.passphrase } } : {}),
-      }
-      deriveSAMLIdentityProviderEntityID(config)
-      saml = encryptSsoConfig(config, 'samlConfig')
-    }
-    const token = randomBytes(32).toString('base64url')
-    // Replacing authentication configuration invalidates old assurance and requires new DNS proof.
-    await commit({ organizationId, actorId, action: 'sso.configured', targetId: value.providerId, metadata: { providerId: value.providerId } }, async tx => {
-      await tx.query(`insert into enterprise_sso_provider (id,"providerId","organizationScopeId","userId",issuer,domain,"oidcConfig","samlConfig","domainTokenHash")
-        values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict ("providerId") do update set issuer=excluded.issuer,domain=excluded.domain,
-        "oidcConfig"=excluded."oidcConfig","samlConfig"=excluded."samlConfig","domainTokenHash"=excluded."domainTokenHash",
-        "domainVerified"=false,"updatedAt"=now()
-        where enterprise_sso_provider."organizationScopeId"=excluded."organizationScopeId"`,
-      [randomUUID(), value.providerId, organizationId, actorId, value.issuer, value.domain, oidc, saml, identityTokenHash(token)])
-      await tx.query('update session set "enterpriseOrganizationId"=null,"enterpriseProviderId"=null,"enterpriseDirectoryUserId"=null,"enterpriseIdentityId"=null where "enterpriseProviderId"=$1', [value.providerId])
-    })
-    return { providerId: value.providerId, dns: { type: 'TXT', name: `_mikka-sso.${value.domain}`, value: `mikka-sso=${token}`, token },
-      callbackURL: `${origin}${withBasePath(`/api/auth/${value.protocol === 'oidc' ? 'sso/callback' : 'sso/saml2/sp/acs'}/${value.providerId}`)}`,
-      ...(value.protocol === 'oidc' ? { postLogoutRedirectURI: `${origin}${withBasePath(`/api/auth/sso/oidc/logout/callback/${value.providerId}`)}` } : {}) }
   }
-  const value = actionInput.parse(input)
+  const config: SAMLConfig = { issuer: value.issuer, audience: value.issuer, entryPoint: value.entryPoint, cert: value.cert,
+    idpMetadata: { entityID: value.idpEntityId, cert: value.cert, singleSignOnService: [{ Binding: 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect', Location: value.entryPoint }],
+      ...(value.logoutEntryPoint || value.logoutPostEntryPoint ? { singleLogoutService: [
+        ...(value.logoutEntryPoint ? [{ Binding: 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect', Location: value.logoutEntryPoint }] : []),
+        ...(value.logoutPostEntryPoint ? [{ Binding: 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST', Location: value.logoutPostEntryPoint }] : []),
+      ] } : {}) },
+    wantAssertionsSigned: true, authnRequestsSigned: !!value.spSigning, mapping: value.mapping,
+    ...(value.spSigning ? { spMetadata: { metadata: samlSpMetadata({ issuer: value.issuer, signing: value.spSigning,
+      acsUrl: `${origin}${withBasePath(`/api/auth/sso/saml2/sp/acs/${value.providerId}`)}`,
+      sloUrl: `${origin}${withBasePath(`/api/auth/sso/saml2/sp/slo/${value.providerId}`)}` }),
+      privateKey: value.spSigning.privateKey, privateKeyPass: value.spSigning.passphrase } } : {}),
+  }
+  deriveSAMLIdentityProviderEntityID(config)
+  return { oidc: null, saml: encryptSsoConfig(config, 'samlConfig') }
+}
+
+async function configureIdentityProvider(ctx: IdentityActionContext, input: unknown) {
+  const { organizationId, actorId, origin, commit } = ctx
+  const value = configureInput.parse(input)
+  const { rows: bound } = await pool.query('select "organizationScopeId",issuer,"samlConfig","oidcConfig" from enterprise_sso_provider where "providerId"=$1', [value.providerId])
+  if (bound[0] && bound[0].organizationScopeId !== organizationId) throw new GovernanceError('access_denied')
+  if (bound[0]) {
+    const beforeAuthority = bound[0].samlConfig
+      ? deriveSAMLIdentityProviderEntityID(JSON.parse(decryptSsoConfig(bound[0].samlConfig, 'samlConfig')) as SAMLConfig) : bound[0].issuer
+    const nextAuthority = value.protocol === 'saml' ? value.idpEntityId : value.issuer
+    if (beforeAuthority !== nextAuthority || Boolean(bound[0].samlConfig) !== (value.protocol === 'saml')) {
+      const { rows } = await pool.query(`select 1 from enterprise_identity where "providerId"=$1
+        union all select 1 from enterprise_scim_user u join enterprise_scim_connection c on c.id=u."connectionId" where c."providerId"=$1 limit 1`, [value.providerId])
+      if (rows.length) throw new GovernanceError('invalid_request')
+    }
+  }
+  const { oidc, saml } = await buildEncryptedProviderConfig(value, origin)
+  const token = randomBytes(32).toString('base64url')
+  // Replacing authentication configuration invalidates old assurance and requires new DNS proof.
+  await commit({ organizationId, actorId, action: 'sso.configured', targetId: value.providerId, metadata: { providerId: value.providerId } }, async tx => {
+    await tx.query(`insert into enterprise_sso_provider (id,"providerId","organizationScopeId","userId",issuer,domain,"oidcConfig","samlConfig","domainTokenHash")
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict ("providerId") do update set issuer=excluded.issuer,domain=excluded.domain,
+      "oidcConfig"=excluded."oidcConfig","samlConfig"=excluded."samlConfig","domainTokenHash"=excluded."domainTokenHash",
+      "domainVerified"=false,"updatedAt"=now()
+      where enterprise_sso_provider."organizationScopeId"=excluded."organizationScopeId"`,
+    [randomUUID(), value.providerId, organizationId, actorId, value.issuer, value.domain, oidc, saml, identityTokenHash(token)])
+    await tx.query('update session set "enterpriseOrganizationId"=null,"enterpriseProviderId"=null,"enterpriseDirectoryUserId"=null,"enterpriseIdentityId"=null where "enterpriseProviderId"=$1', [value.providerId])
+  })
+  return { providerId: value.providerId, dns: { type: 'TXT', name: `_mikka-sso.${value.domain}`, value: `mikka-sso=${token}`, token },
+    callbackURL: `${origin}${withBasePath(`/api/auth/${value.protocol === 'oidc' ? 'sso/callback' : 'sso/saml2/sp/acs'}/${value.providerId}`)}`,
+    ...(value.protocol === 'oidc' ? { postLogoutRedirectURI: `${origin}${withBasePath(`/api/auth/sso/oidc/logout/callback/${value.providerId}`)}` } : {}) }
+}
+
+async function executeIdentityAction(ctx: IdentityActionContext, value: z.output<typeof actionInput>) {
+  const { organizationId, actorId, sessionId, origin, role, mutate, commit } = ctx
   if (value.action === 'verify-domain') {
     const { rows } = await pool.query<{ domain: string; domainTokenHash: string }>('select domain,"domainTokenHash" from enterprise_sso_provider where "providerId"=$1 and "organizationScopeId"=$2', [value.providerId, organizationId])
     if (!rows[0] || identityTokenHash(value.token) !== rows[0].domainTokenHash) throw new GovernanceError('invalid_request')
@@ -225,7 +212,7 @@ export async function manageIdentity(organizationId: string, session: { user: { 
       const { rows } = await pool.query(`select s.id from session s join enterprise_identity i on i.id::text=s."enterpriseIdentityId"
         join enterprise_sso_provider p on p."providerId"=i."providerId" where s.id=$1 and s."userId"=$2 and i."userId"=$2 and s."enterpriseOrganizationId"=$3
         and s."expiresAt">now() and p."domainVerified"
-        and not exists(select 1 from enterprise_scim_user u where u."organizationId"=$3::uuid and u."userId"=$2 and (not u.active or u.deleted))`, [session.session.id, actorId, organizationId])
+        and not exists(select 1 from enterprise_scim_user u where u."organizationId"=$3::uuid and u."userId"=$2 and (not u.active or u.deleted))`, [sessionId, actorId, organizationId])
       if (!rows.length) throw new GovernanceError('access_denied')
     }
     await commit({ organizationId, actorId, action: 'sso.policy_changed', targetId: organizationId, metadata: { enabled: value.enforceSso } }, tx =>
@@ -234,19 +221,57 @@ export async function manageIdentity(organizationId: string, session: { user: { 
     return { enforceSso: value.enforceSso, allowMachineCredentials: value.allowMachineCredentials }
   }
   if (value.action === 'break-glass') {
-    if (admin.membership.role !== 'owner') throw new GovernanceError('access_denied')
-    const { rows } = await pool.query('select id from session where id=$1 and "userId"=$2 and "createdAt">now()-interval \'5 minutes\' and "expiresAt">now()', [session.session.id, actorId])
+    if (role !== 'owner') throw new GovernanceError('access_denied')
+    const { rows } = await pool.query('select id from session where id=$1 and "userId"=$2 and "createdAt">now()-interval \'5 minutes\' and "expiresAt">now()', [sessionId, actorId])
     if (!rows.length) throw new GovernanceError('access_denied')
     const expiresAt = new Date(Date.now() + 15 * 60_000)
     await commit({ organizationId, actorId, action: 'sso.policy_changed', targetId: organizationId, metadata: { reason: 'owner_break_glass', enabled: true } }, tx =>
       tx.query(`insert into enterprise_break_glass ("organizationId","userId","sessionId","expiresAt",reason) values ($1,$2,$3,$4,$5)
-        on conflict ("organizationId","sessionId") do update set "expiresAt"=excluded."expiresAt",reason=excluded.reason`, [organizationId, actorId, session.session.id, expiresAt, value.reason]))
+        on conflict ("organizationId","sessionId") do update set "expiresAt"=excluded."expiresAt",reason=excluded.reason`, [organizationId, actorId, sessionId, expiresAt, value.reason]))
     return { expiresAt: expiresAt.toISOString() }
   }
   await retryEnterpriseRevocations(organizationId)
   await drainOrganizationLiveRevocations(organizationId)
   await deliverIdentityAudits(organizationId)
   return { retried: true }
+}
+
+export async function manageIdentity(organizationId: string, session: IdentitySession, input: unknown, origin: string) {
+  z.uuid().parse(organizationId)
+  const actorId = session.user.id
+  const action = z.object({ action: z.string() }).parse(input).action
+  const recovery = ['break-glass', 'retry-revocations', 'disable-provider', 'revoke-scim'].includes(action)
+    || action === 'policy' && (() => { const value = actionInput.parse(input); return value.action === 'policy' && !value.enforceSso && !value.allowMachineCredentials })()
+  const admin = await administrator(organizationId, actorId, !recovery)
+  if (action !== 'break-glass') await requireEnterpriseOrganization(actorId, organizationId, session.session.id)
+  // Network discovery/proof happens before this short lease. Final authorization
+  // remains locked through the Auth DB commit; delivery starts after its release.
+  const mutate: IdentityMutate = async work => {
+    const result = await workspaceDb.transaction(async tx => {
+      await tx.execute(sql`set local lock_timeout='5s'; set local statement_timeout='10s'`)
+      const current = await administratorInTransaction(tx, organizationId, actorId, !recovery)
+      if (action === 'break-glass' && current.membership.role !== 'owner') throw new GovernanceError('access_denied')
+      if (action !== 'break-glass') await requireEnterpriseOrganization(actorId, organizationId, session.session.id)
+      return work()
+    })
+    if (['configure-provider', 'disable-provider', 'policy', 'revoke-scim'].includes(action)) await drainOrganizationLiveRevocations(organizationId)
+    await deliverIdentityAudits(organizationId)
+    return result
+  }
+  const commit: IdentityCommit = (audit, work) =>
+    mutate(() => commitIdentityChange(audit, async tx => {
+      const changesAuthority = ['configure-provider', 'disable-provider', 'policy'].includes(action)
+      // Org -> session rows/triggers -> remaining cap rows. Native DELETE
+      // already owns its session row before its trigger; taking cap rows
+      // first would deadlock a simultaneous provider reset and sign-out.
+      if (changesAuthority) await lockOrganizationLiveAuthority(tx, organizationId)
+      const result = await work(tx)
+      if (changesAuthority) await revokeOrganizationLiveCapabilities(tx, organizationId)
+      return result
+    }, { deferDelivery: true }))
+  const ctx: IdentityActionContext = { organizationId, actorId, sessionId: session.session.id, origin, role: admin.membership.role, mutate, commit }
+  if (action === 'configure-provider') return configureIdentityProvider(ctx, input)
+  return executeIdentityAction(ctx, actionInput.parse(input))
 }
 
 /** Must precede an SSO round trip. Only the directory's matching verified email owner can consent. */

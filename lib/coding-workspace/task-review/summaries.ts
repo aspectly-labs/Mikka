@@ -32,21 +32,9 @@ type SourceRow = { taskId: string; ownerId: string; runId: string; status: strin
 type Source = { scope: ReviewScope; row: SourceRow; active: boolean; number: number | null; factory: DiffSnapshot['factory'] | null }
 type SnapshotRow = TaskSummaryFacts & { taskId: string; snapshot: unknown | null; files: number; additions: number; deletions: number;
   complete: boolean; observation: unknown | null; maskPolicy: string | null; viewerMaskPolicy: string | null }
+type VisibleTask = { userId: string; scope?: string | null }
 
-/** Task cards read live PR metadata in bounded batches, while working and
- * checkpoint evidence stays local. No diff, daemon or logs are fetched.
- * Full review reads and every action still obtain their own current lease. */
-export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly string[], workspaceId?: string): Promise<Map<string, TaskReviewSummary>> {
-  const result = new Map<string, TaskReviewSummary>()
-  const wanted = [...new Set(taskIds)].filter(id => z.uuid().safeParse(id).success)
-  if (!wanted.length) return result
-  const userId = typeof reader === 'string' ? reader : reader.id, acting = actingContext.getStore()
-  const token = typeof reader === 'string' ? (acting?.userId === userId ? acting.tokenWorkspaceId : undefined) : reader[tokenWorkspace]
-  const selectedWorkspace = token ?? workspaceId
-  const scopedReader: IssueReader = selectedWorkspace ? { id: userId, [tokenWorkspace]: selectedWorkspace, [enterprisePrincipal]: typeof reader === 'string' ? undefined : reader[enterprisePrincipal] } : reader
-  const tasks = await issuesForUser(scopedReader, wanted, false, undefined, { withoutBody: true })
-  if (!tasks.size) return result
-  const sourceQuery = `SELECT i.id AS "taskId",i."userId" AS "ownerId",r.id AS "runId",r.status,
+const SOURCE_QUERY = `SELECT i.id AS "taskId",i."userId" AS "ownerId",r.id AS "runId",r.status,
     r."stopRequestedAt" IS NOT NULL AS stopped,r."deviceRepoId",coalesce(b."repoId",p.id) AS "repoId",
     coalesce(b."repositoryKey",p."repoPath") AS "repositoryKey",p."remoteUrl",coalesce(b.count,0)::int AS bindings,
     coalesce(b."workspaceId"::text,r."agentDefinition"#>>'{executionIdentity,workspaceId}',
@@ -71,7 +59,8 @@ export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly
       'sha',c.sha,'kind',c.kind,'repository',c.repository,'skill',EXISTS(SELECT 1 FROM improvement_skill_candidates sc WHERE sc."candidateId"=c.id))) AS candidates
       FROM factory_candidates c JOIN factory_tasks t ON t.id=c."taskId" AND t."issueId"=i.id AND t."userId"=i."userId" WHERE c."runId"=r.id
     ) c ON true WHERE i.id=ANY($1::uuid[])`
-  const { rows } = await pool.query<SourceRow>(sourceQuery, [[...tasks.keys()]])
+
+function buildReviewSources(rows: readonly SourceRow[], tasks: Map<string, VisibleTask>, selectedWorkspace: string | undefined) {
   const sources = new Map<string, Source>()
   for (const row of rows) {
     if (tasks.get(row.taskId)?.userId !== row.ownerId || !row.repoId || !row.repositoryKey || !z.uuid().safeParse(row.workspaceId).success
@@ -96,33 +85,17 @@ export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly
     }
     sources.set(row.taskId, { scope, row, number, factory, active: !row.stopped && UNFINISHED_RUN_STATUSES.some(status => status === row.status) })
   }
-  if (!sources.size) return result
-  const pulls = await currentPullSummaries(userId, sources)
-  const selections = [...sources.values()].map(({ scope, number, factory, active }) => ({ ...scope.identity, taskId: scope.taskId, boardId: scope.boardId, number, factory, active }))
-  const { rows: snapshots } = await pool.query<SnapshotRow>(`WITH wanted AS (SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(
-    "taskId" uuid,"runId" uuid,"repoId" uuid,"ownerId" text,"workspaceId" uuid,"boardId" text,number int,factory jsonb,active boolean))
-    SELECT x."taskId",s.snapshot,counts.*,o.observation,o."maskPolicy",o."viewerMaskPolicy",ps.observation AS "pullObservation",
-      t.stage='approval' AND t.status IN ('pending','waiting') AND c.sha=s.snapshot#>>'{factory,sha}'
-        AND c."runId"::text=s.snapshot#>>'{factory,producerRunId}'
-        AND NOT EXISTS(SELECT 1 FROM factory_merges fm WHERE fm."taskId"=t.id AND fm.status IN ('merging','merged')) AS "canMerge",
-      EXISTS(SELECT 1 FROM factory_merges fm WHERE fm."taskId"=t.id AND fm."candidateId"=c.id AND fm.status IN ('merging','merged')) AS merging,
-      CASE WHEN t.id IS NOT NULL THEN jsonb_build_object('taskId',t.id,'issueId',t."issueId",'attemptId',t."attemptId",'revision',t.revision,'candidateId',t."candidateId") END AS "mergeBinding"
-    FROM wanted x LEFT JOIN coding_workspace_checkpoint_reviews cp ON cp."runId"=x."runId" AND cp."repoId"=x."repoId" AND cp."workspaceId"=x."workspaceId"
-    LEFT JOIN LATERAL (SELECT s.* FROM coding_workspace_snapshots s
-      WHERE s."runId"=x."runId" AND s."repoId"=x."repoId" AND s."ownerId"=x."ownerId" AND s."workspaceId"=x."workspaceId" AND s."boardId"=x."boardId"
-        AND ((s.source='pull_request' AND s.snapshot->'pullRequest'->>'number'=x.number::text AND coalesce(s.snapshot->'factory','null'::jsonb)=coalesce(x.factory,'null'::jsonb))
-          OR (x.active AND s.source='working') OR (NOT x.active AND cp.reason IS NULL AND s.id=cp."snapshotId"))
-      ORDER BY (s.source='pull_request') DESC,s."createdAt" DESC,s.id DESC LIMIT 1
-    ) s ON true LEFT JOIN LATERAL (SELECT count(f.path)::int AS files,
-      coalesce(sum(coalesce(${jsonbSafeIntSql(`f.patch->'file'`, 'additions')},${jsonbSafeIntSql('f.metadata', 'additions')})),0)::int AS additions,
-      coalesce(sum(coalesce(${jsonbSafeIntSql(`f.patch->'file'`, 'deletions')},${jsonbSafeIntSql('f.metadata', 'deletions')})),0)::int AS deletions,
-      coalesce(bool_and(f.patch IS NOT NULL AND f.patch->>'format' IN ('text','binary')),true) AS complete
-      FROM coding_workspace_snapshot_files f WHERE f."snapshotId"=s.id
-    ) counts ON true LEFT JOIN LATERAL (SELECT observation,"maskPolicy","viewerMaskPolicy" FROM coding_workspace_check_observations
-      WHERE "snapshotId"=s.id AND "boardId"=x."boardId" AND "workspaceId"=x."workspaceId" AND "userId"=$2 ORDER BY "createdAt" DESC,id DESC LIMIT 1
-    ) o ON true LEFT JOIN factory_tasks t ON t.id::text=s.snapshot#>>'{factory,taskId}' AND t."issueId"=x."taskId" AND t."userId"=x."ownerId"
-    LEFT JOIN coding_workspace_pull_states ps ON ps."snapshotId"=s.id AND ps."userId"=$2 AND ps."workspaceId"=x."workspaceId"
-    LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id AND c.id::text=s.snapshot#>>'{factory,candidateId}'`, [JSON.stringify(selections), userId])
+  return sources
+}
+
+async function projectSnapshotSummaries(
+  snapshots: readonly SnapshotRow[],
+  sources: Map<string, Source>,
+  pulls: Map<string, GitHubPullSummary>,
+  userId: string,
+  token: string | undefined,
+): Promise<Map<string, TaskReviewSummary>> {
+  const result = new Map<string, TaskReviewSummary>()
   const masks = new Map<string, Promise<Masker>>()
   const maskFor = (workspaceId: string, ownerId: string) => {
     const key = JSON.stringify([workspaceId, ownerId])
@@ -152,13 +125,16 @@ export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly
     if (pair.some(mask => !isDeepStrictEqual(maskDeep(summary, mask), summary))) continue
     result.set(row.taskId, summary)
   }
-  if (result.size && [...sources.values()].some(source => source.number !== null)) {
-    // Revalidate every returned source after GitHub I/O, including local rows
-    // in a mixed list and requests where all live PR batches failed.
-    const fresh = await pool.query<SourceRow>(sourceQuery, [[...result.keys()]])
-    const byTask = new Map(fresh.rows.map(row => [row.taskId, row]))
-    for (const id of result.keys()) if (!isDeepStrictEqual(sources.get(id)?.row, byTask.get(id))) result.delete(id)
-  }
+  return result
+}
+
+async function pruneUnauthorizedSummaries(
+  result: Map<string, TaskReviewSummary>,
+  sources: Map<string, Source>,
+  selections: readonly unknown[],
+  scopedReader: IssueReader,
+  userId: string,
+) {
   // The two databases remain separate. Recheck membership and Task visibility
   // after awaiting masking; frozen Run tenancy cannot follow a moved Task.
   const [visible, membership] = await Promise.all([
@@ -177,6 +153,59 @@ export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly
     if (!task || task.userId !== source.row.ownerId || !access
       || (access.kind === 'personal' ? task.userId !== userId || task.scope === 'workspace' && access.elsewhere : !access.linked)) result.delete(id)
   }
+}
+
+/** Task cards read live PR metadata in bounded batches, while working and
+ * checkpoint evidence stays local. No diff, daemon or logs are fetched.
+ * Full review reads and every action still obtain their own current lease. */
+export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly string[], workspaceId?: string): Promise<Map<string, TaskReviewSummary>> {
+  const empty = new Map<string, TaskReviewSummary>()
+  const wanted = [...new Set(taskIds)].filter(id => z.uuid().safeParse(id).success)
+  if (!wanted.length) return empty
+  const userId = typeof reader === 'string' ? reader : reader.id, acting = actingContext.getStore()
+  const token = typeof reader === 'string' ? (acting?.userId === userId ? acting.tokenWorkspaceId : undefined) : reader[tokenWorkspace]
+  const selectedWorkspace = token ?? workspaceId
+  const scopedReader: IssueReader = selectedWorkspace ? { id: userId, [tokenWorkspace]: selectedWorkspace, [enterprisePrincipal]: typeof reader === 'string' ? undefined : reader[enterprisePrincipal] } : reader
+  const tasks = await issuesForUser(scopedReader, wanted, false, undefined, { withoutBody: true })
+  if (!tasks.size) return empty
+  const { rows } = await pool.query<SourceRow>(SOURCE_QUERY, [[...tasks.keys()]])
+  const sources = buildReviewSources(rows, tasks, selectedWorkspace)
+  if (!sources.size) return empty
+  const pulls = await currentPullSummaries(userId, sources)
+  const selections = [...sources.values()].map(({ scope, number, factory, active }) => ({ ...scope.identity, taskId: scope.taskId, boardId: scope.boardId, number, factory, active }))
+  const { rows: snapshots } = await pool.query<SnapshotRow>(`WITH wanted AS (SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(
+    "taskId" uuid,"runId" uuid,"repoId" uuid,"ownerId" text,"workspaceId" uuid,"boardId" text,number int,factory jsonb,active boolean))
+    SELECT x."taskId",s.snapshot,counts.*,o.observation,o."maskPolicy",o."viewerMaskPolicy",ps.observation AS "pullObservation",
+      t.stage='approval' AND t.status IN ('pending','waiting') AND c.sha=s.snapshot#>>'{factory,sha}'
+        AND c."runId"::text=s.snapshot#>>'{factory,producerRunId}'
+        AND NOT EXISTS(SELECT 1 FROM factory_merges fm WHERE fm."taskId"=t.id AND fm.status IN ('merging','merged')) AS "canMerge",
+      EXISTS(SELECT 1 FROM factory_merges fm WHERE fm."taskId"=t.id AND fm."candidateId"=c.id AND fm.status IN ('merging','merged')) AS merging,
+      CASE WHEN t.id IS NOT NULL THEN jsonb_build_object('taskId',t.id,'issueId',t."issueId",'attemptId',t."attemptId",'revision',t.revision,'candidateId',t."candidateId") END AS "mergeBinding"
+    FROM wanted x LEFT JOIN coding_workspace_checkpoint_reviews cp ON cp."runId"=x."runId" AND cp."repoId"=x."repoId" AND cp."workspaceId"=x."workspaceId"
+    LEFT JOIN LATERAL (SELECT s.* FROM coding_workspace_snapshots s
+      WHERE s."runId"=x."runId" AND s."repoId"=x."repoId" AND s."ownerId"=x."ownerId" AND s."workspaceId"=x."workspaceId" AND s."boardId"=x."boardId"
+        AND ((s.source='pull_request' AND s.snapshot->'pullRequest'->>'number'=x.number::text AND coalesce(s.snapshot->'factory','null'::jsonb)=coalesce(x.factory,'null'::jsonb))
+          OR (x.active AND s.source='working') OR (NOT x.active AND cp.reason IS NULL AND s.id=cp."snapshotId"))
+      ORDER BY (s.source='pull_request') DESC,s."createdAt" DESC,s.id DESC LIMIT 1
+    ) s ON true LEFT JOIN LATERAL (SELECT count(f.path)::int AS files,
+      coalesce(sum(coalesce(${jsonbSafeIntSql(`f.patch->'file'`, 'additions')},${jsonbSafeIntSql('f.metadata', 'additions')})),0)::int AS additions,
+      coalesce(sum(coalesce(${jsonbSafeIntSql(`f.patch->'file'`, 'deletions')},${jsonbSafeIntSql('f.metadata', 'deletions')})),0)::int AS deletions,
+      coalesce(bool_and(f.patch IS NOT NULL AND f.patch->>'format' IN ('text','binary')),true) AS complete
+      FROM coding_workspace_snapshot_files f WHERE f."snapshotId"=s.id
+    ) counts ON true LEFT JOIN LATERAL (SELECT observation,"maskPolicy","viewerMaskPolicy" FROM coding_workspace_check_observations
+      WHERE "snapshotId"=s.id AND "boardId"=x."boardId" AND "workspaceId"=x."workspaceId" AND "userId"=$2 ORDER BY "createdAt" DESC,id DESC LIMIT 1
+    ) o ON true LEFT JOIN factory_tasks t ON t.id::text=s.snapshot#>>'{factory,taskId}' AND t."issueId"=x."taskId" AND t."userId"=x."ownerId"
+    LEFT JOIN coding_workspace_pull_states ps ON ps."snapshotId"=s.id AND ps."userId"=$2 AND ps."workspaceId"=x."workspaceId"
+    LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id AND c.id::text=s.snapshot#>>'{factory,candidateId}'`, [JSON.stringify(selections), userId])
+  const result = await projectSnapshotSummaries(snapshots, sources, pulls, userId, token)
+  if (result.size && [...sources.values()].some(source => source.number !== null)) {
+    // Revalidate every returned source after GitHub I/O, including local rows
+    // in a mixed list and requests where all live PR batches failed.
+    const fresh = await pool.query<SourceRow>(SOURCE_QUERY, [[...result.keys()]])
+    const byTask = new Map(fresh.rows.map(row => [row.taskId, row]))
+    for (const id of result.keys()) if (!isDeepStrictEqual(sources.get(id)?.row, byTask.get(id))) result.delete(id)
+  }
+  await pruneUnauthorizedSummaries(result, sources, selections, scopedReader, userId)
   return result
 }
 
