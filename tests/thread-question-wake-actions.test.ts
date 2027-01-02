@@ -95,7 +95,7 @@ before(async () => {
   stub('../lib/api-auth.ts', {
     getApiSession: () => ({ user: { id: viewer }, session: { id: 'fixture-human-session' } }),
   })
-  stub('../lib/coding-workspace/git/service.ts', { getRunGitStatus: async (_deps: unknown, actor: unknown, run: string, repo: string) => {
+  stub('../lib/coding-workspace/git/service.ts', { getOptionalRunGitStatus: async (_deps: unknown, actor: unknown, run: string, repo: string) => {
     assert.deepEqual(actor, { userId: OWNER, workspaceId: WORKSPACE, credential: { kind: 'session', id: 'fixture-human-session' } })
     assert.equal(run, CHILD)
     assert.equal(repo, REPOSITORY)
