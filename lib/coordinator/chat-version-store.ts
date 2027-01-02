@@ -3,16 +3,18 @@ import { and, asc, desc, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
 import { HANDOFF_PREFIX, QUIET_REPLY } from '@/lib/attention/handoff'
 import { db } from '@/lib/db'
-import { coordinatorEvents, coordinatorMessages, coordinatorSessions, threads } from '@/lib/db/schema'
+import { bots, coordinatorEvents, coordinatorMessages, coordinatorSessions, factoryThreadTurns, threads } from '@/lib/db/schema'
 import { foremanFlowSubquery, publicForemanFlow, type ForemanSnapshot } from '@/lib/factory/foreman'
 import { publicBotChatTurn, type BotChatLatestTurn, type ThreadFactoryFlow } from '@/lib/factory/thread-turn'
 import { jsonbFlagIsNotTrue, jsonbFlagIsTrue, jsonbUnsetOrFalse } from '@/lib/primitives/jsonb-predicates'
+import { tokenWorkspace } from '@/lib/tokens/principal'
 import { chatProjectionHash } from './chat-projection-version'
 import { coordinatorChatState, failedWaitingEvent, type CoordinatorChatState, type LastMessage } from './chat-state'
 import { coordinatorLeaseActive } from './lease'
 import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
 
+const UUID_RE = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 const ARTIFACT_CITATION_PATTERN = '\\[\\[artifact:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\]\\]'
 // btrim's second argument is a character set. Match ECMAScript trim() in
 // the full chat reader, including ideographic space and the BOM.
@@ -165,6 +167,38 @@ export function storedChatDigest(userId: string, botId: string, limit: number, t
   return sql<string>`(select ${storedDigest(latest)} from ${latest})`
 }
 
+/** Active authorized `bot_home` thread id matching readAuthorizedThreadScopeRow invariants. */
+export function botHomeThreadSubquery(userId: string, workspaceId: string, botId: string) {
+  return sql<string | null>`(SELECT t.id::text FROM ${threads} t
+    JOIN ${bots} b ON b.id = t.bot_id AND b."ownerId" = t.owner_id AND b."workspaceId" = t.workspace_id
+      AND b."archivedAt" IS NULL AND b."environmentId" IS NOT DISTINCT FROM t.environment_id
+    WHERE t.owner_id = ${userId} AND t.workspace_id = ${workspaceId}::uuid AND t.bot_id = ${botId}::uuid
+      AND t.kind = 'bot_home' AND t.archived_at IS NULL
+    ORDER BY t.created_at DESC, t.id DESC
+    LIMIT 1)`
+}
+
+/** Verify that a coordinator_messages row links to a settled, branchable factory_thread_turns row on this Bot's active bot_home thread. */
+export function verifiedBotHomeAttemptSubquery(userId: string, workspaceId: string, botId: string) {
+  const candidate = sql`coalesce(
+    nullif(${coordinatorMessages.message}->>'mikkaAttemptId', ''),
+    nullif(${coordinatorMessages.message}#>>'{mikkaUserEvent,id}', '')
+  )`
+  return sql<string | null>`(SELECT f.attempt_id::text FROM ${factoryThreadTurns} f
+    JOIN ${threads} t ON t.id = f.thread_id AND t.owner_id = f.owner_id
+      AND t.workspace_id = f.workspace_id AND t.bot_id = f.bot_id
+      AND t.environment_id = f.environment_id
+      AND t.kind = 'bot_home' AND t.archived_at IS NULL
+    JOIN ${bots} b ON b.id = t.bot_id AND b."ownerId" = t.owner_id
+      AND b."workspaceId" = t.workspace_id AND b."archivedAt" IS NULL
+      AND b."environmentId" IS NOT NULL AND b."environmentId" = t.environment_id
+    WHERE f.attempt_id = (CASE WHEN ${candidate} ~* ${UUID_RE} THEN ${candidate} END)::uuid
+      AND f.owner_id = ${userId} AND f.workspace_id = ${workspaceId}::uuid AND f.bot_id = ${botId}::uuid
+      AND f.outcome IS NOT NULL
+      AND (length(trim(f.message)) > 0 OR nullif(trim(f.response), '') IS NOT NULL)
+    LIMIT 1)`
+}
+
 // A native Eve question can suspend a turn before it has a final outcome.
 // Both reads must identify the same waiting event as the visible chat snapshot.
 export function botQuestionId(turn: ForemanSnapshot | BotChatLatestTurn | null) {
@@ -172,14 +206,15 @@ export function botQuestionId(turn: ForemanSnapshot | BotChatLatestTurn | null) 
 }
 
 export function chatSnapshotVersion(limit: number, hash: string, failureVersion: string | null,
-  waiting: readonly { id: string; payloadVersion: string }[], expectedQuestionId: string | null, flow?: ThreadFactoryFlow) {
-  return chatProjectionHash(`${limit}|${hash}|${failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}|${expectedQuestionId ?? ''}|${JSON.stringify(flow ?? null)}`)
+  waiting: readonly { id: string; payloadVersion: string }[], expectedQuestionId: string | null, flow?: ThreadFactoryFlow, homeThreadId?: string | null) {
+  return chatProjectionHash(`${limit}|${hash}|${failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}|${expectedQuestionId ?? ''}|${JSON.stringify(flow ?? null)}|${homeThreadId ?? ''}`)
 }
 
 /** What a chat poll needs to know without reading the conversation: its version and live state. */
 interface ChatVersionRecord {
-  /** Changes whenever the chat's stored messages (the latest `limit`), waiting inbox, or live factoryFlow change. */
+  /** Changes whenever the chat's stored messages (the latest `limit`), waiting inbox, live factoryFlow, or bot_home binding change. */
   version: string
+  homeThreadId?: string
   expectedQuestionId: string | null
   cursor: number
   streamRunId?: string
@@ -206,7 +241,8 @@ export async function chatVersionState(
   botId: string,
   options: { enabled?: boolean } = {},
 ): Promise<ChatVersionRecord & { expiries: Date[]; observedAt: number }> {
-  await chatReader(userId, botId)
+  const reader = await chatReader(userId, botId)
+  const workspaceId = reader[tokenWorkspace]
   const enabled = options.enabled ?? true
   const sessionRead = db.select({
     leaseHolder: coordinatorSessions.leaseHolder,
@@ -258,6 +294,7 @@ export async function chatVersionState(
     stored: { last: storedRead.last, hash: storedRead.hash, role: storedRead.role, streamId: storedRead.streamId, createdAt: storedRead.createdAt },
     latestTurn: latestBotTurnSubquery(userId, botId),
     waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
+    homeThreadId: botHomeThreadSubquery(userId, workspaceId, botId),
   }).from(storedRead).leftJoin(sessionRead, sql`true`)
   const { stored } = snapshot
   const waiting = snapshot.waiting.map(event => ({ ...event, createdAt: new Date(event.createdAt), wakeLeaseUntil: event.wakeLeaseUntil ? new Date(event.wakeLeaseUntil) : null }))
@@ -270,9 +307,11 @@ export async function chatVersionState(
     latestTurn: snapshot.latestTurn, pendingAt: waiting.findLast(event => event.pendingPerson)?.createdAt,
   })
   const expectedQuestionId = botQuestionId(snapshot.latestTurn)
+  const homeThreadId = snapshot.homeThreadId ?? undefined
   return {
+    ...(homeThreadId ? { homeThreadId } : {}),
     expectedQuestionId,
-    version: chatSnapshotVersion(limit, stored.hash, snapshot.failureVersion, waiting, expectedQuestionId, factoryFlow),
+    version: chatSnapshotVersion(limit, stored.hash, snapshot.failureVersion, waiting, expectedQuestionId, factoryFlow, homeThreadId),
     cursor: stored.last,
     ...(active && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
     ...state,

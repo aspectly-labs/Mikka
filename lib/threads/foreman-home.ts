@@ -251,6 +251,7 @@ export async function projectHomeResult(client: PoolClient, input: ThreadForeman
     const mikkaModel = result.kind === 'answer' || result.kind === 'question' ? historyModelLabel(model) : undefined
     const reply = maskDeep({
       role: 'assistant', content: result.kind === 'execution' ? '' : result.text,
+      mikkaAttemptId: input.attemptId,
       ...(mikkaModel ? { mikkaModel } : {}),
       ...(result.kind === 'cancelled' ? { mikkaStopped: true } : {}), ...(runId ? { mikkaFactoryRunId: runId } : {}),
     }, credentialMasker)
