@@ -8,6 +8,7 @@ import { db, withDatabaseClient } from '../db'
 import { agentRuns } from '../db/schema'
 import { freezeExecutionIdentity } from '../execution-identity'
 import { buildFactoryExecutionEnvelope, enforceSourceFactoryExecution } from '../factory/execution-envelope'
+import { frozenThreadRepositories } from '../project-resources/startup-repositories'
 import type { ProjectExecutionSnapshot } from '../project-resources/contracts'
 import {
   assertFrozenProjectExecution, assertProjectExecutionTarget, requireProjectResourceLease,
@@ -36,6 +37,7 @@ export async function admitStandaloneExecution(input: StandaloneAdmission, optio
   const { userId, workspaceId, botId, environmentId } = input
   const admitted = await withProjectExecution({
     userId, workspaceId, issueId: null, botId, environmentId,
+    threadRepositories: frozenThreadRepositories(options.frozen) ?? input.repositories,
     repositoryKey: options.repositoryKey, baseBranch: options.baseBranch,
     runtime: options.runtime, harness: options.harness, frozenCheckout: Boolean(options.frozen),
   }, async snapshot => snapshot, true)

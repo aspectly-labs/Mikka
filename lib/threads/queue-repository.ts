@@ -207,7 +207,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
     const local = await queueTaskRun(userId, {
       ...common, agentId: target.agentId, pinnedDeviceId: target.deviceId, repo: remote,
       subscriptionBindingId: target.subscriptionBindingId, requestKey: key,
-    }, botId, undefined, sourceEventId, { origin: 'web' }, { client })
+    }, botId, undefined, sourceEventId, { origin: 'web' }, { client, threadRepositories: input.repositories })
     runId = local.runId
   } else {
     if (device) throw new ActionFailureError('executionPlaceInvalid')
@@ -219,7 +219,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
       ...common, botId, agentId, deviceRepoId, subscriptionBindingId,
       ...(!remote ? { desktopSourceRunId: input.previousRunId, allowGitHubWrite: false } : {}),
       title: issue.title, body: tiptapToText(issue.content), sourceEventId, idempotencyKey: key, origin: 'web',
-    }, { client })
+    }, { client, threadRepositories: input.repositories })
     runId = cloud.runId
   }
 

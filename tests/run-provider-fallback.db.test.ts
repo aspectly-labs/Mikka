@@ -4,7 +4,7 @@ import { mock, test } from 'node:test'
 import { Pool } from 'pg'
 import {
   MIN_DAEMON_VERSION, MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER,
-  REPO_ORIGIN_HEADER, RUN_INPUT_CONTEXT_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema,
+  REPO_ORIGIN_HEADER, RUN_INPUT_CONTEXT_HEADER, THREAD_WORKTREES_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema,
 } from '@mikka/protocol/device'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { dbUrl } from './support/workspace-admin-db'
@@ -64,7 +64,7 @@ test('a device Worker reports provider failures to the same Factory thread', { s
     }
     const headers = { 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION,
       authorization: 'Bearer ' + token, [MODEL_CREDENTIAL_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1',
-      [RECOVERY_WORKTREE_HEADER]: '1', [REPO_ORIGIN_HEADER]: '1', [RUN_INPUT_CONTEXT_HEADER]: '1', [STANDALONE_THREAD_HEADER]: '1' }
+      [RECOVERY_WORKTREE_HEADER]: '1', [REPO_ORIGIN_HEADER]: '1', [RUN_INPUT_CONTEXT_HEADER]: '1', [STANDALONE_THREAD_HEADER]: '1', [THREAD_WORKTREES_HEADER]: '1' }
     const claim = async (runId: string) => {
       const response = await POST(new Request(`https://mikka.test/v1/devices/${deviceId}/runs/${runId}/claim`, {
         method: 'POST', headers,

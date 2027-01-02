@@ -103,6 +103,9 @@ stub('../../threads/foreman-home.ts', {
 stub('../../threads/foreman-work.ts', {
   enqueueForemanWork: async () => { throw new Error('unused') },
 })
+stub('../../threads/thread-checkout.ts', {
+  enqueueChildThreadCheckout: async () => { throw new Error('unused') },
+})
 stub('../../live/factory.ts', { foremanStreamChanged: async () => {} })
 stub('../../live/lists.ts', {
   threadReadChanged: async () => {},

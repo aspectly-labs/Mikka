@@ -38,6 +38,7 @@ export interface JournalEntry {
   baseCommit?: string
   /** Standalone worktree after setup and restore, before the first adapter start. */
   turnBaseTree?: string
+  repositoryTurnBases?: Record<string, string>
   deliverableCommit?: string
   /** Independent host reread, bound to the actual adapter session. */
   skillMount?: RunSkillMount

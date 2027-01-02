@@ -21,7 +21,12 @@ export async function ownedBotRepository(ownerId: string, workspaceId: string, b
 }
 
 /** A live Environment a Bot can bind, as the New Bot window and Bot profile list it. */
-export interface BotEnvironmentOption { id: string; name: string; repositoryKeys: string[] }
+export interface BotEnvironmentOption {
+  id: string
+  name: string
+  repositoryKeys: string[]
+  configuredRepositoryKeys: string[]
+}
 
 const keysOf = (value: unknown) => Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
 
@@ -36,9 +41,15 @@ async function environmentRepositories(workspaceId: string, environmentId: strin
 /** The workspace's live shared Environments, oldest first: the first is the workspace default (scripts/bot-environment-backfill.mjs).
  * A Bot works for the whole workspace, so a personal 「仅我」 environment is never one of its options. */
 export async function botEnvironmentOptions(workspaceId: string): Promise<BotEnvironmentOption[]> {
-  const { rows } = await workspaceDb.execute<{ id: string; name: string; repositoryKeys: unknown }>(sql`select id,name,configuration->'repositoryKeys' as "repositoryKeys"
-    from workspace_environments where "workspaceId"=${workspaceId} and "archivedAt" is null and scope='workspace' order by "createdAt",id`)
-  return rows.map(row => ({ id: row.id, name: row.name, repositoryKeys: keysOf(row.repositoryKeys) }))
+  const { environmentRepositoryRows } = await import('./project-resources/environment-persistence')
+  const { rows } = await workspaceDb.execute<Pick<import('./project-resources/environment-persistence').EnvironmentRow, 'id' | 'name' | 'configuration' | 'repositories'>>(
+    sql`select id,name,configuration,repositories from workspace_environments
+      where "workspaceId"=${workspaceId} and "archivedAt" is null and scope='workspace' order by "createdAt",id`)
+  return rows.map(row => {
+    const repositories = environmentRepositoryRows(row)
+    return { id: row.id, name: row.name, repositoryKeys: repositories.filter(repo => repo.clone === 'start').map(repo => repo.key),
+      configuredRepositoryKeys: repositories.map(repo => repo.key) }
+  })
 }
 
 function repositoryKeyFromInput(repository: string | null | undefined): string | null {

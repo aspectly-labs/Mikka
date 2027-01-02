@@ -349,6 +349,7 @@ export type ProjectExecutionInput = {
   userId: string; workspaceId: string; issueId: string | null; repositoryKey: string | null
   baseBranch: string | null; runtime: 'local' | 'cloud'; harness: string
   environmentId?: string | null; preserveChosen?: boolean; botId?: string | null
+  threadRepositories?: import('./contracts').ThreadRepository[]
   /** baseBranch comes from the existing execution, not a new repository selection. */
   frozenCheckout?: boolean
 }
@@ -378,6 +379,7 @@ export async function withProjectExecution<T>(input: ProjectExecutionInput, oper
       and "ownerId"=${input.userId} and "archivedAt" is null`)).rows[0] : null
     const environmentId = input.environmentId !== undefined ? input.environmentId : bot?.environmentId ?? taskSettings.environmentId
     const selectedId = input.environmentId !== undefined ? input.environmentId : taskSettings.environmentId
+    if (input.threadRepositories && !environmentId) throw new ActionFailureError('projectEnvironmentUnavailable')
     let baseBranch = input.baseBranch
     let repositoryClone: ProjectExecutionSnapshot['repositoryClone'] = null
     let environment: ProjectExecutionSnapshot['environment'] = null
@@ -391,13 +393,24 @@ export async function withProjectExecution<T>(input: ProjectExecutionInput, oper
       const config = parsed.data
       if ((config.runtime !== 'any' && config.runtime !== input.runtime) || (config.harness !== 'any' && config.harness !== input.harness)) throw new ActionFailureError('projectEnvironmentUnavailable')
       await secretsFit(input.workspaceId, config, input.repositoryKey)
-      const repositories = environmentRepositoryRows({ configuration: config, repositories: row.repositories })
+      let repositories = environmentRepositoryRows({ configuration: config, repositories: row.repositories })
+      if (input.threadRepositories) {
+        const live = new Map(repositories.map(repo => [repo.key, repo]))
+        repositories = input.threadRepositories.map(({ key, baseBranch }) => {
+          const repo = live.get(key)
+          if (!repo || repo.baseBranch !== baseBranch) throw new ActionFailureError('projectRepositoryDenied')
+          return { ...repo, clone: 'start' as const, primary: key === input.repositoryKey }
+        })
+        if (input.repositoryKey && !repositories.some(repo => repo.primary)) throw new ActionFailureError('projectRepositoryDenied')
+        config.repositoryKeys = repositories.map(repo => repo.key)
+      }
       if (policy.rows[0]?.mode === 'restricted' && repositories.some(repo => repo.clone === 'start'
         && !policy.rows[0].repositoryKeys.includes(repo.key))) throw new ActionFailureError('projectRepositoryDenied')
       const configured = input.repositoryKey ? repositories.find(item => item.key === input.repositoryKey) : undefined
       if (input.repositoryKey) repositoryClone = configured?.clone ?? 'demand'
       baseBranch = configured ? configured.baseBranch : input.baseBranch
-      environment = { id: row.id, revision: row.revision, name: row.name, ...config, scope: row.scope, repositories, ...(input.environmentId && input.preserveChosen !== false ? { chosen: true as const } : {}),
+      environment = { id: row.id, revision: row.revision, name: row.name, ...config, scope: row.scope, repositories,
+        ...(input.threadRepositories ? { threadScoped: true as const } : {}), ...(input.environmentId && input.preserveChosen !== false ? { chosen: true as const } : {}),
         ...(isMachineSize(row.defaultMachineSize) ? { defaultMachineSize: row.defaultMachineSize } : {}) }
     }
     // A fresh checkout can use a migrated task branch. On retry or claim, it
