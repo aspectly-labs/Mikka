@@ -25,18 +25,15 @@
  * - Typography & consistency: typographic `…` (not `...`), zh-CN quotes 「」,
  *   full-width punctuation beside CJK, CJK-digit spacing, and 「（选填）」.
  *
- * - C-11 label shape, as a ratchet: a label, button, tab or title ends without a
+ * - C-11 label shape (strict zero): a label, button, tab or title ends without a
  *   full stop and has no parenthetical note, except the optional-field mark
- *   「（选填）」 / 「（可选）」 / "(optional)". Strings that broke this before the rule
- *   are listed in `check-copy-baseline.json`; only new ones fail. When you fix
- *   one, delete its baseline line.
+ *   「（选填）」 / 「（可选）」 / "(optional)".
  *
  * It does not check English contractions (Microsoft recommends them), 「请」 in
  * full sentences, or whether a status line offers a next step. Reviewers judge
  * those against mikka-hosted-ui docs/design/copy.md.
  */
-import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -130,52 +127,6 @@ export function findCopyProblems(strings, lang) {
   return problems
 }
 
-/** Ratchet: C-11 hits not in the baseline fail; baseline ids that no longer hit are stale and should be deleted. */
-export function applyBaseline(hits, baseline) {
-  const known = new Set(baseline)
-  const seen = new Set(hits.map(hit => hit.id))
-  return { fresh: hits.filter(hit => !known.has(hit.id)), stale: baseline.filter(id => !seen.has(id)) }
-}
-
-/** Shrink-only C-11 baseline update: keeps only existing baseline entries that still hit. */
-export function buildShrunkCopyBaseline(hits, baseline) {
-  const seen = new Set(hits.map(hit => hit.id))
-  return [...new Set(baseline.filter(id => seen.has(id)))].sort()
-}
-
-const COPY_BASELINE_PATH = 'scripts/check-copy-baseline.json'
-
-function parseBaseArg(argv) {
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--base') return argv[i + 1] ?? ''
-    if (argv[i].startsWith('--base=')) return argv[i].slice('--base='.length)
-  }
-  return ''
-}
-
-function loadCopyBaselineAtRef(root, baseRef) {
-  try {
-    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], {
-      cwd: root,
-      stdio: 'ignore',
-    })
-  } catch (error) {
-    throw new Error(`${COPY_BASELINE_PATH}: cannot resolve --base ref "${baseRef}"`, { cause: error })
-  }
-  const existsInBase = execFileSync('git', ['ls-tree', '--name-only', baseRef, '--', COPY_BASELINE_PATH], {
-    cwd: root,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim()
-  if (!existsInBase) return null
-  const text = execFileSync('git', ['show', `${baseRef}:${COPY_BASELINE_PATH}`], {
-    cwd: root,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-  })
-  return JSON.parse(text).c11 ?? []
-}
-
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])
 
 /** Keys whose component renders a retry or matching action button beside the text. */
@@ -215,61 +166,16 @@ const flatten = (node, path = [], out = new Map()) => {
 }
 
 if (isMain) {
-  const argv = process.argv.slice(2)
   const root = process.cwd()
-  const strictRatchet = argv.includes('--strict-ratchet')
-  const writeBaseline = argv.includes('--write-baseline')
-  const baseRef = parseBaseArg(argv)
-
   const problems = []
   const report = (file, key, rule, value) => problems.push(`${file} ${key}: ${rule} — ${value}`)
-  const labelHits = []
   for (const [file, lang] of [['messages/zh-CN.json', 'zh'], ['messages/en.json', 'en']]) {
     const strings = flatten(JSON.parse(readFileSync(resolve(root, file), 'utf8')))
     for (const key of retryButtonKeys) if (!strings.has(key)) report(file, key, 'retryButtonKeys 中的 key 不存在', '')
     for (const hit of findCopyProblems(strings, lang)) report(file, hit.key, hit.rule, hit.value)
     for (const [key, value] of strings) {
-      for (const hit of labelShapeProblems(key, value)) labelHits.push({ id: `${file} ${key} ${hit.rule}`, file, key, message: hit.message, value })
+      for (const hit of labelShapeProblems(key, value)) report(file, key, hit.message, value)
     }
-  }
-
-  const baselineFile = resolve(root, COPY_BASELINE_PATH)
-  const baseline = JSON.parse(readFileSync(baselineFile, 'utf8')).c11
-  const { fresh, stale } = applyBaseline(labelHits, baseline)
-  for (const hit of fresh) report(hit.file, hit.key, hit.message, hit.value)
-
-  if (baseRef) {
-    try {
-      const baseEntries = loadCopyBaselineAtRef(root, baseRef)
-      if (baseEntries) {
-        const baseSet = new Set(baseEntries)
-        for (const id of baseline) {
-          if (!baseSet.has(id)) {
-            problems.push(`${COPY_BASELINE_PATH}: cannot add ${id}; C-11 baseline is shrink-only relative to ${baseRef}`)
-          }
-        }
-      }
-    } catch (error) {
-      problems.push(error.message)
-    }
-  }
-
-  if (writeBaseline) {
-    if (problems.length) {
-      console.error(`Copy check refusing --write-baseline due to ${problems.length} problem(s)\n`)
-      for (const problem of problems) console.error(`- ${problem}`)
-      process.exit(1)
-    }
-    const nextC11 = buildShrunkCopyBaseline(labelHits, baseline)
-    writeFileSync(baselineFile, `${JSON.stringify({ c11: nextC11 }, null, 2)}\n`, 'utf8')
-    console.log(`Copy check: wrote ${nextC11.length} C-11 baseline entries to ${COPY_BASELINE_PATH}`)
-    process.exit(0)
-  }
-
-  if (strictRatchet) {
-    for (const id of stale) problems.push(`${COPY_BASELINE_PATH}: stale C-11 baseline entry is fixed (${id}); remove via --write-baseline`)
-  } else {
-    for (const id of stale) console.log(`C-11 baseline entry is fixed; delete it from ${COPY_BASELINE_PATH}: ${id}`)
   }
 
   if (problems.length) {
@@ -277,6 +183,5 @@ if (isMain) {
     for (const problem of problems) console.error(`- ${problem}`)
     process.exit(1)
   }
-  const ratchetableNote = !strictRatchet && stale.length > 0 ? ` (${stale.length} ratchetable via --write-baseline)` : ''
-  console.log(`Copy check passed: labels without 「请」, no retry text beside retry buttons, no colloquial or apologetic copy, Agent for the worker, no greeting titles or exclamation marks, no bare 「使用工具」, no new full stops or parenthetical notes in labels (C-11).${ratchetableNote}`)
+  console.log('Copy check passed: labels without 「请」, no retry text beside retry buttons, no colloquial or apologetic copy, Agent for the worker, no greeting titles or exclamation marks, no bare 「使用工具」, zero full stops or parenthetical notes in labels (C-11).')
 }

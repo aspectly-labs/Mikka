@@ -1,5 +1,6 @@
-import { Pool, type PoolConfig } from 'pg'
+import type { Pool, PoolConfig } from 'pg'
 import { directPoolOptions } from '../../scripts/postgres-connection.mjs'
+import { createPostgresPool } from '../db/client'
 import { observePoolCommits } from '../db/commit-effects'
 
 /** A group worker holds a session lock across provider I/O. Neon's transaction
@@ -13,7 +14,7 @@ export function groupTurnSessionOptions(options: PoolConfig): PoolConfig {
 /** One physical connection belongs to this worker until close. Never return
  * an advisory-locked backend to a reusable pool, including on errors. */
 export async function openGroupTurnSession(database: Pool) {
-  const sessions = new Pool(groupTurnSessionOptions(database.options))
+  const sessions = createPostgresPool(groupTurnSessionOptions(database.options))
   observePoolCommits(sessions)
   const client = await sessions.connect().catch(async error => { await sessions.end(); throw error })
   let lost = false, closed: Promise<void> | undefined

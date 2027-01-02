@@ -68,7 +68,10 @@
       "ignoreDependencies": [
         "@mikka/daemon",
         "@mikka/eve",
-        "@mikka/protocol"
+        "@mikka/protocol",
+        "@workflow/world-local",
+        "rolldown",
+        "tailwindcss"
       ]
     },
     "packages/*": {
@@ -111,6 +114,10 @@
         "src/**/*.test.*",
         "scripts/**/*.{ts,mjs}",
         "test/**/*.{ts,mts,js,mjs}"
+      ],
+      "ignoreDependencies": [
+        "@mikka/eve-cloudflare-world",
+        "@workflow/world-postgres"
       ]
     },
     "cloudflare/zero-residency": {

@@ -64,7 +64,6 @@ test('daily-baseline-ratchet workflow verifies strict shrink-only safety before 
     'scripts/check-knip.mjs --write-baseline',
     'scripts/route-guard-policy.mjs --write-baseline',
     'scripts/architecture-boundaries.mjs --write-baseline',
-    'scripts/check-copy.mjs --write-baseline',
   ]) {
     assert.ok(writeRun.includes(script), `writer step must run ${script}`)
   }
@@ -75,11 +74,12 @@ test('daily-baseline-ratchet workflow verifies strict shrink-only safety before 
     'scripts/check-knip.mjs --strict-ratchet --base origin/main',
     'scripts/route-guard-policy.mjs --strict-ratchet --base origin/main',
     'scripts/architecture-boundaries.mjs --strict-ratchet --base origin/main',
-    'scripts/check-copy.mjs --strict-ratchet --base origin/main',
+    'node scripts/check-copy.mjs',
     'scripts/external-client-mock-policy.mjs --strict-ratchet',
   ]) {
     assert.ok(verifyRun.includes(check), `verify step must run ${check}`)
   }
+  assert.doesNotMatch(raw, /scripts\/(?:knip-baseline|check-copy-baseline)\.json/, 'retired strict-zero baselines must not appear in daily-baseline-ratchet.yml')
 
   const prStep = steps[prIndex]
   assert.match(prStep.if ?? '', /steps\.changes\.outputs\.changed == 'true'/)

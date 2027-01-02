@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { Client, type ClientConfig, type QueryConfig, type QueryResultRow } from 'pg'
+import type { Client, ClientConfig, QueryConfig, QueryResultRow } from 'pg'
 import { CodedError } from '@mikka/protocol/coded-error'
+import { createPostgresClient } from '@/lib/db/client'
 import { directPoolOptions } from '../../scripts/postgres-connection.mjs'
 import { LIVE_CHANNEL, LIVE_ID, liveInvalidations } from '@mikka/protocol/live'
 import { PRESENCE_MAX_DEVICES } from '@mikka/protocol/live-presence'
@@ -82,7 +83,7 @@ export class PostgresGatewayBus implements GatewayBus {
   private leader = false
   private stopped = false
 
-  constructor(private options: ClientConfig, private makeClient = (options: ClientConfig) => new Client(options),
+  constructor(private options: ClientConfig, private makeClient = (options: ClientConfig) => createPostgresClient(options),
     private cancelQuery = cancelGatewayQuery) {}
 
   subscribe(receive: (message: GatewayMessage, source?: string) => void, lost: () => void) {

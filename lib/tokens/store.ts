@@ -5,7 +5,7 @@ import { personalAccessTokens } from '@/lib/db/token-schema'
 import { recordAudit } from '@/lib/audit/record'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
-import { checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, isLegacyToken, LEGACY_SCOPE, legacyTokenInput, PAT_ACTIVE_LIMIT, PAT_SHAPE, publicTokenScopes, revokeTokenInput, type ApiScope, type TokenScope } from './format'
+import { checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, isLegacyToken, LEGACY_SCOPE, PAT_ACTIVE_LIMIT, PAT_SHAPE, publicTokenScopes, revokeTokenInput, unscopedTokenInput, type ApiScope, type TokenScope } from './format'
 import { reviewSessionsRevoked } from '../coding-workspace/review-sessions'
 import { tokenRevision } from './principal'
 
@@ -89,7 +89,7 @@ export async function createPersonalAccessToken(userId: string, workspaceId: str
  * @internal
  */
 export async function createLegacyPersonalAccessToken(userId: string, workspaceId: string, input: unknown, now = new Date(), audit?: TokenAuditContext): Promise<CreatedPersonalAccessToken> {
-  const { name, expiresAt } = legacyTokenInput.parse(input)
+  const { name, expiresAt } = unscopedTokenInput.parse(input)
   return createToken(userId, workspaceId, { name, expiresAt }, [LEGACY_SCOPE], now, audit)
 }
 

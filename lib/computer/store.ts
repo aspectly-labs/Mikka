@@ -3,7 +3,22 @@ import 'server-only'
 import { runListChanged } from '../live/lists'
 import type { Pool, PoolClient } from 'pg'
 import type { ComputerState } from '@mikka/protocol/computer'
-import * as provider from './e2b-provider'
+import {
+  computerGone,
+  computerState,
+  computerWorkerSha,
+  connectComputer,
+  connectRunningComputer,
+  createComputer,
+  installComputerRuntime,
+  killComputer,
+  observeComputerWorker,
+  PolicySandboxUnavailable,
+  startDesktop,
+  syncDesktopLease,
+  viewerGrant,
+  type DesktopLease,
+} from './e2b-provider'
 import { ensureCloudMachine } from './provision'
 import { computerPermission, type ComputerPermission } from './permission'
 import { computerChanged, computerWorkspaceChanged, machineChanged } from '@/lib/live/computer-state'
@@ -14,6 +29,21 @@ import type { WorkVisibility } from '@mikka/protocol/work-visibility'
 import { DEFAULT_BOT_SHAPE } from '@/lib/bot-shapes'
 import { ActionFailureError } from '@/lib/action-error'
 import { causeFields } from '@mikka/protocol/coded-error'
+
+const defaultProvider = {
+  computerGone,
+  computerState,
+  computerWorkerSha,
+  connectComputer,
+  connectRunningComputer,
+  createComputer,
+  installComputerRuntime,
+  killComputer,
+  observeComputerWorker,
+  startDesktop,
+  syncDesktopLease,
+  viewerGrant,
+}
 
 export class ComputerError extends Error {
   constructor(public status: number, message: string, options?: ErrorOptions) { super(message, options) }
@@ -29,7 +59,7 @@ type Desktop = { botId: string; ownerId: string; display: number; epoch: number;
 
 /** Serialize machine allocation and control transitions across server instances. */
 export class ComputerStore {
-  constructor(private pool: Pool, private runtime = provider) {}
+  constructor(private pool: Pool, private runtime: typeof defaultProvider = defaultProvider) {}
 
   async createBot(actor: Actor, name: string, input: { id?: string; visibility?: WorkVisibility } = {}) {
     const { createOwnedBot } = await import('@/lib/bot-create')
@@ -90,7 +120,7 @@ export class ComputerStore {
             : await this.runtime.connectComputer(workspaceId, sandboxId, undefined, undefined, true)
         }
         catch (error) {
-          if (error instanceof provider.PolicySandboxUnavailable || provider.computerGone(error)) return null
+          if (error instanceof PolicySandboxUnavailable || computerGone(error)) return null
           throw error
         }
       }
@@ -169,7 +199,7 @@ export class ComputerStore {
       live: computerLiveState(actor.workspaceId, deadlines, now),
       ...(held ? { controlledBy: { userId: row.controlledBy } } : {}), ...(row.lastAction ? { lastAction: row.lastAction } : {}) }
   }
-  private lease(d: Desktop, computerAllowed = true, policyVersion = 0): provider.DesktopLease {
+  private lease(d: Desktop, computerAllowed = true, policyVersion = 0): DesktopLease {
     return { botId: d.botId, ownerId: d.ownerId, display: d.display, epoch: d.epoch, controlledBy: d.controlledBy, controlUntil: d.controlUntil ? new Date(d.controlUntil).getTime() / 1000 : 0, computerAllowed, policyVersion }
   }
   async operate(actor: Actor, botId: string, action: 'wake' | 'viewer' | 'takeover' | 'handback', mode: 'view' | 'control' = 'view') {
