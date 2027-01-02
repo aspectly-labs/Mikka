@@ -38,56 +38,15 @@ export async function botModelScope(ownerId: string, botId: string | null, onlyW
 }
 
 
-/**
- * The composer's model menu for one bot, or the Coordinator (`botId` null),
- * and what its chip shows. It lists only credentials the resolver can use in
- * this workspace (`ExecutionSettings.chatModels`), so the menu never offers a
- * model the next run would refuse. It reads; it never saves a default.
- */
-export async function botModelMenu(
-  pool: Pick<Pool, "query">,
-  settings: Pick<ExecutionSettings, "botModels" | "chatModels" | "chatBinding">,
-  scope: ExecutionSettingsScope,
-  botId: string | null,
-  now = Date.now(),
-): Promise<BotModelMenu> {
-  const [{ usableApiKeys }, { hostedPointsHere }] = await Promise.all([
-    import("./model-api-keys"), import("./points-fallback"),
-  ]);
-  const local = !isCloudEdition();
-  const subscriptionsRead = settings.botModels(scope).then(async allRows => {
-    const rows = await settings.chatModels(scope, pool, allRows);
-    return { allRows, rows };
-  });
-  const keysRead = usableApiKeys(pool, scope.ownerId, scope.workspaceId).then(allKeys => {
-    const keys = allKeys.filter((key) => apiKeyChatBaseUrl(key) && key.models.length);
-    return { allKeys, keys };
-  });
-  const pointsRead = local ? Promise.resolve({ points: 0, refusal: undefined }) : hostedPointsHere(scope.workspaceId);
-  const preferenceRead = botModelPreference(pool, scope, botId);
-  const catalogueRead = hostedModels(pool, scope.ownerId);
-  // A workspace key (工作区连接) is labelled with the workspace's name; no member's key is ever listed but one's own.
-  const ownerNamesRead = keysRead.then(async ({ keys }) => keys.some((key) => key.workspace)
-    ? new Map([[scope.workspaceId, await workspaceName(scope.workspaceId)]])
-    : new Map<string, string>());
-  const choiceRead = Promise.all([subscriptionsRead, keysRead, preferenceRead]).then(([{ allRows, rows }, { allKeys }, preference]) =>
-    resolveBotModelChoice(pool, settings, scope, botId, preference, { allRows, rows, keys: allKeys, now, hosted: catalogueRead })
-      .catch((error: unknown): BotModelChoice => {
-        // A refused saved binding must leave the picker open for an explicit replacement.
-        if (preference.selected && error instanceof ActionFailureError && error.code === "executionModelUnknown")
-          return { kind: "none", chosen: true };
-        throw error;
-      }));
-  const [{ rows }, { keys }, { points, refusal }, preference, catalogue, ownerNames, choice] = await Promise.all([
-    subscriptionsRead, keysRead, pointsRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead,
-  ]);
-  // A saved binding can still resolve independently of the listed catalogue.
-  const labelRows = choice.kind === "subscription" ? [...rows, choice.binding] : rows;
-  const labelKeys = choice.kind === "apiKey" ? [...keys, choice.key] : keys;
-  const labels = accountDisplayLabels([
-    ...labelRows.map(row => [`subscription:${row.connectionId}`, row.accountLabel] as const),
-    ...labelKeys.map(key => [`api_key:${key.id}`, maskedKeyLabel(key) || key.provider] as const),
-  ]);
+type ChatModelRow = Awaited<ReturnType<ExecutionSettings["chatModels"]>>[number];
+type UsableApiKey = Awaited<ReturnType<typeof import("./model-api-keys")["usableApiKeys"]>>[number];
+type SubscriptionCapabilitiesFn = Awaited<ReturnType<typeof subscriptionCapabilityReader>>;
+
+function buildSubscriptionMenuGroups(
+  rows: readonly ChatModelRow[],
+  labels: ReadonlyMap<string, string>,
+  now: number,
+): Map<string, BotModelMenuGroup> {
   // Claude first, then ChatGPT/Codex, as the resolver orders them (orchestration §2).
   const ordered = [
     ...rows.filter((row) => row.provider === "claude"),
@@ -115,24 +74,30 @@ export async function botModelMenu(
       } : {}),
     });
   }
-  // API keys and custom providers that reach bot chats (C22): the person's own, then the workspace's.
-  const keyLabel = (key: (typeof keys)[number]) => labels.get(`api_key:${key.id}`)!;
-  const keyOption = (key: (typeof keys)[number], model: string): BotModelMenuOption => {
-    const info = key.modelInfo?.[model];
-    return {
-      id: apiKeyOptionId(key.id, model), modelId: model, provider: key.provider,
-      capabilities: apiKeyCapabilities(key, model),
-      ...(info?.name ? { name: info.name } : {}),
-      ...(info?.pricing ? { price: { input: info.pricing.input, output: info.pricing.output } } : {}),
-      ...(key.modelsError === "invalid" ? { health: modelRouteRejection("keyRefused")?.health } : {}),
-      route: { source: "byok", connectionId: key.id, label: keyLabel(key) },
-    };
+  return subscriptions;
+}
+
+function buildApiKeyMenuOption(key: UsableApiKey, model: string, credentialLabel: string): BotModelMenuOption {
+  const info = key.modelInfo?.[model];
+  return {
+    id: apiKeyOptionId(key.id, model), modelId: model, provider: key.provider,
+    capabilities: apiKeyCapabilities(key, model),
+    ...(info?.name ? { name: info.name } : {}),
+    ...(info?.pricing ? { price: { input: info.pricing.input, output: info.pricing.output } } : {}),
+    ...(key.modelsError === "invalid" ? { health: modelRouteRejection("keyRefused")?.health } : {}),
+    route: { source: "byok", connectionId: key.id, label: credentialLabel },
   };
-  const keyOptions = (key: (typeof keys)[number]) => key.models.map(model => keyOption(key, model));
-  const ownKeys = keys.filter((key) => key.mine);
-  const usable = local || (!refusal && points > 0);
-  const hostedSource = local ? "self-hosted" as const : undefined;
-  const creditsOption = (model: CatalogModel): BotModelMenuOption => ({
+}
+
+type HostedPointsRefusal = Awaited<ReturnType<typeof import("./points-fallback")["hostedPointsHere"]>>["refusal"];
+
+function buildCreditsMenuOption(
+  model: CatalogModel,
+  hostedSource: "self-hosted" | undefined,
+  usable: boolean,
+  refusal: HostedPointsRefusal,
+): BotModelMenuOption {
+  return {
     capabilities: creditsCapabilities(model),
     modelKey: model.id.startsWith(`${model.vendor}/`) ? model.id : creditsOptionId(model.id),
     id: creditsOptionId(model.id), modelId: model.id, provider: "mikka", ...(model.name ? { name: model.name } : {}),
@@ -141,71 +106,141 @@ export async function botModelMenu(
     route: { source: "credits", connectionId: null, label: "" },
     ...(refusal ? { unavailable: { reason: refusal } }
       : usable ? {} : { unavailable: { reason: "points" as const }, health: modelRouteRejection("balance")?.health }),
-  });
-  const groups: BotModelMenuGroup[] = [
-    ...subscriptions.values(),
-    ...ownKeys.map((key) => ({ kind: "apiKey" as const, credentialLabel: keyLabel(key), options: keyOptions(key) })),
-    ...keys.filter((key) => !key.mine && ownerNames.has(key.ownerId)).map((key) => ({
-      kind: "shared" as const, owner: ownerNames.get(key.ownerId)!, credentialLabel: keyLabel(key), options: keyOptions(key),
-    })),
-    ...(catalogue.length ? [{ kind: "hosted" as const, ...(hostedSource ? { hostedSource } : { points }),
-      options: catalogue.map(creditsOption) }] : []),
-  ];
+  };
+}
+
+function resolveCurrentBotModel(
+  choice: BotModelChoice,
+  rows: readonly ChatModelRow[],
+  labels: ReadonlyMap<string, string>,
+  ownerNames: ReadonlyMap<string, string>,
+  hostedSource: "self-hosted" | undefined,
+  usable: boolean,
+  refusal: HostedPointsRefusal,
+  now: number,
+): BotModelCurrent {
   const state = { chosen: choice.chosen };
-  let current: BotModelCurrent;
-  if (choice.kind === "none") {
-    current = { ...NO_MODEL, ...state };
-  } else if (choice.kind === "hosted") {
-    current = { ...creditsOption(choice.model), kind: "hosted", ...state, available: usable, availability: refusal ? undefined : usable ? "available" : "exhausted" };
-  } else if (choice.kind === "apiKey") {
-    current = {
-      ...keyOption(choice.key, choice.model),
-      kind: choice.key.mine ? "apiKey" : "shared", ...state, available: true, availability: "available",
-      credentialLabel: choice.key.mine ? keyLabel(choice.key) : [ownerNames.get(choice.key.ownerId), keyLabel(choice.key)].filter(Boolean).join(" · "),
-    };
-  } else {
-    const binding = choice.binding;
-    const credentialLabel = labels.get(`subscription:${binding.connectionId}`)!;
-    const option = rows.find(item => item.connectionId === binding.connectionId && item.modelId === binding.modelId);
-    const availability = subscriptionAvailability(binding.quota, binding.modelId, binding.provider === "codex" ? "codex" : "claude", now);
-    current = {
-      id: option?.bindingId ?? binding.bindingId, modelId: binding.modelId, provider: binding.provider,
-      kind: "subscription", ...state, available: availability.status === "available", availability: availability.status,
-      credentialLabel,
-      route: { source: "subscription", connectionId: String(binding.connectionId), label: credentialLabel, service: binding.provider },
-      ...(availability.status === "exhausted" ? {
-        unavailable: { reason: "quota" as const, resetsAt: availability.resetsAt },
-        health: modelRouteRejection("quota", availability.resetsAt)?.health,
-      } : {}),
-      ...(choice.quota ? { quota: choice.quota } : {}),
+  if (choice.kind === "none") return { ...NO_MODEL, ...state };
+  if (choice.kind === "hosted") {
+    return {
+      ...buildCreditsMenuOption(choice.model, hostedSource, usable, refusal),
+      kind: "hosted", ...state, available: usable, availability: refusal ? undefined : usable ? "available" : "exhausted",
     };
   }
+  if (choice.kind === "apiKey") {
+    const label = labels.get(`api_key:${choice.key.id}`)!;
+    return {
+      ...buildApiKeyMenuOption(choice.key, choice.model, label),
+      kind: choice.key.mine ? "apiKey" : "shared", ...state, available: true, availability: "available",
+      credentialLabel: choice.key.mine ? label : [ownerNames.get(choice.key.ownerId), label].filter(Boolean).join(" · "),
+    };
+  }
+  const binding = choice.binding;
+  const credentialLabel = labels.get(`subscription:${binding.connectionId}`)!;
+  const option = rows.find(item => item.connectionId === binding.connectionId && item.modelId === binding.modelId);
+  const availability = subscriptionAvailability(binding.quota, binding.modelId, binding.provider === "codex" ? "codex" : "claude", now);
+  return {
+    id: option?.bindingId ?? binding.bindingId, modelId: binding.modelId, provider: binding.provider,
+    kind: "subscription", ...state, available: availability.status === "available", availability: availability.status,
+    credentialLabel,
+    route: { source: "subscription", connectionId: String(binding.connectionId), label: credentialLabel, service: binding.provider },
+    ...(availability.status === "exhausted" ? {
+      unavailable: { reason: "quota" as const, resetsAt: availability.resetsAt },
+      health: modelRouteRejection("quota", availability.resetsAt)?.health,
+    } : {}),
+    ...(choice.quota ? { quota: choice.quota } : {}),
+  };
+}
+
+function enrichBotModelOption<T extends BotModelMenuOption>(option: T, subscription: SubscriptionCapabilitiesFn): T {
+  if (!option.modelId || !option.route) return option;
+  const route = option.route;
+  const modelKey = option.modelKey ?? nativeModelKey(option.provider, option.modelId) ?? option.id;
+  const name = option.name ?? option.modelId;
+  const kind = route.source === "subscription" ? "plan" : route.source === "byok" ? "key" : "credits";
+  const capabilities = route.source === "subscription" && route.connectionId
+    ? subscription(route.connectionId, option.provider, option.modelId)
+    : option.capabilities;
+  return { ...option, modelKey, entryId: pickerRouteKey(option), name, route: { ...route, kind }, capabilities };
+}
+
+/**
+ * The composer's model menu for one bot, or the Coordinator (`botId` null),
+ * and what its chip shows. It lists only credentials the resolver can use in
+ * this workspace (`ExecutionSettings.chatModels`), so the menu never offers a
+ * model the next run would refuse. It reads; it never saves a default.
+ */
+export async function botModelMenu(
+  pool: Pick<Pool, "query">,
+  settings: Pick<ExecutionSettings, "botModels" | "chatModels" | "chatBinding">,
+  scope: ExecutionSettingsScope,
+  botId: string | null,
+  now = Date.now(),
+): Promise<BotModelMenu> {
+  const [{ usableApiKeys }, { hostedPointsHere }] = await Promise.all([
+    import("./model-api-keys"), import("./points-fallback"),
+  ]);
+  const local = !isCloudEdition();
+  const subscriptionsRead = settings.botModels(scope).then(async allRows => ({
+    allRows, rows: await settings.chatModels(scope, pool, allRows),
+  }));
+  const keysRead = usableApiKeys(pool, scope.ownerId, scope.workspaceId).then(allKeys => ({
+    allKeys, keys: allKeys.filter((key) => apiKeyChatBaseUrl(key) && key.models.length),
+  }));
+  const pointsRead = local ? Promise.resolve({ points: 0, refusal: undefined }) : hostedPointsHere(scope.workspaceId);
+  const preferenceRead = botModelPreference(pool, scope, botId);
+  const catalogueRead = hostedModels(pool, scope.ownerId);
+  // A workspace key (工作区连接) is labelled with the workspace's name; no member's key is ever listed but one's own.
+  const ownerNamesRead = keysRead.then(async ({ keys }) => keys.some((key) => key.workspace)
+    ? new Map([[scope.workspaceId, await workspaceName(scope.workspaceId)]])
+    : new Map<string, string>());
+  const choiceRead = Promise.all([subscriptionsRead, keysRead, preferenceRead]).then(([{ allRows, rows }, { allKeys }, preference]) =>
+    resolveBotModelChoice(pool, settings, scope, botId, preference, { allRows, rows, keys: allKeys, now, hosted: catalogueRead })
+      .catch((error: unknown): BotModelChoice => {
+        // A refused saved binding must leave the picker open for an explicit replacement.
+        if (preference.selected && error instanceof ActionFailureError && error.code === "executionModelUnknown")
+          return { kind: "none", chosen: true };
+        throw error;
+      }));
+  const [{ rows }, { keys }, { points, refusal }, preference, catalogue, ownerNames, choice] = await Promise.all([
+    subscriptionsRead, keysRead, pointsRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead,
+  ]);
+  // A saved binding can still resolve independently of the listed catalogue.
+  const labelRows = choice.kind === "subscription" ? [...rows, choice.binding] : rows;
+  const labelKeys = choice.kind === "apiKey" ? [...keys, choice.key] : keys;
+  const labels = accountDisplayLabels([
+    ...labelRows.map(row => [`subscription:${row.connectionId}`, row.accountLabel] as const),
+    ...labelKeys.map(key => [`api_key:${key.id}`, maskedKeyLabel(key) || key.provider] as const),
+  ]);
+  const subscriptions = buildSubscriptionMenuGroups(rows, labels, now);
+  const keyOptions = (key: UsableApiKey) => {
+    const label = labels.get(`api_key:${key.id}`)!;
+    return key.models.map(model => buildApiKeyMenuOption(key, model, label));
+  };
+  const usable = local || (!refusal && points > 0);
+  const hostedSource = local ? "self-hosted" as const : undefined;
+  const groups: BotModelMenuGroup[] = [
+    ...subscriptions.values(),
+    ...keys.filter((key) => key.mine).map((key) => ({ kind: "apiKey" as const, credentialLabel: labels.get(`api_key:${key.id}`)!, options: keyOptions(key) })),
+    ...keys.filter((key) => !key.mine && ownerNames.has(key.ownerId)).map((key) => ({
+      kind: "shared" as const, owner: ownerNames.get(key.ownerId)!, credentialLabel: labels.get(`api_key:${key.id}`)!, options: keyOptions(key),
+    })),
+    ...(catalogue.length ? [{ kind: "hosted" as const, ...(hostedSource ? { hostedSource } : { points }),
+      options: catalogue.map(model => buildCreditsMenuOption(model, hostedSource, usable, refusal)) }] : []),
+  ];
+  let current = resolveCurrentBotModel(choice, rows, labels, ownerNames, hostedSource, usable, refusal, now);
   const subscription = await subscriptionCapabilityReader(pool, [...subscriptions.keys(),
     ...(choice.kind === "subscription" ? [choice.binding.connectionId] : [])]);
-  const withCapabilities = <T extends BotModelMenuOption>(option: T): T => {
-    if (!option.modelId || !option.route) return option;
-    const route = option.route;
-    const modelKey = option.modelKey ?? nativeModelKey(option.provider, option.modelId) ?? option.id;
-    const name = option.name ?? option.modelId;
-    const kind = route.source === "subscription" ? "plan" : route.source === "byok" ? "key" : "credits";
-    const capabilities = route.source === "subscription" && route.connectionId
-      ? subscription(route.connectionId, option.provider, option.modelId)
-      : option.capabilities;
-    return { ...option, modelKey, entryId: pickerRouteKey(option), name, route: { ...route, kind }, capabilities };
-  };
-  for (const group of groups) group.options = group.options.map(withCapabilities);
-  current = withCapabilities(current);
+  for (const group of groups) group.options = group.options.map(option => enrichBotModelOption(option, subscription));
+  current = enrichBotModelOption(current, subscription);
   const models = groupModelOptions(groups);
-  const modes = current.capabilities
-    ? modesFor(current.capabilities, preference.chat.modes)
-    : modesFromTier(null);
+  const modes = current.capabilities ? modesFor(current.capabilities, preference.chat.modes) : modesFromTier(null);
   const chat = { ...preference.chat, modes, effort: modes.pro ? null : preference.chat.effort };
   const savedKey = preference.key && keys.find(key => key.id === preference.key?.keyId && (key.mine || ownerNames.has(key.ownerId)));
   const unavailableSelection = choice.kind === "none" && preference.selected
     ? await subscriptionPickerHealth(pool, scope.ownerId, preference.selected)
     : savedKey?.modelsError === "invalid" ? modelRouteRejection("keyRefused")?.health : undefined;
-  return { groups, models, preferredRoutes: {}, current, chat,
-    ...(unavailableSelection ? { unavailableSelection } : {}) };
+  return { groups, models, preferredRoutes: {}, current, chat, ...(unavailableSelection ? { unavailableSelection } : {}) };
 }
 
 /** Read only known, owned subscription entries. Missing and foreign entries have the same response. */
