@@ -23,7 +23,10 @@ async function readRepositories(context: SettingsContext): Promise<ReviewReposit
 }
 
 export async function getReviewRepositories(context: SettingsContext) {
-  return workspaceDb.transaction(async tx => { await requireWorkspace(tx, context.workspaceId, context.userId); return readRepositories(context) })
+  return workspaceDb.transaction(async tx => {
+    await requireWorkspace(tx, context.workspaceId, context.userId, false, undefined, 'share')
+    return readRepositories(context)
+  })
 }
 
 function reviewAutomation(repository: string, botId: string): Definition {
@@ -38,10 +41,20 @@ function reviewAutomation(repository: string, botId: string): Definition {
 /** The repository row and existing durable automation commit atomically. */
 export async function saveReviewRepository(context: SettingsContext, raw: unknown) {
   const input = reviewRepositoryInput.parse(raw)
+  // Resolve the owner's Coordinator before opening the Workspace lease: first-use
+  // seeding commits its paired Environment on an independent Workspace transaction
+  // and must never nest inside a held Workspace lock.
+  let coordinator: Awaited<ReturnType<typeof coordinatorBot>> | null = null
+  if (input.enabled) {
+    await workspaceDb.transaction(async tx => {
+      await requireWorkspace(tx, context.workspaceId, context.userId, true, undefined, 'share')
+      if (!await repositoryAvailable(context.workspaceId, input.repository)) throw new WorkspaceError('botDefaultRepositoryUnavailable')
+    })
+    coordinator = await coordinatorBot(context.userId, context.workspaceId)
+  }
   return workspaceDb.transaction(async workspaceTx => {
-    await requireWorkspace(workspaceTx, context.workspaceId, context.userId, true)
+    await requireWorkspace(workspaceTx, context.workspaceId, context.userId, true, undefined, 'share')
     if (input.enabled && !await repositoryAvailable(context.workspaceId, input.repository)) throw new WorkspaceError('botDefaultRepositoryUnavailable')
-    const coordinator = input.enabled ? await coordinatorBot(context.userId, context.workspaceId) : null
     const tx = await connectForCommitEffects(pool)
     try {
       await tx.query('BEGIN')
@@ -75,7 +88,7 @@ export async function saveReviewRepository(context: SettingsContext, raw: unknow
 export async function deleteReviewRepository(context: SettingsContext, raw: unknown) {
   const { repository } = z.strictObject({ repository: reviewRepositoryKey }).parse(raw)
   return workspaceDb.transaction(async workspaceTx => {
-    await requireWorkspace(workspaceTx, context.workspaceId, context.userId, true)
+    await requireWorkspace(workspaceTx, context.workspaceId, context.userId, true, undefined, 'share')
     const tx = await connectForCommitEffects(pool)
     try {
       await tx.query('BEGIN')

@@ -277,6 +277,7 @@ function mainClient({ configured = true, errorOnArchive = false, loseFirstProfil
         return { current: { kind: 'subscription', chosen: true, id: args[1], available: true,
           route: { source: 'subscription', connectionId: id(codex ? 51 : 50) }, provider: codex ? 'codex' : 'claude', modelId: codex ? MODELS.codex : MODELS.claude_code } }
       }
+      if (action === 'project-resources.saveEnvironment') return { id: id(910) }
       if (action === 'bots.createBot') { const bot = id(nextBot++); botNames.set(bot, args[0].name); return { id: bot } }
       if (action === 'workspace.switchWorkspace') { selected = args[0]; return { workspaceId: selected } }
       if (action === 'coordinator.stopCoordinatorTurn') return { stopped: true }

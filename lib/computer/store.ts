@@ -61,11 +61,11 @@ type Desktop = { botId: string; ownerId: string; display: number; epoch: number;
 export class ComputerStore {
   constructor(private pool: Pool, private runtime: typeof defaultProvider = defaultProvider) {}
 
-  async createBot(actor: Actor, name: string, input: { id?: string; visibility?: WorkVisibility } = {}) {
+  async createBot(actor: Actor, name: string, input: { environmentId: string; id?: string; visibility?: WorkVisibility }) {
     const { createOwnedBot } = await import('@/lib/bot-create')
     const owner = { ownerId: actor.userId, workspaceId: actor.workspaceId }
     try {
-      const { id, name: storedName } = await createOwnedBot(owner, { name, shape: DEFAULT_BOT_SHAPE, visibility: input.visibility }, { requestId: input.id })
+      const { id, name: storedName } = await createOwnedBot(owner, { name, shape: DEFAULT_BOT_SHAPE, environmentId: input.environmentId, visibility: input.visibility }, { requestId: input.id })
       return { ...owner, id, name: storedName }
     } catch (error) {
       if (error instanceof ActionFailureError && error.code === 'submissionConflict') throw new ComputerError(409, 'Bot request changed', { cause: error })

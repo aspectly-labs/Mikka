@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createFixtureBot } from './fixture-bot.mjs'
 import { cloudReviewer, matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { ownSubscription } from './model-order-cases.mjs'
 import { submitEveMessage } from './eve-session.mjs'
@@ -365,8 +366,9 @@ export async function runCodingWorkspace(options, { env = process.env, fetchImpl
           record.profileVersion = value.worker.version
         }, checkpoint)
         check(profile.name === profileName(record) && /^[a-f0-9]{64}$/.test(profile.digest ?? '') && matchesWorker(profile, routing), 'profile')
-        const bot = await journalMutation(record, 'bot_create', () => client.rpc('bots.createBot', [{ name: profileName(record),
-          color: 'gris', shape: 'cercle', repository: `v2/github.com/${REPOSITORY.toLowerCase()}`, model: null }]),
+        const bot = await journalMutation(record, 'bot_create', () => createFixtureBot(client.rpc, scope.workspaceId, { name: profileName(record),
+          color: 'gris', shape: 'cercle', model: null },
+          async id => { record.environmentId = id; await checkpoint() }, [`v2/github.com/${REPOSITORY.toLowerCase()}`]),
         value => { check(UUID.test(value?.id ?? ''), 'bot'); record.botId = value.id }, checkpoint)
         check(bot?.id === record.botId && bot.name === profileName(record), 'bot')
         await chooseModel(client, record.botId, record.harness, candidate)

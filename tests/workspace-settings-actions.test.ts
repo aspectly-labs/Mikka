@@ -19,12 +19,15 @@ const auditContext = { ip: null, geoCity: null, geoCountry: null, geoRegion: nul
 const cookieJar = new Map<string, string>()
 let failure: Error | null = null
 const actor = { userId: 'admin-1', email: 'a@example.invalid', name: 'A', workspaceId: '11111111-1111-4111-8111-111111111111', role: 'admin' as const }
+const environmentId = '33333333-3333-4333-8333-333333333333'
+const otherEnvironmentId = '66666666-6666-4666-8666-666666666666'
 const teamId = '44444444-4444-4444-8444-444444444444'
 const auditId = '55555555-5555-4555-8555-555555555555'
 const emptyTeamImpact = { teamId, name: 'Platform', tasks: 0, projects: 0, runs: 0, pullRequests: 0, archivedAt: null, canDelete: true, recovery: 'restore_archive' as const }
 const dialect = new PgDialect()
 let teamExists = true
 let tokenWorkspaceId: string | undefined
+let requestHeaders = new Headers()
 const respond = <T>(name: string, value: T) => async (...args: unknown[]) => {
   calls.push([name, ...args])
   if (failure) throw failure
@@ -48,7 +51,27 @@ const database = {
     return { rows: [] }
   },
   session: { client },
-  insert: () => ({ values: async (row: Record<string, unknown>) => { inserted.push(row) } }),
+  insert: () => ({ values: (row: Record<string, unknown>) => {
+    let handled = false
+    const pending = Promise.resolve().then(() => { if (!handled) inserted.push(row) })
+    return Object.assign(pending, {
+      onConflictDoNothing: () => {
+        handled = true
+        return { returning: async () => {
+          if (inserted.some(item => item.id === row.id)) return []
+          inserted.push(row)
+          return [{ id: row.id }]
+        } }
+      },
+    })
+  } }),
+  select: () => ({ from: () => ({ where: async (condition: SQL) => {
+    const [id, ownerId, workspaceId, name, envId] = dialect.sqlToQuery(condition).params
+    const match = inserted.find(row =>
+      row.id === id && row.ownerId === ownerId && row.workspaceId === workspaceId
+      && row.name === name && row.environmentId === envId)
+    return match ? [{ id: match.id, name: match.name, factoryName: match.factoryName, color: match.color, shape: match.shape }] : []
+  } }) }),
   async transaction<T>(work: (tx: { session: { client: PoolClient } }) => Promise<T>): Promise<T> {
     const before = inserted.length
     await client.query('BEGIN')
@@ -67,7 +90,7 @@ const database = {
 before(async () => {
   mock.module('@/lib/server-runtime/headers', { namedExports: {
     cookies: async () => ({ set: (name: string, value: string) => cookieJar.set(name, value), delete: (name: string) => cookieJar.delete(name), get: (name: string) => cookieJar.has(name) ? { value: cookieJar.get(name) } : undefined }),
-    headers: async () => new Headers(),
+    headers: async () => new Headers(requestHeaders),
   } })
   mock.module('@/lib/workspace-access', { namedExports: { WorkspaceError, requireWorkspace: async () => { throw new Error('unexpected') }, loadWorkspaceContext: async (workspaceId?: string) => { workspaceContextCalls.push(workspaceId); return { workspace: { id: workspaceId ?? actor.workspaceId } } } } })
   mock.module('@/lib/coordinator/coordinator-bot', { namedExports: { listOwnerBots: async (ownerId: string, workspaceId: string) => { calls.push(['listOwnerBots', ownerId, workspaceId]); return [{ id: 'bot-in-shown-workspace', name: 'Bot', color: 'encre', shape: 'cercle', coordinator: true }] } } })
@@ -76,6 +99,13 @@ before(async () => {
   mock.module('@/lib/issue-access', { namedExports: { requireUser: async () => ({ id: actor.userId, email: actor.email, name: actor.name, [tokenWorkspace]: tokenWorkspaceId }) } })
   mock.module('@/lib/workspace-db', { namedExports: { workspaceDb: {
     transaction: async (work: (tx: unknown) => Promise<unknown>) => work({
+      execute: async (statement: SQL) => {
+        const query = dialect.sqlToQuery(statement)
+        assert.match(query.sql, /from workspace_environments/)
+        assert.ok([environmentId, otherEnvironmentId].includes(query.params[0] as string))
+        assert.equal(query.params[1], actor.workspaceId)
+        return { rowCount: 1 }
+      },
       select: (fields: Record<string, unknown>) => {
         const chain = { from: () => chain, leftJoin: () => chain, where: () => chain, for: async () => 'ownerId' in fields
           ? [{ id: actor.workspaceId, kind: 'team', ownerId: actor.userId }]
@@ -83,11 +113,6 @@ before(async () => {
         return chain
       },
     }),
-    // The workspace's Environments a new Bot binds (lib/bot-environment.ts): the default first, then the one listing acme/app.
-    execute: async () => ({ rows: [
-      { id: 'env-default', name: 'Default', configuration: { repositoryKeys: ['v2/github.com/acme/other'] }, repositories: [] },
-      { id: 'env-app', name: 'App', configuration: { repositoryKeys: ['v2/github.com/acme/app'] }, repositories: [] },
-    ] }),
     select: (fields: Record<string, unknown>) => {
       assert.deepEqual(Object.keys(fields), ['workspaceId'])
       assert.equal(fields.workspaceId, teams.workspaceId)
@@ -164,7 +189,6 @@ before(async () => {
     workspaceBotDefaults: async (workspaceId: string) => { calls.push(['workspaceBotDefaults', workspaceId]); return defaults },
     botDefaultOptions: respond('botDefaultOptions', { defaultModel: 'codex', defaultRepository: null, models: ['mikka', 'codex', 'claude'], repositories: ['acme/app'] }),
     saveBotDefaults: respond('saveBotDefaults', { defaultModel: 'claude', defaultRepository: null }),
-    repositoryAvailable: async (workspaceId: string, repository: string) => { calls.push(['repositoryAvailable', workspaceId, repository]); return repository === 'acme/app' },
     workspaceBots: respond('workspaceBots', [{ id: 'b', name: 'Bot', status: 'running', runningThreads: 2 }]),
     BotDefaultsConflictError: class extends WorkspaceError {},
   } })
@@ -173,7 +197,7 @@ before(async () => {
   teamActions = await import('../app/actions/teams')
 })
 
-function reset() { calls.length = 0; workspaceContextCalls.length = 0; cookieJar.clear(); failure = null; teamExists = true; tokenWorkspaceId = undefined; scheduledLive.length = 0 }
+function reset() { calls.length = 0; workspaceContextCalls.length = 0; cookieJar.clear(); failure = null; teamExists = true; tokenWorkspaceId = undefined; requestHeaders = new Headers(); scheduledLive.length = 0 }
 const relevant = () => calls.filter(([name]) => name !== 'currentWorkspaceActor')
 
 test('updateWorkspace delegates the real slug change and audit context to one backend transaction', async () => {
@@ -257,35 +281,53 @@ test('team lifecycle actions refuse a PAT bound to a different workspace before 
   assert.deepEqual(relevant(), [['teamWorkspace', teamId], ['teamWorkspace', teamId]])
 })
 
-test('createBot uses the workspace defaults only for omitted fields', async () => {
+test('createBot uses only the workspace model default and keeps the chosen Environment', async () => {
   reset(); inserted.length = 0
-  await botActions.createBot({ name: 'Scout', color: 'encre', shape: 'cercle' })
+  await botActions.createBot({ environmentId, name: 'Scout', color: 'encre', shape: 'cercle' })
   assert.equal(inserted[0].model, 'codex')
-  // The retired repository is never written: the Bot binds the Environment that lists the default repository.
   assert.equal(inserted[0].repository, undefined)
-  assert.equal(inserted[0].environmentId, 'env-app')
+  assert.equal(inserted[0].environmentId, environmentId)
   assert.equal(inserted[0].workspaceId, actor.workspaceId)
-  await botActions.createBot({ name: 'Scout 2', color: 'encre', shape: 'cercle', model: 'mikka', repository: null })
+  await botActions.createBot({ environmentId, name: 'Scout 2', color: 'encre', shape: 'cercle', model: 'mikka' })
   assert.equal(inserted[1].model, 'mikka')
-  assert.equal(inserted[1].environmentId, 'env-default', 'no repository: the workspace default Environment')
+  assert.equal(inserted[1].environmentId, environmentId)
   assert.equal(calls.filter(call => call[0] === 'workspaceBotDefaults').length, 1, 'explicit values skip the defaults read')
   defaults = { defaultModel: null, defaultRepository: null }
-  await botActions.createBot({ name: 'Scout 3', color: 'encre', shape: 'cercle' })
+  await botActions.createBot({ environmentId, name: 'Scout 3', color: 'encre', shape: 'cercle' })
   assert.equal(inserted[2].model, null)
   await import('../lib/live/notify')
   assert.ok(scheduledLive.length > 0, 'committed Bot creations register live work')
   await assert.rejects(botActions.createBot({ name: 'Bad', color: 'encre', shape: 'cercle', model: 'gpt-x' }), /validationGeneric/)
 })
 
-test('createBot refuses a repository the workspace has not installed', async () => {
+test('createBot rejects an omitted Environment before writing or publishing', async () => {
   reset(); inserted.length = 0
-  await botActions.createBot({ name: 'Scout', color: 'encre', shape: 'cercle', repository: 'acme/app' })
-  assert.equal(inserted[0].environmentId, 'env-app', 'an older client\'s repository binds the Environment that lists it')
-  await assert.rejects(botActions.createBot({ name: 'Elsewhere', color: 'encre', shape: 'cercle', repository: 'other/secret' }), /botDefaultRepositoryUnavailable/)
+  await assert.rejects(botActions.createBot({ name: 'Scout', shape: 'cercle' }), /botEnvironmentUnavailable/)
+  assert.equal(inserted.length, 0)
+  assert.equal(scheduledLive.length, 0)
+})
+
+test('createBot replays identical Idempotency-Key requests and rejects changed environmentId or malformed keys', async () => {
+  const { deriveScopedBotRequestUuid } = await import('../lib/bot-idempotency')
+  reset(); inserted.length = 0
+  requestHeaders = new Headers({ 'Idempotency-Key': '   ' })
+  await assert.rejects(botActions.createBot({ environmentId, name: 'Scout', shape: 'cercle' }), /validationGeneric/)
+  assert.equal(inserted.length, 0)
+
+  requestHeaders = new Headers({ 'Idempotency-Key': 'create-bot-retry-1' })
+  const first = await botActions.createBot({ environmentId, name: 'Scout', color: 'encre', shape: 'cercle' })
+  assert.equal(first.id, deriveScopedBotRequestUuid(actor.userId, actor.workspaceId, 'create-bot-retry-1'))
   assert.equal(inserted.length, 1)
-  assert.deepEqual(calls.filter(call => call[0] === 'repositoryAvailable').map(call => call[2]), ['acme/app', 'other/secret'])
-  await import('../lib/live/notify')
-  assert.equal(scheduledLive.length, 1, 'only the accepted Bot creation registers live work')
+  const liveAfterFirst = scheduledLive.length
+
+  const replayed = await botActions.createBot({ environmentId, name: 'Scout', color: 'encre', shape: 'cercle' })
+  assert.deepEqual(replayed, first)
+  assert.equal(inserted.length, 1)
+  assert.equal(scheduledLive.length, liveAfterFirst)
+
+  await assert.rejects(botActions.createBot({ environmentId: otherEnvironmentId, name: 'Scout', color: 'encre', shape: 'cercle' }), /submissionConflict/)
+  await assert.rejects(botActions.createBot({ environmentId, name: 'Scout renamed', color: 'encre', shape: 'cercle' }), /submissionConflict/)
+  assert.equal(inserted.length, 1)
 })
 
 test('the Bot list for a shown workspace is read from that workspace, not the session active one', async () => {

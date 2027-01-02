@@ -110,12 +110,12 @@ test('silent delegation still executes once, without an acknowledgement or chat 
   assert.equal(reply.delegation,undefined);assert.equal(reply.decisions?.some(step=>step.phase==='report_timing'),false)
 })
 
-test('bots sharing a repository retain their own capability decision and changed public duties',async()=>{
+test('bots sharing an Environment retain their own capability decision and changed public duties',async()=>{
   let publicRole='Build software'
-  const rows=()=>[{id:a,name:'Coder',publicRole,ownerId:'requester',repository:'org/repo',tools:['dispatch_run'],skills:[]},{id:b,name:'Reviewer',publicRole:'Review changes',ownerId:'requester',repository:'org/repo',tools:['dispatch_run'],skills:[]}]
+  const rows=()=>[{id:a,name:'Coder',publicRole,ownerId:'requester',environmentId:c,tools:['dispatch_run'],skills:[]},{id:b,name:'Reviewer',publicRole:'Review changes',ownerId:'requester',environmentId:c,tools:['dispatch_run'],skills:[]}]
   const client={query:async()=>({rows:rows()})} as any
   const checked:string[]=[]
-  const read=()=>groupBotCatalog(client,'requester','workspace',[a,b],async bot=>{checked.push(bot.id);assert.equal(bot.repository,'org/repo');return bot.id===a?{available:true}:{available:false,reason:'missing_credentials'}},async()=>true)
+  const read=()=>groupBotCatalog(client,'requester','workspace',[a,b],async bot=>{checked.push(bot.id);assert.equal(bot.environmentId,c);return bot.id===a?{available:true}:{available:false,reason:'missing_credentials'}},async()=>true)
   const catalog=await read()
   assert.deepEqual(checked,[a,b]);assert.equal(catalog[0].executionAvailable,true);assert.equal(catalog[1].executionAvailable,false)
   assert.equal(catalog[0].role,'Build software')

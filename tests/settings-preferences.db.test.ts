@@ -239,7 +239,8 @@ dbTest('the first and later Bot carry the person\'s saved instructions after the
   const { composeEveInstructions } = await import('@/lib/coordinator/product-instructions')
   const { createOwnedBot } = await import('@/lib/bot-create')
   const { botId, workspaceId } = await seedCoordinator(people.alex)
-  const later = await createOwnedBot({ ownerId: people.alex, workspaceId }, { name: 'Harbor', shape: 'clover' })
+  const { rows: [{ environmentId }] } = await m.pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [botId])
+  const later = await createOwnedBot({ ownerId: people.alex, workspaceId }, { environmentId, name: 'Harbor', shape: 'clover' })
   const namedBots = [[botId, 'Coordinator'], [later.id, later.name]] as const
   await preferences.updatePreferences({ personalInstructions: 'Sign every reply with 🐧.' })
   for (const [bot, name] of namedBots) {

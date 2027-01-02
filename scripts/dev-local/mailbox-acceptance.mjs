@@ -2,7 +2,7 @@ import { setupLocalAccount } from './setup.mjs'
 // Real model/tool acceptance. Call from the owning local account-lease harness.
 // Every definition, Bot and message is created through authenticated APIs.
 // Database access is read-only evidence; it never grants capabilities or inserts mail.
-import { accountRpc } from '../acceptance/rpc-actions.mjs'
+import { accountRpc, createAccountBot } from '../acceptance/rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -58,7 +58,7 @@ export async function verifyMailbox({ runtime, accounts, pool, progress = async 
     return waitTools(account, botId, since, expected)
   }
   const create = async (account, name, instructions) => {
-    const bot = await accountRpc(account, 'bots.createBot', [{ name: `${name} ${marker.slice(-8)}`, color: 'bleu', shape: 'cercle' }], signal)
+    const bot = await createAccountBot(account, { name: `${name} ${marker.slice(-8)}`, color: 'bleu', shape: 'cercle' }, signal)
     const current = await json(account, `/api/bots/${bot.id}/definition`)
     const definition = { ...current.definition, instructions, tools }
     const saved = await json(account, `/api/bots/${bot.id}/definition`, { action: 'save', definition, expectedVersion: current.version, requestId: randomUUID() })

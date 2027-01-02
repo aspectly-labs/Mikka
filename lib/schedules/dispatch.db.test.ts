@@ -230,7 +230,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
   })
 
   await t.test('authority is checked again at each run and a lost one fails the run with its reason', async () => {
-    const lost = await seedBot(fixture, workspace.id, owner, 'Retiring')
+    const lost = await seedBoundBot(fixture, workspace.id, owner, { name: 'Retiring' })
     const { schedule } = await create(definition(lost))
     const { occurrence: started } = await runNow(schedule)
     await fixture.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [lost])
@@ -246,8 +246,11 @@ test('dispatch_task automations run as their creator through their Factory', { s
     await fixture.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [lost])
     await assert.rejects(runNow(resumed), /scheduleBotUnavailable/, '立即运行 refuses at once')
 
-    const repository = await seedBot(fixture, workspace.id, owner, 'Repository Bot')
-    await fixture.query('UPDATE bots SET repository=$2 WHERE id=$1', [repository, 'acme/removed'])
+    const unbound = await seedBot(fixture, workspace.id, owner, 'Unbound')
+    await assert.rejects(create(definition(unbound)), /scheduleEnvironmentUnavailable/)
+    const repository = await seedBoundBot(fixture, workspace.id, owner, { name: 'Repository Bot' })
+    await fixture.query(`UPDATE workspace_environments SET configuration='{"repositoryKeys":["v2/github.com/acme/removed"]}'
+      WHERE id=(SELECT "environmentId" FROM bots WHERE id=$1)`, [repository])
     await assert.rejects(create(definition(repository)), /scheduleRepositoryUnavailable/)
 
     const second = await create()
@@ -463,7 +466,7 @@ test('dispatch_task automations run as their creator through their Factory', { s
   })
   })
   await t.test('接手: an admin makes a member’s automation theirs; it runs as them, or waits paused when it uses what is not theirs', async () => {
-    const memberBuilder = await seedBot(fixture, workspace.id, member, 'Member builder')
+    const memberBuilder = await seedBoundBot(fixture, workspace.id, member, { name: 'Member builder' })
     const asMember = (def: Definition) => page<{ schedule: Schedule }>(member, memberChat, { action: 'create', requestId: randomUUID(), definition: def })
     const plain = (await asMember(definition(null))).schedule
     const own = (await asMember(definition(memberBuilder))).schedule
