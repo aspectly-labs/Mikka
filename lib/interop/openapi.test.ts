@@ -125,6 +125,10 @@ test('buildInteropOpenApiSpec emits deterministic OpenAPI 3.1.0 with Stripe head
   assert.deepEqual(createThreadResponses['400'], { $ref: '#/components/responses/BadRequest' })
   assert.deepEqual(createThreadResponses['413'], { $ref: '#/components/responses/RequestPayloadTooLarge' })
   assert.ok(HEADER_IDEMPOTENCY_KEY in (createThreadResponses['202'].headers as Record<string, unknown>))
+  const stopThreadResponses = paths['/api/v1/threads/{runId}/stop'].post.responses
+  assert.ok(HEADER_IDEMPOTENCY_KEY in (stopThreadResponses['200'].headers as Record<string, unknown>))
+  assert.deepEqual(stopThreadResponses['400'], { $ref: '#/components/responses/BadRequest' })
+  assert.deepEqual(stopThreadResponses['413'], { $ref: '#/components/responses/RequestPayloadTooLarge' })
   assert.ok(!(HEADER_IDEMPOTENCY_KEY in (paths['/api/v1/threads/{runId}/messages'].post.responses['202'].headers as Record<string, unknown>)))
   assert.ok(!(HEADER_IDEMPOTENCY_KEY in (paths['/api/v1/bots/{botId}/messages'].post.responses['202'].headers as Record<string, unknown>)))
   assert.deepEqual(paths['/api/v1/drive/volumes'].put.responses['413'], { $ref: '#/components/responses/PayloadTooLarge' })
@@ -292,6 +296,11 @@ test('createApiHandler allows mksvc_ on /api/v1/me and enforces HTTP 426 on inva
     headers: { authorization: `Bearer ${VALID_SVC}` },
   }))
   assert.equal(denied.status, 401)
+  const stopDenied = await app.fetch(new Request(`https://api.example.test/mikka/api/v1/threads/${SERVICE_ID}/stop`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${VALID_SVC}` },
+  }))
+  assert.equal(stopDenied.status, 401)
 
   // Invalid X-Mikka-Api-Version fails closed with HTTP 426.
   const upgrade = await app.fetch(new Request('https://api.example.test/mikka/api/v1/openapi.json', {

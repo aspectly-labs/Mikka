@@ -1,148 +1,33 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { HOSTED_API_HEADERS, type Flavor } from '@mikka/protocol'
 import type { CliIO } from './cli'
-import { loadDeviceFile } from './device-file'
-import { canonicalDeviceServer, CLOUD_SERVER } from './device-server'
-import { readJson } from './fs-util'
-import { daemonPaths } from './paths'
+import {
+  apiHeaders,
+  handleErrorResponse,
+  parseApiJson,
+  resolveThreadCliConnection,
+  type ResolvedCliConnection,
+  type ThreadCliDeps,
+} from './thread-cli-auth'
+import { runLogin, runLogout } from './thread-cli-login'
 import {
   createSseParser,
   renderSseFrame,
   renderThreadSnapshot,
-  sendResponseSchema,
   threadListResponseSchema,
   threadMessagesResponseSchema,
 } from './thread-cli-format'
+import { runNewThread, runSendMessage, runStopThread } from './thread-cli-mutations'
 
-export const THREAD_USAGE = `  mikka threads [--limit <n>] [--issue <id>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]
+export type { ThreadCliDeps }
+
+export const THREAD_USAGE = `  mikka login [--token <token> | --token-stdin] [--json] [--server <url>] [--dev] [--data-dir <dir>]
+  mikka logout [--json] [--server <url>] [--dev] [--data-dir <dir>]
+  mikka threads [--limit <n>] [--issue <id>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]
   mikka thread <id> [--follow] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]
-  mikka send <threadId> <message> [--steer] [--key <key>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]`
-
-const SERVER_URLS: Record<Flavor, string> = {
-  prod: CLOUD_SERVER,
-  dev: 'http://localhost:4000',
-}
-
-const INTEROP_TOKEN_RE = /^(?:mkp_|mksvc_)[A-Za-z0-9_-]+$/i
-
-export interface ThreadCliDeps {
-  fetch?: typeof fetch
-  env?: NodeJS.ProcessEnv
-  signal?: AbortSignal
-}
-
-interface ResolvedCliConnection {
-  serverUrl: string
-  token: string
-}
-
-function readSavedServerProfile(dataDir: string): { exists: boolean; serverUrl?: string } {
-  const file = daemonPaths(dataDir).device
-  if (!existsSync(file)) return { exists: false }
-  const raw = readJson(file)
-  if (!raw) return { exists: true }
-  const loaded = loadDeviceFile(raw)
-  return { exists: true, serverUrl: loaded.serverUrl }
-}
-
-/**
- * Resolves the target Mikka server and `/api/v1` bearer token (`mkp_` PAT or `mksvc_` service key).
- * Self-hosted profiles stay strictly isolated from official cloud, fail closed when a saved profile
- * lacks or disagrees on `serverUrl`, and reject daemon device tokens (`orv_`).
- */
-function resolveThreadCliConnection(
-  values: {
-    dev?: boolean
-    server?: string
-    token?: string
-    'data-dir'?: string
-  },
-  env: NodeJS.ProcessEnv = process.env,
-): { ok: true; connection: ResolvedCliConnection } | { ok: false; error: string; exitCode: number } {
-  const flavor: Flavor = values.dev ? 'dev' : 'prod'
-  const explicitServer = values.server ?? env.MIKKA_PUBLIC_URL
-
-  let parsedExplicitServer: string | undefined
-  if (explicitServer !== undefined) {
-    try { parsedExplicitServer = canonicalDeviceServer(explicitServer) }
-    catch { return { ok: false, error: 'Expected an HTTPS or loopback server URL.', exitCode: 2 } }
-  }
-
-  let savedServerUrl: string | undefined
-  if (values['data-dir']) {
-    const profile = readSavedServerProfile(values['data-dir'])
-    if (profile.exists) {
-      if (!profile.serverUrl) {
-        return {
-          ok: false,
-          error: 'The selected --data-dir profile is missing its serverUrl; refusing to guess target server.',
-          exitCode: 1,
-        }
-      }
-      try { savedServerUrl = canonicalDeviceServer(profile.serverUrl) }
-      catch { return { ok: false, error: 'Saved device profile contains an invalid server URL.', exitCode: 1 } }
-    }
-  }
-
-  if (parsedExplicitServer && savedServerUrl && parsedExplicitServer !== savedServerUrl) {
-    return {
-      ok: false,
-      error: 'The selected --data-dir belongs to a different server. Pass a matching --server or omit --data-dir.',
-      exitCode: 1,
-    }
-  }
-
-  // Self-hosted isolation: explicit --server / MIKKA_PUBLIC_URL wins, then saved --data-dir serverUrl;
-  // only fall back to official cloud when neither configures a self-hosted server.
-  const serverUrl = parsedExplicitServer ?? savedServerUrl ?? SERVER_URLS[flavor]
-
-  const token = (values.token ?? env.MIKKA_API_TOKEN)?.trim()
-  if (!token) {
-    return {
-      ok: false,
-      error: 'Authentication required. Pass a Personal Access Token (`mkp_...`) or service key (`mksvc_...`) via --token or MIKKA_API_TOKEN.',
-      exitCode: 1,
-    }
-  }
-  if (/[\r\n\0]/.test(token) || !INTEROP_TOKEN_RE.test(token)) {
-    return {
-      ok: false,
-      error: 'Invalid API token for `/api/v1/threads`. Expected a Personal Access Token (`mkp_...`) or service key (`mksvc_...`), not a daemon device credential.',
-      exitCode: 1,
-    }
-  }
-  return { ok: true, connection: { serverUrl, token } }
-}
-
-function apiHeaders(token: string, extra: Record<string, string> = {}): Record<string, string> {
-  return { Authorization: `Bearer ${token}`, ...HOSTED_API_HEADERS, ...extra }
-}
-
-async function handleErrorResponse(response: Response, io: CliIO): Promise<number> {
-  if (response.status === 426) {
-    io.err('Client upgrade required (HTTP 426). Update the Mikka CLI to continue.')
-    return 1
-  }
-  if (response.status === 401) {
-    io.err('Authentication failed (HTTP 401). Check your `mkp_...` / `mksvc_...` token in --token or MIKKA_API_TOKEN.')
-    return 1
-  }
-  if (response.status === 403) {
-    io.err('Access denied (HTTP 403). Verify your token scopes (`threads:read` / `threads:write`).')
-    return 1
-  }
-  if (response.status === 404) {
-    io.err('Thread not found (HTTP 404).')
-    return 1
-  }
-  const text = response.body ? await response.text() : ''
-  const suffix = text ? `: ${text.slice(0, 200)}` : ''
-  io.err(`Request failed (HTTP ${response.status})${suffix}`)
-  return 1
-}
+  mikka new <message> [--bot <botId>] [--repo <key>] [--plan|--needs-spec] [--follow] [--key <uuid>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]
+  mikka send <threadId> <message> [--steer] [--key <key>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]
+  mikka stop <threadId> [--key <key>] [--json] [--server <url>] [--token <token>] [--dev] [--data-dir <dir>]`
 
 async function runListThreads(
   connection: ResolvedCliConnection,
@@ -174,7 +59,8 @@ async function runListThreads(
     signal: deps.signal,
   })
   if (!response.ok) return handleErrorResponse(response, io)
-  const parsed = threadListResponseSchema.parse(await response.json())
+  const parsed = await parseApiJson(response, threadListResponseSchema, io, '/api/v1/threads')
+  if (!parsed) return 1
   if (options.json) {
     io.out(JSON.stringify(parsed, null, 2))
     return 0
@@ -213,7 +99,8 @@ async function runViewThread(
       signal: deps.signal,
     })
     if (!response.ok) return handleErrorResponse(response, io)
-    const parsed = threadMessagesResponseSchema.parse(await response.json())
+    const parsed = await parseApiJson(response, threadMessagesResponseSchema, io, `/api/v1/threads/${threadId}/messages`)
+    if (!parsed) return 1
     if (options.json) io.out(JSON.stringify(parsed, null, 2))
     else renderThreadSnapshot(parsed, io)
     return 0
@@ -265,52 +152,6 @@ async function runViewThread(
   return exitCode
 }
 
-async function runSendMessage(
-  connection: ResolvedCliConnection,
-  threadId: string,
-  message: string,
-  options: { steer?: boolean; key?: string; json?: boolean },
-  io: CliIO,
-  deps: ThreadCliDeps,
-): Promise<number> {
-  if (!z.uuid().safeParse(threadId).success) {
-    io.err('Expected a valid thread UUID.')
-    return 2
-  }
-  const text = message.trim()
-  if (!text) {
-    io.err('Expected a non-empty message to send.')
-    return 2
-  }
-  const key = options.key ?? `cli_${randomUUID()}`
-  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key)) {
-    io.err('Invalid --key format.')
-    return 2
-  }
-  const delivery = options.steer ? 'steer' : 'queue'
-  const response = await (deps.fetch ?? fetch)(
-    `${connection.serverUrl}/api/v1/threads/${encodeURIComponent(threadId)}/messages`,
-    {
-      method: 'POST',
-      headers: apiHeaders(connection.token, {
-        'Content-Type': 'application/json',
-        'Idempotency-Key': key,
-      }),
-      body: JSON.stringify({ text, key, delivery }),
-      redirect: 'error',
-      signal: deps.signal,
-    },
-  )
-  if (!response.ok) return handleErrorResponse(response, io)
-  const parsed = sendResponseSchema.parse(await response.json())
-  if (options.json) {
-    io.out(JSON.stringify(parsed, null, 2))
-  } else {
-    io.out(`Sent (${delivery}) to thread ${parsed.threadId ?? threadId} (run ${parsed.runId}${parsed.continued ? ', continued' : ''})`)
-  }
-  return 0
-}
-
 export async function runThreadCli(
   argv: string[],
   io: CliIO,
@@ -326,6 +167,11 @@ export async function runThreadCli(
         json: { type: 'boolean', default: false },
         follow: { type: 'boolean', short: 'f', default: false },
         steer: { type: 'boolean', default: false },
+        plan: { type: 'boolean', default: false },
+        'needs-spec': { type: 'boolean', default: false },
+        'token-stdin': { type: 'boolean', default: false },
+        bot: { type: 'string' },
+        repo: { type: 'string', multiple: true },
         limit: { type: 'string' },
         issue: { type: 'string' },
         key: { type: 'string' },
@@ -347,6 +193,15 @@ export async function runThreadCli(
     return values.help ? 0 : 2
   }
 
+  if (command === 'login') {
+    if (rest.length > 0) { io.err(THREAD_USAGE); return 2 }
+    return runLogin(values, io, deps)
+  }
+  if (command === 'logout') {
+    if (rest.length > 0) { io.err(THREAD_USAGE); return 2 }
+    return runLogout(values, io, deps)
+  }
+
   const resolved = resolveThreadCliConnection(values, deps.env)
   if (!resolved.ok) {
     io.err(resolved.error)
@@ -361,6 +216,18 @@ export async function runThreadCli(
     if (rest.length !== 1) { io.err(THREAD_USAGE); return 2 }
     return runViewThread(resolved.connection, rest[0]!, { follow: values.follow, json: values.json }, io, deps)
   }
+  if (command === 'new') {
+    if (rest.length < 1) { io.err(THREAD_USAGE); return 2 }
+    return runNewThread(resolved.connection, rest.join(' '), {
+      bot: values.bot,
+      repo: values.repo,
+      plan: values.plan,
+      needsSpec: values['needs-spec'],
+      follow: values.follow,
+      key: values.key,
+      json: values.json,
+    }, io, deps, runViewThread)
+  }
   if (command === 'send') {
     if (rest.length < 2) { io.err(THREAD_USAGE); return 2 }
     return runSendMessage(resolved.connection, rest[0]!, rest.slice(1).join(' '), {
@@ -368,6 +235,10 @@ export async function runThreadCli(
       key: values.key,
       json: values.json,
     }, io, deps)
+  }
+  if (command === 'stop') {
+    if (rest.length !== 1) { io.err(THREAD_USAGE); return 2 }
+    return runStopThread(resolved.connection, rest[0]!, { key: values.key, json: values.json }, io, deps)
   }
   io.err(THREAD_USAGE)
   return 2

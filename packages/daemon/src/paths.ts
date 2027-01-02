@@ -52,10 +52,15 @@ function legacyProductName(flavor: Flavor): string {
 /** CLI enrollment can begin before the server confirms the account ID. It
  * gets a separate directory per issuer, never the old shared daemon root.
  * An account selected explicitly always has its own profile on that server. */
-export function accountDataDir(flavor: Flavor, serverUrl: string, ownerId: string | null): string {
+export function accountDataDir(
+  flavor: Flavor,
+  serverUrl: string,
+  ownerId: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   if (ownerId !== null && (!ownerId.trim() || ownerId.length > 256)) throw new Error('Invalid account')
   const key = createHash('sha256').update(JSON.stringify([canonicalDeviceServer(serverUrl), ownerId])).digest('hex')
-  return join(defaultDataDir(flavor), 'accounts', key)
+  return join(defaultDataDir(flavor, env), 'accounts', key)
 }
 
 /** Account directory hashes plus a home path can exceed Unix socket limits.
@@ -78,6 +83,7 @@ export function daemonPaths(dataDir: string) {
     lock: join(dataDir, "daemon.lock"),
     secret: join(dataDir, "daemon.secret"),
     device: join(dataDir, "device.json"),
+    cliAuth: join(dataDir, "cli-auth.json"),
     deviceStatus: join(dataDir, "device-status.json"),
     journal: join(dataDir, "runs.json"),
     outbox: join(dataDir, "outbox"),

@@ -17,6 +17,7 @@ import type { ForemanStreamChunk, ThreadForemanInput, ThreadForemanResult } from
 import { authorizeForemanDelegation, settleForemanTurn } from '../factory/foreman'
 import { withFactoryTransaction } from '../factory/transaction'
 import type { HostedRuntimeSnapshot } from '../hosted-model-selection'
+import { publishThreadStream } from '../interop/thread-stream'
 import { foremanStreamChanged } from '../live/factory'
 import { threadReadChanged } from '../live/lists'
 import { assertCredentialSafeChat, credentialChatFingerprints } from '../credentials/chat-guard'
@@ -137,6 +138,12 @@ async function lockLiveDeviceForeman(
 }
 
 /** Persist bounded incremental streaming chunks on the active Foreman attempt and push live thread invalidation. */
+function notifyInteropForeman(client: PoolClient, input: ThreadForemanInput, kind: 'delta' | 'status', workerRunId?: string) {
+  afterDatabaseCommit(client, `interop-foreman-${kind}:${input.threadId}`, () =>
+    publishThreadStream(input.threadId, { kind, runId: input.attemptId, extraKeys: workerRunId ? [workerRunId] : undefined }),
+  )
+}
+
 export async function recordForemanStream(
   input: ThreadForemanInput,
   sessionId: string | null,
@@ -166,6 +173,7 @@ export async function recordForemanStream(
       [input.attemptId, JSON.stringify(next)],
     )
     await foremanStreamChanged(client, input.threadId, input.ownerId, input.workspaceId)
+    notifyInteropForeman(client, input, 'delta')
     return true
   })
 }
@@ -306,6 +314,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     kind==='cancelled'?{kind,text:''}:kind==='execution'?{kind,text:result.text}:result, row.runtime.model, worker?.runId, effectiveFailureCode ?? undefined)
   await client.query('UPDATE threads SET updated_at=clock_timestamp() WHERE id=$1', [input.threadId])
   await threadReadChanged(client, input.ownerId, input.workspaceId)
+  notifyInteropForeman(client, input, 'status', worker?.runId)
   if (previous) {
     if (kind === 'failed' || kind === 'cancelled') await failRemainingReplies(client, input)
     // Neither an answer nor a separate assignment will produce another

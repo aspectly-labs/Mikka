@@ -277,9 +277,11 @@ async function logOutDaemon(
   return 0
 }
 
+const THREAD_CLI_COMMANDS = new Set(['login', 'logout', 'threads', 'thread', 'new', 'send', 'stop'])
+
 function dispatchSubcommand(argv: string[], io: CliIO): Promise<number> | null {
   if (argv[0] === 'local') return runLocalCli(argv.slice(1), io)
-  if (argv[0] === 'threads' || argv[0] === 'thread' || argv[0] === 'send') return runThreadCli(argv, io)
+  if (argv[0] && THREAD_CLI_COMMANDS.has(argv[0])) return runThreadCli(argv, io)
   return null
 }
 

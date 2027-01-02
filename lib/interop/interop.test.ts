@@ -72,6 +72,9 @@ test('a thread idempotency header supplies the request ID and must agree with th
     message: 'Test',
     botId: uuid.toUpperCase(),
     environmentId: second.toUpperCase(),
+    repositoryKeys: ['v2/github.com/Aspectly-Labs/Mikka'],
+    repositoryKey: 'v2/github.com/aspectly-labs/mikka',
+    needsSpec: true,
     machine: { kind: 'device', deviceId: uuid.toUpperCase(), agentId: second.toUpperCase() },
   }, uuid.toUpperCase())
   assert.deepEqual(normalized, {
@@ -79,7 +82,19 @@ test('a thread idempotency header supplies the request ID and must agree with th
     requestId: uuid,
     botId: uuid,
     environmentId: second,
+    repositoryKeys: ['v2/github.com/aspectly-labs/mikka'],
+    repositoryKey: 'v2/github.com/aspectly-labs/mikka',
+    needsSpec: true,
     machine: { kind: 'device', deviceId: uuid, agentId: second },
   })
   assert.throws(() => extractCreateThreadInput({ message: 'Test', requestId: uuid }, second), { code: 'interop_invalid_request' })
+  assert.throws(() => extractCreateThreadInput({
+    message: 'Test',
+    repositoryKeys: ['v2/github.com/org/a', 'v2/github.com/org/a'],
+  }), { code: 'interop_invalid_request' })
+  assert.throws(() => extractCreateThreadInput({
+    message: 'Test',
+    repositoryKeys: ['v2/github.com/org/a'],
+    repositoryKey: 'v2/github.com/org/b',
+  }), { code: 'interop_invalid_request' })
 })

@@ -37,6 +37,33 @@ export const sendResponseSchema = z.object({
   continued: z.boolean(),
 })
 
+export const botListResponseSchema = z.object({
+  bots: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    publicRole: z.string(),
+    ownedByOwner: z.boolean(),
+  })),
+})
+
+export const createThreadResponseSchema = z.object({
+  threadId: z.string(),
+  eventId: z.string(),
+  duplicate: z.boolean(),
+  botId: z.string(),
+  workspaceId: z.string(),
+  requestId: z.string(),
+  status: z.string(),
+})
+
+export const stopThreadResponseSchema = z.object({
+  threadId: z.string(),
+  stopped: z.boolean(),
+  alreadyIdle: z.boolean(),
+  stoppedRunIds: z.array(z.string()),
+  stoppedTurnId: z.string().nullable(),
+})
+
 const sseDeltaSchema = z.object({ runId: z.string(), delta: z.string() })
 const sseMessageSchema = z.object({ runId: z.string(), text: z.string(), createdAt: z.string() })
 const sseStatusSchema = z.object({ runId: z.string(), status: z.string(), summary: z.string().nullable().optional() })

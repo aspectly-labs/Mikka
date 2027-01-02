@@ -168,7 +168,7 @@ function createThreadSseStream(options: {
             if (!ok) return
             if (next.hasMore) { queued = true; return }
             if (closeOnTerminal && isLatestTerminal(next.attempts)) {
-              if (safeEnqueue(sseFrame('done', { rootRunId, status: next.attempts.at(-1)?.status ?? 'unknown' }))) close()
+              if (safeEnqueue(sseFrame('done', { rootRunId: next.rootRunId, status: next.attempts.at(-1)?.status ?? 'unknown' }))) close()
             }
           })
           .catch(error => {
@@ -223,7 +223,7 @@ export const GET = defineRoute<'public', 'none', { runId: string }>(
 
     let target: Awaited<ReturnType<typeof authorizedThread>>
     try {
-      target = await runInContext(() => authorizedThread(principal, runId, 'canReadContent'))
+      target = await runInContext(() => authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true }))
     } catch (error) {
       if (error instanceof InteropError) return interopJson(interopFailure(error), error.status)
       throw error
