@@ -102,6 +102,147 @@ async function readBoundedStream(
   }
 }
 
+async function handleBinaryAttachmentUpload(
+  request: Request,
+  query: URLSearchParams,
+  userId: string,
+  requestId: string,
+  effectiveTokenWorkspaceId: string | undefined,
+): Promise<Response> {
+  for (const key of query.keys()) {
+    if (!BINARY_QUERY_KEYS.has(key)) {
+      return attachmentErrorResponse('unreadable', 400, { requestId, param: key })
+    }
+  }
+  const ids = query.getAll('id')
+  if (ids.length !== 1) {
+    return attachmentErrorResponse('unreadable', 400, { requestId, param: 'id' })
+  }
+  const parsedId = z.uuid().safeParse(ids[0])
+  if (!parsedId.success) {
+    return attachmentErrorResponse('unreadable', 400, { requestId, param: 'id' })
+  }
+  const parts = query.getAll('part')
+  let part: number | null = null
+  if (parts.length > 1) {
+    return attachmentErrorResponse('unreadable', 400, { requestId, param: 'part' })
+  }
+  if (parts.length === 1) {
+    if (!PART_QUERY_RE.test(parts[0])) {
+      return attachmentErrorResponse('unreadable', 400, { requestId, param: 'part' })
+    }
+    const parsedPart = Number(parts[0])
+    if (!Number.isSafeInteger(parsedPart) || parsedPart < 0 || parsedPart > MAX_PART_INDEX) {
+      return attachmentErrorResponse('unreadable', 400, { requestId, param: 'part' })
+    }
+    part = parsedPart
+  }
+
+  const maxBytes = part === null ? CHAT_FILE_BUFFERED_MAX_BYTES : CHAT_FILE_CHUNK_BYTES
+  const raw = await readBoundedStream(request, maxBytes)
+  if (!raw.ok) {
+    return attachmentErrorResponse(raw.code, raw.code === 'tooLarge' ? 413 : 400, {
+      requestId,
+      param: 'body',
+    })
+  }
+
+  return routeJson(
+    await (part === null
+      ? completeChatFile(userId, parsedId.data, raw.bytes, effectiveTokenWorkspaceId)
+      : uploadChatFilePart(userId, parsedId.data, part, raw.bytes, effectiveTokenWorkspaceId)),
+    200,
+    RESPONSE_HEADERS,
+  )
+}
+
+async function handleJsonAttachmentOperation(
+  request: Request,
+  query: URLSearchParams,
+  session: Parameters<typeof apiWorkspaceAllowed>[0],
+  userId: string,
+  requestId: string,
+  effectiveTokenWorkspaceId: string | undefined,
+  assertWorkspaceAllowed: (workspaceId: string) => void,
+): Promise<Response> {
+  for (const key of query.keys()) {
+    if (!JSON_QUERY_KEYS.has(key)) {
+      return attachmentErrorResponse('unreadable', 400, { requestId, param: key })
+    }
+  }
+  const transports = query.getAll('transport')
+  if (transports.length > 1 || (transports.length === 1 && transports[0] !== 'direct')) {
+    return attachmentErrorResponse('unreadable', 400, { requestId, param: 'transport' })
+  }
+
+  const rawJson = await readBoundedStream(request, MAX_JSON_BODY_BYTES)
+  if (!rawJson.ok) {
+    return attachmentErrorResponse(rawJson.code, rawJson.code === 'tooLarge' ? 413 : 400, {
+      requestId,
+      param: 'body',
+    })
+  }
+
+  let decodedJson: unknown
+  try {
+    decodedJson = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawJson.bytes))
+  } catch {
+    return attachmentErrorResponse('unreadable', 400, { requestId, param: 'body' })
+  }
+
+  const parsed = jsonOperationSchema.safeParse(decodedJson)
+  if (!parsed.success) {
+    const issuePath = parsed.error.issues[0]?.path?.map(String).join('.') ?? ''
+    return attachmentErrorResponse('unreadable', 400, {
+      requestId,
+      param: issuePath || 'body',
+    })
+  }
+
+  const data = parsed.data
+  if (data.operation === 'complete') {
+    return routeJson(
+      await completeChatFile(userId, data.id, undefined, effectiveTokenWorkspaceId),
+      200,
+      RESPONSE_HEADERS,
+    )
+  }
+
+  const workspace = await authorizeFileScope(userId, data.scope)
+  if (!apiWorkspaceAllowed(session, workspace)) throw new ChatFileError('notFound')
+  assertWorkspaceAllowed(workspace)
+  const direct = request.headers.get('x-mikka-desktop-protocol') !== '1' && transports[0] === 'direct'
+  return routeJson(await beginChatFile(userId, data.scope, data, direct), 200, RESPONSE_HEADERS)
+}
+
+function mapAttachmentRouteError(error: unknown, requestId: string): Response {
+  if (error instanceof WorkspaceError) throw error
+  if (error instanceof WorkspaceStorageError) {
+    return attachmentErrorResponse(error.code, error.status, {
+      requestId,
+      extra: error.detail,
+    })
+  }
+  if (error instanceof ChatFileError) {
+    const status = error.code === 'notFound'
+      ? 404
+      : error.code === 'tooLarge' || error.code === 'imageTooLarge'
+        ? 413
+        : error.code === 'unavailable'
+          ? 503
+          : 400
+    return attachmentErrorResponse(error.code, status, { requestId })
+  }
+  if (error instanceof z.ZodError || error instanceof SyntaxError) {
+    return attachmentErrorResponse('unreadable', 400, { requestId, param: 'body' })
+  }
+  console.error('Chat attachment upload failed', {
+    name: error instanceof Error ? error.name : 'UnknownError',
+    requestId,
+  })
+  return attachmentErrorResponse('unavailable', 503, { requestId })
+}
+
 export const POST = defineRoute<'session', 'pat-scoped'>(
   {
     route: '/api/chat/attachments',
@@ -116,133 +257,23 @@ export const POST = defineRoute<'session', 'pat-scoped'>(
     try {
       const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
       const query = new URL(request.url).searchParams
-
       if (contentType === 'application/octet-stream') {
-        for (const key of query.keys()) {
-          if (!BINARY_QUERY_KEYS.has(key)) {
-            return attachmentErrorResponse('unreadable', 400, { requestId, param: key })
-          }
-        }
-        const ids = query.getAll('id')
-        if (ids.length !== 1) {
-          return attachmentErrorResponse('unreadable', 400, { requestId, param: 'id' })
-        }
-        const parsedId = z.uuid().safeParse(ids[0])
-        if (!parsedId.success) {
-          return attachmentErrorResponse('unreadable', 400, { requestId, param: 'id' })
-        }
-        const parts = query.getAll('part')
-        let part: number | null = null
-        if (parts.length > 1) {
-          return attachmentErrorResponse('unreadable', 400, { requestId, param: 'part' })
-        }
-        if (parts.length === 1) {
-          if (!PART_QUERY_RE.test(parts[0])) {
-            return attachmentErrorResponse('unreadable', 400, { requestId, param: 'part' })
-          }
-          const parsedPart = Number(parts[0])
-          if (!Number.isSafeInteger(parsedPart) || parsedPart < 0 || parsedPart > MAX_PART_INDEX) {
-            return attachmentErrorResponse('unreadable', 400, { requestId, param: 'part' })
-          }
-          part = parsedPart
-        }
-
-        const maxBytes = part === null ? CHAT_FILE_BUFFERED_MAX_BYTES : CHAT_FILE_CHUNK_BYTES
-        const raw = await readBoundedStream(request, maxBytes)
-        if (!raw.ok) {
-          return attachmentErrorResponse(raw.code, raw.code === 'tooLarge' ? 413 : 400, {
-            requestId,
-            param: 'body',
-          })
-        }
-
-        return routeJson(
-          await (part === null
-            ? completeChatFile(user.id, parsedId.data, raw.bytes, effectiveTokenWorkspaceId)
-            : uploadChatFilePart(user.id, parsedId.data, part, raw.bytes, effectiveTokenWorkspaceId)),
-          200,
-          RESPONSE_HEADERS,
-        )
+        return await handleBinaryAttachmentUpload(request, query, user.id, requestId, effectiveTokenWorkspaceId)
       }
-
       if (contentType !== 'application/json') {
         return routeJson({ error: 'unsupported' }, 415, RESPONSE_HEADERS)
       }
-
-      for (const key of query.keys()) {
-        if (!JSON_QUERY_KEYS.has(key)) {
-          return attachmentErrorResponse('unreadable', 400, { requestId, param: key })
-        }
-      }
-      const transports = query.getAll('transport')
-      if (transports.length > 1 || (transports.length === 1 && transports[0] !== 'direct')) {
-        return attachmentErrorResponse('unreadable', 400, { requestId, param: 'transport' })
-      }
-
-      const rawJson = await readBoundedStream(request, MAX_JSON_BODY_BYTES)
-      if (!rawJson.ok) {
-        return attachmentErrorResponse(rawJson.code, rawJson.code === 'tooLarge' ? 413 : 400, {
-          requestId,
-          param: 'body',
-        })
-      }
-
-      let decodedJson: unknown
-      try {
-        decodedJson = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawJson.bytes))
-      } catch {
-        return attachmentErrorResponse('unreadable', 400, { requestId, param: 'body' })
-      }
-
-      const parsed = jsonOperationSchema.safeParse(decodedJson)
-      if (!parsed.success) {
-        const issuePath = parsed.error.issues[0]?.path?.map(String).join('.') ?? ''
-        return attachmentErrorResponse('unreadable', 400, {
-          requestId,
-          param: issuePath || 'body',
-        })
-      }
-
-      const data = parsed.data
-      if (data.operation === 'complete') {
-        return routeJson(
-          await completeChatFile(user.id, data.id, undefined, effectiveTokenWorkspaceId),
-          200,
-          RESPONSE_HEADERS,
-        )
-      }
-
-      const workspace = await authorizeFileScope(user.id, data.scope)
-      if (!apiWorkspaceAllowed(session, workspace)) throw new ChatFileError('notFound')
-      assertWorkspaceAllowed(workspace)
-      const direct = request.headers.get('x-mikka-desktop-protocol') !== '1' && transports[0] === 'direct'
-      return routeJson(await beginChatFile(user.id, data.scope, data, direct), 200, RESPONSE_HEADERS)
-    } catch (error) {
-      if (error instanceof WorkspaceError) throw error
-      if (error instanceof WorkspaceStorageError) {
-        return attachmentErrorResponse(error.code, error.status, {
-          requestId,
-          extra: error.detail,
-        })
-      }
-      if (error instanceof ChatFileError) {
-        const status = error.code === 'notFound'
-          ? 404
-          : error.code === 'tooLarge' || error.code === 'imageTooLarge'
-            ? 413
-            : error.code === 'unavailable'
-              ? 503
-              : 400
-        return attachmentErrorResponse(error.code, status, { requestId })
-      }
-      if (error instanceof z.ZodError || error instanceof SyntaxError) {
-        return attachmentErrorResponse('unreadable', 400, { requestId, param: 'body' })
-      }
-      console.error('Chat attachment upload failed', {
-        name: error instanceof Error ? error.name : 'UnknownError',
+      return await handleJsonAttachmentOperation(
+        request,
+        query,
+        session,
+        user.id,
         requestId,
-      })
-      return attachmentErrorResponse('unavailable', 503, { requestId })
+        effectiveTokenWorkspaceId,
+        assertWorkspaceAllowed,
+      )
+    } catch (error) {
+      return mapAttachmentRouteError(error, requestId)
     }
   },
 )
