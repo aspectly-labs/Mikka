@@ -27,15 +27,19 @@ const DOTTED_RPC_RE = /^(?!(?:public|pg_catalog)\.)[a-z][a-z0-9-]*\.[a-z][a-z0-9
 const ROUTE_PATH_RE = /^\/[a-z0-9_.\-[\]{}:/]+(?:\?[^\s]*)?$/i
 const PERMISSION_SCOPE_RE = /^[a-z][a-z0-9_-]*:(?!:)[a-z][a-z0-9_:*.-]*$/i
 const KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)+$/i
+const SQL_TABLE_REF = '(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?"?[a-z_][a-z0-9_]*"?(?:\\s+(?:as\\s+)?[a-z_][a-z0-9_]*)?'
 const SQL_STATEMENT_RE = new RegExp(
   [
+    // Word-terminated SQL keywords and phrases
     '\\b(?:select|insert|update|delete|truncate|returning|on\\s+conflict|lock\\s+table',
-    '|for\\s+(?:update|share|no\\s+key\\s+update|key\\s+share)|group\\s+by|order\\s+by',
-    '|merge\\s+into|copy\\s+|explain\\s+|vacuum\\s+|analyze\\s+|reindex\\s+|grant\\s+|revoke\\s+',
-    '|with\\s+(?:recursive\\s+)?[a-z_"][a-z0-9_"]*\\s+as\\s*\\(|union(?:\\s+all)?\\s+select)\\b',
+    '|for\\s+(?:update|share|no\\s+key\\s+update|key\\s+share)|group\\s+by|order\\s+by|merge\\s+into',
+    '|union(?:\\s+all)?\\s+select)\\b',
+    // Whitespace- or paren-terminated SQL clauses (no trailing \b so quotes/parens match)
+    '|\\b(?:copy|explain|vacuum|analyze|reindex|grant|revoke)\\s+',
+    '|\\bwith\\s+(?:recursive\\s+)?[a-z_"][a-z0-9_"]*\\s+as\\s*\\(',
     '|\\b(?:create|alter|drop)\\s+(?:temp(?:orary)?\\s+|unlogged\\s+|unique\\s+|or\\s+replace\\s+|materialized\\s+)?(?:table|index|view|trigger|policy)\\b',
-    `|\\b(?:from|join|into|references)\\s+(?:only\\s+)?(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?"?${TENANT_TABLE_PATTERN}"?\\b`,
-    `|\\b(?:from|join)\\s+(?:only\\s+)?(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?"?[a-z_][a-z0-9_]*"?(?:\\s+(?:as\\s+)?[a-z_][a-z0-9_]*)?\\s*,\\s*(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?"?${TENANT_TABLE_PATTERN}"?\\b`,
+    `|\\b(?:from|join|into|references|using|table|only)\\s+(?:only\\s+)?(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?"?${TENANT_TABLE_PATTERN}"?\\b`,
+    `|\\b(?:from|join)\\s+(?:only\\s+)?${SQL_TABLE_REF}(?:\\s*,\\s*${SQL_TABLE_REF})*\\s*,\\s*(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?"?${TENANT_TABLE_PATTERN}"?\\b`,
     '|\\b(?:inner|left|right|full|cross|natural|lateral)\\s+(?:outer\\s+)?join\\b',
     '|\\b(?:from|join)\\s+\\(',
     '|\\b(?:where|having)\\b[\\s\\S]*?(?:=|!=|<>|<|>|\\bin\\s*\\(|\\bis\\s+(?:not\\s+)?null\\b|\\$\\d|\\bexists\\s*\\(|\\blike\\b|\\bilike\\b)',
@@ -43,14 +47,12 @@ const SQL_STATEMENT_RE = new RegExp(
     '|\\bset\\s+"?[a-z_][a-z0-9_]*"?\\s*=',
     '|\\bvalues\\s*\\(',
     '|\\b(?:limit\\s+(?:\\d+|\\$\\d+|all)|offset\\s+(?:\\d+|\\$\\d+))\\b',
-    `|\\b${TENANT_TABLE_PATTERN}\\s*\\.\\s*"?[a-z_][a-z0-9_]*"?\\s*(?:=|!=|<>|<|>|::|\\bis\\b|\\bin\\b|\\blike\\b|\\bilike\\b|->|->>)`,
+    `|(?:^|[\\s(,=!<>+\\-*/|])"?${TENANT_TABLE_PATTERN}"?\\s*\\.\\s*(?:"?[a-z_][a-z0-9_]*"?|\\*)`,
   ].join(''),
   'i',
 )
-const TABLE_ALIAS_FRAGMENT_RE = new RegExp(
-  `^(?:(?:[a-z_][a-z0-9_]*\\.)?"?${TENANT_TABLE_PATTERN}"?(?:\\s+(?:as\\s+)?[a-z_][a-z0-9_]*)?(?:\\s*,\\s*)?)+$`,
-  'i',
-)
+const TABLE_ALIAS_ITEM = `(?:[a-z_][a-z0-9_]*\\.)?"?${TENANT_TABLE_PATTERN}"?(?:\\s+(?:as\\s+)?[a-z_][a-z0-9_]*)?`
+const TABLE_ALIAS_FRAGMENT_RE = new RegExp(`^${TABLE_ALIAS_ITEM}(?:\\s*,\\s*${TABLE_ALIAS_ITEM})*$`, 'i')
 
 function normalizeSqlish(value) {
   return value
@@ -82,11 +84,32 @@ function looksLikeTenantSql(value, { inSqlSink = false } = {}) {
   return true
 }
 
+function isSimpleStringNode(node, ts) {
+  return ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
+}
+
 function isEqualityOperator(kind, ts) {
   return kind === ts.SyntaxKind.EqualsEqualsToken
     || kind === ts.SyntaxKind.EqualsEqualsEqualsToken
     || kind === ts.SyntaxKind.ExclamationEqualsToken
     || kind === ts.SyntaxKind.ExclamationEqualsEqualsToken
+}
+
+function isNonSqlPropertyKey(text) {
+  const normalized = normalizeSqlish(text)
+  return BARE_IDENT_RE.test(normalized)
+    || KEBAB_ID_RE.test(normalized)
+    || ROUTE_PATH_RE.test(normalized)
+    || PERMISSION_SCOPE_RE.test(normalized)
+    || DOTTED_RPC_RE.test(normalized)
+}
+
+function memberAccessName(expr, ts) {
+  if (ts.isPropertyAccessExpression(expr)) return expr.name.text
+  if (ts.isElementAccessExpression(expr) && expr.argumentExpression && isSimpleStringNode(expr.argumentExpression, ts)) {
+    return expr.argumentExpression.text
+  }
+  return undefined
 }
 
 function isKeysetSpecObject(node, ts) {
@@ -105,16 +128,15 @@ function childEntersSqlSink(parent, child, ts) {
   if (ts.isTaggedTemplateExpression(parent) && parent.template === child) {
     const tag = parent.tag
     if (ts.isIdentifier(tag) && /^(?:sql|pgStatement|sqlStatement)$/.test(tag.text)) return true
-    if (ts.isPropertyAccessExpression(tag) && tag.name.text === 'sql') return true
+    if (memberAccessName(tag, ts) === 'sql') return true
     return false
   }
   if (ts.isCallExpression(parent) && parent.arguments.includes(child)) {
     const expr = parent.expression
     if (ts.isIdentifier(expr) && /^(?:sql|pgStatement|sqlStatement)$/.test(expr.text)) return true
-    if (ts.isPropertyAccessExpression(expr)) {
-      if (expr.name.text === 'raw') return true
-      if (/^(?:query|execute|unsafe|prepare)$/.test(expr.name.text) && parent.arguments[0] === child) return true
-    }
+    const method = memberAccessName(expr, ts)
+    if (method === 'raw') return true
+    if (method && /^(?:query|execute|unsafe|prepare)$/.test(method) && parent.arguments[0] === child) return true
     return false
   }
   if (isKeysetSpecObject(parent, ts)) return true
@@ -136,21 +158,92 @@ function collectPgTableIdentifiers(sf, ts) {
   return identifiers
 }
 
-function isSimpleStringNode(node, ts) {
-  return ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
+function collectBindingNames(name, ts, out) {
+  if (!name) return
+  if (ts.isIdentifier(name)) {
+    out.add(name.text)
+    return
+  }
+  if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const element of name.elements) {
+      if (ts.isBindingElement(element)) collectBindingNames(element.name, ts, out)
+    }
+  }
 }
 
-function isNonSqlAstContext(node, parent, inSqlSink, pgTableIds, ts) {
+function collectStatementBindings(statements, ts, out) {
+  for (const stmt of statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) collectBindingNames(decl.name, ts, out)
+    } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && stmt.name) {
+      out.add(stmt.name.text)
+    }
+  }
+}
+
+function collectHoistedVars(root, ts, out) {
+  const walk = node => {
+    if (ts.isFunctionLike(node) || ts.isClassStaticBlockDeclaration(node)) return
+    if (ts.isVariableDeclarationList(node)) {
+      const blockScoped = ts.NodeFlags.Let | ts.NodeFlags.Const | (ts.NodeFlags.Using ?? 0)
+      if ((node.flags & blockScoped) === 0) {
+        for (const decl of node.declarations) collectBindingNames(decl.name, ts, out)
+      }
+    }
+    ts.forEachChild(node, walk)
+  }
+  ts.forEachChild(root, walk)
+}
+
+function nextActivePgTableIds(node, activePgTableIds, ts) {
+  if (activePgTableIds.size === 0) return activePgTableIds
+  const shadowed = new Set()
+  if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
+    collectStatementBindings(node.statements, ts, shadowed)
+    if (ts.isSourceFile(node)) collectHoistedVars(node, ts, shadowed)
+  } else if (ts.isCaseBlock(node)) {
+    for (const clause of node.clauses) collectStatementBindings(clause.statements, ts, shadowed)
+  } else if (ts.isFunctionLike(node)) {
+    for (const param of node.parameters) collectBindingNames(param.name, ts, shadowed)
+    if (ts.isFunctionExpression(node) && node.name) shadowed.add(node.name.text)
+    if (node.body) collectHoistedVars(node.body, ts, shadowed)
+  } else if (ts.isClassStaticBlockDeclaration(node)) {
+    collectHoistedVars(node.body, ts, shadowed)
+  } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+    collectBindingNames(node.variableDeclaration.name, ts, shadowed)
+  } else if ((ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) && node.initializer && ts.isVariableDeclarationList(node.initializer)) {
+    for (const decl of node.initializer.declarations) collectBindingNames(decl.name, ts, shadowed)
+  } else if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name) {
+    shadowed.add(node.name.text)
+  }
+  if (shadowed.size === 0) return activePgTableIds
+  let changed = false
+  for (const id of activePgTableIds) {
+    if (shadowed.has(id)) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return activePgTableIds
+  const filtered = new Set()
+  for (const id of activePgTableIds) {
+    if (!shadowed.has(id)) filtered.add(id)
+  }
+  return filtered
+}
+
+function isNonSqlAstContext(node, parent, inSqlSink, activePgTableIds, ts) {
   if (!parent) return false
   // Dynamic import('...') module specifier.
   if (ts.isCallExpression(parent) && parent.expression.kind === ts.SyntaxKind.ImportKeyword && parent.arguments[0] === node) {
     return true
   }
-  // Drizzle pgTable('<tableName>', ...) declaration bound to drizzle-orm/pg-core.
+  if (inSqlSink) return false
+  // Drizzle pgTable('<tableName>', ...) declaration bound to an unshadowed drizzle-orm/pg-core import.
   if (
     ts.isCallExpression(parent)
     && ts.isIdentifier(parent.expression)
-    && pgTableIds.has(parent.expression.text)
+    && activePgTableIds.has(parent.expression.text)
     && parent.arguments[0] === node
     && parent.arguments.length >= 2
     && isSimpleStringNode(node, ts)
@@ -158,7 +251,6 @@ function isNonSqlAstContext(node, parent, inSqlSink, pgTableIds, ts) {
   ) {
     return true
   }
-  if (inSqlSink) return false
   // Property membership check ("issues" in error).
   if (
     ts.isBinaryExpression(parent)
@@ -180,12 +272,12 @@ function isNonSqlAstContext(node, parent, inSqlSink, pgTableIds, ts) {
   ) {
     return true
   }
-  // JS object property keys outside SQL sinks unless the key itself contains SQL syntax.
+  // JS object property keys outside SQL sinks, restricted strictly to structured non-SQL key shapes.
   if (
     ts.isPropertyAssignment(parent)
     && parent.name === node
     && isSimpleStringNode(node, ts)
-    && !SQL_STATEMENT_RE.test(normalizeSqlish(node.text))
+    && isNonSqlPropertyKey(node.text)
   ) {
     return true
   }
@@ -233,16 +325,16 @@ function collectStaticBindings(sf, ts) {
 
 export function tenantOccurrences(source, ts, sf) {
   const { evaluate } = collectStaticBindings(sf, ts)
-  const pgTableIds = collectPgTableIdentifiers(sf, ts)
+  const rootPgTableIds = collectPgTableIdentifiers(sf, ts)
   const occurrences = []
   const seenExpressionPositions = new Set()
   const record = (node, value, inSqlSink) => {
     if (!value || !looksLikeTenantSql(value, { inSqlSink })) return
     occurrences.push({ pos: node.getStart(sf), hash: fingerprint(value), table: TENANT_TABLE_RE.exec(normalizeSqlish(value))[1].toLowerCase() })
   }
-  const visit = (node, parent, inSqlSink, parentPlusFolded) => {
+  const visit = (node, parent, inSqlSink, parentPlusFolded, activePgTableIds) => {
     if (ts.isTypeNode(node)) return
-    if (isNonSqlAstContext(node, parent, inSqlSink, pgTableIds, ts)) return
+    if (isNonSqlAstContext(node, parent, inSqlSink, activePgTableIds, ts)) return
     let value
     let foldedPlus = false
     if (isSimpleStringNode(node, ts) || ts.isTemplateExpression(node) || ts.isIdentifier(node)) {
@@ -261,13 +353,14 @@ export function tenantOccurrences(source, ts, sf) {
       seenExpressionPositions.add(node.pos)
       record(node, value, inSqlSink)
     }
+    const childPgTableIds = nextActivePgTableIds(node, activePgTableIds, ts)
     ts.forEachChild(node, child => {
       if (child === node.moduleSpecifier) return
       const nextSink = inSqlSink || childEntersSqlSink(node, child, ts)
-      visit(child, node, nextSink, foldedPlus)
+      visit(child, node, nextSink, foldedPlus, childPgTableIds)
     })
   }
-  visit(sf, undefined, false, false)
+  visit(sf, undefined, false, false, rootPgTableIds)
   return occurrences
 }
 
