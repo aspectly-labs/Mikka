@@ -29,6 +29,8 @@ export type AutomationView = {
   can_take_over?: boolean
   /** A webhook URL was made for it (the URL itself is shown only once). */
   webhook_key_set?: boolean
+  /** Current workspace setting, including disabled reviews and restored schedules without a setting. */
+  code_review?: { repository: string; enabled: boolean } | 'unavailable' | null
   /** 文件夹 and 标签: the workspace's; 置顶: the reader's own. */
   folder?: string | null
   tags?: string[]
