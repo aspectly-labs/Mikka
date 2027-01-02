@@ -87,6 +87,7 @@ export async function readForemanTurn(input: ThreadForemanInput) {
   const [reference] = automation ? [] : await ownerReferences(input.ownerId, input.workspaceId, row.message)
   return {
     ...(reference ? { referenceContext: reference.text } : {}),
+    ...(parsed.branchContext ? { branchContext: parsed.branchContext.transcript } : {}),
     ...await previousWorkForEve(pool, input, parsed.reference?.quote),
     ...(automation?.event ? { event: automation.event, eventSource: automation.source } : {}),
     ...(automation ? {

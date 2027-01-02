@@ -99,12 +99,24 @@ export async function ownerReferences(userId: string, workspaceId: string | null
   return messageReferenceContext(await resolveMessageReferences({ userId, workspaceId }, text))
 }
 
+async function threadBranchEvidence(tx: Query, userId: string, sourceEventId: string | undefined): Promise<RunInputBlock[]> {
+  if (!sourceEventId) return []
+  const { rows: [row] } = await tx.query<{ branchContext: string | null }>(
+    `SELECT payload->>'branchContext' AS "branchContext" FROM coordinator_events WHERE id=$1 AND "userId"=$2`,
+    [sourceEventId, userId],
+  )
+  const transcript = row?.branchContext?.trim()
+  return transcript ? [{ kind: 'evidence', text: 'Prior conversation before branch:\n' + maskFactoryNote(transcript) }] : []
+}
+
 export async function freezeFactoryInput(tx: Query, task: FactoryTask, run: WorkerPrompt & { id: string; workspaceId?: string | null },
   handoff: Handoff, note?: string, inputs: RunInputBlock[] = [], review?: ReturnType<typeof reviewFeedback>, repair?: RepairBrief) {
   const { source, text } = handoff.goal
+  const branchBlocks = source === 'thread_start'
+    ? await threadBranchEvidence(tx, task.userId, handoff.goal.sourceEventId) : []
   const references = source === 'thread_start' || source === 'thread_continuation'
     ? await ownerReferences(task.userId, run.workspaceId ?? task.workspaceId, text) : []
-  const input = factoryTurn(run, handoff, note, [...inputs, ...references], review, repair)
+  const input = factoryTurn(run, handoff, note, [...inputs, ...branchBlocks, ...references], review, repair)
   if (references.length && input.followUp === text) input.followUpContext = [...(input.followUpContext ?? []), ...references]
   await storeInput(tx, task.id, task.userId, run.id, input, handoff.eventId)
 }
@@ -112,9 +124,12 @@ export async function freezeFactoryInput(tx: Query, task: FactoryTask, run: Work
 /** A new native session needs the assigned role. A resumed one already
  * has it and receives only the current message and its own optional brief. */
 export async function freezeDirectInput(tx: Query, userId: string, workspaceId: string,
-  run: WorkerPrompt & { id: string; prompt: string }, brief?: string, scheduleEvidence?: string, ownerMessage?: string) {
+  run: WorkerPrompt & { id: string; prompt: string }, brief?: string, scheduleEvidence?: string, ownerMessage?: string, branchContext?: string) {
   const inputContext = workerRoleInstructions(run.agentDefinition)
   const followUpContext = ownerMessage ? await ownerReferences(userId, workspaceId, ownerMessage) : []
+  if (branchContext?.trim()) {
+    followUpContext.push({ kind: 'evidence', text: 'Prior conversation before branch:\n' + maskFactoryNote(branchContext) })
+  }
   if (brief) followUpContext.push({ kind: 'brief', text: maskFactoryNote(brief) })
   if (scheduleEvidence?.trim()) {
     followUpContext.push(
