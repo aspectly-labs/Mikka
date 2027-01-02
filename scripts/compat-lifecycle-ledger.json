@@ -12,15 +12,6 @@
       "canonicalReplacement": "Direct Thread ownership via run.thread_id (ADR 2026-12-06-1325)"
     },
     {
-      "id": "legacy-projects-actions",
-      "path": "app/actions/projects.ts",
-      "owner": "#4066",
-      "reason": "Legacy Project server actions retained temporarily for backwards compatibility while remaining callers migrate to Environment (workspace_environments).",
-      "retireCondition": "No callers of app/actions/projects remain in the R6 inventory and the shared web and desktop client uses only Environment actions.",
-      "verifyDeleteBy": "2027-03-01",
-      "canonicalReplacement": "Environment (workspace_environments) actions and contracts (ADR 2026-12-06-1325)"
-    },
-    {
       "id": "legacy-project-resources-store",
       "path": "lib/project-resources/store.ts",
       "owner": "#4066",

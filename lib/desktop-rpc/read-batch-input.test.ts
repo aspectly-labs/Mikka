@@ -51,7 +51,7 @@ test('a malformed final tuple rejects the batch before any reader runs', async (
 test('an unregistered final reader rejects a parsed batch before any reader runs', async () => {
   const [calls] = desktopActionSchemas['desktop.readBatch'].parse([[
     { action: 'teams.listTeams', args: [] },
-    { action: 'projects.listProjects', args: [] },
+    { action: 'team-relations.listProjectTeams', args: [] },
   ]])
   let invocations = 0
   const batch = createReadBatch(() => ({

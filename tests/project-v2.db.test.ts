@@ -49,7 +49,6 @@ test('Project v2: split database migration, canonical relationships and live ten
   const globals = globalThis as unknown as { mikkaPool?: Pool; workspacePool?: Pool }
   const previousPools = { app: globals.mikkaPool, workspace: globals.workspacePool }
   globals.mikkaPool = application; globals.workspacePool = workspace
-  let workspaceModule: Pool | undefined
   let selectedWorkspace: string | undefined
   const framework = await import('@/lib/server-runtime/headers')
   const headersMock = mock.module('@/lib/server-runtime/headers', { namedExports: { ...framework,
@@ -158,15 +157,14 @@ test('Project v2: split database migration, canonical relationships and live ten
     await backfillProjectResourceAccess(application, workspace)
 
     // Import the Workspace module so this run resolves it against the Pools injected above.
-    const { workspacePool } = await import('../lib/workspace-db'); workspaceModule = workspacePool
+    await import('../lib/workspace-db')
     await import('../lib/db')
-    const { accessibleProjects, projectViewsForTasks, requireProjectWrite } = await import('../lib/project-access')
+    const { accessibleProjects, listWorkspaceProjects, projectViewsForTasks, requireProjectWrite } = await import('../lib/project-access')
     const { projectDb } = await import('../lib/db/projects')
     const { withTaskWorkspace } = await import('../lib/task-workspace')
     const { lockTeamRelations } = await import('../lib/team-access')
     const { actAs } = await import('../lib/acting-user')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
-    const actions = await import('../app/actions/projects')
     selectedWorkspace = alpha
 
     await t.test('tenant membership alone grants Project access and quarantine has no creator bypass', async () => {
@@ -178,27 +176,7 @@ test('Project v2: split database migration, canonical relationships and live ten
       const visible = (await accessibleProjects(owner, projectDb, alpha)).find(row => row.id === project)!
       assert.equal(visible.issueIds.length, 120)
       assert.deepEqual(visible.memberIds, [owner]); assert.equal(visible.lead, owner)
-      assert.equal((await actAs(member, () => actions.listProjectEvents(project, alpha))).length, 1)
     })
-
-    await t.test('Project history attributes each event to its actor in this workspace for every authorized viewer', async () => {
-      await workspace.query('UPDATE mikka_workspace_members SET name=$3 WHERE "workspaceId"=$1 AND "userId"=$2', [alpha, owner, 'Alpha author'])
-      await workspace.query('UPDATE mikka_workspace_members SET name=$3 WHERE "workspaceId"=$1 AND "userId"=$2', [beta, owner, 'Other workspace name'])
-      const missingActorEvent = randomUUID()
-      await workspace.query(`INSERT INTO workspace_project_events(id,"projectId","userId",message) VALUES($1,$2,$3,'Prior change')`, [missingActorEvent, project, outsider])
-      for (const viewer of [owner, member]) {
-        const history = await actAs(viewer, () => actions.listProjectEvents(project, alpha))
-        assert.equal(history.length, 2)
-        assert.equal(history.find(event => event.message === 'Existing history')?.actorName, 'Alpha author')
-        assert.equal(history.find(event => event.id === missingActorEvent)?.actorName, null)
-      }
-      await assert.rejects(actAs(outsider, () => actions.listProjectEvents(project, alpha)))
-    })
-
-    const draft = { name: 'Same display name', summary: '', description: '', status: 'planned' as const, priority: 'none' as const, lead: '', team: 'Any display text', startDate: '', targetDate: '', properties: { ...properties, members: [] }, workspaceId: alpha }
-    const created = await actAs(member, () => actions.saveProject({ ...draft, leadUserId: owner, memberIds: [owner, member] }))
-    assert.ok('project' in created, JSON.stringify(created))
-    const createdId = created.project.id
 
     await t.test('Task label suggestions stay in the Task workspace for a reader who belongs to both', async () => {
       const { getIssuePropertyOptions } = await import('../app/actions/issue-metadata')
@@ -223,7 +201,7 @@ test('Project v2: split database migration, canonical relationships and live ten
       const { getIssuePropertyOptions } = await import('../app/actions/issue-metadata')
       const choices = await actAs(member, () => getIssuePropertyOptions(initialTasks[0]))
       assert.deepEqual(choices.projectRecords.filter(item => item.name === 'Same display name').map(item => item.id).sort(),
-        [project, empty, createdId].sort())
+        [project, empty].sort())
       assert.equal(choices.projects.filter(name => name === 'Same display name').length, 1, 'legacy names remain readable')
       await assert.rejects(actAs(outsider, () => getIssuePropertyOptions(initialTasks[0])))
       await assert.rejects(actAs({ id: owner, [tokenWorkspace]: beta }, () => getIssuePropertyOptions(initialTasks[0])))
@@ -251,75 +229,36 @@ test('Project v2: split database migration, canonical relationships and live ten
       assert.equal((await workspace.query('SELECT 1 FROM workspace_project_repairs WHERE "projectId"=$1', [unresolved])).rowCount, 1)
     })
 
-    await t.test('legacy client fields through the current API update canonical people and never leak a writer marker', async () => {
-      const saved = await actAs(member, () => actions.saveProject({ ...draft, name: 'Alias-compatible API', lead: 'me', properties: { ...draft.properties, members: ['me'] } }))
-      assert.ok('project' in saved, JSON.stringify(saved))
-      assert.equal(saved.project.leadUserId, member)
-      assert.deepEqual(saved.project.memberIds, [member])
-      const edited = await actAs(member, () => actions.updateProjectProperties({ id: saved.project!.id, revision: saved.project!.revision, workspaceId: alpha,
-        changes: { lead: owner, properties: { ...draft.properties, members: [owner] } } }))
-      assert.ok('project' in edited, JSON.stringify(edited))
-      assert.equal(edited.project.leadUserId, owner)
-      assert.deepEqual(edited.project.memberIds, [owner])
-      const clients = await Promise.all(Array.from({ length: 5 }, () => workspaceModule!.connect()))
-      try {
-        for (const client of clients) assert.notEqual((await client.query("SELECT current_setting('mikka.project_v2_writer',true) AS marker")).rows[0].marker, '1', 'transaction marker must not survive in a pooled session')
-      } finally { clients.forEach(client => client.release()) }
-      const marker = await workspace.connect()
-      try {
-        await marker.query('BEGIN')
-        await marker.query("SELECT set_config('mikka.project_v2_writer','1',true)")
-        await assert.rejects(marker.query('UPDATE workspace_projects SET "issueIds"=$2 WHERE id=$1', [project, '[]']), { code: '23514', message: 'projectLegacyWriteDenied' })
-      } finally { await marker.query('ROLLBACK'); marker.release() }
-    })
-
-    await t.test('create and edit stable people IDs; invalid/departed identities never become assignees', async () => {
-      assert.ok('project' in created, JSON.stringify(created))
-      assert.equal(created.project.workspaceId, alpha)
-      assert.equal(created.project.createdBy, member)
-      assert.equal(created.project.leadUserId, owner)
-      assert.deepEqual(created.project.memberIds.sort(), [member, owner].sort())
-      const invalid = await actAs(member, () => actions.updateProjectProperties({ id: createdId, revision: 1, changes: { leadUserId: outsider }, workspaceId: alpha }))
-      assert.ok('error' in invalid, JSON.stringify(invalid))
-      assert.match(invalid.error, /memberNotJoined/)
-      const unchanged = (await accessibleProjects(member, projectDb, alpha)).find(row => row.id === createdId)!
-      assert.equal(unchanged.revision, 1)
-      assert.equal(unchanged.leadUserId, owner)
-    })
-
     await t.test('Project viewers share the stored people and receive their own current write permission', async () => {
-      await application.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='project' AND id=$1`, [createdId])
+      await application.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='project' AND id=$1`, [project])
       await application.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
-        VALUES ('project',$1,'account',$2,'{canReadContent}')`, [createdId, owner])
+        VALUES ('project',$1,'account',$2,'{canReadContent}')`, [project, member])
       try {
-        for (const [viewer, canEdit] of [[owner, false], [member, true]] as const) {
-          const [view] = await accessibleProjects(viewer, projectDb, alpha, createdId)
+        for (const [viewer, canEdit] of [[member, false], [owner, true]] as const) {
+          const [view] = await accessibleProjects(viewer, projectDb, alpha, project)
           assert.equal(view.canEditProperties, canEdit)
           assert.equal(view.leadUserId, owner)
-          assert.deepEqual(view.memberIds.toSorted(), [member, owner].sort())
+          assert.deepEqual(view.memberIds.toSorted(), [owner])
         }
-        const refused = await actAs(owner, () => actions.updateProjectProperties({ id: createdId, workspaceId: alpha, revision: 1, changes: { memberIds: [owner] } }))
-        assert.ok('error' in refused)
-        assert.deepEqual((await accessibleProjects(member, projectDb, alpha, createdId))[0].memberIds.toSorted(), [member, owner].sort())
       } finally {
         await application.query(`DELETE FROM resource_access_grants WHERE "resourceKind"='project' AND "resourceId"=$1
-          AND "subjectKind"='account' AND "subjectId"=$2`, [createdId, owner])
-        await application.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='project' AND id=$1`, [createdId])
+          AND "subjectKind"='account' AND "subjectId"=$2`, [project, member])
+        await application.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='project' AND id=$1`, [project])
       }
     })
 
     await t.test('legacy extra Project property keys are not exposed in the canonical output projection', async () => {
-      await workspace.query(`UPDATE workspace_projects SET properties=properties||'{"legacyExtra":true}'::jsonb WHERE id=$1`, [createdId])
-      const [view] = await accessibleProjects(member, projectDb, alpha, createdId)
+      await workspace.query(`UPDATE workspace_projects SET properties=properties||'{"legacyExtra":true}'::jsonb WHERE id=$1`, [project])
+      const [view] = await accessibleProjects(member, projectDb, alpha, project)
       assert.equal(Object.hasOwn(view.properties, 'legacyExtra'), false)
-      assert.deepEqual(view.properties.members.toSorted(), [member, owner].sort())
-      await workspace.query(`UPDATE workspace_projects SET properties=properties-'legacyExtra' WHERE id=$1`, [createdId])
+      assert.deepEqual(view.properties.members.toSorted(), [owner])
+      await workspace.query(`UPDATE workspace_projects SET properties=properties-'legacyExtra' WHERE id=$1`, [project])
     })
 
     await t.test('more than 100 retained Project relationships remain readable and pageable', async () => {
       const retained = initialTasks.slice(1)
       await application.query("UPDATE issues SET status='done' WHERE id=$1", [retained.at(-1)])
-      const list = await actAs(member, () => actions.listWorkspaceProjects(alpha))
+      const list = await actAs(member, () => listWorkspaceProjects(alpha))
       assert.deepEqual(list.find(row => row.id === project)?.taskCounts, { total: 120, done: 1 })
       const { listWorkspaceTaskPage } = await import('../app/actions/issues')
       const page = (after: Parameters<typeof listWorkspaceTaskPage>[0]['after']) =>
@@ -331,94 +270,29 @@ test('Project v2: split database migration, canonical relationships and live ten
       assert.equal(rest.items.length, 20)
       assert.deepEqual([...first.items, ...rest.items].map(task => task.id).sort(), retained.toSorted())
       assert.equal(rest.next, null)
-      const crossTenant = await actAs(member, () => actions.moveIssueToProject({ issueId: foreignTask, revision: 1, projectId: createdId, workspaceId: alpha }))
-      assert.match(crossTenant.error ?? '', /issueNotFound/)
-      const moved = await actAs(member, () => actions.moveIssueToProject({ issueId: initialTasks[1], revision: 1, projectId: createdId, workspaceId: alpha }))
-      assert.ok(moved.issue, JSON.stringify(moved)); assert.equal(moved.issue.id, initialTasks[1])
-      assert.equal((await workspace.query('SELECT "projectId" FROM workspace_project_tasks WHERE "issueId"=$1', [initialTasks[1]])).rows[0].projectId, createdId)
-      assert.equal((await application.query(`SELECT content->'attrs'->'mikka'->>'project' AS project FROM issues WHERE id=$1`, [initialTasks[1]])).rows[0].project, null, 'move does not recreate the retired project-name authority')
-      await backfillProjectV2(application, workspace)
-      assert.equal((await workspace.query('SELECT "projectId" FROM workspace_project_tasks WHERE "issueId"=$1', [initialTasks[1]])).rows[0].projectId, createdId)
-      assert.equal((await application.query(`SELECT visibility FROM resource_access_policies WHERE kind='task' AND id=$1`, [initialTasks[1]])).rows[0].visibility, 'shared',
-        'a member reorganizing shared Projects must not privatize another owner\'s shared Task')
-    })
-
-    await t.test('same names and stale JSON never establish membership; renames follow stable IDs', async () => {
-      let row = (await accessibleProjects(member, projectDb, alpha)).find(item => item.id === createdId)!
-      const renamed = await actAs(member, () => actions.updateProjectProperties({ id: createdId, revision: row.revision, changes: { name: 'Renamed through ID' }, workspaceId: alpha }))
-      assert.ok('project' in renamed, JSON.stringify(renamed))
       const views = await projectViewsForTasks([{ id: initialTasks[1], workspaceId: alpha }, { id: initialTasks[0], workspaceId: alpha }, { id: foreignTask, workspaceId: beta }])
-      assert.deepEqual(views.get(initialTasks[1]), { projectId: createdId, project: 'Renamed through ID', environmentId: null })
+      assert.deepEqual(views.get(initialTasks[1]), { projectId: project, project: 'Same display name', environmentId: null })
       assert.equal(views.has(initialTasks[0]), false)
       assert.equal(views.has(foreignTask), false)
       assert.equal((await projectViewsForTasks([{ id: initialTasks[1], workspaceId: beta }])).size, 0)
-      row = renamed.project
-      const concurrent = await Promise.all(['First update', 'Second update'].map(name => actAs(member, () => actions.updateProjectProperties({ id: createdId, revision: row.revision, changes: { name }, workspaceId: alpha }))))
-      assert.equal(concurrent.filter(result => 'project' in result).length, 1)
-      assert.equal(concurrent.filter(result => 'error' in result).length, 1)
-    })
-
-    await t.test('Project audience confirmation precedes all writes and moves detach before attaching regardless of ID order', async () => {
-      const candidates = await Promise.all(['First destination', 'Second destination'].map(name =>
-        actAs(member, () => actions.saveProject({ ...draft, name }))))
-      for (const candidate of candidates) assert.ok('project' in candidate, JSON.stringify(candidate))
-      const [destination, source] = candidates.map(candidate => {
-        assert.ok('project' in candidate, JSON.stringify(candidate))
-        return candidate.project
-      }).sort((a, b) => a.id.localeCompare(b.id))
-      const [task, batchTask] = await makeTasks(alpha, 2)
-      const assigned = await actAs(member, () => actions.moveIssueToProject({ issueId: task, revision: 1, projectId: source.id, workspaceId: alpha }))
-      assert.ok(assigned.issue, JSON.stringify(assigned))
-      const staleMove = await actAs(member, () => actions.moveIssueToProject({ issueId: task, revision: 1, projectId: null, workspaceId: alpha }))
-      assert.equal(staleMove.error, 'issueOutdated', 'a Task detail opened before a Project edit cannot overwrite the new link')
-      assert.equal((await workspace.query('SELECT "projectId" FROM workspace_project_tasks WHERE "issueId"=$1', [task])).rows[0].projectId, source.id)
-      await application.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='project' AND id=$1`, [destination.id])
-      const snapshot = async () => ({
-        projects: (await workspace.query('SELECT to_jsonb(p) AS row FROM workspace_projects p WHERE id=ANY($1::uuid[]) ORDER BY id', [[source.id, destination.id]])).rows,
-        links: (await workspace.query('SELECT * FROM workspace_project_tasks WHERE "issueId"=ANY($1::uuid[]) ORDER BY "issueId"', [[task, batchTask]])).rows,
-        tasks: (await application.query('SELECT to_jsonb(i) AS row FROM issues i WHERE id=ANY($1::uuid[]) ORDER BY id', [[task, batchTask]])).rows,
-        policies: (await application.query(`SELECT to_jsonb(p) AS row FROM resource_access_policies p WHERE kind='task' AND id=ANY($1::uuid[]) ORDER BY id`, [[task, batchTask]])).rows,
-        events: (await workspace.query('SELECT * FROM workspace_project_events WHERE "projectId"=ANY($1::uuid[]) ORDER BY id', [[source.id, destination.id]])).rows,
-      })
-      const before = await snapshot()
-      const refusedMove = await actAs(member, () => actions.moveIssueToProject({ issueId: task, revision: 2, projectId: destination.id, workspaceId: alpha }))
-      assert.equal(refusedMove.error, 'accessChangeConfirmationRequired')
-      assert.equal(refusedMove.confirmable, true)
-      assert.deepEqual(await snapshot(), before, 'refused move leaves both databases unchanged')
-      const moved = await actAs(member, () => actions.moveIssueToProject({ issueId: task, revision: 2, projectId: destination.id, workspaceId: alpha, confirmAccess: true }))
-      assert.ok(moved.issue, JSON.stringify(moved))
-      assert.equal((await workspace.query('SELECT "projectId" FROM workspace_project_tasks WHERE "issueId"=$1', [task])).rows[0].projectId, destination.id)
-      assert.deepEqual((await application.query(`SELECT "parentKind","parentId",visibility FROM resource_access_policies WHERE kind='task' AND id=$1`, [task])).rows[0],
-        { parentKind: 'project', parentId: destination.id, visibility: 'shared' })
-      const attached = await actAs(member, () => actions.moveIssueToProject({ issueId: batchTask, revision: 1, projectId: destination.id, workspaceId: alpha, confirmAccess: true }))
-      assert.ok(attached.issue, JSON.stringify(attached))
-      const current = (await accessibleProjects(member, projectDb, alpha)).find(project => project.id === destination.id)!
-      assert.deepEqual(current.issueIds.toSorted(), [task, batchTask].sort())
-      const removed = await actAs(member, () => actions.moveIssueToProject({ issueId: batchTask, revision: 2, projectId: null, workspaceId: alpha, confirmAccess: true }))
-      assert.ok(removed.issue, JSON.stringify(removed))
-      for (const id of [task, batchTask]) {
-        assert.equal((await application.query('SELECT revision FROM issues WHERE id=$1', [id])).rows[0].revision, 3)
-        const versions = await application.query('SELECT revision FROM issue_versions WHERE "issueId"=$1 ORDER BY revision', [id])
-        assert.deepEqual(versions.rows.map(row => row.revision), [2, 3])
-      }
     })
 
     await t.test('fresh membership and pinned Workspace gate writes, including the creator', async () => {
       await withTaskWorkspace(member, alpha, async (_workspace, tx) => {
         await lockTeamRelations(tx)
-        assert.equal((await requireProjectWrite(tx, member, createdId, alpha)).id, createdId)
+        assert.equal((await requireProjectWrite(tx, member, project, alpha)).id, project)
       })
-      await assert.rejects(withTaskWorkspace({ id: member, [tokenWorkspace]: beta }, alpha, async (_workspace, tx) => requireProjectWrite(tx, member, createdId, alpha)), /workspaceAccessDenied/)
+      await assert.rejects(withTaskWorkspace({ id: member, [tokenWorkspace]: beta }, alpha, async (_workspace, tx) => requireProjectWrite(tx, member, project, alpha)), /workspaceAccessDenied/)
       await workspace.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [alpha, member])
       assert.deepEqual(await accessibleProjects(member, projectDb, alpha), [])
-      await assert.rejects(withTaskWorkspace(member, alpha, async (_workspace, tx) => requireProjectWrite(tx, member, createdId, alpha)), /workspaceAccessDenied/)
-      assert.ok((await accessibleProjects(owner, projectDb, alpha)).some(row => row.id === createdId), 'creator departure preserves the Workspace project')
+      await assert.rejects(withTaskWorkspace(member, alpha, async (_workspace, tx) => requireProjectWrite(tx, member, project, alpha)), /workspaceAccessDenied/)
+      assert.ok((await accessibleProjects(owner, projectDb, alpha)).some(row => row.id === project), 'creator departure preserves the Workspace project')
     })
 
     await t.test('database constraints prohibit tenant transfer, duplicate assignment and cross-tenant links', async () => {
-      await assert.rejects(workspace.query('UPDATE workspace_projects SET "workspaceId"=$2 WHERE id=$1', [createdId, beta]), /projectWorkspaceTransferDenied/)
-      await assert.rejects(workspace.query('INSERT INTO workspace_project_tasks("issueId","projectId","workspaceId") VALUES($1,$2,$3)', [randomUUID(), createdId, beta]), { code: '23503' })
-      await assert.rejects(workspace.query('INSERT INTO workspace_project_tasks("issueId","projectId","workspaceId") VALUES($1,$2,$3)', [initialTasks[1], project, alpha]), { code: '23505' })
+      await assert.rejects(workspace.query('UPDATE workspace_projects SET "workspaceId"=$2 WHERE id=$1', [project, beta]), /projectWorkspaceTransferDenied/)
+      await assert.rejects(workspace.query('INSERT INTO workspace_project_tasks("issueId","projectId","workspaceId") VALUES($1,$2,$3)', [randomUUID(), project, beta]), { code: '23503' })
+      await assert.rejects(workspace.query('INSERT INTO workspace_project_tasks("issueId","projectId","workspaceId") VALUES($1,$2,$3)', [initialTasks[1], empty, alpha]), { code: '23505' })
     })
 
     await t.test('the real acceptance seed entry point uses a trusted split-DB Workspace and preserves canonical edits on retry', async () => {

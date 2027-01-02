@@ -8,8 +8,8 @@ import { workspaces, workspaceMembers } from '@/lib/db/workspace-schema'
 import { activeTaskWorkspaces, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import type { ResourceReference } from '@/lib/resource-access/contract'
 
-export type ProjectTransaction = Parameters<Parameters<typeof projectDb.transaction>[0]>[0]
-export type ProjectReader = Parameters<typeof taskReaderScope>[0]
+type ProjectTransaction = Parameters<Parameters<typeof projectDb.transaction>[0]>[0]
+type ProjectReader = Parameters<typeof taskReaderScope>[0]
 
 function projectMembership(reader: ProjectReader, workspaceId: string) {
   const scope = taskReaderScope(reader)
@@ -155,4 +155,34 @@ export async function projectViewsForTasks(tasks: readonly { id: string; workspa
     }
   }
   return result
+}
+
+const TASK_COUNT_BATCH_SIZE = 200
+
+/** Read-only workspace project list backing the frozen `projects.listWorkspaceProjects` RPC and task picker. */
+export async function listWorkspaceProjects(workspaceId: string) {
+  const [{ withDatabaseOperation }, { issues }, { requireUser }, { issueVisibilityPredicate }, { loadWorkspaceContext }] = await Promise.all([
+    import('@/lib/db/egress-sample'),
+    import('@/lib/db/schema'),
+    import('@/lib/issue-access'),
+    import('@/lib/issue-visibility-policy'),
+    import('@/lib/workspace-access'),
+  ])
+  return withDatabaseOperation('/actions/projects/list', async () => {
+    const user = await requireUser()
+    const context = await loadWorkspaceContext(workspaceId, user)
+    const rows = await accessibleProjects(user, projectDb, context.workspace.id)
+    const taskIds = [...new Set(rows.flatMap(row => row.issueIds))]
+    const statuses = new Map<string, string>()
+    for (let offset = 0; offset < taskIds.length; offset += TASK_COUNT_BATCH_SIZE) {
+      const visible = await db.select({ id: issues.id, status: issues.status }).from(issues)
+        .where(and(inArray(issues.id, taskIds.slice(offset, offset + TASK_COUNT_BATCH_SIZE)),
+          issueVisibilityPredicate(user.id, [context.workspace.id])))
+      for (const task of visible) statuses.set(task.id, task.status)
+    }
+    return rows.map(project => {
+      const visible = project.issueIds.filter(id => statuses.has(id))
+      return { ...project, taskCounts: { total: visible.length, done: visible.filter(id => statuses.get(id) === 'done').length } }
+    }).toSorted((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+  })
 }

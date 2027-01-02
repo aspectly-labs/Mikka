@@ -4,7 +4,6 @@ import { usageMonth } from '@/lib/usage/month'
 import { threadPullMergeInput } from '@/lib/pull-directory-mutations'
 import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
 import { createTokenInput } from '@/lib/tokens/format'
-import { projectInput, projectPatch } from '@/lib/project-input'
 import { createReadBatchSchema, rpcSchemaHelpers as s } from './schema-primitives'
 import { factoryThreadStart, foremanReply } from '@/lib/threads/foreman-input'
 
@@ -268,16 +267,7 @@ export const desktopActionSchemas = {
   'preferences.getTimeZoneSetting': s.none,
   'preferences.reportTimeZone': s.timeZone,
   'preferences.setTimeZone': s.timeZone,
-  'projects.listProjects': s.tuple(),
   'projects.listWorkspaceProjects': s.tuple(s.uuid),
-  'projects.saveProject': s.tuple(projectInput),
-  'projects.updateProjectProperties': s.tuple(projectPatch.extend({ workspaceId: s.uuid.optional() })),
-  'projects.moveIssueToProject': s.tuple(s.object({ issueId: s.uuid, revision: s.positive, projectId: s.uuid.nullable(), workspaceId: s.uuid.optional(), confirmAccess: s.bool.optional() })),
-  'projects.listProjectEvents': s.tuple(s.uuid, s.uuid.optional()),
-  'projects.getProjectLifecycleImpact': s.tuple(s.object({ id: s.uuid, workspaceId: s.uuid.optional() })),
-  'projects.archiveProject': s.tuple(s.object({ id: s.uuid, revision: s.positive.optional(), workspaceId: s.uuid.optional() })),
-  'projects.restoreProject': s.tuple(s.object({ id: s.uuid, revision: s.positive.optional(), workspaceId: s.uuid.optional() })),
-  'projects.deleteProject': s.tuple(s.object({ id: s.uuid, revision: s.positive, confirmation: s.text(200), workspaceId: s.uuid.optional() })),
   'settings-activity.deleteSavedLogin': s.oneId,
   'settings-activity.saveSavedLogin': s.tuple(s.object({ site: s.text(2048).min(1), account: s.text(4096).min(1).regex(/^[^\r\n\0]+$/), password: s.text(4096).min(1).regex(/^[^\r\n\0]+$/) })),
   'settings-activity.replaceSavedLoginPassword': s.tuple(s.uuid, s.text(4096).min(1).regex(/^[^\r\n\0]+$/)),

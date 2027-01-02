@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 446,
+  "count": 444,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -310,7 +310,6 @@
     "export::lib/profile/store.ts::consolidateFacts",
     "export::lib/profile/store.ts::PROFILE_DAILY_CALLS",
     "export::lib/project-decision-warnings.ts::reviewDecisionExplanation",
-    "export::lib/project-input.ts::DEFAULT_PROJECT_PROPERTIES",
     "export::lib/project-resources/contracts.ts::PORTABLE_ENVIRONMENT_BASE",
     "export::lib/project-resources/environment-snapshots.ts::enqueueEnvironmentBuild",
     "export::lib/project-resources/environment-snapshots.ts::reserveEnvironmentBuild",
@@ -319,7 +318,6 @@
     "export::lib/request-log.ts::hashUserId",
     "export::lib/request-log.ts::requestClientAttributes",
     "export::lib/request-log.ts::requestIdFor",
-    "export::lib/resource-access/confirm-gate.ts::accessChangeRefusal",
     "export::lib/run-origin.ts::RUN_ORIGINS",
     "export::lib/run-origin.ts::runOriginRefSchema",
     "export::lib/run-publications.ts::createOwnerPullRequestOpener",

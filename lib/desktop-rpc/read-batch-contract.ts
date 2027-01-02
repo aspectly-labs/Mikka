@@ -5,7 +5,6 @@ import type { LiveRevisionKind } from '@mikka/protocol/live'
 export const MAX_READ_BATCH = 16
 export const READ_BATCH_ACTIONS = [
   'issues.syncIssueList',
-  'projects.listProjects',
   'teams.listTeams',
   'team-relations.listProjectTeams',
   'task-runs.pollTaskRuns',

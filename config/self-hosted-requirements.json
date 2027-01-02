@@ -1106,20 +1106,6 @@
     "test": "tests/resource-access.db.test.ts",
     "suite": "test:visibility-db"
   },
-  "lib/project-input.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Validates the Project draft and optional observed Organization sharing default without external services.",
-    "test": "tests/resource-access.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "lib/resource-access/project-creation-default.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Resolves the member’s default and compares the observed Organization binding before registering a new Project in this installation.",
-    "test": "tests/resource-access.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "lib/account-deletions-due.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2638,12 +2624,6 @@
     "behavior": "Workspace reads and transactions use the configured PostgreSQL connection with scoped leases and savepoint rollback.",
     "test": "lib/workspace-db.db.test.ts",
     "suite": "test:visibility-db"
-  },
-  "lib/workspace-defaults.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the same default workspace identity in project validation and presentation without loading browser components into server workflows.",
-    "test": "apps/api/scripts/workflow-source-boundary.test.mjs"
   },
   "services/credential-broker/server.mjs": {
     "mode": "optional-cloud",

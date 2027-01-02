@@ -8,7 +8,7 @@ import { activeTaskWorkspaces, taskReaderScope, withTaskWorkspace } from '@/lib/
 import type { IssueReader } from '@/lib/issue-visibility'
 import { RESOURCE_KINDS, type ResourceAction, type ResourceKind, type ResourcePolicy, type ResourceReference } from './contract'
 
-export type ResourceExecutor = Pick<typeof db, 'execute'>
+type ResourceExecutor = Pick<typeof db, 'execute'>
 const referenceSchema = z.object({ kind: z.enum(RESOURCE_KINDS), id: z.uuid(), workspaceId: z.uuid() }).strict()
 
 /** Historical bot chats use their real owner+bot identity; null legacy bots

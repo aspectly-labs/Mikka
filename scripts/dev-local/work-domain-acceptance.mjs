@@ -42,21 +42,10 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
     assert.ok(value && !value.error, `domain action failed: ${action}: ${value?.error ?? 'no result'}`)
     return value
   }
-  const projectResult = async (account, action, input) => {
-    const value = await successful(account, action, input)
-    assert.ok(value.project?.id, `domain project missing: ${action}`)
-    return value.project
-  }
   const teamResult = async (account, action, input) => {
     const value = await successful(account, action, input)
     assert.equal(value.ok, true, `domain team action failed: ${action}`)
     return value.data
-  }
-  const project = async id => {
-    const rows = await rpc(accounts.owner, 'projects.listWorkspaceProjects', workspaceId)
-    const found = rows.find(row => row.id === id)
-    assert.ok(found, 'domain project must remain in its Workspace')
-    return found
   }
   const task = async (account, id) => {
     const result = await successful(account, 'issues.getIssue', id)
@@ -67,8 +56,6 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
     return result.issue
   }
   const identities = () => query('SELECT id,"workspaceId","issuedIdentifier",scope,status FROM issues WHERE id=ANY($1::uuid[]) ORDER BY id', [taskIds])
-  const relations = () => query('SELECT "issueId","projectId","workspaceId" FROM workspace_project_tasks WHERE "issueId"=ANY($1::uuid[]) ORDER BY "issueId"', [taskIds])
-  const projectState = id => query('SELECT id,"workspaceId",name,revision,"leadUserId","archivedAt" FROM workspace_projects WHERE id=$1', [id])
   const factoryHistory = () => query(`SELECT t.id,t."issueId",t."workspaceId",t.stage,t.status,t.revision,
     (SELECT count(*)::int FROM factory_events e WHERE e."taskId"=t.id) AS events,
     (SELECT count(*)::int FROM factory_attempts a WHERE a."taskId"=t.id) AS attempts
@@ -88,72 +75,34 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   assert.notEqual(originalIdentities.find(row => row.id === taskA.id).issuedIdentifier, originalIdentities.find(row => row.id === peerTask.id).issuedIdentifier)
   await noRuns()
 
-  const sameName = `${marker} same name`
-  const draft = { workspaceId, name: sameName, summary: '', description: '', status: 'planned', priority: 'normal', lead: '',
-    leadUserId: accounts.peer.userId, memberIds: [accounts.owner.userId, accounts.peer.userId], team: '', startDate: '', targetDate: '',
-    properties: { color: 'green', members: [], labels: [], dependencyIds: [], milestones: [{ id: randomUUID(), name: 'Retained milestone', targetDate: '', completed: false }] } }
-  let first = await projectResult(accounts.owner, 'projects.saveProject', draft)
-  let second = await projectResult(accounts.peer, 'projects.saveProject', { ...draft, leadUserId: accounts.owner.userId })
-  assert.notEqual(first.id, second.id, 'equal names must not identify Projects')
-  assert.equal(first.createdBy, accounts.owner.userId)
-  assert.equal(second.createdBy, accounts.peer.userId)
+  // Legacy Project mutation/lifecycle RPCs are retired (ADR 2026-12-06-1325);
+  // only the frozen read-only `projects.listWorkspaceProjects` remains bound.
   for (const account of [accounts.owner, accounts.peer]) {
-    const visible = (await rpc(account, 'projects.listWorkspaceProjects', workspaceId)).filter(row => row.name === sameName)
-    assert.deepEqual(visible.map(row => row.id).sort(), [first.id, second.id].sort())
+    const listedProjects = await rpc(account, 'projects.listWorkspaceProjects', workspaceId)
+    assert.ok(Array.isArray(listedProjects))
   }
-  assert.equal(first.leadUserId, accounts.peer.userId)
-  assert.deepEqual([...first.memberIds].sort(), [accounts.owner.userId, accounts.peer.userId].sort())
-  await denied(accounts.owner, 'projects.setProjectIssues', [{ id: first.id, workspaceId, revision: first.revision, issueIds: [taskA.id] }], ['desktop_rpc_action_unknown'])
-  assert.deepEqual(await relations(), [], 'retired bulk membership does not write')
-  for (const [account, issue, destination] of [[accounts.peer, taskA, first], [accounts.owner, peerTask, second]]) {
-    const { revision } = await task(account, issue.id)
-    const result = await successful(account, 'projects.moveIssueToProject', { workspaceId, issueId: issue.id, revision, projectId: destination.id })
-    assert.equal(result.issue?.projectId, destination.id)
-  }
-  first = await project(first.id); second = await project(second.id)
-  assert.equal((await task(accounts.peer, taskA.id)).projectId, first.id)
-  assert.equal((await task(accounts.owner, peerTask.id)).projectId, second.id)
-  first = await projectResult(accounts.peer, 'projects.updateProjectProperties', { id: first.id, workspaceId, revision: first.revision, changes: { name: `${marker} renamed` } })
-  assert.equal(first.leadUserId, accounts.peer.userId)
-  assert.deepEqual([...first.memberIds].sort(), [accounts.owner.userId, accounts.peer.userId].sort())
-  assert.deepEqual(first.properties.milestones, draft.properties.milestones)
-  assert.equal((await task(accounts.peer, taskA.id)).metadata.project, first.name)
-  assert.equal((await task(accounts.peer, peerTask.id)).metadata.project, sameName, 'renaming one same-name Project cannot change another')
-  const peerBeforeMove = await task(accounts.peer, peerTask.id)
-  const moved = await successful(accounts.peer, 'projects.moveIssueToProject', { issueId: peerTask.id, revision: peerBeforeMove.revision, projectId: first.id, workspaceId })
-  assert.equal(moved.issue?.projectId, first.id)
-  assert.equal(moved.issue?.issuedIdentifier, peerBeforeMove.issuedIdentifier)
-  first = await project(first.id); second = await project(second.id)
-  assert.deepEqual([...first.issueIds].sort(), [taskA.id, peerTask.id].sort())
-  assert.deepEqual(second.issueIds, [])
-  const bound = await relations()
-  assert.deepEqual(bound.map(row => row.projectId), [first.id, first.id])
-  assert.ok(bound.every(row => row.workspaceId === workspaceId))
-
-  await switchTo(accounts.owner, b.workspaceId)
-  assert.ok(!(await rpc(accounts.owner, 'projects.listProjects')).some(row => [first.id, second.id].includes(row.id)))
-  const beforeForeign = await projectState(first.id)
-  await denied(accounts.owner, 'projects.updateProjectProperties', [{ id: first.id, revision: first.revision, changes: { name: `${marker} forbidden` } }], ['projectNotFound'])
   await denied(accounts.peer, 'projects.listWorkspaceProjects', [b.workspaceId], ['workspaceAccessDenied'])
-  await denied(accounts.peer, 'project-resources.listProjectResources', [b.workspaceId, first.id], ['workspaceAccessDenied'])
-  await denied(accounts.peer, 'projects.moveIssueToProject', [{ issueId: taskB.id, workspaceId, revision: 1, projectId: first.id }], ['issueNotFound'])
-  assert.deepEqual(await projectState(first.id), beforeForeign)
-  assert.deepEqual(await relations(), bound)
-  await switchTo(accounts.owner, workspaceId)
-  await denied(accounts.owner, 'projects.moveIssueToProject', [{ issueId: personalTask.id, workspaceId, revision: 1, projectId: first.id }], ['issueNotFound'])
-  assert.deepEqual(await relations(), bound)
-  await evidence('same-name Projects retain separate UUIDs; shared members edit stable lead/member IDs; Task moves and Project rename use canonical IDs; foreign and personal Task attachment is refused without writes')
+  for (const retiredAction of [
+    'projects.listProjects', 'projects.saveProject', 'projects.updateProjectProperties',
+    'projects.moveIssueToProject', 'projects.listProjectEvents', 'projects.getProjectLifecycleImpact',
+    'projects.archiveProject', 'projects.restoreProject', 'projects.deleteProject', 'projects.setProjectIssues',
+  ]) {
+    await denied(accounts.owner, retiredAction, [], ['desktop_rpc_action_unknown'])
+  }
+  await denied(accounts.peer, 'project-resources.listProjectResources', [b.workspaceId], ['workspaceAccessDenied'])
+  await evidence('retired legacy Project RPCs return desktop_rpc_action_unknown; frozen projects.listWorkspaceProjects and project-resources enforce Workspace membership')
 
-  const resourceRead = () => rpc(accounts.owner, 'project-resources.listProjectResources', workspaceId, first.id)
+  const resourceRead = () => rpc(accounts.owner, 'project-resources.listProjectResources', workspaceId)
   const initialResources = await resourceRead()
   assert.deepEqual(initialResources.repositories, [])
   assert.deepEqual(initialResources.environmentBindings, [])
   assert.equal(initialResources.policy.mode, 'inherit')
   // The Project -> repository -> environment bindings are retired (decision 2026-11-26-0110 rule 5).
-  const emptyResources = { workspaceId, projectId: first.id, revision: first.revision, repositories: [], environmentIds: [], defaultEnvironmentId: null }
+  const retiredProjectId = randomUUID()
+  const emptyResources = { workspaceId, projectId: retiredProjectId, revision: 1, repositories: [], environmentIds: [], defaultEnvironmentId: null }
   await denied(accounts.owner, 'project-resources.saveProjectResources', [emptyResources], ['desktop_rpc_action_unknown'])
-  await denied(accounts.owner, 'project-resources.setProjectDefaultEnvironment', [{ workspaceId, projectId: first.id, revision: first.revision, environmentId: null }], ['desktop_rpc_action_unknown'])
-  const retiredRepoWrite = await accounts.owner.request(`/api/workspaces/${workspaceId}/projects/${first.id}/repos`, {
+  await denied(accounts.owner, 'project-resources.setProjectDefaultEnvironment', [{ workspaceId, projectId: retiredProjectId, revision: 1, environmentId: null }], ['desktop_rpc_action_unknown'])
+  const retiredRepoWrite = await accounts.owner.request(`/api/workspaces/${workspaceId}/projects/${retiredProjectId}/repos`, {
     method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repos: [] }),
   })
   assert.equal(retiredRepoWrite.status, 404, 'the old Project repository writer is not routed')
@@ -183,23 +132,20 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   assert.deepEqual((await resourceRead()).policy.repositoryKeys, [repoA], 'Workspace policy remains independent from environments')
   await denied(accounts.peer, 'project-resources.saveWorkspaceRepositoryPolicy', [{ workspaceId, revision: 1, mode: 'inherit', repositoryKeys: [] }], ['workspaceAccessDenied'])
   await successful(accounts.owner, 'project-resources.saveWorkspaceRepositoryPolicy', { workspaceId, revision: 1, mode: 'inherit', repositoryKeys: [] })
-  first = await project(first.id)
   await noRuns()
   await evidence('environments hold start and on-demand repositories through real RPC; a member\'s personal environment is hidden until shared; a task\'s 环境 refuses foreign and other people\'s personal environments; Project bindings are retired; no execution requested')
 
   const suffix = runId.replace(/[^a-z0-9]/gi, '').slice(0, 7).toUpperCase()
   let team = await teamResult(accounts.owner, 'teams.saveTeam', { workspaceId, name: `${marker} grouping`, identifier: `D${suffix}`, description: '' })
   await teamResult(accounts.owner, 'team-relations.setIssueTeam', { issueId: taskA.id, teamId: team.id, expectedTeamId: null })
-  first = await teamResult(accounts.owner, 'team-relations.setProjectTeams', { projectId: first.id, revision: first.revision, teamIds: [team.id], primaryTeamId: team.id })
   await denied(accounts.peer, 'teams.archiveTeam', [team.id], ['workspaceAccessDenied'])
   const impact = await successful(accounts.owner, 'teams.getTeamLifecycleImpact', team.id)
-  assert.equal(impact.tasks, 1); assert.equal(impact.projects, 1); assert.equal(impact.canDelete, false)
+  assert.equal(impact.tasks, 1); assert.equal(impact.projects, 0); assert.equal(impact.canDelete, false)
   const archivedTeam = await successful(accounts.owner, 'teams.archiveTeam', team.id)
   assert.ok(archivedTeam.archivedAt)
   assert.ok(!(await rpc(accounts.owner, 'teams.listTeams')).some(row => row.id === team.id))
   assert.ok((await rpc(accounts.owner, 'teams.loadTeamDirectory', workspaceId)).teams.find(row => row.id === team.id)?.archivedAt)
   await denied(accounts.owner, 'team-relations.setIssueTeam', [{ issueId: peerTask.id, teamId: team.id, expectedTeamId: null }], ['teamArchived'])
-  assert.equal((await task(accounts.peer, taskA.id)).projectId, first.id)
   assert.deepEqual(await identities(), originalIdentities)
   assert.equal((await successful(accounts.owner, 'teams.restoreTeam', team.id)).archivedAt, null)
   await teamResult(accounts.owner, 'team-relations.setIssueTeam', { issueId: peerTask.id, teamId: team.id, expectedTeamId: null })
@@ -209,51 +155,16 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   assert.ok(aliases.length >= 2, 'published Team identifiers must have durable history')
   const removed = await successful(accounts.owner, 'teams.removeTeamGrouping', team.id, team.name)
   assert.equal(removed.removed?.teamId, team.id)
-  assert.equal(removed.removed.tasks, 2); assert.equal(removed.removed.projects, 1)
+  assert.equal(removed.removed.tasks, 2); assert.equal(removed.removed.projects, 0)
   for (const issue of [taskA, peerTask]) {
     assert.equal(await rpc(accounts.owner, 'team-relations.getIssueTeam', issue.id), null)
-    assert.equal((await task(accounts.peer, issue.id)).projectId, first.id)
   }
-  assert.deepEqual(await relations(), bound)
   assert.deepEqual(await identities(), originalIdentities)
   assert.deepEqual(await query('SELECT "issueId",identifier FROM mikka_task_identifier_aliases WHERE "issueId"=ANY($1::uuid[]) AND "workspaceId"=$2 ORDER BY "issueId",identifier', [[taskA.id, peerTask.id], workspaceId]), aliases)
   const teamJournal = await rpc(accounts.owner, 'teams.getTeamLifecycleAudit', workspaceId, team.id)
   assert.ok(Array.isArray(teamJournal))
   for (const action of ['archived', 'restored', 'grouping_removed']) assert.ok(teamJournal.some(event => event.action === action))
-  await evidence('Team archive blocks new grouping, restore allows it, rename preserves issued Task IDs, and explicit grouping removal retains Tasks, Project relations, identifier aliases and lifecycle audit')
-
-  first = await project(first.id)
-  const beforeArchive = first
-  const historyBefore = await rpc(accounts.peer, 'projects.listProjectEvents', first.id, workspaceId)
-  const resourcesBeforeArchive = await resourceRead()
-  const projectImpact = await rpc(accounts.owner, 'projects.getProjectLifecycleImpact', { id: first.id, workspaceId })
-  assert.equal(projectImpact.counts.tasks, 2)
-  assert.equal(projectImpact.counts.teams, 0)
-  assert.equal(projectImpact.counts.repositories, 0)
-  assert.equal(projectImpact.counts.environments, 0)
-  assert.equal(projectImpact.counts.factoryTasks, originalFactory.length)
-  assert.equal(projectImpact.canDelete, false)
-  first = await projectResult(accounts.peer, 'projects.archiveProject', { id: first.id, workspaceId, revision: first.revision })
-  assert.ok(first.archivedAt)
-  assert.equal(first.status, beforeArchive.status)
-  assert.deepEqual(first.issueIds, beforeArchive.issueIds)
-  assert.deepEqual(first.properties, beforeArchive.properties)
-  const archivedState = await projectState(first.id)
-  await denied(accounts.owner, 'projects.updateProjectProperties', [{ id: first.id, workspaceId, revision: first.revision, changes: { name: `${marker} forbidden archive edit` } }], ['projectArchived'])
-  await denied(accounts.owner, 'projects.deleteProject', [{ id: first.id, workspaceId, revision: first.revision, confirmation: first.name }], ['projectDeleteNotEmpty'])
-  assert.deepEqual(await projectState(first.id), archivedState)
-  assert.deepEqual(await resourceRead(), resourcesBeforeArchive)
-  assert.deepEqual(await relations(), bound)
-  assert.deepEqual(await identities(), originalIdentities)
-  first = await projectResult(accounts.peer, 'projects.restoreProject', { id: first.id, workspaceId, revision: first.revision })
-  assert.equal(first.archivedAt, null)
-  assert.equal(first.status, beforeArchive.status)
-  assert.deepEqual(first.issueIds, beforeArchive.issueIds)
-  const historyAfter = await rpc(accounts.peer, 'projects.listProjectEvents', first.id, workspaceId)
-  assert.equal(historyAfter.length, historyBefore.length + 2)
-  assert.ok(historyBefore.every(event => historyAfter.some(row => row.id === event.id)))
-  assert.equal((await task(accounts.owner, taskA.id)).projectId, first.id)
-  await evidence('Project impact includes Tasks and Factory history; archive rejects edits/configuration/hard delete, restore retains status, canonical relations, resources, prior events and stable Task identities')
+  await evidence('Team archive blocks new grouping, restore allows it, rename preserves issued Task IDs, and explicit grouping removal retains Tasks, identifier aliases and lifecycle audit')
 
   for (const [account, issue] of [[accounts.owner, taskA], [accounts.peer, peerTask]]) {
     const view = await rpc(account, 'task-domain.getTaskPresentation', issue.id)
