@@ -1,4 +1,4 @@
-import { withOwnedDeviceRoute } from '@/lib/device-route'
+import { withOwnedDeviceRoute } from '@/lib/device-authority-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import type { DeviceGatewayTicket } from '@mikka/protocol/device'
 import { deviceGatewayTicket } from '@mikka/protocol/device-gateway'

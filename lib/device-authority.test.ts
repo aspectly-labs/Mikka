@@ -88,11 +88,11 @@ stub('./db/device-scope.ts', {
 })
 
 let link: typeof import('./device-link')
-let route: typeof import('./device-route')
+let route: typeof import('./device-authority-route')
 
 before(async () => {
   link = await import('./device-link')
-  route = await import('./device-route')
+  route = await import('./device-authority-route')
 })
 
 beforeEach(() => {
@@ -149,13 +149,15 @@ test('actsAsLocalDevice requires a paired local credential and rejects scoped, r
   assert.equal(linkQueryCalls, 2)
 })
 
-test('requireOwnedDevice queries DB first and rejects unknown, non-UUID, and wrong-scope devices', async () => {
+test('requireOwnedDevice queries DB first and rejects unknown, non-UUID, removing, and wrong-scope devices', async () => {
   assert.deepEqual(await link.requireOwnedDevice({ userId: 'owner-1', tokenId: TOKEN_ID }, DEVICE_A), { id: DEVICE_A, enabled: true })
   assert.equal(dbSelectCalls, 1)
 
-  // Mismatched scopeDeviceId still hits DB first (preserving authority fence), then returns null.
+  // Mismatched scopeDeviceId and removing tokens still hit DB first (preserving authority fence), then return null.
   assert.equal(await link.requireOwnedDevice({ userId: 'owner-1', tokenId: TOKEN_ID, scopeDeviceId: DEVICE_B, scopeWorkspaceId: WORKSPACE_ID }, DEVICE_A), null)
   assert.equal(dbSelectCalls, 2)
+  assert.equal(await link.requireOwnedDevice({ userId: 'owner-1', tokenId: TOKEN_ID, removingDeviceId: DEVICE_A }, DEVICE_A), null)
+  assert.equal(dbSelectCalls, 3)
 
   deviceRow = null
   assert.equal(await link.requireOwnedDevice({ userId: 'owner-1', tokenId: TOKEN_ID }, DEVICE_A), null)
@@ -183,8 +185,8 @@ test('authorizeLocalDevice returns narrowed union reasons and preserves fence or
     ok: true, device: { id: DEVICE_A, enabled: true }, actsAsLocal: false,
   })
 
-  // Removing and unpaired tokens return not_local_device.
-  assert.deepEqual(await link.authorizeLocalDevice({ ...localCaller, removingDeviceId: DEVICE_A }, DEVICE_A), { ok: false, reason: 'not_local_device' })
+  // Removing token is rejected at requireOwnedDevice (unknown_device); unpaired local token returns not_local_device.
+  assert.deepEqual(await link.authorizeLocalDevice({ ...localCaller, removingDeviceId: DEVICE_A }, DEVICE_A), { ok: false, reason: 'unknown_device' })
   pairedLinks.clear()
   assert.deepEqual(await link.authorizeLocalDevice(localCaller, DEVICE_A), { ok: false, reason: 'not_local_device' })
 

@@ -1,4 +1,4 @@
-import { withOwnedDeviceRoute } from '@/lib/device-route'
+import { withOwnedDeviceRoute } from '@/lib/device-authority-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVICE_COMMANDS, COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_SKIP_PARAM, ACTIVE_TURN_STEER_HEADER, FOREMAN_REFERENCES_HEADER, CODEX_GOAL_HEADER, MAILBOX_NOTICE_HEADER, RUN_CONTROL_COMMANDS_HEADER, THREAD_WORKTREES_HEADER } from '@mikka/protocol/device'
 import { daemonVersions } from '@/lib/daemon-release'

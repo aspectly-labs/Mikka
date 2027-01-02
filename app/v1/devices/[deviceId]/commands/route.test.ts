@@ -67,9 +67,9 @@ before(async () => {
       daemonUpgradeResponse: () => Response.json({ error: 'update_required' }, { status: 426 }),
     },
   })
-  const requireOwnedDevice = async (caller: { userId: string; scopeDeviceId?: string }, deviceId: string) => {
+  const requireOwnedDevice = async (caller: { userId: string; scopeDeviceId?: string; removingDeviceId?: string }, deviceId: string) => {
     const device = await ownsDevice() as { id: string; enabled: boolean } | null
-    if (!device) return null
+    if (!device || caller.removingDeviceId) return null
     if (caller.scopeDeviceId && caller.scopeDeviceId !== deviceId) return null
     return device
   }
@@ -363,9 +363,9 @@ test('threadCheckout delivery requires capability header, enabled local device, 
   assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
   assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
 
-  // Removing credential: never queried.
+  // Removing credential: rejected at owned-device boundary before querying work.
   authenticateDevice.mock.mockImplementationOnce(async () => ({ userId: 'owner', tokenId: 'token', removingDeviceId: 'device-1' }))
-  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
+  assert.equal((await GET(capable(), params)).status, 404)
   assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
 
   // Unpaired account token: never queried.
@@ -399,7 +399,7 @@ test('POST /commands/ack rejects threadCheckout receipts from disabled, scoped, 
   assert.equal(ackThreadCheckout.mock.callCount(), 0)
 
   authenticateDevice.mock.mockImplementationOnce(async () => ({ userId: 'owner', tokenId: 'token', removingDeviceId: 'device-1' }))
-  assert.equal((await POST_ACK(ackRequest(), params)).status, 403)
+  assert.equal((await POST_ACK(ackRequest(), params)).status, 404)
   assert.equal(ackThreadCheckout.mock.callCount(), 0)
 
   tokenActsAsDevice.mock.mockImplementationOnce(async () => false)

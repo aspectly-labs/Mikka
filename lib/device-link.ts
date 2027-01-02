@@ -212,8 +212,7 @@ export async function actsAsLocalDevice(caller: DeviceCaller, deviceId: string):
 /** Owned-device check that queries DB first so `withDeviceRoute`'s authority fence rejects revoked tokens (401). */
 export async function requireOwnedDevice(caller: DeviceCaller, deviceId: string): Promise<OwnedDevice | null> {
   const device = await ownsDevice(deviceId, caller.userId)
-  if (!device) return null
-  if (caller.scopeDeviceId && caller.scopeDeviceId !== deviceId) return null
+  if (!device || !callerMatchesDeviceScope(caller, deviceId)) return null
   return device
 }
 

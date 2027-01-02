@@ -1,6 +1,6 @@
 import { deviceForemanRequest, deviceForemanResponses } from '@mikka/protocol/device'
 import { ActionFailureError } from '@/lib/action-error'
-import { withLocalDeviceRoute } from '@/lib/device-route'
+import { withLocalDeviceRoute } from '@/lib/device-authority-route'
 import { withRequestLog } from '@/lib/request-log'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { relayForeman } from '@/lib/threads/device-relay'

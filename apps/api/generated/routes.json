@@ -3783,7 +3783,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "788b495c9f11a837189d4db310ab89eb1ab3b8806f640e1d9667605ddfc71898"
+      "sourceHash": "56c30b3b798000be93fa445699f934bd3dfa75bedf9f9aaf28d21316d1944371"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/commands/ack",
@@ -3792,7 +3792,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "dd28ad8ad40948986a100f24cfb1bec34597524ea5ec20a6ee802e1327ade322"
+      "sourceHash": "1f92f82a26b795dc1af1e3f3349ae6790ce43b3e90ba804f0b546c1c87357f38"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/coordinator",
@@ -3801,7 +3801,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "87788d4ed3d19f81e1d9d4d60e8f94c1d05c3dfa6e97189ab03c14488c332ef7"
+      "sourceHash": "a920ca92fcd18bebc3fadbf1b93583913807b68f7c428a9059f820131c28e2b4"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/foreman",
@@ -3810,7 +3810,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "e7799eb6ca29af7dd1d72230dfe36cffb515dc94736750044d856e00e9440a15"
+      "sourceHash": "1a67dfee4bd335e3e6ea8a47246f3ac6fda9c1f6f1836cee66e34d11a1bd56c9"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/fs/requests",
@@ -3819,7 +3819,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "cf2c7fd084f96c6dda58c03b0c5db444945b0b6e7a1f9ad88b3c0ade9841c236"
+      "sourceHash": "c921f293e92eea441725489019dd081ecc66a69c275851602583655ce47611eb"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/fs/requests/[requestId]",
@@ -3828,7 +3828,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "568f496394fc9219cf5b32f6725b49e3c3e38d80e22c233b4444f66159e74541"
+      "sourceHash": "dd81d7174c0588d3195d33cd6661dcd87c5cd3d1a642a16dc42082dd5e65f8b1"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/gateway",
@@ -3837,7 +3837,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "75579b52fde22be114c327413fa58b0f921e6047498d69f5b5693faaa661af49"
+      "sourceHash": "4ac5fac3f7f680244cb481c3da0e1cdf8531a747c8594023848b6c0a33ddf7d6"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/github-token",
