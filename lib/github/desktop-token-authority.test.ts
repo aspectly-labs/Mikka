@@ -20,7 +20,7 @@ stub('../db/index.ts', { pool: { query: async (sql: string, params: unknown[]) =
     queries.push(params)
     return { rows: runAvailable && params[0] === runId && params[1] === device && params[2] === machineOwner ? [{ remoteKey: 'v2/github.com/owner/repo' }] : [] }
   }
-  if (sql.includes('FROM agent_runs WHERE')) return { rows: [{ agentDefinition: { projectExecution: {
+  if (sql.includes('FROM agent_runs WHERE') || sql.includes('FROM "agent_runs"')) return { rows: [{ agentDefinition: { projectExecution: {
     environment: { repositoryKeys: ['v2/github.com/owner/repo', 'v2/github.com/org/docs'],
       repositories: [{ key: 'v2/github.com/org/demand', baseBranch: null, clone: 'demand' }] },
   } } }] }
@@ -34,7 +34,7 @@ stub('../project-resources/run-lease.ts', { withRunProjectResources: async (_poo
   if (!environmentAvailable) throw new Error('projectEnvironmentUnavailable')
   return issue()
 } })
-stub('../device-link.ts', { authenticateDevice: async () => caller })
+stub('../device-link.ts', { authenticateDevice: async () => caller, tokenActsAsDevice: async () => true })
 
 let authorize: typeof import('./desktop-token-authority')['authorizeDesktopGitHubToken']
 let authorizeRun: typeof import('./desktop-token-authority')['authorizeDeviceRunGitHubToken']

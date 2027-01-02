@@ -267,6 +267,23 @@ export const runSafePoint = z.discriminatedUnion('session', [exitedSafePoint, id
  */
 export const runVisualEvidence = z.array(z.object({ captureId: z.uuid(), publicSafe: z.literal(true) }).strict()).max(40)
 
+export const RUN_REPOSITORY_FILE_STATUSES = ['modified', 'added', 'deleted', 'untracked', 'renamed'] as const
+export const runRepositoryFileStatus = z.enum(RUN_REPOSITORY_FILE_STATUSES)
+export type RunRepositoryFileStatus = z.infer<typeof runRepositoryFileStatus>
+
+export const runRepositoryFileChange = z.strictObject({
+  repositoryKey: z.string().min(1).max(1000),
+  path: z.string().min(1).max(1000),
+  status: runRepositoryFileStatus,
+})
+export type RunRepositoryFileChange = z.infer<typeof runRepositoryFileChange>
+
+export const runRepositoryChanges = z.strictObject({
+  files: z.array(runRepositoryFileChange).max(5_000),
+  unavailable: z.array(z.string().min(1).max(1000)).max(100).optional(),
+})
+export type RunRepositoryChanges = z.infer<typeof runRepositoryChanges>
+
 export const runReport = z.object({
   /** Receipt of the live PR subscription for work handed in while awaiting CI. */
   awaitingCi: z.uuid().optional(),
@@ -297,6 +314,8 @@ export const runReport = z.object({
   summary: z.string().max(10_000),
   /** Paths relative to the worktree root (from `git status`). */
   filesChanged: shortList,
+  /** Daemon-owned per-repository file statuses and partial read failures for thread-scoped worktrees. */
+  repositoryChanges: runRepositoryChanges.optional(),
   /** The daemon's run of the issue's verify command after a submit. */
   verify: z.object({
     status: verifyStatus,

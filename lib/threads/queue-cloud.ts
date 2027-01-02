@@ -47,6 +47,7 @@ async function initialRepository(input: StandaloneAdmission) {
     if (!selected.success) throw new ActionFailureError('repoPathInvalid')
     return selected.data
   }
+  if (input.repositories) return null
   return withProjectResourceLease(input.userId, input.workspaceId, async tx => {
     const [row] = await tx.select({ configuration: workspaceEnvironments.configuration, repositories: workspaceEnvironments.repositories })
       .from(workspaceEnvironments).where(and(
