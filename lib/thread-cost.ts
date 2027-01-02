@@ -144,6 +144,114 @@ export async function readThreadCost(q: RunChainQueryable, input: ThreadCostInpu
 }
 
 type ThreadCostInput = { ownerId: string; workspaceId: string; runId: string; groupBy: ThreadCostGrouping }
+type RatedMachine = { provider: MachineProvider; sku: MachineSku | null; rate: number | null; version: string | null; measuredCloudflare: boolean }
+
+function getOrCreateMachineCost(
+  machines: Map<string, ThreadMachineCost>,
+  provider: MachineProvider | null,
+  sku: MachineSku | null,
+  pricingVersion: string | null,
+  billing: ThreadMachineCost['billing'],
+  measuredCloudflare = false,
+): ThreadMachineCost {
+  const key = billing === 'metered' ? `${provider}:${sku?.size}:${pricingVersion ?? ''}` : `${billing}:${provider ?? ''}`
+  const geometry = sku && machineSkuGeometry(sku)
+  let row = machines.get(key)
+  if (!row) {
+    row = {
+      provider, size: sku?.size ?? null, vcpu: geometry?.vcpu ?? null, ramGib: geometry?.ramGib ?? null,
+      pricingSource: measuredCloudflare ? 'cloudflare_cgroup_list' : sku?.provider === 'cloudflare' ? 'cloudflare_legacy_memory' : sku ? 'e2b_provisioned_list' : null,
+      pricingVersion, catalogueListPrice: sku ? machineSkuListPrice(sku) : null, billing, seconds: 0, meteredMicroUsd: billing === 'metered' ? 0 : null,
+      chargedMicroUsd: 0, coveredMicroUsd: 0, fundingUnknownMicroUsd: 0, unpricedReceipts: 0,
+    }
+    machines.set(key, row)
+  }
+  return row
+}
+
+function accumulateMachineReceipt(
+  receipt: Record<string, unknown>,
+  model: string,
+  settled: boolean,
+  funding: Funding | null,
+  identity: { provider: MachineProvider; size: string },
+  machines: Map<string, ThreadMachineCost>,
+  runSizes: Map<string, Map<string, RatedMachine>>,
+): void {
+  const sku = parseMachineSku(identity.provider, identity.size)
+  const recordedRate = Number(receipt.hourlyMicroUsd)
+  const measurement = receipt.machineCompute as {
+    source?: string; price?: { version?: string }; activeVcpuMs?: number; provisionedMs?: number; measuredCost?: number
+  } | null
+  const measuredCloudflare = sku?.provider === 'cloudflare' && measurement?.source === 'cloudflare_cgroup_list'
+  const rate = sku?.provider === 'cloudflare' && !measuredCloudflare ? machineHourlyMicroUsd(sku.size)
+    : sku && Number.isSafeInteger(recordedRate) && recordedRate > 0 ? recordedRate : null
+  const version = measuredCloudflare ? measurement.price?.version ?? null
+    : sku?.provider === 'cloudflare' ? CLOUDFLARE_LEGACY_PRICE_VERSION
+      : sku && typeof receipt.pricingVersion === 'string' ? receipt.pricingVersion : null
+  const run = String(receipt.runId)
+  const sizes = runSizes.get(run) ?? new Map<string, RatedMachine>()
+  sizes.set(`${model}:${rate}:${version ?? ''}`, { provider: identity.provider, sku, rate, version, measuredCloudflare })
+  runSizes.set(run, sizes)
+  const row = rate !== null || measuredCloudflare
+    ? getOrCreateMachineCost(machines, identity.provider, sku, version, 'metered', measuredCloudflare)
+    : getOrCreateMachineCost(machines, identity.provider, null, null, 'unknown_size')
+  if (measuredCloudflare && settled && measurement.activeVcpuMs !== undefined &&
+      measurement.provisionedMs !== undefined && measurement.measuredCost !== undefined) {
+    row.activeVcpuMs = (row.activeVcpuMs ?? 0) + measurement.activeVcpuMs
+    row.seconds += measurement.provisionedMs / 1_000
+    row.meteredMicroUsd = (row.meteredMicroUsd ?? 0) + measurement.measuredCost
+  }
+  if (funding?.kind === 'known') { row.chargedMicroUsd += funding.charged; row.coveredMicroUsd += funding.covered }
+  else if (funding?.kind === 'unknown') row.fundingUnknownMicroUsd += funding.cost
+  else row.unpricedReceipts++
+}
+
+function accumulateModelReceipt(
+  receipt: Record<string, unknown>,
+  model: string,
+  cost: number | null,
+  source: ThreadCostSource,
+  funding: Funding | null,
+  models: Map<string, ThreadModelCost>,
+): void {
+  let row = models.get(model)
+  if (!row) {
+    row = {
+      model, calls: 0, inputTokens: 0, outputTokens: 0,
+      bySource: { credits: amount(), subscription: amount(), api_key: amount() }, covered: funded(), fundingUnknown: funded(),
+    }
+    models.set(model, row)
+  }
+  row.calls++
+  row.inputTokens += Number(receipt.input ?? 0)
+  row.outputTokens += Number(receipt.output ?? 0)
+  if (funding?.kind === 'known') {
+    add(row.bySource.credits, funding.charged)
+    if (funding.covered > 0) fund(row.covered, funding.covered)
+  } else if (funding?.kind === 'unknown') fund(row.fundingUnknown, funding.cost)
+  else add(row.bySource[source], cost)
+}
+
+function accumulateMachineSessions(
+  sessions: readonly Record<string, unknown>[],
+  runSizes: Map<string, Map<string, RatedMachine>>,
+  machines: Map<string, ThreadMachineCost>,
+): void {
+  for (const session of sessions) {
+    const sizes = [...runSizes.get(String(session.runId))?.values() ?? []]
+    const [only] = sizes
+    if (sizes.length === 1 && only.measuredCloudflare) continue
+    const known = sizes.length === 1 && only.rate !== null
+    const providers = new Set(sizes.map(size => size.provider))
+    const row = !only ? getOrCreateMachineCost(machines, null, null, null, 'unbilled')
+      : known ? getOrCreateMachineCost(machines, only.provider, only.sku, only.version, 'metered')
+        : getOrCreateMachineCost(machines, providers.size === 1 ? only.provider : null, null, null, 'unknown_size')
+    const seconds = Math.max(0, Math.floor(Number(session.seconds)))
+    row.seconds += seconds
+    if (known && row.meteredMicroUsd !== null) row.meteredMicroUsd += Math.round(seconds * only.rate! / 3600)
+  }
+}
 
 /** Build the summary and its cost from exactly the same authorized attempts. */
 export async function readThreadCostWithChain(q: RunChainQueryable, input: ThreadCostInput) {
@@ -183,19 +291,6 @@ export async function readThreadCostWithChain(q: RunChainQueryable, input: Threa
   const fundingUnknown = funded()
   const models = new Map<string, ThreadModelCost>()
   const machines = new Map<string, ThreadMachineCost>()
-  const machine = (provider: MachineProvider | null, sku: MachineSku | null, pricingVersion: string | null, billing: ThreadMachineCost['billing'], measuredCloudflare = false) => {
-    const key = billing === 'metered' ? `${provider}:${sku?.size}:${pricingVersion ?? ''}` : `${billing}:${provider ?? ''}`
-    const geometry = sku && machineSkuGeometry(sku)
-    let row = machines.get(key)
-    if (!row) machines.set(key, row = {
-      provider, size: sku?.size ?? null, vcpu: geometry?.vcpu ?? null, ramGib: geometry?.ramGib ?? null,
-      pricingSource: measuredCloudflare ? 'cloudflare_cgroup_list' : sku?.provider === 'cloudflare' ? 'cloudflare_legacy_memory' : sku ? 'e2b_provisioned_list' : null,
-      pricingVersion, catalogueListPrice: sku ? machineSkuListPrice(sku) : null, billing, seconds: 0, meteredMicroUsd: billing === 'metered' ? 0 : null,
-      chargedMicroUsd: 0, coveredMicroUsd: 0, fundingUnknownMicroUsd: 0, unpricedReceipts: 0,
-    })
-    return row
-  }
-  type RatedMachine = { provider: MachineProvider; sku: MachineSku | null; rate: number | null; version: string | null; measuredCloudflare: boolean }
   const runSizes = new Map<string, Map<string, RatedMachine>>()
 
   for (const receipt of receipts) {
@@ -216,63 +311,16 @@ export async function readThreadCostWithChain(q: RunChainQueryable, input: Threa
     const identity = parseMachineLedgerLabel(model)
     const id = String(receipt.id)
     if (identity && source === 'credits' && id.startsWith('machine:') && (identity.provider === 'e2b') === id.startsWith('machine:e2b:')) {
-      const sku = parseMachineSku(identity.provider, identity.size)
-      const recordedRate = Number(receipt.hourlyMicroUsd)
-      const measurement = receipt.machineCompute as {
-        source?: string; price?: { version?: string }; activeVcpuMs?: number; provisionedMs?: number; measuredCost?: number
-      } | null
-      const measuredCloudflare = sku?.provider === 'cloudflare' && measurement?.source === 'cloudflare_cgroup_list'
-      const rate = sku?.provider === 'cloudflare' && !measuredCloudflare ? machineHourlyMicroUsd(sku.size)
-        : sku && Number.isSafeInteger(recordedRate) && recordedRate > 0 ? recordedRate : null
-      const version = measuredCloudflare ? measurement.price?.version ?? null
-        : sku?.provider === 'cloudflare' ? CLOUDFLARE_LEGACY_PRICE_VERSION
-          : sku && typeof receipt.pricingVersion === 'string' ? receipt.pricingVersion : null
-      const run = String(receipt.runId)
-      const sizes = runSizes.get(run) ?? new Map()
-      sizes.set(`${model}:${rate}:${version ?? ''}`, { provider: identity.provider, sku, rate, version, measuredCloudflare })
-      runSizes.set(run, sizes)
-      const row = rate !== null || measuredCloudflare ? machine(identity.provider, sku, version, 'metered', measuredCloudflare)
-        : machine(identity.provider, null, null, 'unknown_size')
-      if (measuredCloudflare && settled && measurement.activeVcpuMs !== undefined &&
-          measurement.provisionedMs !== undefined && measurement.measuredCost !== undefined) {
-        row.activeVcpuMs = (row.activeVcpuMs ?? 0) + measurement.activeVcpuMs
-        row.seconds += measurement.provisionedMs / 1_000
-        row.meteredMicroUsd = (row.meteredMicroUsd ?? 0) + measurement.measuredCost
-      }
-      if (funding?.kind === 'known') { row.chargedMicroUsd += funding.charged; row.coveredMicroUsd += funding.covered }
-      else if (funding?.kind === 'unknown') row.fundingUnknownMicroUsd += funding.cost
-      else row.unpricedReceipts++
+      accumulateMachineReceipt(receipt, model, settled, funding, identity, machines, runSizes)
       continue
     }
-    let row = models.get(model)
-    if (!row) models.set(model, row = { model, calls: 0, inputTokens: 0, outputTokens: 0,
-      bySource: { credits: amount(), subscription: amount(), api_key: amount() }, covered: funded(), fundingUnknown: funded() })
-    row.calls++
-    row.inputTokens += Number(receipt.input ?? 0)
-    row.outputTokens += Number(receipt.output ?? 0)
-    if (funding?.kind === 'known') {
-      add(row.bySource.credits, funding.charged)
-      if (funding.covered > 0) fund(row.covered, funding.covered)
-    } else if (funding?.kind === 'unknown') fund(row.fundingUnknown, funding.cost)
-    else add(row.bySource[source], cost)
+    accumulateModelReceipt(receipt, model, cost, source, funding, models)
   }
-  for (const session of sessions) {
-    const sizes = [...runSizes.get(String(session.runId))?.values() ?? []]
-    const [only] = sizes
-    if (sizes.length === 1 && only.measuredCloudflare) continue
-    const known = sizes.length === 1 && only.rate !== null
-    const providers = new Set(sizes.map(size => size.provider))
-    const row = !only ? machine(null, null, null, 'unbilled')
-      : known ? machine(only.provider, only.sku, only.version, 'metered')
-        : machine(providers.size === 1 ? only.provider : null, null, null, 'unknown_size')
-    const seconds = Math.max(0, Math.floor(Number(session.seconds)))
-    row.seconds += seconds
-    if (known && row.meteredMicroUsd !== null) row.meteredMicroUsd += Math.round(seconds * only.rate! / 3600)
-
-  }
+  accumulateMachineSessions(sessions, runSizes, machines)
 
   const result: ThreadCost = { threadId: chain.threadId, groupBy: input.groupBy, totals: { credits, included, covered, fundingUnknown } }
   if (input.groupBy === 'model') result.models = [...models.values()].sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model))
   if (input.groupBy === 'machine') result.machines = [...machines.values()].sort((a, b) => b.seconds - a.seconds || b.chargedMicroUsd - a.chargedMicroUsd)
   return { cost: result, chain }
 }
+
