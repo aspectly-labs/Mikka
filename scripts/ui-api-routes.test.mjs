@@ -10,12 +10,14 @@
 // set MIKKA_REQUIRE_OFFICIAL_UI=1), so the contract cannot pass by skipping.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod'
 import { HOLE, rendererModules, rendererRequests } from '@mikka/desktop/scripts/renderer-requests'
 import { CLIENT_FLAG_KEYS } from '../lib/feature-flags.ts'
 import { needsOfficialUi as skip, officialCheckout as overlay, repository } from './official-ui-tree.mjs'
-import { loadDesktopRpcContract, scanRendererRpcCalls, unmatchedRpcCalls } from './ui-rpc-contract.mjs'
+import { loadDesktopRpcContract, readRegistryActions, scanRendererRpcCalls, unmatchedRpcCalls } from './ui-rpc-contract.mjs'
 import ts from 'typescript'
 
 /**
@@ -235,6 +237,72 @@ test('the desktop RPC contract rejects unknown actions, unregistered handlers, a
   )
   assert.equal(regFailures.length, 1)
   assert.match(regFailures[0], /unregistered RPC action 'desktop\.session'/)
+
+  // Sibling-scope const bindings must never leak across functions, and parameter/let shadowing must stop upward lookup.
+  const siblingScopeSource = [
+    "import { rpc } from './transport'",
+    "function sibling() { const args = [1, 2, 3]; const action = 'desktop.session'; return [args, action] }",
+    "export function dynamicArgsCaller(args: unknown[]) { return rpc(s, 'desktop.session', args) }",
+    "export function dynamicActionCaller(action: string) { return rpc(s, action, []) }",
+    "export function shadowedLetCaller(dynamicAction: string) {",
+    "  const action = 'desktop.session'",
+    "  { let action = dynamicAction; return rpc(s, action, []) }",
+    "}",
+  ].join('\n')
+  const siblingFailures = unmatchedRpcCalls(scanRendererRpcCalls(fixtureGraph(siblingScopeSource)), contract)
+  assert.equal(siblingFailures.length, 2, `expected 2 unresolved-action failures without sibling args leak, got:\n${siblingFailures.join('\n')}`)
+  assert.ok(siblingFailures.every(msg => msg.includes('could not be resolved statically')))
+
+  // Shorthand `{ action, args }` entries inside desktop.readBatch must be extracted and validated.
+  const shorthandBatchSource = [
+    "import { rpc } from './transport'",
+    "export function badShorthand() {",
+    "  const action = 'agents.nonexistent'",
+    "  const args = [1]",
+    "  rpc(s, 'desktop.readBatch', [[{ action, args }]])",
+    "}",
+    "export function badShorthandArity() {",
+    "  const action = 'desktop.session'",
+    "  const args = [1]",
+    "  rpc(s, 'desktop.readBatch', [[{ action, args }]])",
+    "}",
+  ].join('\n')
+  const shorthandFailures = unmatchedRpcCalls(scanRendererRpcCalls(fixtureGraph(shorthandBatchSource)), contract)
+  assert.equal(shorthandFailures.length, 2, `expected 2 shorthand readBatch failures, got:\n${shorthandFailures.join('\n')}`)
+  assert.ok(shorthandFailures.some(msg => msg.includes("unknown RPC action 'agents.nonexistent'")))
+  assert.ok(shorthandFailures.some(msg => msg.includes("'desktop.session' called with 1 arg(s); schema accepts 0")))
+
+  // Readonly tuple schemas unwrap cleanly for arity checks.
+  const readonlyContract = {
+    schemas: { 'demo.ping': z.tuple([z.string()]).readonly() },
+    registryActions: new Set(['demo.ping']),
+  }
+  const readonlyCalls = scanRendererRpcCalls(fixtureGraph([
+    "import { rpc } from './transport'",
+    "rpc(s, 'demo.ping', ['ok'])",
+    "rpc(s, 'demo.ping', [])",
+    "rpc(s, 'demo.ping', ['a', 'b'])",
+  ].join('\n')))
+  const readonlyFailures = unmatchedRpcCalls(readonlyCalls, readonlyContract)
+  assert.equal(readonlyFailures.length, 2)
+  assert.ok(readonlyFailures.some(msg => msg.includes('called with 0 arg(s); schema accepts 1')))
+  assert.ok(readonlyFailures.some(msg => msg.includes('called with 2 arg(s); schema accepts 1')))
+
+  // Directory module imports (`@/app/actions/dir` -> `app/actions/dir/index.ts`) must not throw EISDIR.
+  const tempRoot = mkdtempSync(join(tmpdir(), 'ui-rpc-dir-import-'))
+  try {
+    mkdirSync(join(tempRoot, 'lib/desktop-rpc'), { recursive: true })
+    mkdirSync(join(tempRoot, 'app/actions/dir'), { recursive: true })
+    writeFileSync(join(tempRoot, 'app/actions/dir/index.ts'), 'export async function ping() { return true }\n')
+    writeFileSync(
+      join(tempRoot, 'lib/desktop-rpc/registry.ts'),
+      "import * as dir from '@/app/actions/dir'\nconst modules = { dir }\n",
+    )
+    const actions = readRegistryActions(tempRoot)
+    assert.ok(actions.has('dir.ping'), 'directory index.ts export should resolve without EISDIR')
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
 })
 
 test('the recorded literals are still in the UI', { skip }, () => {

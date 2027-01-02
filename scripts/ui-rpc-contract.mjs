@@ -1,7 +1,7 @@
 // AST-based cross-repo RPC action & argument-arity verification between the
 // official UI checkout (.hosted-ui) and Mikka's Desktop RPC contract
 // (lib/desktop-rpc/schemas.ts + lib/desktop-rpc/registry.ts).
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import ts from 'typescript'
 import { tsImport } from 'tsx/esm/api'
@@ -29,7 +29,8 @@ function propKey(name) {
 function resolveTsFile(repository, fromFile, specifier) {
   const base = specifier.startsWith('@/') ? join(repository, specifier.slice(2)) : resolve(dirname(fromFile), specifier)
   for (const ext of ['', '.ts', '.tsx', '/index.ts', '/index.tsx']) {
-    if (existsSync(base + ext)) return base + ext
+    const candidate = base + ext
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
   }
   return null
 }
@@ -38,8 +39,7 @@ function exportedSymbols(repository, filePath, cache = new Map()) {
   if (cache.has(filePath)) return cache.get(filePath)
   const names = new Set()
   cache.set(filePath, names)
-  const source = readFileSync(filePath, 'utf8')
-  const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true)
+  const ast = ts.createSourceFile(filePath, readFileSync(filePath, 'utf8'), ts.ScriptTarget.Latest, true)
   const hasExport = node => node.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)
   for (const stmt of ast.statements) {
     if (ts.isFunctionDeclaration(stmt) && stmt.name && hasExport(stmt)) names.add(stmt.name.text)
@@ -59,62 +59,79 @@ function exportedSymbols(repository, filePath, cache = new Map()) {
   return names
 }
 
-/** Static AST inspection of `lib/desktop-rpc/registry.ts` (avoids server-only/DB imports). */
-function readRegistryActions(repository) {
-  const registryFile = join(repository, 'lib/desktop-rpc/registry.ts')
-  const ast = ts.createSourceFile(registryFile, readFileSync(registryFile, 'utf8'), ts.ScriptTarget.Latest, true)
+function collectNamespaceImports(repository, registryFile, ast) {
   const namespaceImports = new Map()
   for (const stmt of ast.statements) {
-    if (
-      ts.isImportDeclaration(stmt) &&
-      stmt.importClause?.namedBindings &&
-      ts.isNamespaceImport(stmt.importClause.namedBindings) &&
-      ts.isStringLiteral(stmt.moduleSpecifier)
-    ) {
-      const target = resolveTsFile(repository, registryFile, stmt.moduleSpecifier.text)
-      if (target) namespaceImports.set(stmt.importClause.namedBindings.name.text, target)
-    }
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue
+    const bindings = stmt.importClause?.namedBindings
+    if (!bindings || !ts.isNamespaceImport(bindings)) continue
+    const target = resolveTsFile(repository, registryFile, stmt.moduleSpecifier.text)
+    if (target) namespaceImports.set(bindings.name.text, target)
   }
-  const exportCache = new Map()
-  const actions = new Set()
-  const addNamespace = (group, ident) => {
-    const target = namespaceImports.get(ident)
-    if (!target) return
-    for (const name of exportedSymbols(repository, target, exportCache)) actions.add(`${group}.${name}`)
-  }
+  return namespaceImports
+}
+
+function findModulesObject(ast) {
+  let found = null
   const visit = node => {
+    if (found) return
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'modules' && node.initializer) {
       const init = unwrap(node.initializer)
       if (init && ts.isObjectLiteralExpression(init)) {
-        for (const prop of init.properties) {
-          const group = ts.isShorthandPropertyAssignment(prop)
-            ? prop.name.text
-            : ts.isPropertyAssignment(prop)
-              ? propKey(prop.name)
-              : null
-          const value = ts.isShorthandPropertyAssignment(prop)
-            ? prop.name
-            : ts.isPropertyAssignment(prop)
-              ? unwrap(prop.initializer)
-              : null
-          if (!group || !value) continue
-          if (ts.isIdentifier(value)) addNamespace(group, value.text)
-          else if (ts.isObjectLiteralExpression(value)) {
-            for (const sub of value.properties) {
-              if (ts.isSpreadAssignment(sub) && ts.isIdentifier(sub.expression)) addNamespace(group, sub.expression.text)
-              else if (ts.isShorthandPropertyAssignment(sub)) actions.add(`${group}.${sub.name.text}`)
-              else if (ts.isPropertyAssignment(sub)) {
-                const method = propKey(sub.name)
-                if (method) actions.add(`${group}.${method}`)
-              }
-            }
-          }
-        }
+        found = init
+        return
       }
     }
     ts.forEachChild(node, visit)
   }
   visit(ast)
+  return found
+}
+
+function modulePropertyEntry(prop) {
+  if (ts.isShorthandPropertyAssignment(prop)) return { group: prop.name.text, value: prop.name }
+  if (ts.isPropertyAssignment(prop)) {
+    const group = propKey(prop.name)
+    return group ? { group, value: unwrap(prop.initializer) } : null
+  }
+  return null
+}
+
+function addNamespaceExports(repository, namespaceImports, exportCache, actions, group, ident) {
+  const target = namespaceImports.get(ident)
+  if (!target) return
+  for (const name of exportedSymbols(repository, target, exportCache)) actions.add(`${group}.${name}`)
+}
+
+function addInlineMethods(group, obj, addNamespace, actions) {
+  for (const sub of obj.properties) {
+    if (ts.isSpreadAssignment(sub) && ts.isIdentifier(sub.expression)) {
+      addNamespace(group, sub.expression.text)
+    } else if (ts.isShorthandPropertyAssignment(sub)) {
+      actions.add(`${group}.${sub.name.text}`)
+    } else if (ts.isPropertyAssignment(sub)) {
+      const method = propKey(sub.name)
+      if (method) actions.add(`${group}.${method}`)
+    }
+  }
+}
+
+/** Static AST inspection of `lib/desktop-rpc/registry.ts` (avoids server-only/DB imports). */
+export function readRegistryActions(repository) {
+  const registryFile = join(repository, 'lib/desktop-rpc/registry.ts')
+  const ast = ts.createSourceFile(registryFile, readFileSync(registryFile, 'utf8'), ts.ScriptTarget.Latest, true)
+  const namespaceImports = collectNamespaceImports(repository, registryFile, ast)
+  const modulesObject = findModulesObject(ast)
+  const actions = new Set()
+  if (!modulesObject) return actions
+  const exportCache = new Map()
+  const addNamespace = (group, ident) => addNamespaceExports(repository, namespaceImports, exportCache, actions, group, ident)
+  for (const prop of modulesObject.properties) {
+    const entry = modulePropertyEntry(prop)
+    if (!entry?.value) continue
+    if (ts.isIdentifier(entry.value)) addNamespace(entry.group, entry.value.text)
+    else if (ts.isObjectLiteralExpression(entry.value)) addInlineMethods(entry.group, entry.value, addNamespace, actions)
+  }
   return actions
 }
 
@@ -128,6 +145,7 @@ function isOptionalSchema(schema) {
   if (!def) return false
   if (def.type === 'optional' || def.type === 'default' || def.type === 'prefault' || def.type === 'catch') return true
   if (def.type === 'pipe') return isOptionalSchema(def.in)
+  if (def.type === 'readonly') return isOptionalSchema(def.innerType)
   if (def.type === 'union') return def.options.some(isOptionalSchema)
   return false
 }
@@ -137,6 +155,7 @@ function acceptedArities(schema) {
   const def = schema?._zod?.def
   if (!def) return []
   if (def.type === 'pipe') return acceptedArities(def.in)
+  if (def.type === 'readonly') return acceptedArities(def.innerType)
   if (def.type === 'union') return def.options.flatMap(acceptedArities)
   if (def.type === 'tuple') {
     const items = def.items ?? []
@@ -151,75 +170,122 @@ function acceptsArity(schema, count) {
   return acceptedArities(schema).some(({ min, max }) => count >= min && count <= max)
 }
 
+function formatRange({ min, max }) {
+  if (min === max) return String(min)
+  if (max === Infinity) return `${min}+`
+  return `${min}..${max}`
+}
+
 function formatArities(ranges) {
-  return ranges.map(({ min, max }) => (min === max ? String(min) : max === Infinity ? `${min}+` : `${min}..${max}`)).join(' | ')
+  return ranges.map(formatRange).join(' | ')
 }
 
-function collectConsts(ast) {
-  const decls = new Map()
-  const visit = node => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      ts.isVariableDeclarationList(node.parent) &&
-      node.parent.flags & ts.NodeFlags.Const
-    ) {
-      const list = decls.get(node.name.text) ?? []
-      list.push(node)
-      decls.set(node.name.text, list)
+function bindingBindsName(binding, name) {
+  if (!binding) return false
+  if (ts.isIdentifier(binding)) return binding.text === name
+  if (ts.isObjectBindingPattern(binding)) return binding.elements.some(el => bindingBindsName(el.name, name))
+  if (ts.isArrayBindingPattern(binding)) {
+    return binding.elements.some(el => ts.isBindingElement(el) && bindingBindsName(el.name, name))
+  }
+  return false
+}
+
+function importBindsName(stmt, name) {
+  const clause = stmt.importClause
+  if (!clause || clause.isTypeOnly) return false
+  if (clause.name?.text === name) return true
+  const bindings = clause.namedBindings
+  if (!bindings) return false
+  if (ts.isNamespaceImport(bindings)) return bindings.name.text === name
+  return bindings.elements.some(el => !el.isTypeOnly && el.name.text === name)
+}
+
+function isStatementScope(node) {
+  return ts.isBlock(node) || ts.isSourceFile(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)
+}
+
+function lookupInStatementList(statements, name, atPos) {
+  let matched = null
+  for (const stmt of statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) return { shadowed: true, initializer: null }
+    if (ts.isClassDeclaration(stmt) && stmt.name?.text === name) return { shadowed: true, initializer: null }
+    if (ts.isImportDeclaration(stmt) && importBindsName(stmt, name)) return { shadowed: true, initializer: null }
+    if (!ts.isVariableStatement(stmt)) continue
+    const isConst = Boolean(stmt.declarationList.flags & ts.NodeFlags.Const)
+    for (const decl of stmt.declarationList.declarations) {
+      if (!bindingBindsName(decl.name, name)) continue
+      if (isConst && ts.isIdentifier(decl.name) && decl.initializer && decl.pos < atPos) {
+        matched = decl.initializer
+      } else {
+        return { shadowed: true, initializer: null }
+      }
     }
-    ts.forEachChild(node, visit)
   }
-  visit(ast)
-  return decls
+  return matched ? { shadowed: false, initializer: matched } : null
 }
 
-function resolveConst(name, atNode, decls) {
-  const candidates = decls.get(name)
-  if (!candidates?.length) return null
+function scopeShadowsName(scope, name) {
+  if (ts.isFunctionLike(scope)) {
+    return scope.parameters.some(param => bindingBindsName(param.name, name))
+  }
+  if (ts.isCatchClause(scope)) {
+    return bindingBindsName(scope.variableDeclaration?.name, name)
+  }
+  if (ts.isForStatement(scope) || ts.isForOfStatement(scope) || ts.isForInStatement(scope)) {
+    if (scope.initializer && ts.isVariableDeclarationList(scope.initializer)) {
+      return scope.initializer.declarations.some(decl => bindingBindsName(decl.name, name))
+    }
+  }
+  return false
+}
+
+/** Resolve a `const` identifier strictly within enclosing lexical scopes, stopping on any shadowing binding. */
+function resolveConst(name, atNode) {
   for (let scope = atNode.parent; scope; scope = scope.parent) {
-    const scoped = candidates.filter(decl => decl.parent?.parent?.parent === scope && decl.pos < atNode.pos)
-    if (scoped.length) return scoped.at(-1).initializer
-  }
-  return candidates.filter(decl => decl.pos < atNode.pos).at(-1)?.initializer ?? null
-}
-
-function resolveActionNames(node, decls, seen = new Set()) {
-  const current = unwrap(node)
-  if (!current) return null
-  if (ts.isStringLiteralLike(current)) return [current.text]
-  if (ts.isConditionalExpression(current)) {
-    const left = resolveActionNames(current.whenTrue, decls, new Set(seen))
-    const right = resolveActionNames(current.whenFalse, decls, new Set(seen))
-    return left && right ? [...left, ...right] : null
-  }
-  if (ts.isIdentifier(current) && !seen.has(current.text)) {
-    const init = resolveConst(current.text, current, decls)
-    if (init) return resolveActionNames(init, decls, new Set(seen).add(current.text))
+    if (scopeShadowsName(scope, name)) return null
+    if (!isStatementScope(scope)) continue
+    const hit = lookupInStatementList(scope.statements, name, atNode.pos)
+    if (!hit) continue
+    return hit.shadowed ? null : hit.initializer
   }
   return null
 }
 
-function resolveArrayNodes(node, decls, seen = new Set()) {
+function resolveActionNames(node, seen = new Set()) {
+  const current = unwrap(node)
+  if (!current) return null
+  if (ts.isStringLiteralLike(current)) return [current.text]
+  if (ts.isConditionalExpression(current)) {
+    const left = resolveActionNames(current.whenTrue, new Set(seen))
+    const right = resolveActionNames(current.whenFalse, new Set(seen))
+    return left && right ? [...left, ...right] : null
+  }
+  if (ts.isIdentifier(current) && !seen.has(current.text)) {
+    const init = resolveConst(current.text, current)
+    if (init) return resolveActionNames(init, new Set(seen).add(current.text))
+  }
+  return null
+}
+
+function resolveArrayNodes(node, seen = new Set()) {
   const current = unwrap(node)
   if (!current) return []
   if (ts.isArrayLiteralExpression(current)) return [current]
   if (ts.isConditionalExpression(current)) {
     return [
-      ...resolveArrayNodes(current.whenTrue, decls, new Set(seen)),
-      ...resolveArrayNodes(current.whenFalse, decls, new Set(seen)),
+      ...resolveArrayNodes(current.whenTrue, new Set(seen)),
+      ...resolveArrayNodes(current.whenFalse, new Set(seen)),
     ]
   }
   if (ts.isIdentifier(current) && !seen.has(current.text)) {
-    const init = resolveConst(current.text, current, decls)
-    if (init) return resolveArrayNodes(init, decls, new Set(seen).add(current.text))
+    const init = resolveConst(current.text, current)
+    if (init) return resolveArrayNodes(init, new Set(seen).add(current.text))
   }
   return []
 }
 
-function resolveTupleArities(node, decls) {
-  const arrays = resolveArrayNodes(node, decls)
+function resolveTupleArities(node) {
+  const arrays = resolveArrayNodes(node)
   if (!arrays.length) return null
   const arities = []
   for (const array of arrays) {
@@ -256,25 +322,34 @@ function isRpcInvocation(node, bindings) {
   return false
 }
 
-function extractReadBatchEntries(argsArg, decls, mod, calls) {
-  for (const outer of resolveArrayNodes(argsArg, decls)) {
+function readBatchEntryFields(obj) {
+  let actionExpr = null
+  let nestedArgsExpr = null
+  for (const prop of obj.properties) {
+    if (ts.isShorthandPropertyAssignment(prop)) {
+      if (prop.name.text === 'action') actionExpr = prop.name
+      else if (prop.name.text === 'args') nestedArgsExpr = prop.name
+    } else if (ts.isPropertyAssignment(prop)) {
+      const key = propKey(prop.name)
+      if (key === 'action') actionExpr = prop.initializer
+      else if (key === 'args') nestedArgsExpr = prop.initializer
+    }
+  }
+  return { actionExpr, nestedArgsExpr }
+}
+
+function extractReadBatchEntries(argsArg, mod, calls) {
+  for (const outer of resolveArrayNodes(argsArg)) {
     if (outer.elements.length !== 1 || ts.isSpreadElement(outer.elements[0])) continue
-    for (const batch of resolveArrayNodes(outer.elements[0], decls)) {
+    for (const batch of resolveArrayNodes(outer.elements[0])) {
       for (const entry of batch.elements) {
         const obj = unwrap(entry)
         if (!obj || !ts.isObjectLiteralExpression(obj)) continue
-        let actionExpr = null
-        let nestedArgsExpr = null
-        for (const prop of obj.properties) {
-          if (!ts.isPropertyAssignment(prop)) continue
-          const key = propKey(prop.name)
-          if (key === 'action') actionExpr = prop.initializer
-          else if (key === 'args') nestedArgsExpr = prop.initializer
-        }
+        const { actionExpr, nestedArgsExpr } = readBatchEntryFields(obj)
         if (!actionExpr) continue
         const line = mod.ast.getLineAndCharacterOfPosition(obj.getStart(mod.ast)).line + 1
-        const actions = resolveActionNames(actionExpr, decls)
-        const arities = nestedArgsExpr ? resolveTupleArities(nestedArgsExpr, decls) : null
+        const actions = resolveActionNames(actionExpr)
+        const arities = nestedArgsExpr ? resolveTupleArities(nestedArgsExpr) : null
         calls.push({ file: mod.name, line, actions, arities })
       }
     }
@@ -288,16 +363,15 @@ export function scanRendererRpcCalls(graph) {
     if (mod.name.endsWith('packages/client/src/transport.ts')) continue
     const bindings = transportRpcBindings(mod)
     if (!bindings.direct.size && !bindings.namespaces.size) continue
-    const decls = collectConsts(mod.ast)
     const visit = node => {
       if (isRpcInvocation(node, bindings)) {
         const [, actionArg, argsArg] = node.arguments
         const line = mod.ast.getLineAndCharacterOfPosition(node.getStart(mod.ast)).line + 1
-        const actions = resolveActionNames(actionArg, decls)
-        const arities = resolveTupleArities(argsArg, decls)
+        const actions = resolveActionNames(actionArg)
+        const arities = resolveTupleArities(argsArg)
         calls.push({ file: mod.name, line, actions, arities })
         if (actions?.includes('desktop.readBatch') && argsArg) {
-          extractReadBatchEntries(argsArg, decls, mod, calls)
+          extractReadBatchEntries(argsArg, mod, calls)
         }
       }
       ts.forEachChild(node, visit)
