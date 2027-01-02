@@ -40,43 +40,6 @@
       "29fb9861c4841c1a48ea8742": 1
     }
   },
-  "lib/account-deletions-due.ts": {
-    "fingerprints": {
-      "9729df3db4d00bea8c55fbe8": 1
-    }
-  },
-  "lib/account/cloud-cleanup.ts": {
-    "fingerprints": {
-      "800fe2079ad7a4e7bc1466b0": 1
-    }
-  },
-  "lib/account/delete.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 3,
-      "0f50505ce224077f07404b3e": 1,
-      "10b8ecc0d7ffa69355fc2ad9": 1,
-      "250c753ea2cdea1da3d4760c": 1,
-      "2773bb55aacf5bfde055b60f": 1,
-      "47203311ab42d8329782297c": 1,
-      "4df6f44c825ba2401aca4c58": 1,
-      "5b56bd1e9fd717008d56a71c": 1,
-      "6c2329e3ffdcdbd57e80d935": 1,
-      "6cfffdd4d4297b0d2d973810": 1,
-      "83d9b06a257da648d88e62af": 2,
-      "94b0b0854ec80f037b957e46": 1,
-      "ad427b4bd70376f77b5a023d": 1,
-      "adf127669440d6bef53bb951": 1,
-      "bb3ad4c8600f70c13ef67f5f": 1,
-      "f517f93bf242021c15e04169": 1,
-      "f94231d588c98afe1ce1c6b6": 1
-    }
-  },
-  "lib/account/export.ts": {
-    "fingerprints": {
-      "0f50505ce224077f07404b3e": 1,
-      "10b8ecc0d7ffa69355fc2ad9": 1
-    }
-  },
   "lib/agent-kit/live-eval.ts": {
     "fingerprints": {
       "8d1929cb32aceb3eb68b7a8e": 1
@@ -96,28 +59,6 @@
     "fingerprints": {
       "8d1929cb32aceb3eb68b7a8e": 1,
       "a3282419869a6cfa2e966882": 1
-    }
-  },
-  "lib/agent-tool-approval/local-cloud-issuer.ts": {
-    "fingerprints": {
-      "d4b9a8d8c8eeacaf489ede03": 1
-    }
-  },
-  "lib/agent-tool-approval/policy-store.ts": {
-    "fingerprints": {
-      "223ea9ad65d4673e96acf941": 1,
-      "23903c8707ffce932f95d28a": 1,
-      "2ebd390659b4c79f5c60bb9d": 1,
-      "5dad4e8a412bbc8f1b05da10": 1
-    }
-  },
-  "lib/agent-tool-approval/store.ts": {
-    "fingerprints": {
-      "13266000453a2bc37b06544a": 2,
-      "38633de0d7dc27f49da99c91": 1,
-      "83ba86f1caf46b0294bdd51e": 1,
-      "f7bb835159e0ff2313ad3817": 1,
-      "fcf70c00c5b2dc8770fa5865": 1
     }
   },
   "lib/artifacts/run-submissions.ts": {
@@ -163,19 +104,6 @@
     "fingerprints": {
       "b4d3b735f39e63704d92d70b": 1,
       "d0af3c3a66e6da9d81afb4c9": 1
-    }
-  },
-  "lib/chat-attachments/store.ts": {
-    "fingerprints": {
-      "1e40d757c5387cea9323211d": 1,
-      "33d1df3fb069465717c43f0d": 1,
-      "686d565887fb78455fee4c77": 1,
-      "6a5b0d2e94b8f6539aadb819": 1,
-      "894e23199f9ea7d22f720146": 1,
-      "8d1929cb32aceb3eb68b7a8e": 1,
-      "da043754e5dcfa92effa5731": 1,
-      "e5a5061b04b8ffcaf2764c83": 1,
-      "f39b4c85f9909ceda00813ec": 1
     }
   },
   "lib/cloud-computer/browser-authority.ts": {
@@ -471,15 +399,6 @@
     "fingerprints": {
       "452e09c2ce21c34de92e3d4d": 1,
       "6c9eb45e55a3cec3087ca1a7": 1
-    }
-  },
-  "lib/device-link.ts": {
-    "fingerprints": {
-      "0abb189e96ee789408b91a3d": 1,
-      "547841fb412bc56b0be8b164": 1,
-      "5c446c7e45058d239a957d6a": 1,
-      "d24fbb0f865f19de3bf2b506": 1,
-      "e64e79f289bea50e2c6b9915": 1
     }
   },
   "lib/device-mailbox-notices.ts": {
@@ -1015,20 +934,6 @@
       "e5743f60e04397b8f3e38cf2": 1
     }
   },
-  "lib/session-mailbox.ts": {
-    "fingerprints": {
-      "1a20419ad322ac1e493a85a5": 1,
-      "255eca0c9106f89f86a61d7b": 1,
-      "3d4d60570987819786cb6aaf": 1,
-      "4baced6a14c0b60faddfa3b4": 1,
-      "596837ceb53348d8a7ebe326": 1,
-      "a6abb1637f3d155794e0d728": 1,
-      "ac55a0afe5b8088a8dbdc2af": 1,
-      "d46adeaf3da9bfd23a0dd19d": 1,
-      "def72ae625d1d7e3e23e6fed": 1,
-      "ec4457e7ca2946ff3d4e3875": 1
-    }
-  },
   "lib/settings/delete-threads.ts": {
     "fingerprints": {
       "3812ab128a30e96ec531a0f1": 1
@@ -1144,13 +1049,6 @@
       "2f86ad2fcecab038e8141c63": 1
     }
   },
-  "lib/thread-title-server.ts": {
-    "fingerprints": {
-      "599d7c960ffad97136add151": 3,
-      "85cc85d1ade9d7d62a170923": 1,
-      "c99680090ccecc239c2e739a": 4
-    }
-  },
   "lib/thread-title.ts": {
     "fingerprints": {
       "365e122f08dfd84b7b1a5e30": 2,
@@ -1165,16 +1063,6 @@
   "lib/thread-workspace.ts": {
     "fingerprints": {
       "bcac5d9113fd876160e33ba2": 1
-    }
-  },
-  "lib/tokens/scope.ts": {
-    "fingerprints": {
-      "114ecc29e8d0502a0dca6b25": 1,
-      "181d2d3ec21aa745f2183ec1": 1,
-      "a2faaf7d7e793c1a35bed12f": 1,
-      "d91241b9aa1b5dcff6233077": 1,
-      "dc1b57ba11ba8fe5065979a1": 1,
-      "faa75af7841b0513810df0e2": 1
     }
   },
   "lib/ui-preferences.ts": {

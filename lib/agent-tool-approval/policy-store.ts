@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto'
+import { sql } from 'drizzle-orm'
 import type { Pool, PoolClient } from 'pg'
 import type { JSONContent } from '@tiptap/core'
 import { z } from 'zod'
 import { defaultRunPolicy, legacyApprovalModeSchema, networkAllowSchema, runPolicySchema, storedPermissionsSchema, type RunPolicy } from '@mikka/protocol/agent-policy'
 import { runGitIdentitySchema, type RunGitIdentity } from '@mikka/protocol/device'
+import { agentRuns, bots, issues } from '@/lib/db/schema'
+import { querySql } from '@/lib/primitives/pg-sql'
 import { resolveSettingValue } from '@/lib/settings/registry'
 import { intersectRunPolicy } from '../run-assignment-policy'
 import type { MailboxTransactionLease, MailboxTransactionGuard } from '@/lib/mailbox-transaction-guard'
@@ -47,9 +50,9 @@ async function cliHierarchy(task: CliTaskScope, frozenHierarchy: unknown): Promi
 export async function lockCliTaskScope(tx: PoolClient, userId: string, issueId: string): Promise<CliTaskScope> {
   // Authority needs the complete metadata schema, never the document body.
   // Preserve non-object roots so malformed/null content keeps its old behavior.
-  const { rows: [task] } = await tx.query<CliTaskRow>(`SELECT "workspaceId","ownershipState","scopeVersion",
+  const { rows: [task] } = await querySql<CliTaskRow>(tx, sql`SELECT "workspaceId","ownershipState","scopeVersion",
     CASE WHEN jsonb_typeof(content)='object' THEN jsonb_build_object('attrs',content->'attrs') ELSE content END AS content
-    FROM issues WHERE id=$1`, [issueId])
+    FROM ${issues} WHERE id=${issueId}`)
   return validateCliTaskScope(userId, issueId, task, tx)
 }
 
@@ -96,7 +99,7 @@ function fullAccessRunPolicy(): RunPolicy {
 export async function lockCliAgentPolicy(tx: PoolClient, userId: string, agentId: string, botId: string | null, task?: CliTaskScope, runWorkspaceId?: string) {
   let workspaceId: string | null = null
   if (botId) {
-    const bot = await tx.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2 FOR SHARE', [botId,userId])
+    const bot = await querySql<{ workspaceId: string }>(tx, sql`SELECT "workspaceId" FROM ${bots} WHERE id=${botId} AND "ownerId"=${userId} FOR SHARE`)
     if (!bot.rows[0]) throw new Error('agentPolicyUnavailable')
     workspaceId = bot.rows[0].workspaceId
   }
@@ -194,10 +197,10 @@ export async function lockCliRunPolicy(
 ) {
   // Policy must precede Factory/task/run locks. Read the task with the run,
   // then freeze any new hierarchy only after acquiring the policy locks.
-  const result = await tx.query<CliTaskRow & { botId: string | null; agentId: string; issueId: string | null; runWorkspaceId: string | null; policyCeiling: unknown; hierarchy: unknown }>(`SELECT "botId","agentId","issueId",r."agentDefinition"->'policyCeiling' AS "policyCeiling",
+  const result = await querySql<CliTaskRow & { botId: string | null; agentId: string; issueId: string | null; runWorkspaceId: string | null; policyCeiling: unknown; hierarchy: unknown }>(tx, sql`SELECT "botId","agentId","issueId",r."agentDefinition"->'policyCeiling' AS "policyCeiling",
     r.cli_policy_hierarchy AS hierarchy,r."workspaceId" AS "runWorkspaceId",i."workspaceId",i."ownershipState",i."scopeVersion",
     CASE WHEN jsonb_typeof(i.content)='object' THEN jsonb_build_object('attrs',i.content->'attrs') ELSE i.content END AS content
-    FROM agent_runs r LEFT JOIN issues i ON i.id=r."issueId" WHERE r.id=$1 AND r."userId"=$2`, [runId,userId])
+    FROM ${agentRuns} r LEFT JOIN ${issues} i ON i.id=r."issueId" WHERE r.id=${runId} AND r."userId"=${userId}`)
   const run = result.rows[0]
   if (!run?.runWorkspaceId) throw new Error('agentPolicyUnavailable')
   const task = run.issueId ? await validateCliTaskScope(userId,run.issueId,run,tx) : undefined
@@ -209,8 +212,9 @@ export async function lockCliRunPolicy(
   if (options.freezeHierarchy !== false && task?.hierarchy && run.hierarchy == null) {
     // Concurrent first readers may agree on the snapshot, but one may never
     // overwrite a different admitted hierarchy after waiting on the row lock.
-    const frozen = await tx.query(`UPDATE agent_runs SET cli_policy_hierarchy=$3 WHERE id=$1 AND "userId"=$2
-      AND (cli_policy_hierarchy IS NULL OR cli_policy_hierarchy=$3::jsonb) RETURNING id`, [runId,userId,task.hierarchy])
+    const serialized = JSON.stringify(task.hierarchy)
+    const frozen = await querySql(tx, sql`UPDATE ${agentRuns} SET cli_policy_hierarchy=${serialized}::jsonb WHERE id=${runId} AND "userId"=${userId}
+      AND (cli_policy_hierarchy IS NULL OR cli_policy_hierarchy=${serialized}::jsonb) RETURNING id`)
     if (!frozen.rowCount) throw new Error('agentPolicyChanged')
   }
   const gitIdentity = options.includeGitIdentity ? await readRunGitIdentity(tx, userId, run.runWorkspaceId) : undefined
