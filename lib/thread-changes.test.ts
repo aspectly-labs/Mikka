@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { RUN_CHECKPOINT_TURN_MAX_INFLATED } from '@mikka/protocol/device'
 import { createSecretMasker, identityMasker } from './secrets/mask'
-import { prepareTurnPatch, readTurnPatch, scopedTurnFiles, turnFiles } from './thread-turn-patch'
+import { prepareTurnPatch, readTurnPatch, scopedRepositoryChanges, turnFiles } from './thread-turn-patch'
 import { parseUnifiedDiff } from './thread-changes'
 
 const DIFF = `diff --git a/app/pricing/components/pricing-table.tsx b/app/pricing/components/pricing-table.tsx
@@ -200,15 +200,16 @@ test('a conversation never uses hidden files, a malformed patch, or a cumulative
 
 test('reported files keep distinct frozen repository identities and never resolve outside the selection', () => {
   const keys = ['v2/github.com/team/one', 'v2/github.com/team/two']
-  assert.deepEqual(scopedTurnFiles(keys, ['team/one/README', 'team/two/README']),
-    keys.map(repositoryKey => ({ repositoryKey, path: 'README', status: 'modified', committed: false })))
-  assert.deepEqual(scopedTurnFiles(keys, []), [])
+  assert.deepEqual(scopedRepositoryChanges(keys, undefined, ['team/one/README', 'team/two/README']), {
+    files: keys.map(repositoryKey => ({ repositoryKey, path: 'README', status: 'modified', committed: false })),
+    unavailable: [],
+  })
+  assert.deepEqual(scopedRepositoryChanges(keys, undefined, []), { files: [], unavailable: [] })
   for (const value of [null, ['team/one-other/README'], ['team/one/../two/README'], ['team/one/.env'], ['README']])
-    assert.equal(scopedTurnFiles(keys, value), null)
+    assert.equal(scopedRepositoryChanges(keys, undefined, value), null)
 })
 
-test('structured repositoryChanges preserves real git statuses and partial unavailable failures', async () => {
-  const { scopedRepositoryChanges } = await import('./thread-turn-patch')
+test('structured repositoryChanges preserves real git statuses and partial unavailable failures', () => {
   const keys = ['v2/github.com/team/one', 'v2/github.com/team/two']
   assert.deepEqual(
     scopedRepositoryChanges(keys, {

@@ -2,13 +2,13 @@ import { isTerminalRunState } from '@mikka/protocol'
 import type { ThreadCheckoutCommand } from '@mikka/protocol/device'
 import { checkoutEnvironmentRepositories, prepareThreadRepositories } from './environment-repositories'
 import type { Logger } from './log'
-import type { RepositoryStore } from './repositories'
+import type { RepositoryCache } from './repositories'
 import type { RunAssignment, ServerLink } from './server-link'
 import type { WorktreeManager } from './worktrees'
 
 export interface ThreadCheckoutDeps {
   worktrees: () => WorktreeManager
-  repositories: () => RepositoryStore
+  repositories: () => RepositoryCache
   link: () => ServerLink
   log: () => Logger
   lifetimeSignal: AbortSignal
@@ -84,11 +84,11 @@ export function hasNonTerminalThreadRun(runs: ReadonlyArray<{ threadId?: string;
 }
 
 export function prepareRunEnvironmentRepositories(
-  deps: { worktrees: WorktreeManager; repositories: RepositoryStore; link: ServerLink; deviceId: () => string | undefined },
+  deps: { worktrees: WorktreeManager; repositories: RepositoryCache; link: ServerLink; deviceId: () => string | undefined },
   assignment: RunAssignment,
   root: string,
   signal: AbortSignal,
-  existing?: boolean,
+  existing = false,
 ) {
   const repositories = assignment.projectEnvironment!.startupRepositories!
   const readToken = async (key: string) => {

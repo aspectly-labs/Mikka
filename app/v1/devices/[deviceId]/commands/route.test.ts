@@ -23,10 +23,12 @@ mock.module(new URL('../../../../../lib/coding-workspace/requests.ts', import.me
 const pendingDeviceCommands = mock.fn(async (_id: string, _completed: string[]) => [{ id: 'update-command', kind: 'update' }])
 const pendingMcpChecks = mock.fn(async (_userId: string, _deviceId: string): Promise<McpDeviceCheckCommand[]> => [])
 const readPendingThreadCheckout = mock.fn(async (_pool: unknown, _actor: { ownerId: string; deviceId: string }): Promise<ThreadCheckoutCommand | null> => null)
+const ackThreadCheckout = mock.fn(async (_pool: unknown, _params: { ownerId: string; deviceId: string; attemptId: string; state: 'ready' | 'failed' }) => ({ updated: true, hasMorePending: false }))
 mock.module(new URL('../../../../../lib/plugins/runtime.ts', import.meta.url).href, { namedExports: { mcpDeviceChecks: { pending: pendingMcpChecks } } })
 mock.module(new URL('../../../../../lib/device-management.ts', import.meta.url).href, { namedExports: { pendingDeviceCommands } })
-mock.module(new URL('../../../../../lib/threads/thread-checkout.ts', import.meta.url).href, { namedExports: { readPendingThreadCheckout } })
+mock.module(new URL('../../../../../lib/threads/thread-checkout.ts', import.meta.url).href, { namedExports: { readPendingThreadCheckout, ackThreadCheckout } })
 const authenticateDevice = mock.fn(async () => ({ userId: 'owner', tokenId: 'token' }) as object | null)
+const ackCommands = mock.fn(async (_deviceId: string, _delivered: string[], _refused?: string[]) => {})
 const ownsDevice = mock.fn(async () => ({ id: 'device-1', enabled: true }) as object | null)
 const tokenActsAsDevice = mock.fn(async (_caller: { userId: string; tokenId: string }, _deviceId: string) => true)
 type Work = { commands: unknown[]; queuedRuns: string[] }
@@ -50,17 +52,21 @@ mock.module(new URL('../../../../../lib/device-route.ts', import.meta.url).href,
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteResponse: Response } })
 
 let GET: typeof import('./route')['GET']
+let POST_ACK: typeof import('./ack/route')['POST']
 before(async () => {
   mock.module(new URL('../../../../../lib/daemon-release.ts', import.meta.url).href, {
     namedExports: { daemonVersions },
   })
   mock.module(new URL('../../../../../lib/device-link.ts', import.meta.url).href, {
-    namedExports: { authenticateDevice, deviceMayHaveWork, deviceWork, ownsDevice, tokenActsAsDevice },
+    namedExports: { ackCommands, authenticateDevice, deviceMayHaveWork, deviceWork, ownsDevice, tokenActsAsDevice },
   })
   GET = (await import('./route')).GET
+  POST_ACK = (await import('./ack/route')).POST
 })
 after(() => mock.restoreAll())
 beforeEach(() => {
+  ackCommands.mock.resetCalls()
+  ackThreadCheckout.mock.resetCalls()
   authenticateDevice.mock.resetCalls()
   authenticateDevice.mock.mockImplementation(async () => ({ userId: 'owner', tokenId: 'token' }))
   ownsDevice.mock.resetCalls()
@@ -347,4 +353,35 @@ test('threadCheckout delivery requires capability header, enabled local device, 
   assert.deepEqual(readPendingThreadCheckout.mock.calls[0].arguments[1], { ownerId: 'owner', deviceId: 'device-1' })
   assert.equal(deviceMayHaveWork.mock.calls.at(-1)?.arguments[2]?.threadWorktrees, true)
   assert.equal(logs[0]?.outcome, 'work')
+})
+
+test('POST /commands/ack rejects threadCheckout receipts from disabled, scoped, removing, or unpaired devices', async () => {
+  const attemptId = '10000000-0000-4000-8000-000000000001'
+  const ackRequest = () => new Request('https://preview.example.test/mikka/v1/devices/device-1/commands/ack', {
+    method: 'POST',
+    headers: { 'x-mikka-client-version': '0.0.456', 'content-type': 'application/json' },
+    body: JSON.stringify({ delivered: [], threadCheckout: { attemptId, state: 'ready' } }),
+  })
+
+  ownsDevice.mock.mockImplementationOnce(async () => ({ id: 'device-1', enabled: false }))
+  assert.equal((await POST_ACK(ackRequest(), params)).status, 403)
+  assert.equal(ackThreadCheckout.mock.callCount(), 0)
+
+  authenticateDevice.mock.mockImplementationOnce(async () => ({ userId: 'owner', tokenId: 'token', scopeDeviceId: 'device-1' }))
+  assert.equal((await POST_ACK(ackRequest(), params)).status, 403)
+  assert.equal(ackThreadCheckout.mock.callCount(), 0)
+
+  authenticateDevice.mock.mockImplementationOnce(async () => ({ userId: 'owner', tokenId: 'token', removingDeviceId: 'device-1' }))
+  assert.equal((await POST_ACK(ackRequest(), params)).status, 403)
+  assert.equal(ackThreadCheckout.mock.callCount(), 0)
+
+  tokenActsAsDevice.mock.mockImplementationOnce(async () => false)
+  assert.equal((await POST_ACK(ackRequest(), params)).status, 403)
+  assert.equal(ackThreadCheckout.mock.callCount(), 0)
+
+  assert.equal((await POST_ACK(ackRequest(), params)).status, 204)
+  assert.equal(ackThreadCheckout.mock.callCount(), 1)
+  assert.deepEqual(ackThreadCheckout.mock.calls[0].arguments[1], {
+    ownerId: 'owner', deviceId: 'device-1', attemptId, state: 'ready',
+  })
 })

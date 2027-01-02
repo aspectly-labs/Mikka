@@ -3792,7 +3792,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "7360ea0d02c213d9b542d229c20ff4f3d27fbec64347d16ee23f3d5799bd322a"
+      "sourceHash": "982cd532c2a8b8304e717d0a65feead119c78d8c0718249d1fdc92c5f05a89fe"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/coordinator",

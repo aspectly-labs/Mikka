@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -558,4 +558,15 @@ it('refuses to silently recreate a deleted thread worktree when checkoutReady is
     expect(f.completion()?.stopReason).toBe('error')
     expect(f.deps.journal.get(f.runId)?.error).toContain('Original thread repository is unavailable')
   } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it('rejects an existing empty thread worktree directory lacking .git without leaking host paths', async () => {
+  const repo = await makeRepo(), threadId = crypto.randomUUID(), url = 'https://github.com/org/first.git'
+  const root = tempDir('wt-empty-')
+  const worktrees = new WorktreeManager(root)
+  const dir = worktrees.threadWorktree(threadId, url)
+  mkdirSync(dir, { recursive: true })
+  await expect(
+    worktrees.prepareThreadWorktree(threadId, url, repo, 'main', false, new AbortController().signal),
+  ).rejects.toThrow(/^Invalid thread worktree$/)
 })

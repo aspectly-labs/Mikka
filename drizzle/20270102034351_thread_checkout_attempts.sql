@@ -16,3 +16,4 @@ CREATE TABLE thread_checkout_attempts (
 );
 CREATE UNIQUE INDEX thread_checkout_one_pending_per_thread ON thread_checkout_attempts (thread_id) WHERE state = 'pending';
 CREATE INDEX thread_checkout_device_queue ON thread_checkout_attempts (device_id, created_at, attempt_id) WHERE state = 'pending';
+CREATE INDEX thread_checkout_ready_lookup ON thread_checkout_attempts (thread_id, device_id, settled_at DESC) WHERE state = 'ready';

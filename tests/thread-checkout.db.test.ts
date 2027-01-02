@@ -45,6 +45,21 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
       },
     },
   })
+  const { tokenWorkspace } = await import('../lib/tokens/principal')
+  let httpSession: { userId: string; workspaceId: string } | null = null
+  const apiAuthMod = await import('../lib/api-auth')
+  mock.module('../lib/api-auth', {
+    namedExports: {
+      ...apiAuthMod,
+      getApiSession: async () => {
+        if (!httpSession) return null
+        const user = { id: httpSession.userId, email: `${httpSession.userId}@example.test`, name: 'Checkout Owner', image: null }
+        Object.defineProperty(user, tokenWorkspace, { value: httpSession.workspaceId })
+        return { user, tokenWorkspaceId: httpSession.workspaceId }
+      },
+      apiWorkspaceAllowed: () => true,
+    },
+  })
 
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
@@ -56,11 +71,11 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
   const { authenticateDevice, hashDeviceToken, issueDeviceToken, linkDeviceToken } = await import('../lib/device-link')
   const { applyDeviceSessionReport } = await import('../lib/device-session')
   const { removeOwnedDevice } = await import('../lib/device-removal')
+  const { ackThreadCheckout } = await import('../lib/threads/thread-checkout')
   const { startFactoryThreadWithAttempt } = await import('../lib/threads/foreman-intake')
   const { deviceModelMenu } = await import('../lib/threads/device-models')
   const { saveEnvironment, saveWorkspaceRepositoryPolicy } = await import('../lib/project-resources/store')
-  const { readThreadTouchedFiles } = await import('../lib/cloud-computer/thread-files')
-  const { ComputerError } = await import('../lib/computer/store')
+  const { threadFilesRoute } = await import('../lib/cloud-computer/thread-files')
   const { seedWorkRun } = await import('./support/workspace-admin-db')
 
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
@@ -403,6 +418,20 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
     await mintCheckoutToken(p.deviceId, other.token,
       `checkoutAttempt=${d.attemptId}&startupRepository=${encodeURIComponent(repoAKey)}`, 403)
 
+    // Disabled local device cannot ack threadCheckout (403 on route and no-op in DB CTE).
+    await pool.query('UPDATE devices SET enabled=false WHERE id=$1', [p.deviceId])
+    try {
+      await ackCheckout(p.deviceId, p.token, d.attemptId, 'ready', 403)
+      assert.deepEqual(
+        await ackThreadCheckout(pool, { ownerId: p.id, deviceId: p.deviceId, attemptId: d.attemptId, state: 'ready' }),
+        { updated: false, hasMorePending: false },
+      )
+      const { rows: [stillPending] } = await pool.query('SELECT state FROM thread_checkout_attempts WHERE attempt_id=$1', [d.attemptId])
+      assert.equal(stillPending.state, 'pending')
+    } finally {
+      await pool.query('UPDATE devices SET enabled=true WHERE id=$1', [p.deviceId])
+    }
+
     await ackCheckout(p.deviceId, p.token, d.attemptId, 'ready', 204)
     await postForemanAction({ action: 'finish', attemptId: d.attemptId, result: { kind: 'answer', text: 'Done' } })
   })
@@ -666,7 +695,8 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
     await pool.query(`UPDATE agent_runs SET status='succeeded', "finishedAt"=now() WHERE thread_id=$1`, [childTurn.thread_id])
   })
 
-  await t.test('10. Blocker B readThreadTouchedFiles preserves all 5 real git statuses and partial unavailable failures', async () => {
+  await t.test('10. Blocker B threadFilesRoute preserves all 5 real git statuses and partial unavailable failures', async () => {
+    httpSession = { userId: p.id, workspaceId: p.workspaceId }
     const execution = {
       repositoryKey: repoAKey,
       environment: {
@@ -675,6 +705,12 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
         threadScoped: true,
         repositoryKeys: [repoAKey, repoBKey],
       },
+    }
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const fetchFiles = async (runId: string) => {
+      const req = new Request(`https://install.test/mikka/api/threads/${runId}/files`)
+      const res = await runRequestScope(createRequestScope(req), () => threadFilesRoute(req, pool, runId))
+      return { status: res.status, body: await res.json() }
     }
 
     // Case 10a: Structured repositoryChanges with all 5 statuses + partial unavailable failure.
@@ -707,8 +743,9 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
         },
       } as never,
     })
-    const partial = await readThreadTouchedFiles(pool, { userId: p.id, workspaceId: p.workspaceId }, partialRunId, new AbortController().signal)
-    assert.deepEqual(partial, {
+    const partial = await fetchFiles(partialRunId)
+    assert.equal(partial.status, 200, JSON.stringify(partial.body))
+    assert.deepEqual(partial.body, {
       files: [
         { repositoryKey: repoAKey, path: 'added.ts', status: 'added', committed: false },
         { repositoryKey: repoAKey, path: 'modified.ts', status: 'modified', committed: false },
@@ -720,7 +757,7 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
       source: 'report',
     })
 
-    // Case 10b: All repositories failed -> throws ComputerError(404).
+    // Case 10b: All repositories failed -> HTTP 404.
     const allFailedRunId = await seedWorkRun(pool, {
       userId: p.id,
       workspaceId: p.workspaceId,
@@ -738,10 +775,8 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
         },
       } as never,
     })
-    await assert.rejects(
-      readThreadTouchedFiles(pool, { userId: p.id, workspaceId: p.workspaceId }, allFailedRunId, new AbortController().signal),
-      error => error instanceof ComputerError && error.status === 404,
-    )
+    const allFailed = await fetchFiles(allFailedRunId)
+    assert.equal(allFailed.status, 404, JSON.stringify(allFailed.body))
 
     // Case 10c: Legacy report without repositoryChanges still preserves partial unavailable.
     const legacyPartialRunId = await seedWorkRun(pool, {
@@ -757,8 +792,9 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
         knownIssues: [`File changes unavailable for ${repoBName}`],
       } as never,
     })
-    const legacyPartial = await readThreadTouchedFiles(pool, { userId: p.id, workspaceId: p.workspaceId }, legacyPartialRunId, new AbortController().signal)
-    assert.deepEqual(legacyPartial, {
+    const legacyPartial = await fetchFiles(legacyPartialRunId)
+    assert.equal(legacyPartial.status, 200, JSON.stringify(legacyPartial.body))
+    assert.deepEqual(legacyPartial.body, {
       files: [{ repositoryKey: repoAKey, path: 'legacy.ts', status: 'modified', committed: false }],
       unavailable: [repoBKey],
       source: 'report',

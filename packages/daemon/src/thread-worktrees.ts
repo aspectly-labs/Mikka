@@ -67,7 +67,7 @@ export async function prepareScopedThreadWorktree(
       await execa('git', [...FETCH_GIT, 'worktree', 'add', '--no-track', '-b', threadBranch,
         path, '--end-of-options', baseRef], { cwd: repoPath, stdin: 'ignore' })
     }
-    if (!lstatSync(path).isDirectory() || !lstatSync(join(path, '.git')).isFile())
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() || !lstatSync(join(path, '.git'), { throwIfNoEntry: false })?.isFile())
       throw new Error('Invalid thread worktree')
     const admin = await worktreeGitDir(repoPath, path)
     const { stdout } = await execa('git', [...FETCH_GIT, 'rev-parse', '--path-format=absolute',

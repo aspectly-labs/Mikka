@@ -44,7 +44,7 @@ function parsePorcelain(output: string): ThreadTouchedFile[] {
 /** The thread's touched files: a live `git status` of the running machine's
  * worktree when one is attached, the frozen `report.filesChanged` otherwise.
  * Never fabricates — an unavailable live read degrades to the report. */
-export async function readThreadTouchedFiles(pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, signal: AbortSignal) {
+async function readThreadTouchedFiles(pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, signal: AbortSignal) {
   if (!z.uuid().safeParse(runId).success) throw new ComputerError(404, 'Thread unavailable')
   const { readThreadRunFilesRecord } = await import('@/lib/tenant-data/thread-checkout')
   const run = await readThreadRunFilesRecord(pool, actor, runId)

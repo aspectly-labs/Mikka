@@ -10,13 +10,14 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ devi
   const caller = await authenticateDevice(request)
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { deviceId } = await params
-  if (!await ownsDevice(deviceId, caller.userId)) return RouteResponse.json({ error: 'Unknown device.' }, { status: 404 })
+  const device = await ownsDevice(deviceId, caller.userId)
+  if (!device) return RouteResponse.json({ error: 'Unknown device.' }, { status: 404 })
   let raw: unknown
   try { raw = await request.json() } catch { return RouteResponse.json({ error: 'Invalid ack.' }, { status: 400 }) }
   const parsed = runCommandsAck.safeParse(raw)
   if (!parsed.success) return RouteResponse.json({ error: 'Invalid ack.' }, { status: 400 })
   if (parsed.data.threadCheckout) {
-    if (caller.scopeDeviceId || caller.removingDeviceId || !await tokenActsAsDevice(caller, deviceId)) {
+    if (!device.enabled || caller.scopeDeviceId || caller.removingDeviceId || !await tokenActsAsDevice(caller, deviceId)) {
       return RouteResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
   }

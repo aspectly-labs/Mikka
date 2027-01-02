@@ -26,6 +26,7 @@ import {
   readAuthorizedCheckoutAttempt,
   readPendingCheckoutCandidates,
   readPendingCheckoutWorkspaces,
+  settlePendingThreadCheckout,
 } from '../tenant-data/thread-checkout'
 import type { WorkspaceTransaction } from '../workspace-access'
 import { foremanSettings, type ForemanSettings } from './foreman-input'
@@ -274,26 +275,7 @@ export async function ackThreadCheckout(
   if (!z.uuid().safeParse(params.attemptId).success || !z.uuid().safeParse(params.deviceId).success) {
     return { updated: false, hasMorePending: false }
   }
-  const { rows: [result] } = await dbPool.query<{ updated: boolean; hasMorePending: boolean }>(
-    `WITH settled AS (
-       UPDATE thread_checkout_attempts
-       SET state=$4, settled_at=clock_timestamp()
-       WHERE attempt_id=$1 AND device_id=$2 AND owner_id=$3 AND state='pending'
-       RETURNING attempt_id
-     )
-     SELECT
-       EXISTS (SELECT 1 FROM settled) AS updated,
-       EXISTS (
-         SELECT 1 FROM thread_checkout_attempts c
-         JOIN devices d ON d.id=c.device_id AND d."ownerId"=c.owner_id
-           AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
-         WHERE c.device_id=$2 AND c.owner_id=$3 AND c.state='pending'
-           AND c.attempt_id<>$1
-       ) AS "hasMorePending"`,
-    [params.attemptId, params.deviceId, params.ownerId, params.state],
-  )
-  const updated = Boolean(result?.updated)
-  const hasMorePending = Boolean(result?.hasMorePending)
+  const { updated, hasMorePending } = await settlePendingThreadCheckout(dbPool, params)
   if (updated && hasMorePending) notifyDeviceWork(params.deviceId)
   return { updated, hasMorePending }
 }

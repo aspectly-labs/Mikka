@@ -3,8 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import { visibleWorkspacePath } from '@mikka/protocol/coding-workspace-common'
 import { remoteKey } from '@mikka/protocol/repository'
-import { RUN_CHECKPOINT_TURN_MAX_INFLATED, type RunRepositoryFileChange, type RunRepositoryFileStatus } from '@mikka/protocol'
-import type { HandoffReport } from '../adapters/types'
+import { RUN_CHECKPOINT_TURN_MAX_INFLATED, type HandoffReport, type RunRepositoryFileChange, type RunRepositoryFileStatus } from '@mikka/protocol'
 import { CheckpointRecoveryError } from '../agents/checkpoint'
 import { pinnedGit, snapshotTree } from '../agents/publish'
 import { startupRepository } from '../environment-repositories'
@@ -20,7 +19,7 @@ export function hasThreadSiblings(assignment: RunAssignment) {
 type Sources = Pick<SupervisorDeps, 'repository' | 'worktrees'>
 
 /** Re-resolve only the admitted repositories. The neutral workspace is never a repository. */
-export async function threadRepositoryChanges(deps: Sources, assignment: RunAssignment, primary: string,
+async function threadRepositoryChanges(deps: Sources, assignment: RunAssignment, primary: string,
   signal: AbortSignal, bases?: Record<string, string>) {
   const trees: Record<string, string> = {}
   const files: string[] = []

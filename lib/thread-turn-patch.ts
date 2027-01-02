@@ -76,14 +76,14 @@ export function turnFiles(summary: TurnSummary | null, reported: string[]) {
   return { filesChanged, turnSummary: filesChanged.length ? { state: summary?.state ?? 'reported' } : undefined }
 }
 
-export type ScopedTouchedFile = {
+type ScopedTouchedFile = {
   repositoryKey: string
   path: string
   status: RunRepositoryFileStatus
   committed: false
 }
 
-export type ScopedRepositoryChanges = {
+type ScopedRepositoryChanges = {
   files: ScopedTouchedFile[]
   unavailable: string[]
 }
@@ -98,7 +98,7 @@ function normalizeUnavailableRepository(keys: readonly string[], name: string): 
 
 /** A bare path must never become a file in a different repository. Match
  * only complete owner/repo prefixes from the execution's frozen selection. */
-export function scopedTurnFiles(keys: string[], reported: unknown): ScopedTouchedFile[] | null {
+function scopedTurnFiles(keys: string[], reported: unknown): ScopedTouchedFile[] | null {
   if (!Array.isArray(reported)) return null
   const files: ScopedTouchedFile[] = []
   for (const name of reported) {

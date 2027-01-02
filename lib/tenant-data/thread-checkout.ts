@@ -112,6 +112,35 @@ export async function readThreadRunFilesRecord(
   return row
 }
 
+export async function settlePendingThreadCheckout(
+  dbPool: Pool,
+  params: { attemptId: string; deviceId: string; ownerId: string; state: 'ready' | 'failed' },
+) {
+  const { rows: [result] } = await dbPool.query<{ updated: boolean; hasMorePending: boolean }>(...pgStatement(sql`
+    WITH settled AS (
+      UPDATE thread_checkout_attempts
+      SET state=${params.state}, settled_at=clock_timestamp()
+      WHERE attempt_id=${params.attemptId} AND device_id=${params.deviceId}
+        AND owner_id=${params.ownerId} AND state='pending'
+        AND EXISTS (
+          SELECT 1 FROM ${devices} d
+          WHERE d.id=thread_checkout_attempts.device_id AND d."ownerId"=thread_checkout_attempts.owner_id
+            AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
+        )
+      RETURNING attempt_id
+    )
+    SELECT
+      EXISTS (SELECT 1 FROM settled) AS updated,
+      EXISTS (
+        SELECT 1 FROM thread_checkout_attempts c
+        JOIN ${devices} d ON d.id=c.device_id AND d."ownerId"=c.owner_id
+          AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
+        WHERE c.device_id=${params.deviceId} AND c.owner_id=${params.ownerId}
+          AND c.state='pending' AND c.attempt_id<>${params.attemptId}
+      ) AS "hasMorePending"`))
+  return { updated: Boolean(result?.updated), hasMorePending: Boolean(result?.hasMorePending) }
+}
+
 export type DeviceRunTokenScope = Pick<
   typeof agentRuns.$inferSelect,
   'id' | 'userId' | 'workspaceId' | 'issueId' | 'deviceId' | 'deviceRepoId' | 'agentId' | 'botId' | 'baseBranch' | 'agentDefinition'
