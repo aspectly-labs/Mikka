@@ -192,6 +192,7 @@ export type PullSummary = IssuePullRequest & {
 export type PullDetail = PullSummary & {
   /** PR GraphQL global node ID (for GraphQL mutations). */
   nodeId?: string;
+  baseSha?: string | null;
   isDraft?: boolean;
   bodyMarkdown?: string;
   changedFiles: number;
