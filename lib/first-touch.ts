@@ -1,4 +1,6 @@
 import { analyticsPath } from './analytics-path.ts'
+import { parseJsonResult } from './primitives/json.ts'
+import { decodeUriComponentResult } from './primitives/uri.ts'
 
 /** Non-identifying first-touch attribution shared by marketing and App subdomains.
  * Cookie values are untrusted analytics hints, never authorization inputs.
@@ -45,20 +47,22 @@ export function parseFirstTouch(cookieHeader: string | null | undefined, now = D
   if (typeof cookieHeader !== 'string') return null
   const segment = cookieHeader.split(';').map(part => part.trim()).find(part => part.startsWith(FIRST_TOUCH_COOKIE + '='))
   if (!segment) return null
-  try {
-    const value = JSON.parse(decodeURIComponent(segment.slice(FIRST_TOUCH_COOKIE.length + 1)))
-    if (value.v !== 1 || typeof value.acquired_at !== 'number' || !Number.isFinite(value.acquired_at)
-      || value.acquired_at > now || now - value.acquired_at > FIRST_TOUCH_MAX_AGE_SECONDS * 1000) return null
-    const source = safeLabel(value.source)
-    const landing_path = typeof value.landing_path === 'string' ? safeLanding(value.landing_path) : '/'
-    if (!source) return null
-    return {
-      v: 1, source, acquired_at: value.acquired_at, landing_path,
-      ...(safeDomain(value.referrer_domain) ? { referrer_domain: safeDomain(value.referrer_domain)! } : {}),
-      ...Object.fromEntries((['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const)
-        .filter(key => safeLabel(value[key])).map(key => [key, safeLabel(value[key])])),
-    }
-  } catch { return null }
+  const decodedUri = decodeUriComponentResult(segment.slice(FIRST_TOUCH_COOKIE.length + 1))
+  if (!decodedUri.ok) return null
+  const decodedJson = parseJsonResult(decodedUri.value)
+  if (!decodedJson.ok || !decodedJson.value || typeof decodedJson.value !== 'object' || Array.isArray(decodedJson.value)) return null
+  const value = decodedJson.value as Record<string, unknown>
+  if (value.v !== 1 || typeof value.acquired_at !== 'number' || !Number.isFinite(value.acquired_at)
+    || value.acquired_at > now || now - value.acquired_at > FIRST_TOUCH_MAX_AGE_SECONDS * 1000) return null
+  const source = safeLabel(value.source)
+  const landing_path = typeof value.landing_path === 'string' ? safeLanding(value.landing_path) : '/'
+  if (!source) return null
+  return {
+    v: 1, source, acquired_at: value.acquired_at, landing_path,
+    ...(safeDomain(value.referrer_domain) ? { referrer_domain: safeDomain(value.referrer_domain)! } : {}),
+    ...Object.fromEntries((['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const)
+      .filter(key => safeLabel(value[key])).map(key => [key, safeLabel(value[key])])),
+  }
 }
 
 /** The acquisition fields an event may carry, in PostHog property names. */

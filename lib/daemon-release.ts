@@ -2,6 +2,7 @@ import { DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION, MIN_DAEMON_VERSION, SOUR
 import { UPDATE_REQUIRED_STATUS, meetsMinimumVersion } from '@mikka/protocol/version'
 import { daemonTestMode } from '@mikka/protocol/repository'
 import { runtimeEnv } from '@/lib/env/server'
+import { safeErrorSummary } from './primitives/cleanup'
 
 const REGISTRY_LATEST = 'https://registry.npmjs.org/@aspectlylabs%2fmikka/latest'
 const CACHE_MS = 5 * 60_000
@@ -17,7 +18,10 @@ export async function readLatestDaemonVersion(fetcher: typeof fetch = fetch): Pr
     if (!response.ok) return undefined
     const version = ((await response.json()) as { version?: unknown } | null)?.version
     return typeof version === 'string' && STABLE.test(version) && meetsMinimumVersion(version, MIN_DAEMON_VERSION) ? version : undefined
-  } catch { return undefined }
+  } catch (error) {
+    console.warn('[daemon-release] registry lookup failed', safeErrorSummary(error))
+    return undefined
+  }
 }
 
 /**

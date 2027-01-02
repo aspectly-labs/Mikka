@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, devices, issues } from '@/lib/db/schema'
 import { TerminalError } from '@mikka/protocol/coding-terminal'
+import { bestEffortCleanup } from '../primitives/cleanup'
 import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { cloudflareReview, reviewReply } from './cloudflare-review'
 import type { ReviewSessionLease } from './review-sessions'
@@ -100,10 +101,10 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
     // An SDK error is not proof the VM remained paused. Make the existing
     // lifecycle reconcile provider truth promptly after the caller closes its
     // review lease; never delete files, mint credentials or retry execution.
-    await database.query(`UPDATE thread_machines SET "lifecycleAt"=clock_timestamp(),
+    await bestEffortCleanup('coding-workspace.review-resume-failed', () => database.query(`UPDATE thread_machines SET "lifecycleAt"=clock_timestamp(),
       lifecycle=lifecycle||jsonb_build_object('phase','review_resume_failed')
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "deviceId"=$4 AND "sandboxId"=$5
-        AND epoch=$6 AND "operationId"=$7 AND lifecycle->>'reviewSessionId'=$8::text`, values.slice(0, 8)).catch(() => undefined)
+        AND epoch=$6 AND "operationId"=$7 AND lifecycle->>'reviewSessionId'=$8::text`, values.slice(0, 8)))
     if (cause instanceof TerminalError) throw cause
     throw new TerminalError('terminal_unavailable', { detail: 'runtime', cause })
   }

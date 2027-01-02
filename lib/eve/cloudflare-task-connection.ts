@@ -1,5 +1,6 @@
 import type { SandboxConnection } from 'eve/sandbox/provider'
 import type { MachineSize } from '../cloud-computer/machine-pricing'
+import { bestEffortCleanup } from '../primitives/cleanup'
 
 type SandboxProcess = Awaited<ReturnType<SandboxConnection['spawn']>>
 
@@ -41,7 +42,7 @@ export function cloudflareTaskConnection(binding:TaskWorkspaceBinding, grant:Tas
       available(signal)
       const {handle,...streams} = await binding.spawn(grant,options)
       const kill = async () => { await handle.kill() }
-      const onAbort = () => { void kill().catch(()=>{}) }
+      const onAbort = () => { void bestEffortCleanup('eve.cloudflare-task.kill', kill) }
       active.add(handle)
       const done = Promise.resolve(handle.wait())
       const cleanup = () => {

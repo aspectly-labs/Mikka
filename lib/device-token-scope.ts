@@ -1,3 +1,5 @@
+import { readJsonBodyResult } from './primitives/http-body'
+
 /** Fail closed for a cloud credential: it may only register its pre-created
  * device, use that device's daemon routes, and report runs pinned to it. */
 export async function cloudDeviceScopeAllows(request: Request, deviceId: string, runBelongs: (runId: string, deviceId: string) => Promise<boolean>): Promise<boolean> {
@@ -5,8 +7,9 @@ export async function cloudDeviceScopeAllows(request: Request, deviceId: string,
   if (path === '/mikka' || path.startsWith('/mikka/')) path = path.slice('/mikka'.length)
   if (path === '/v1/devices/register') {
     if (request.method !== 'POST') return false
-    const data = await request.clone().json().catch(() => null)
-    return typeof data === 'object' && data !== null && data.deviceId === deviceId
+    const body = await readJsonBodyResult(request.clone())
+    const data = body.ok ? body.value : null
+    return typeof data === 'object' && data !== null && 'deviceId' in data && (data as { deviceId?: unknown }).deviceId === deviceId
   }
   const device = /^\/v1\/devices\/([^/]+)\/(.+)$/.exec(path)
   if (device) {

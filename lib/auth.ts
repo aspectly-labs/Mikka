@@ -10,6 +10,7 @@ import { BASE_PATH, withBasePath } from '@/lib/base-path'
 import { appOrigin, MCP_SCOPE, mcpResourceURL } from '@/lib/mcp/resource'
 import { authOAuthProxyOptions, authEffectiveTrustedOrigins, authSignInMethods, authAppleOptions, requireAppleSignInNonce } from '@/lib/auth-config'
 import { disabledEmailOtpPaths, mikkaTwoFactor, publicOtpError } from './auth-email-otp'
+import { safeErrorSummary } from './primitives/cleanup'
 import { createAuthEmail, type AuthMailContext } from '@/lib/auth-email'
 import { mikkaCookies } from '@/lib/auth-cookies'
 import { afterJob } from '@/lib/background'
@@ -152,7 +153,9 @@ export const auth = betterAuth({
               ...(isSmokeAccountEmail(user.email) ? { test_account: true } : {}),
             } })
           }
-        } catch { /* analytics never blocks sign-up */ }
+        } catch (error) {
+          console.warn('[auth] signup analytics failed', safeErrorSummary(error))
+        }
       },
     } },
     account: {

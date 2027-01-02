@@ -5,6 +5,7 @@ import { isLoopbackHost } from '@/lib/loopback'
 import { isCloudEdition } from '@/lib/edition'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { DEFAULT_LOCAL_DEV_ORIGIN } from '@/lib/env/hosts'
+import { parseJsonResult } from './primitives/json'
 
 type AuthEnvironment = Record<string, string | undefined>
 export const MOBILE_APP_ORIGIN = 'mikka://'
@@ -26,8 +27,12 @@ export function requireAppleSignInNonce(ctx: {
   const hash = (value: string) => createHash('sha256').update(value).digest('hex')
   const authURL = new URL(ctx.context.baseURL).href.replace(/\/$/, '')
   let claim: unknown
-  if (typeof token === 'string') {
-    try { claim = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')).nonce } catch { /* Invalid credentials are refused below. */ }
+  const payloadSegment = typeof token === 'string' ? token.split('.')[1] : undefined
+  if (payloadSegment) {
+    const decoded = parseJsonResult(Buffer.from(payloadSegment, 'base64url').toString('utf8'))
+    if (decoded.ok && decoded.value && typeof decoded.value === 'object') {
+      claim = (decoded.value as { nonce?: unknown }).nonce
+    }
   }
   if (typeof nonce !== 'string' || !/^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(nonce)
     || nonce.slice(65) !== hash(authURL) || claim !== hash(nonce)) {

@@ -9,6 +9,7 @@ import { armDueTimerSoon } from './due-timer'
 import { ownerListChanged, runListChanged } from './live/lists'
 import { runChanged } from './live/panels'
 import { deviceSessionOpenSql, gatewayDeviceOnline } from './device-presence'
+import { rollbackQuietly } from './primitives/cleanup'
 
 /**
  * The device session (decision 2026-11-17-2215). A daemon is usable only while
@@ -91,7 +92,7 @@ async function sessionDisconnected(deviceId: string, report: DeviceSessionReport
     ended = runs.rows.map(row => row.id)
     await client.query('COMMIT')
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined)
+    await rollbackQuietly(client, 'device-session.close')
     throw error
   } finally { client.release() }
   for (const runId of ended) { await runListChanged(db, runId); await runChanged(db, runId) }

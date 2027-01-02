@@ -1,10 +1,12 @@
 import 'server-only'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { channel } from 'node:diagnostics_channel'
 import type { PoolClient } from 'pg'
 import { deviceRequestCaller } from '@/lib/device-request-context'
 import { verifyBearer } from '@/lib/cron-auth'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { readEnv } from '@/lib/env/server'
+import { safeErrorSummary } from '../primitives/cleanup'
 
 type Query = Pick<PoolClient, 'query'>
 type Runtime = { workflowRunId: string; workflowName: string; stepId: string }
@@ -25,8 +27,9 @@ async function workflowRuntime(): Promise<Runtime | undefined> {
     const run = getWorkflowMetadata(), step = getStepMetadata()
     return run.workflowRunId && run.workflowName && step.stepId
       ? { workflowRunId: run.workflowRunId, workflowName: run.workflowName, stepId: step.stepId } : undefined
-  } catch {
+  } catch (error) {
     // A step called as an ordinary function has no SDK execution authority.
+    channel('mikka:diagnostics:error').publish({ source: 'enterprise.workflow-context-absent', ...safeErrorSummary(error) })
     return undefined
   }
 }

@@ -10,13 +10,7 @@ export const APP_BUILD = getPublicBuild()
  */
 export function minDesktopVersion(value: string | undefined): string | null {
   const version = value?.trim()
-  if (!version) return null
-  try {
-    meetsMinimumVersion('0.0.0', version)
-    return version
-  } catch {
-    return null
-  }
+  return version && meetsMinimumVersion(version, '0.0.0') ? version : null
 }
 
 /** True when this desktop build is older than the server's minimum. */

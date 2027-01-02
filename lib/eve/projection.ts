@@ -3,6 +3,7 @@ import type { sessions } from 'eve/server'
 import type { EveScope } from './scope'
 import { QUIET_REPLY } from '../attention/handoff'
 import { subscriptionRefusal } from '../primitives/error-input'
+import { safeErrorSummary } from '../primitives/cleanup'
 import { historyModelLabel } from '../history-model'
 
 export const eveStreamId = (sessionId: string, turnId: string) => `eve:${sessionId}:${turnId}`
@@ -51,6 +52,7 @@ export function projectEveTurn(view:SessionView,sessionId:string,turnId:string,o
 
 /** The settled frame can omit interrupted output. Read the committed native facts through this turn's end. */
 export async function stoppedTurnDisplay(reader:ReturnType<typeof sessions.attach>,turnId:string,startIndex:number) {
+  let lastError: unknown
   for (let attempt = 0; attempt < 2; attempt++) {
     const text: string[] = []
     let interrupted = false
@@ -61,12 +63,13 @@ export async function stoppedTurnDisplay(reader:ReturnType<typeof sessions.attac
         text.push(event.data.value)
         if (event.data.interrupted) interrupted = true
       }
-    } catch {
+    } catch (error) {
       // Open a fresh bounded reader once. A partially read attempt never contributes duplicate text.
+      lastError = error
     }
   }
   // A failed display read must not prevent the product from recording Stop and releasing its lease.
-  console.warn('eve_stopped_transcript_unavailable')
+  console.warn('eve_stopped_transcript_unavailable', lastError !== undefined ? safeErrorSummary(lastError) : {})
   return undefined
 }
 

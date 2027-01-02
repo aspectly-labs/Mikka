@@ -1,6 +1,7 @@
 import type { LanguageModel } from 'ai'
 import type { AuthResult } from 'eve/channels/auth'
 import { z } from 'zod'
+import { parseJsonResult } from '../primitives/json'
 
 const subscriptionRegistration = z.object({
   source: z.string(), event: z.string(),
@@ -19,8 +20,10 @@ export function subscriptionCommand(auth: AuthResult | null | undefined) {
   if (auth?.authenticator !== 'mikka') return null
   const command = auth.attributes.subscriptionCommand
   if (typeof command !== 'string') return null
-  try { return subscriptionCommandSchema.parse(JSON.parse(command)) }
-  catch { return null }
+  const decoded = parseJsonResult(command)
+  if (!decoded.ok) return null
+  const parsed = subscriptionCommandSchema.safeParse(decoded.value)
+  return parsed.success ? parsed.data : null
 }
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>

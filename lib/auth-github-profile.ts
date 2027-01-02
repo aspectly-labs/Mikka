@@ -1,4 +1,5 @@
 import type { GithubProfile } from '@better-auth/core/social-providers'
+import { safeErrorSummary } from './primitives/cleanup'
 
 // Only GitHub's authenticated, verified primary mailbox may participate in
 // automatic same-email linking. A public profile email is not ownership proof.
@@ -26,6 +27,9 @@ export function githubVerifiedProfile(request: typeof fetch = fetch) {
         // Only id and email participate in binding; both are validated above.
         data: { ...data, id: profile.id as number, email } as unknown as GithubProfile,
       }
-    } catch { return null }
+    } catch (error) {
+      console.warn('[auth-github-profile] profile fetch failed', safeErrorSummary(error))
+      return null
+    }
   }
 }
