@@ -982,3 +982,304 @@ test('preferences timezone RPC output schemas accept real runAction failures (in
   assert.equal(schema('preferences.setTimeZone').safeParse({ error: 'timeZoneInvalid', extra: true }).success, false)
   assert.equal(schema('preferences.setTimeZone').safeParse({ error: 'unknownCode', params: undefined }).success, false)
 })
+
+test('wave 1 agents device, env, quota, goal, queue, machine, pull, and git output schemas accept real payloads and reject drift', async () => {
+  const { ActionFailureError, runAction } = await import('@/lib/action-error')
+  const now = new Date(stamp)
+  const sha = 'a'.repeat(40)
+  const digest = 'b'.repeat(64)
+
+  const device = {
+    id: capture,
+    name: 'Studio Mac',
+    description: 'Primary workstation',
+    deviceType: 'laptop' as const,
+    hostname: 'studio.local',
+    platform: 'darwin',
+    arch: 'arm64',
+    harnesses: [{
+      harness: 'claude_code' as const,
+      installed: true,
+      localCli: true as const,
+      models: ['claude-sonnet-4-6'],
+      version: '1.2.3',
+      localModels: [{ model: 'claude-sonnet-4-6', efforts: ['medium' as const, 'high' as const], defaultEffort: 'high' as const }],
+    }],
+    online: true,
+    presenceReason: 'online' as const,
+    offlineDays: 0,
+    enabled: true,
+    lastSeenAt: now,
+    repos: [{ id: artifact, repoPath: '/repos/mikka', baseBranch: 'main', verifyCommand: 'pnpm test' }],
+  }
+  assert.equal(schema('agents.listDevices').safeParse([device]).success, true)
+  assert.equal(schema('agents.listDevices').safeParse([{ ...device, extra: true }]).success, false)
+  assert.equal(schema('agents.pollDevices').safeParse({
+    devices: [device],
+    live: { ownerId: owner, workspaceId: workspace, revisions: { device_list: 3 }, presence: { token: 'tok.abc', expiresAt: 1_700_000_000_000 } },
+    presenceFallback: false,
+  }).success, true)
+  assert.equal(schema('agents.pollDevices').safeParse({ devices: [], live: { ownerId: owner, workspaceId: null }, presenceFallback: true }).success, false)
+
+  const deviceDenied = await runAction(async () => { throw new ActionFailureError('deviceNotFound') })
+  assert.equal(schema('agents.createDeviceToken').safeParse({ token: 'mkd_token_123' }).success, true)
+  assert.equal(schema('agents.createDeviceToken').safeParse({ error: 'deviceNameTooLong' }).success, true)
+  assert.equal(schema('agents.createDeviceToken').safeParse({ error: 'unknownCode' }).success, false)
+  assert.equal(schema('agents.setDeviceEnabled').safeParse({ success: true }).success, true)
+  assert.equal(schema('agents.setDeviceEnabled').safeParse(deviceDenied).success, true)
+  assert.equal(schema('agents.setDeviceEnabled').safeParse({ success: false }).success, false)
+  assert.equal(schema('agents.renameDevice').safeParse({ id: capture, name: 'Builder' }).success, true)
+  assert.equal(schema('agents.renameDevice').safeParse(deviceDenied).success, true)
+  assert.equal(schema('agents.setDeviceDescription').safeParse({ id: capture, description: null }).success, true)
+  assert.equal(schema('agents.setDeviceDescription').safeParse({ error: 'agentInvalidInput', params: undefined }).success, true)
+  assert.equal(schema('agents.removeDevice').safeParse({ id: capture, revokedTokens: 2, uninstall: 'queued' }).success, true)
+  assert.equal(schema('agents.removeDevice').safeParse({ error: 'deviceHasActiveRuns', params: undefined }).success, true)
+  assert.equal(schema('agents.removeDevice').safeParse({ id: capture, revokedTokens: -1, uninstall: 'queued' }).success, false)
+  assert.equal(schema('agents.sendDeviceCommand').safeParse({ id: artifact }).success, true)
+  assert.equal(schema('agents.sendDeviceCommand').safeParse(deviceDenied).success, true)
+
+  assert.equal(schema('agents.listAgents').safeParse([{
+    id: capture, name: 'Coder', description: '', instructions: '', harness: 'codex', deviceId: artifact, deviceName: 'Studio Mac',
+  }]).success, true)
+  assert.equal(schema('agents.listAgents').safeParse([{ id: 'bad', name: 'x', description: '', instructions: '', harness: 'codex', deviceId: null, deviceName: null }]).success, false)
+
+  assert.equal(schema('agents.findThreadIssue').safeParse({ issueId: issue, threadId: run }).success, true)
+  assert.equal(schema('agents.findThreadIssue').safeParse(null).success, true)
+  assert.equal(schema('agents.findThreadIssue').safeParse({ issueId: null, threadId: run, extra: 1 }).success, false)
+
+  assert.equal(schema('agents.listThreadEnvVars').safeParse({ env: [{ id: artifact, name: 'API_URL', note: '', updatedAt: now }] }).success, true)
+  assert.equal(schema('agents.listThreadEnvVars').safeParse({ env: [{ id: artifact, name: 'API_URL', note: '', updatedAt: stamp }] }).success, false)
+  assert.equal(schema('agents.setThreadEnvVar').safeParse({ env: { id: artifact, name: 'API_URL' } }).success, true)
+  assert.equal(schema('agents.deleteThreadEnvVar').safeParse({ deleted: true }).success, true)
+  assert.equal(schema('agents.deleteThreadEnvVar').safeParse({ deleted: false }).success, false)
+
+  assert.equal(schema('agents.setThreadMachineSize').safeParse({ machineSize: 'standard-2' }).success, true)
+  assert.equal(schema('agents.setThreadMachineSize').safeParse({ machineSize: 'standard-4-16' }).success, false)
+  assert.equal(schema('agents.mentionThreadBot').safeParse({ dispatched: true, eventId: artifact }).success, true)
+  assert.equal(schema('agents.mentionThreadBot').safeParse({ dispatched: true, eventId: null }).success, true)
+  assert.equal(schema('agents.resumeQuotaPausedRunOnCredits').safeParse({ runId: run }).success, true)
+  assert.equal(schema('agents.resumeAllQuotaPausedOnCredits').safeParse([{ runId: run, continued: capture }, { runId: artifact, continued: null }]).success, true)
+  assert.equal(schema('agents.retryAllQuotaPausedRuns').safeParse([{ runId: run, retried: true }]).success, true)
+  assert.equal(schema('agents.btwIssueThreadMessage').safeParse({ stored: true, sideThreadId: artifact }).success, true)
+  assert.equal(schema('agents.setThreadCodexPlan').safeParse({ enabled: true }).success, true)
+
+  assert.equal(schema('agents.pauseThreadGoal').safeParse({ requested: true }).success, true)
+  assert.equal(schema('agents.pauseThreadGoal').safeParse({ error: 'threadDeliveryUnavailable', params: undefined }).success, true)
+  assert.equal(schema('agents.resumeThreadGoal').safeParse({ runId: run, continued: true }).success, true)
+  assert.equal(schema('agents.resumeThreadGoal').safeParse({ error: 'threadModelUnavailable', params: { reason: 'points_exhausted' } }).success, true)
+  for (const code of ['botNotFound', 'botEnvironmentUnavailable', 'executionPlaceInvalid', 'runModelMissing', 'repoPathInvalid'] as const) {
+    assert.equal(schema('agents.resumeThreadGoal').safeParse({ error: code, params: undefined }).success, true)
+  }
+  assert.equal(schema('agents.clearThreadGoal').safeParse({ cleared: true }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ status: 'moved' }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ status: 'invalid' }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ error: 'messageRequired', params: undefined }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ error: 'runInvalid', params: { reason: 'botUnavailable' } }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ error: 'threadModelUnavailable', params: undefined }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ status: 'unknown' }).success, false)
+
+  const machineDetail = {
+    state: 'running' as const,
+    spec: { sandboxId: 'sb_1', snapshotId: 'snap_1', filesystemSnapshotId: null, deviceId: capture, repoId: artifact, targetId: null },
+    metrics: { epoch: 2, lastActiveAt: stamp, createdAt: stamp, endedAt: null, workerLeaseUntil: stamp },
+    keepAwake: true,
+    repo: { name: 'aspectly-labs/Mikka', baseBranch: 'main', remoteUrl: 'https://github.com/aspectly-labs/Mikka.git' },
+    worktreePath: '/workspace/wt',
+  }
+  assert.equal(schema('agents.getThreadMachineDetail').safeParse(machineDetail).success, true)
+  assert.equal(schema('agents.getThreadMachineDetail').safeParse({ ...machineDetail, state: 'restore' }).success, true)
+  assert.equal(schema('agents.getThreadMachineDetail').safeParse(null).success, true)
+  assert.equal(schema('agents.getThreadMachineDetail').safeParse({ ...machineDetail, extra: true }).success, false)
+  assert.equal(schema('agents.pauseOrResumeThreadMachine').safeParse({ runId: run, state: 'paused' }).success, true)
+  assert.equal(schema('agents.pauseOrResumeThreadMachine').safeParse({ runId: run, state: 'unknown' }).success, false)
+  assert.equal(schema('agents.setThreadMachineKeepAwake').safeParse(true).success, true)
+  assert.equal(schema('agents.setThreadMachineKeepAwake').safeParse('true').success, false)
+
+  const pullRef = {
+    runId: run, issueId: issue, repo: 'aspectly-labs/Mikka', number: 42,
+    url: 'https://github.com/aspectly-labs/Mikka/pull/42', title: 'Fix', state: 'open' as const,
+    headSha: sha, autoMerge: true, mergeIntentState: 'armed' as const,
+  }
+  const mergeOutcome = { repo: 'aspectly-labs/Mikka', number: 42, outcome: 'armed' as const, code: null }
+  assert.equal(schema('agents.listThreadPulls').safeParse([pullRef]).success, true)
+  assert.equal(schema('agents.listThreadPulls').safeParse([{ ...pullRef, issueId: null }]).success, true)
+  assert.equal(schema('agents.listThreadPulls').safeParse(null).success, true)
+  assert.equal(schema('agents.setThreadPullMergeWhenReady').safeParse({ state: 'armed', outcome: mergeOutcome }).success, true)
+  assert.equal(schema('agents.setThreadPullMergeWhenReady').safeParse(null).success, true)
+  assert.equal(schema('agents.syncThreadPullMerges').safeParse([mergeOutcome]).success, true)
+  assert.equal(schema('agents.syncThreadPullMerges').safeParse(null).success, true)
+
+  const liveGit = {
+    ok: true as const,
+    identity: {
+      version: 1 as const, workspaceId: workspace, ownerId: owner, runId: run,
+      repoId: artifact, deviceId: capture, repositoryKey: 'github:aspectly-labs/Mikka', bindingId: digest,
+    },
+    observedAt: stamp,
+    availability: 'online' as const,
+    kind: 'git_status' as const,
+    revision: { source: 'working' as const, baseSha: sha, headSha: sha, version: digest },
+    commitSha: sha,
+    workingTreeVersion: digest,
+    branch: { headSha: sha, baseSha: sha, branch: 'main', detached: false, upstream: null },
+    entries: [],
+    truncated: false,
+  }
+  const frozenGit = {
+    ok: true as const,
+    identity: {
+      version: 1 as const, workspaceId: workspace, ownerId: owner, runId: run,
+      repoId: artifact, repositoryKey: 'github:aspectly-labs/Mikka',
+    },
+    observedAt: stamp,
+    availability: 'offline' as const,
+    frozen: true as const,
+    kind: 'git_status' as const,
+    reason: 'no_live_checkout' as const,
+    source: 'checkpoint' as const,
+    branch: 'main',
+    commitSha: sha,
+    baseSha: sha,
+    pullRequest: null,
+    commits: [],
+  }
+  assert.equal(schema('agents.getThreadGitStatus').safeParse(liveGit).success, true)
+  assert.equal(schema('agents.getThreadGitStatus').safeParse(frozenGit).success, true)
+  assert.equal(schema('agents.getThreadGitStatus').safeParse(null).success, true)
+  assert.equal(schema('agents.getThreadGitStatus').safeParse({ ...frozenGit, extra: true }).success, false)
+})
+
+test('wave 1 agents thread read schemas (pollIssueThreads, getOlderIssueThread, getIssueThread) accept worker & foreman shapes and reject drift', () => {
+  const now = new Date(stamp)
+  const attempt = {
+    runId: run, attempt: 1, status: 'succeeded', outcome: 'done', stopping: false, createdAt: now, finishedAt: now,
+  }
+  const threadRow = {
+    threadId: artifact, id: run, status: 'succeeded', outcome: 'done', stopping: false,
+    createdAt: now, startedAt: now, finishedAt: now, ownedByCurrentUser: true, ownerName: null,
+    detail: { name: 'Investigate', agentName: 'Claude', harness: 'claude_code', summary: 'Done', bot: null, botId: bot },
+    rootRunId: run, latestRunId: run, attempts: [attempt], question: null, questionWake: null, continuation: null,
+  }
+  assert.equal(schema('agents.pollIssueThreads').safeParse({ threads: [threadRow], live: { workspaceId: workspace }, work: null }).success, true)
+  assert.equal(schema('agents.pollIssueThreads').safeParse({ threads: [threadRow], live: { workspaceId: workspace }, work: {} }).success, false)
+
+  const pos = { at: stamp, lane: 0 as const, runId: run, seq: 1, id: capture }
+  const chunk = { chunk: { type: 'text-delta', id: 't1', delta: 'ok' }, at: now }
+  const msg = { id: capture, sourceRunId: run, editable: true, text: 'hi', at: now, author: 'Alice', image: null, mine: true }
+  const turn = { id: capture, message: 'hello', response: 'world', outcome: 'answer' as const, at: '2026-12-05T23:00:00.123456+00:00', finishedAt: stamp }
+  assert.equal(schema('agents.getOlderIssueThread').safeParse({ chain: run, before: pos, chunks: [chunk], messages: [msg] }).success, true)
+  assert.equal(schema('agents.getOlderIssueThread').safeParse({ threadId: artifact, turns: [turn], before: null }).success, true)
+  assert.equal(schema('agents.getOlderIssueThread').safeParse({ threadId: artifact, turns: [turn], before: null, extra: true }).success, false)
+
+  const workerDetail = {
+    readReceipts: [{ id: run, through: stamp, revision: 1, unread: false }],
+    delivery: { modes: ['queue' as const], queued: [] },
+    live: { viewerId: owner, runs: [{ id: run, workspaceId: workspace }], issueWorkspaceId: workspace, questionDeadline: null, revisions: { thread: 1 } },
+    thread: {
+      ...threadRow, issueId: issue, factoryTaskId: null, failureDetails: null, prompt: 'Do it',
+      stopRequestedAt: null, replyAvailable: true, retryAvailable: false, feedbackEligible: false, error: null, quota: null,
+    },
+    chunks: [chunk],
+    messages: [msg],
+    chunkCursor: { chain: run, runId: run, seq: 1, runs: 1, count: 1 },
+    chunksAppend: false,
+    planAvailable: false,
+  }
+  const foremanOnlyDetail = {
+    chunks: [],
+    messages: [],
+    chunksAppend: false,
+    chunkCursor: null,
+    historyPage: { chain: artifact, count: 0, before: null, latest: null, append: false },
+    foreman: { target: 'foreman' as const, turnId: capture, turns: [turn], before: null, choice: { id: 'hosted' }, model: 'claude-sonnet-4-6', effort: null },
+    thread: {
+      id: artifact, threadId: artifact, issueId: null, factoryTaskId: null,
+      factoryFlow: { stage: 'completed' as const, stages: ['triage' as const, 'completed' as const], completion: 'answered' as const, workStatus: 'done' as const },
+      prompt: '', latestRunId: null, attempts: [], detail: { name: 'Quick Q', botId: bot },
+      ownedByCurrentUser: true as const, stopping: false, status: 'succeeded' as const, replyAvailable: true, error: null,
+    },
+  }
+  assert.equal(schema('agents.getIssueThread').safeParse(workerDetail).success, true)
+  assert.equal(schema('agents.getIssueThread').safeParse(foremanOnlyDetail).success, true)
+  assert.equal(schema('agents.getIssueThread').safeParse({ ...foremanOnlyDetail, extra: true }).success, false)
+})
+
+test('wave 1 coordinator output schemas (all 8 actions) accept real payloads and reject drift', async () => {
+  const { ActionFailureError, runAction } = await import('@/lib/action-error')
+  const history = {
+    version: 'v1',
+    items: [{
+      id: capture, position: 1, from: 'coordinator' as const, text: 'Ready.',
+      tools: [], threads: [], createdAt: stamp, artifacts: [],
+    }],
+    cursor: 1,
+    persistedStreamIds: [],
+    working: false,
+    error: null,
+    expectedQuestionId: null,
+    sources: {},
+    artifacts: {},
+    continuation: { after: 0, prefix: 'abc', cursor: 1 },
+    context: { estimated: true as const, used: 120, compactAt: 100_000, share: 0, compactsNextTurn: false, keepRecent: 20_000, hasSummary: false, windowTokens: null },
+  }
+  const chat = {
+    ...history,
+    botId: bot,
+    enabled: true,
+    metadataRefresh: true,
+    live: { ownerId: owner, workspaceId: workspace, revisions: { bot_chat: 2 } },
+  }
+  const unchanged = {
+    expectedQuestionId: null,
+    unchanged: true as const,
+    version: 'v1',
+    cursor: 1,
+    working: false,
+    error: null,
+    botId: bot,
+    enabled: true,
+    live: { ownerId: owner, workspaceId: workspace },
+    metadata: { sources: {}, artifacts: {} },
+  }
+  assert.equal(schema('coordinator.coordinatorHistory').safeParse(history).success, true)
+  assert.equal(schema('coordinator.coordinatorHistory').safeParse({ ...history, extra: true }).success, false)
+  assert.equal(schema('coordinator.pollCoordinatorChat').safeParse(chat).success, true)
+  assert.equal(schema('coordinator.pollCoordinatorChat').safeParse(unchanged).success, true)
+  assert.equal(schema('coordinator.pollCoordinatorChat').safeParse({ ...unchanged, extra: true }).success, false)
+
+  const botDenied = await runAction(async () => { throw new ActionFailureError('botNotFound') })
+  assert.equal(schema('coordinator.syncCoordinatorChat').safeParse({ chat }).success, true)
+  assert.equal(schema('coordinator.syncCoordinatorChat').safeParse({ chat: unchanged }).success, true)
+  assert.equal(schema('coordinator.syncCoordinatorChat').safeParse(botDenied).success, true)
+  assert.equal(schema('coordinator.syncCoordinatorChat').safeParse({ error: 'unknownCode' }).success, false)
+
+  assert.equal(schema('coordinator.welcomeCoordinator').safeParse({ queued: true }).success, true)
+  assert.equal(schema('coordinator.welcomeCoordinator').safeParse({ queued: false, reason: 'modelRequired' }).success, true)
+  assert.equal(schema('coordinator.welcomeCoordinator').safeParse(botDenied).success, true)
+  assert.equal(schema('coordinator.welcomeCoordinator').safeParse({ queued: false, reason: 'other' }).success, false)
+
+  assert.equal(schema('coordinator.stopCoordinatorTurn').safeParse({ stopped: true }).success, true)
+  assert.equal(schema('coordinator.stopCoordinatorTurn').safeParse(botDenied).success, true)
+
+  assert.equal(schema('coordinator.retryCoordinatorTurn').safeParse({ queued: true }).success, true)
+  assert.equal(schema('coordinator.retryCoordinatorTurn').safeParse({ queued: false, reason: 'nothingToRetry' }).success, true)
+  assert.equal(schema('coordinator.retryCoordinatorTurn').safeParse({ queued: false, reason: 'bogus' }).success, false)
+
+  assert.equal(schema('coordinator.sendSuggestion').safeParse({ queued: true }).success, true)
+  assert.equal(schema('coordinator.sendSuggestion').safeParse({ error: 'suggestionNotFound', params: undefined }).success, true)
+  assert.equal(schema('coordinator.sendSuggestion').safeParse({ queued: false }).success, false)
+
+  const botCommand = { name: 'plan', description: 'Toggle plan mode', _meta: { source: 'mikka' as const } }
+  assert.equal(schema('coordinator.getBotCommands').safeParse({
+    harness: 'eve',
+    commands: Array.from({ length: 105 }, (_, index) => ({ ...botCommand, name: `cmd-${index}` })),
+    discovering: false,
+  }).success, true)
+  assert.equal(schema('coordinator.getBotCommands').safeParse({
+    harness: 'eve',
+    commands: Array.from({ length: 106 }, (_, index) => ({ ...botCommand, name: `cmd-${index}` })),
+    discovering: false,
+  }).success, false)
+  assert.equal(schema('coordinator.getBotCommands').safeParse({ harness: 'codex', commands: [], discovering: false }).success, false)
+})
+
