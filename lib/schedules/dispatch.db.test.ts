@@ -1627,4 +1627,81 @@ test('dispatch_task automations run as their creator through their Factory', { s
     const paused = (await fixture.query<{ version: number }>('SELECT version FROM user_schedules WHERE id=$1', [schedule.id])).rows[0]!
     assert.equal((await runAs(null, paused.version)).schedule.run_as_user_id, null, 'back to the creator')
   })
+
+  await t.test('automations resolve repositories from live GitHub connections, sync installations, and enforce workspace repository policy fail-closed', async () => {
+    const { saveGitHubConnection } = await import('../github/connection')
+    const liveRepo = 'v2/github.com/acme/live-env'
+    const envBot = await seedBoundBot(fixture, workspace.id, owner, { name: 'Live GitHub Bot' })
+    await fixture.query(`UPDATE workspace_environments SET configuration=$2::jsonb
+      WHERE id=(SELECT "environmentId" FROM bots WHERE id=$1)`, [envBot, JSON.stringify({ repositoryKeys: [liveRepo] })])
+    const prevAppId = process.env.GITHUB_APP_ID
+    const prevFetch = globalThis.fetch
+    let githubCalls = 0
+    process.env.GITHUB_APP_ID = '9001'
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (url.origin === 'https://api.github.com') {
+        githubCalls++
+        if (url.pathname === '/user') return Response.json({ id: 4242, login: 'live-owner' })
+        if (url.pathname === '/user/installations') return Response.json({ installations: [{ id: 77, app_id: 9001, suspended_at: null, account: { login: 'acme' } }] })
+        if (url.pathname === '/user/installations/77/repositories') return Response.json({ repositories: [{ id: 7701, full_name: 'acme/live-env', private: true }] })
+        return Response.json({ message: 'Not Found' }, { status: 404 })
+      }
+      return prevFetch(input as Parameters<typeof fetch>[0], init)
+    }) as typeof fetch
+    try {
+      await fixture.query('DELETE FROM github_repository_installations WHERE "userId"=$1 AND "remoteKey"=$2', [owner, liveRepo])
+      await saveGitHubConnection(owner, { githubAccountId: '4242', githubLogin: 'live-owner' }, { access_token: 'ghu_live_acceptance_token' })
+
+      const created = await create(definition(envBot))
+      assert.equal(created.schedule.status, 'active')
+      assert.ok(githubCalls >= 3, 'cold cache verifies live GitHub App access once')
+
+      const synced = await fixture.query<{ remoteKey: string; installationId: string; repositoryId: string }>(
+        'SELECT "remoteKey","installationId"::text,"repositoryId"::text FROM github_repository_installations WHERE "userId"=$1 AND "remoteKey"=$2',
+        [owner, liveRepo],
+      )
+      assert.deepEqual(synced.rows, [{ remoteKey: liveRepo, installationId: '77', repositoryId: '7701' }])
+
+      const callsBeforeCached = githubCalls
+      const triggered = await create({
+        ...definition(envBot),
+        events: [{ source: 'github', event: 'pull_request_opened', repositories: [liveRepo] }],
+      })
+      assert.equal(triggered.schedule.status, 'active')
+      assert.equal(githubCalls, callsBeforeCached, 'subsequent checks reuse synced github_repository_installations without extra GitHub requests')
+
+      const callsBeforeBogus = githubCalls
+      await assert.rejects(
+        create({ ...definition(envBot), events: [{ source: 'github', event: 'pull_request_opened', repositories: ['v2/github.com/acme/not-installed'] }] }),
+        /scheduleRepositoryUnavailable/,
+        'a repository absent from live GitHub installations still fails closed',
+      )
+      await assert.rejects(
+        create({ ...definition(envBot), events: [{ source: 'github', event: 'pull_request_opened', repositories: ['v2/github.com/acme/not-installed-2'] }] }),
+        /scheduleRepositoryUnavailable/,
+        'repeated bogus repository misses still fail closed',
+      )
+      assert.equal(githubCalls, callsBeforeBogus, 'cooldown prevents repeated bogus repository misses from amplifying GitHub API calls')
+
+      await fixture.query(
+        `INSERT INTO workspace_repository_policies("workspaceId",mode,"repositoryKeys",revision,"updatedBy")
+         VALUES($1,'restricted',$2::jsonb,1,$3)
+         ON CONFLICT ("workspaceId") DO UPDATE SET mode=EXCLUDED.mode,"repositoryKeys"=EXCLUDED."repositoryKeys",revision=EXCLUDED.revision`,
+        [workspace.id, JSON.stringify(['v2/github.com/acme/only-other']), owner],
+      )
+      await assert.rejects(
+        create(definition(envBot)),
+        /scheduleRepositoryUnavailable/,
+        'restricted workspace repository policy denies even a GitHub-installed repository',
+      )
+    } finally {
+      globalThis.fetch = prevFetch
+      if (prevAppId === undefined) delete process.env.GITHUB_APP_ID
+      else process.env.GITHUB_APP_ID = prevAppId
+      await fixture.query('DELETE FROM workspace_repository_policies WHERE "workspaceId"=$1', [workspace.id])
+      await fixture.query('DELETE FROM github_connections WHERE "userId"=$1', [owner])
+      await fixture.query('DELETE FROM github_repository_installations WHERE "userId"=$1 AND "remoteKey"=$2', [owner, liveRepo])
+    }
+  })
 })

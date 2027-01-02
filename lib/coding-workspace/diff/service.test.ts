@@ -50,7 +50,7 @@ async function fixture(source: 'commit' | 'pull_request' = 'pull_request', origi
     if (text.includes('FROM "session"')) return result(state.session ? [{ id: actor.credential.id }] : [])
     if (text.includes('FROM workspace_deletions')) return result([])
     if (text.startsWith('SELECT "issueId" FROM agent_runs')) return result([{ issueId: null }])
-    if (text.includes('FROM coding_workspace_bindings b JOIN agent_runs')) return result([{
+    if (/FROM coding_workspace_bindings b JOIN "?agent_runs"?/.test(text)) return result([{
       ...identity, userId: actor.userId, issueId: null, status: scope.status, stopped: true,
       frozenWorkspace: workspaceId, admissionWorkspace: workspaceId, frozenKey: identity.repositoryKey, publicationKey: null,
     }])

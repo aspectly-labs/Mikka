@@ -288,9 +288,11 @@ export async function getThreadGitStatus(issueId: string | null, runId: string) 
     const { row } = await readableThread(issueId, runId, { ...threadIdentityColumns, deviceRepoId: agentRuns.deviceRepoId })
     if (!row.deviceRepoId) return null
     const actor = await threadReviewActor()
-    const { getRunGitStatus } = await import('@/lib/coding-workspace/git/service')
-    const { workspacePool } = await import('@/lib/workspace-db')
-    return (await getRunGitStatus({ database: pool, membership: workspacePool }, actor, row.id, row.deviceRepoId)).value
+    const [{ getOptionalRunGitStatus }, { workspacePool }] = await Promise.all([
+      import('@/lib/coding-workspace/git/service'),
+      import('@/lib/workspace-db'),
+    ])
+    return (await getOptionalRunGitStatus({ database: pool, membership: workspacePool }, actor, row.id, row.deviceRepoId)).value
   })
 }
 
