@@ -487,7 +487,7 @@ it('reports exact git statuses (added, modified, deleted, untracked, renamed) an
   writeFileSync(join(first, 'remove.txt'), 'bye\n')
   writeFileSync(join(first, 'rename-from.txt'), 'move me cleanly with enough content\n')
   execFileSync('git', ['add', '.'], { cwd: first })
-  execFileSync('git', ['commit', '-m', 'seed'], { cwd: first })
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'seed'], { cwd: first })
   const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' }, undefined,
     undefined, null, runPolicy(undefined), deps => {
       const primary = deps.repository
