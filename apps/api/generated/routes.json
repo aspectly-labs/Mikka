@@ -3583,7 +3583,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "3542ea2aaef9147cf858535c302823fb2f7275253c6ccea9e3e3afea6c222d39"
+      "sourceHash": "284522d69c0bf129e62955f5263617af1f2d806d4cf9d7137b1c889a3e32326d"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/mcp-servers/import",

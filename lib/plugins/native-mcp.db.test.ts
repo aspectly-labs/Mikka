@@ -58,10 +58,10 @@ test('native connection exports only the frozen authorized endpoints and encrypt
     await assert.rejects(pool.query('UPDATE workspace_mcp_servers SET environment_id=$1', [environment]), { code: '23514' })
     await assert.rejects(store.mcpConnection('owner',remote.id),/mcpUnavailable/)
     await store.updateMcp('owner', { id: remote.id, enabled: true })
-    const historical = { ...authority, environmentId: environment, servers: [authority.servers[1]] }
-    await assert.rejects(store.nativeMcpAssignment('owner', historical), /mcpUnavailable/)
+    await assert.rejects(store.nativeMcpAssignment('owner', { ...authority, servers: [authority.servers[1]] }), /mcpUnavailable/)
     const local = { ...authority.servers[0], revision: changed.revision }
-    const resumed = await store.nativeMcpAssignment('owner', { ...historical, servers: [local] })
+    await assert.rejects(store.nativeMcpAssignment('owner', { ...authority, environmentId: environment, servers: [local] } as unknown as typeof authority), /mcpUnavailable/)
+    const resumed = await store.nativeMcpAssignment('owner', { ...authority, servers: [local] })
     assert.deepEqual(resumed.authority, { ...authority, servers: [local] })
     assert.equal(resumed.servers[0].transport, 'stdio')
     const restored = await store.mcpConnection('owner', remote.id)

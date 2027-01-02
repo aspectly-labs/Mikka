@@ -177,7 +177,7 @@ export class WorkspaceMcpServers {
     return rows.map(row => {
       const account = accounts.some(entry => entry.server_id === row.id && entry.user_id === this.principal(row, userId))
       return {
-        id: row.id, workspaceId: row.workspace_id, environmentId: null, serverKey: row.server_key, name: row.name, url: row.url, transport: row.transport,
+        id: row.id, workspaceId: row.workspace_id, serverKey: row.server_key, name: row.name, url: row.url, transport: row.transport,
         connectionMode: row.connection_mode, authKind: row.auth_kind, enabled: row.enabled, revision: row.revision,
         createdBy: row.created_by, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
         group: row.connection_mode === 'member' ? 'member' as const : 'organization' as const,

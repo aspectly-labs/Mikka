@@ -135,13 +135,8 @@ const threadChangedFileBase = object({
   url: z.url().optional()
     .refine(value => {
       if (value === undefined) return true
-      try {
-        const url = new URL(value)
-        return url.protocol === 'https:' && url.pathname.endsWith('/files') && /^#diff-[0-9a-f]{64}$/.test(url.hash)
-      } catch {
-        // boundary-fallback: new URL() throws TypeError on malformed URL strings; refine returns false to reject invalid wire URLs
-        return false
-      }
+      const url = URL.parse(value)
+      return url !== null && url.protocol === 'https:' && url.pathname.endsWith('/files') && /^#diff-[0-9a-f]{64}$/.test(url.hash)
     }),
 })
 const threadChangedFile = z.union([
