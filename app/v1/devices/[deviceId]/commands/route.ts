@@ -1,8 +1,8 @@
-import { withDeviceRoute } from '@/lib/device-route'
+import { withOwnedDeviceRoute } from '@/lib/device-authority-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVICE_COMMANDS, COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_SKIP_PARAM, ACTIVE_TURN_STEER_HEADER, FOREMAN_REFERENCES_HEADER, CODEX_GOAL_HEADER, MAILBOX_NOTICE_HEADER, RUN_CONTROL_COMMANDS_HEADER, THREAD_WORKTREES_HEADER } from '@mikka/protocol/device'
 import { daemonVersions } from '@/lib/daemon-release'
-import { authenticateDevice, deviceMayHaveWork, deviceWork, ownsDevice, tokenActsAsDevice } from '@/lib/device-link'
+import { actsAsLocalDevice, deviceMayHaveWork, deviceWork } from '@/lib/device-link'
 import { noteLogOutcome, withRequestLog } from '@/lib/request-log'
 import { WORKSPACE_REQUEST_HEADER } from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-review'
@@ -22,12 +22,7 @@ import { MCP_CHECK_HEADER } from '@mikka/protocol/mcp-check'
  * is no long poll. A daemon that sends `daemonLatest` also gets the daemon
  * releases and its oldest pending device command (an update a person asked for).
  */
-async function handleGET(request: Request, { params }: { params: Promise<{ deviceId: string }> }) {
-  const caller = await authenticateDevice(request)
-  if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const { deviceId } = await params
-  const device = await ownsDevice(deviceId, caller.userId)
-  if (!device) return RouteResponse.json({ error: 'Unknown device.' }, { status: 404 })
+export const GET = withRequestLog('/v1/devices/[deviceId]/commands', withOwnedDeviceRoute(async (request, { caller, deviceId, device }) => {
   const search = new URL(request.url).searchParams
   const list = (name: string, max: number) => (search.get(name) ?? '').split(',').filter(Boolean).slice(0, max)
   const skip = list(COMMANDS_SKIP_PARAM, COMMANDS_MAX_SKIP)
@@ -55,17 +50,18 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
       { diff: request.headers.get(WORKSPACE_DIFF_REQUEST_HEADER) === '1',
         git: request.headers.get(WORKSPACE_GIT_REQUEST_HEADER) === '1' }) : []
   const releases = knownRelease ? await daemonVersions() : undefined
-  // Decrypted MCP configuration goes only to the device it was selected for, never to
-  // another credential on the same account.
-  const mcpChecks = request.headers.get(MCP_CHECK_HEADER) === '1' && await tokenActsAsDevice(caller, deviceId)
+  let localIdentity: Promise<boolean> | null = null
+  const isLocalDevice = () => (localIdentity ??= actsAsLocalDevice(caller, deviceId))
+  // Decrypted MCP configuration goes only to the paired local device it was selected for,
+  // never to another credential on the same account.
+  const mcpChecks = request.headers.get(MCP_CHECK_HEADER) === '1' && await isLocalDevice()
     ? await (await import('@/lib/plugins/runtime')).mcpDeviceChecks.pending(caller.userId, deviceId) : []
-  const foreman = check.foreman && device.enabled && !caller.scopeDeviceId && !caller.removingDeviceId
+  const foreman = check.foreman && device.enabled && await isLocalDevice()
     ? await (await import('@/lib/threads/device-relay')).readDeviceForemanCommand({
         ownerId: caller.userId, tokenId: caller.tokenId, deviceId,
       }, request.headers.get(FOREMAN_REFERENCES_HEADER) === '1')
     : null
-  const threadCheckout = check.threadCheckout && device.enabled && !caller.scopeDeviceId && !caller.removingDeviceId
-    && threadWorktrees && await tokenActsAsDevice(caller, deviceId)
+  const threadCheckout = check.threadCheckout && device.enabled && threadWorktrees && await isLocalDevice()
     ? await (await import('@/lib/threads/thread-checkout')).readPendingThreadCheckout(pool, {
         ownerId: caller.userId, deviceId,
       })
@@ -80,6 +76,4 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
     ...(mcpChecks.length ? { mcpChecks } : {}),
     ...(releases ? { daemonVersions: releases } : {}),
   }, { headers: { 'Cache-Control': 'private, no-store' } })
-}
-
-export const GET = withRequestLog('/v1/devices/[deviceId]/commands', withDeviceRoute(handleGET))
+}))

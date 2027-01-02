@@ -1,7 +1,6 @@
-import { withDeviceRoute } from '@/lib/device-route'
+import { withOwnedDeviceRoute } from '@/lib/device-authority-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import type { DeviceGatewayTicket } from '@mikka/protocol/device'
-import { authenticateDevice, ownsDevice } from '@/lib/device-link'
 import { deviceGatewayTicket } from '@mikka/protocol/device-gateway'
 import { gatewayConfig, gatewayURL } from '@/lib/builtin-gateway/config'
 import { pool } from '@/lib/db'
@@ -19,11 +18,7 @@ const headers = { 'Cache-Control': 'private, no-store' }
  * not wait. A cloud worker also learns when its token expires, so it can ask
  * for the next one an hour before (POST .../report `rotateCloudCredential`).
  */
-async function handleGET(request: Request, { params }: { params: Promise<{ deviceId: string }> }) {
-  const caller = await authenticateDevice(request)
-  if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401, headers })
-  const { deviceId } = await params
-  if (!await ownsDevice(deviceId, caller.userId)) return RouteResponse.json({ error: 'Unknown device.' }, { status: 404, headers })
+export const GET = withOwnedDeviceRoute(async (_request, { caller, deviceId }) => {
   const config = gatewayConfig()
   if (!config) return RouteResponse.json({ error: 'device_gateway_required', code: 'deviceGatewayRequired' }, { status: 503, headers })
   const url = gatewayURL(config, `/v1/devices/${encodeURIComponent(deviceId)}/socket`)
@@ -36,6 +31,4 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
     if (token?.expiresAt) ticket.cloudCredentialExpiresAt = token.expiresAt.toISOString()
   }
   return RouteResponse.json(ticket, { headers })
-}
-
-export const GET = withDeviceRoute(handleGET)
+}, { cacheControl: 'private, no-store' })
