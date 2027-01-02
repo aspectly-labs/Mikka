@@ -1,7 +1,6 @@
-import { constants } from 'node:fs'
-import { mkdir, lstat, mkdtemp, open, readFile, realpath, rm, unlink, writeFile, type FileHandle } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execa } from 'execa'
 import {
@@ -21,8 +20,11 @@ import {
 import { remoteKey } from '@mikka/protocol/repository'
 import { buildChildEnv } from '../env'
 import type { JournalEntry } from '../runs/journal'
-import { type gitFor, guardedGit, missing, openPinnedRoot, readWorkspaceRevertPreview, statFence } from './diff'
-import { mountId, safeFile, type WorkspaceRoot } from './files'
+import { type gitFor, guardedGit, readWorkspaceRevertPreview } from './diff'
+import {
+  deletePinnedFile, missing, openPinnedRoot, parentDirectoryExists, safeFile, statFence, verifyPinnedRoot,
+  writePinnedFile, type PinnedRootOptions, type PinnedWorkspaceRoot,
+} from './pinned-root'
 import { gitLogArgs, gitText, historyCursor, parseGitLog, parseHistoryCursor, parsePorcelainV2 } from './git-parse'
 
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
@@ -58,9 +60,9 @@ async function headSha(git: Git) {
   return value
 }
 
-/** Bounded, descriptor-checked observation of one worktree path. Missing and
+/** Bounded, pinned observation of one worktree path. Missing and
  * unsafe paths stay distinguishable; neither ever follows a symlink. */
-async function observePath(root: WorkspaceRoot, path: string, maximum = RESTORE_FILE_BYTES): Promise<ObservedFile> {
+async function observePath(root: PinnedWorkspaceRoot, path: string, maximum = RESTORE_FILE_BYTES): Promise<ObservedFile> {
   try {
     return await safeFile(root, path, async file => {
       const before = await file.stat({ bigint: true }), size = Number(before.size)
@@ -82,91 +84,6 @@ async function observePath(root: WorkspaceRoot, path: string, maximum = RESTORE_
   }
 }
 
-async function openParent(root: WorkspaceRoot, path: string, create = false) {
-  if (!visibleWorkspacePath(path) || !path) throw new CodingWorkspaceError('workspace_path_unavailable')
-  const parts = path.split('/'), parents: FileHandle[] = []
-  let parent = root.handle
-  try {
-    for (let index = 0; index < parts.length - 1; index++) {
-      const segment = `/proc/self/fd/${parent.fd}/${parts[index]}`
-      // A create-only write makes its missing parents through the same pinned
-      // descriptor, so a swap of an intermediate name still lands inside root.
-      if (create) await mkdir(segment, { recursive: true })
-      const handle = await open(segment,
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-      parents.push(handle)
-      const stat = await handle.stat({ bigint: true })
-      if (stat.dev !== root.device || await mountId(handle) !== root.mountId) throw new CodingWorkspaceError('workspace_path_unavailable')
-      parent = handle
-    }
-    return { parent, name: parts.at(-1)!, parents }
-  } catch (error) {
-    await Promise.all(parents.map(handle => handle.close()))
-    if (error instanceof CodingWorkspaceError) throw error
-    throw new CodingWorkspaceError('workspace_path_unavailable', { cause: error })
-  }
-}
-
-/** Whether every directory between the pinned root and `path` can be opened
- * without following a symlink or crossing a mount. A create into a missing
- * directory is refused during the dry run, before any real file is touched. */
-async function parentDirectoryExists(root: WorkspaceRoot, path: string) {
-  let opened: Awaited<ReturnType<typeof openParent>> | undefined
-  try { opened = await openParent(root, path); return true }
-  catch { return false }
-  finally { if (opened) await Promise.all(opened.parents.map(handle => handle.close())) }
-}
-
-/** Write through the pinned parent descriptor, never through a re-resolved
- * absolute path. Existing targets must match their fence; new targets are
- * created O_EXCL so a concurrent creator is never overwritten. */
-async function writePinnedFile(root: WorkspaceRoot, path: string, bytes: Buffer, executable: boolean,
-  expectation: { fence?: string; createOnly?: boolean }) {
-  const { parent, name, parents } = await openParent(root, path, Boolean(expectation.createOnly))
-  let target: FileHandle | undefined
-  try {
-    const targetPath = `/proc/self/fd/${parent.fd}/${name}`
-    const flags = constants.O_WRONLY | constants.O_NOFOLLOW
-      | (expectation.createOnly ? constants.O_CREAT | constants.O_EXCL : 0)
-    target = await open(targetPath, flags, executable ? 0o755 : 0o644)
-    const before = await target.stat({ bigint: true })
-    if (!before.isFile() || before.nlink !== 1n) throw new CodingWorkspaceError('workspace_path_unavailable')
-    if (expectation.fence && statFence(before) !== expectation.fence) throw conflict()
-    if (!expectation.createOnly && !expectation.fence) throw conflict()
-    await target.truncate(0)
-    await target.write(bytes, 0, bytes.length, 0)
-    await target.sync()
-    if (Number((await target.stat({ bigint: true })).size) !== bytes.length) throw conflict()
-  } catch (error) {
-    if (error instanceof CodingWorkspaceError) throw error
-    if (missing(error)) throw conflict(error)
-    throw new CodingWorkspaceError('workspace_path_unavailable', { cause: error })
-  } finally {
-    await target?.close()
-    await Promise.all(parents.map(handle => handle.close()))
-  }
-}
-
-async function deletePinnedFile(root: WorkspaceRoot, path: string, expectedFence?: string) {
-  const { parent, name, parents } = await openParent(root, path)
-  try {
-    const targetPath = `/proc/self/fd/${parent.fd}/${name}`
-    const stat = await lstat(targetPath, { bigint: true }).catch((error: unknown) => {
-      if (!missing(error)) throw error
-      return null
-    })
-    // A plan that expects absence must not delete a file that appeared.
-    if (!stat) { if (expectedFence !== undefined) throw conflict(); return }
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n) throw new CodingWorkspaceError('workspace_path_unavailable')
-    if (expectedFence === undefined || statFence(stat) !== expectedFence) throw conflict()
-    await unlink(targetPath)
-  } catch (error) {
-    if (error instanceof CodingWorkspaceError) throw error
-    if (missing(error)) throw conflict(error)
-    throw new CodingWorkspaceError('workspace_path_unavailable', { cause: error })
-  } finally { await Promise.all(parents.map(handle => handle.close())) }
-}
-
 function branchState(head: string, baseSha: string | null, parsed: ReturnType<typeof parsePorcelainV2>, upstreamKnown: boolean): GitBranchState {
   return { headSha: head, baseSha, branch: parsed.branch.branch, detached: parsed.branch.detached,
     upstream: parsed.branch.upstream && upstreamKnown ? parsed.branch.upstream : null }
@@ -179,7 +96,7 @@ function classifyBinary(bytes: Buffer): boolean {
 const isLfsPointer = (bytes: Buffer) => bytes.subarray(0, 200).toString('utf8').startsWith('version https://git-lfs.github.com/spec/')
 
 /** One porcelain observation powers status and the history page's branch. */
-async function observeStatus(git: Git, root: WorkspaceRoot, identity: WorkspaceReadCommand['identity'], baseSha: string | null,
+async function observeStatus(git: Git, root: PinnedWorkspaceRoot, identity: WorkspaceReadCommand['identity'], baseSha: string | null,
   signal: AbortSignal): Promise<GitStatus> {
   const head = await headSha(git)
   const raw = await git(['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], STATUS_BYTES)
@@ -214,22 +131,23 @@ async function observeStatus(git: Git, root: WorkspaceRoot, identity: WorkspaceR
     branch, entries: observed, truncated })
 }
 
-async function readGitStatus(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+async function readGitStatus(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
-    const opened = await openPinnedRoot(command, entry); directory = opened.directory
+    const opened = await openPinnedRoot(command, entry, options); root = opened.root
     if (command.request.kind !== 'git_status') throw new CodingWorkspaceError('workspace_invalid_request')
     const { signal, git } = await guardedGit(repoPath, opened)
     const status = await observeStatus(git, opened.root, command.identity, entry?.baseCommit ?? null, signal)
-    if ((await headSha(git)) !== status.commitSha || await realpath(opened.root.gitPath) !== opened.root.path) throw conflict()
+    if ((await headSha(git)) !== status.commitSha) throw conflict()
+    await verifyPinnedRoot(opened.root)
     return { result: status, files: [] }
-  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
+  } catch (cause) { return failure(command, cause) } finally { await root?.close() }
 }
 
-async function readGitHistory(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+async function readGitHistory(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
-    const opened = await openPinnedRoot(command, entry); directory = opened.directory
+    const opened = await openPinnedRoot(command, entry, options); root = opened.root
     const request = command.request
     if (request.kind !== 'git_history') throw new CodingWorkspaceError('workspace_invalid_request')
     const { signal, git } = await guardedGit(repoPath, opened)
@@ -242,9 +160,10 @@ async function readGitHistory(command: WorkspaceReadCommand, entry: JournalEntry
       observedAt: new Date().toISOString(), availability: 'online', revision: status.revision, commitSha: status.commitSha,
       workingTreeVersion: status.workingTreeVersion, branch: status.branch, commits: commits.slice(0, request.limit),
       nextCursor: commits.length > request.limit ? historyCursor(status.commitSha, offset + request.limit) : null })
-    if ((await headSha(git)) !== status.commitSha || await realpath(opened.root.gitPath) !== opened.root.path) throw conflict()
+    if ((await headSha(git)) !== status.commitSha) throw conflict()
+    await verifyPinnedRoot(opened.root)
     return { result: history, files: [] }
-  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
+  } catch (cause) { return failure(command, cause) } finally { await root?.close() }
 }
 
 function fenceOf(path: string, headSha: string, observed: ObservedFile): GitWorkingFence {
@@ -259,13 +178,13 @@ function revertPreviewVersion(request: WorkspaceGitRevertApplyRequest) {
     target: request.target, before: request.expected, after: request.after })
 }
 
-async function readWorkspaceRevertApply(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+async function readWorkspaceRevertApply(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
-    const opened = await openPinnedRoot(command, entry); directory = opened.directory
+    const opened = await openPinnedRoot(command, entry, options); root = opened.root
     const request = command.request
     if (request.kind !== 'git_revert_apply') throw new CodingWorkspaceError('workspace_invalid_request')
-    const { signal, git } = await guardedGit(repoPath, opened)
+    const { git } = await guardedGit(repoPath, opened)
     const head = await headSha(git)
     if (head !== request.expected.headSha) throw conflict()
     const observed = await observePath(opened.root, request.file.path)
@@ -308,13 +227,13 @@ async function readWorkspaceRevertApply(command: WorkspaceReadCommand, entry: Jo
       base64: observed.bytes?.toString('base64') ?? '', sha256: observed.contentSha256 ?? digest(''),
       after: { exists: after.exists, contentSha256: after.contentSha256 } }
     return { result, files: [], ...(observed.exists && !observed.bytes ? {} : { gitUndo: { files: [undo] } }) }
-  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
+  } catch (cause) { return failure(command, cause) } finally { await root?.close() }
 }
 
-async function readWorkspaceUndo(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+async function readWorkspaceUndo(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
-    const opened = await openPinnedRoot(command, entry); directory = opened.directory
+    const opened = await openPinnedRoot(command, entry, options); root = opened.root
     const request = command.request
     if (request.kind !== 'git_undo') throw new CodingWorkspaceError('workspace_invalid_request')
     const { signal, git } = await guardedGit(repoPath, opened)
@@ -350,7 +269,7 @@ async function readWorkspaceUndo(command: WorkspaceReadCommand, entry: JournalEn
       files: planned.map(({ file }) => ({ path: file.path, action: file.existed ? 'restored' as const : 'deleted' as const,
         contentSha256: file.existed ? file.sha256 : null })) })
     return { result, files: [] }
-  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
+  } catch (cause) { return failure(command, cause) } finally { await root?.close() }
 }
 
 type PlanFile = WorkspaceGitCheckpointPreviewResult['files'][number]
@@ -375,7 +294,7 @@ function runGit(cwd: string, args: string[], env: Record<string, string>, signal
 async function readTempFile(worktree: string, path: string): Promise<{ exists: boolean; bytes: Buffer | null; mode: Mode | null; reason: PlanConflict['reason'] | null }> {
   if (!visibleWorkspacePath(path)) throw new CodingWorkspaceError('workspace_path_unavailable')
   const full = join(worktree, ...path.split('/'))
-  if (!full.startsWith(`${worktree}/`)) throw new CodingWorkspaceError('workspace_path_unavailable')
+  if (!full.startsWith(`${worktree}${sep}`)) throw new CodingWorkspaceError('workspace_path_unavailable')
   try {
     const stat = await lstat(full)
     if (stat.isSymbolicLink()) return { exists: true, bytes: null, mode: null, reason: 'unavailable' }
@@ -392,7 +311,7 @@ async function readTempFile(worktree: string, path: string): Promise<{ exists: b
 /** Git's own 3-way merge in a throwaway worktree is the dry run. The real
  * worktree, index and refs are untouched; only exact resulting bytes are
  * copied after every CAS check passes. */
-async function dryRunCheckpoint(git: Git, root: WorkspaceRoot, identity: WorkspaceReadCommand['identity'],
+async function dryRunCheckpoint(git: Git, root: PinnedWorkspaceRoot, identity: WorkspaceReadCommand['identity'],
   statusBase: string | null, patchBase: string, patch: Buffer, signal: AbortSignal): Promise<RestorePlan> {
   const head = await headSha(git)
   try { await git(['merge-base', '--is-ancestor', patchBase, head]) }
@@ -458,8 +377,8 @@ function checkpointVersion(request: WorkspaceGitCheckpointPreviewRequest | Works
 }
 
 async function checkpointFacts(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string,
-  kind: 'git_checkpoint_preview' | 'git_checkpoint_restore') {
-  const opened = await openPinnedRoot(command, entry)
+  kind: 'git_checkpoint_preview' | 'git_checkpoint_restore', options?: PinnedRootOptions) {
+  const opened = await openPinnedRoot(command, entry, options)
   try {
     const request = command.request
     if (request.kind !== kind) throw new CodingWorkspaceError('workspace_invalid_request')
@@ -473,26 +392,26 @@ async function checkpointFacts(command: WorkspaceReadCommand, entry: JournalEntr
     const plan = await dryRunCheckpoint(git, opened.root, command.identity, entry?.baseCommit ?? null,
       request.revision.baseSha, patch, signal)
     return { opened, git, signal, request, plan, version: checkpointVersion(request, plan) }
-  } catch (error) { await opened.directory.close(); throw error }
+  } catch (error) { await opened.root.close(); throw error }
 }
 
-async function readCheckpointPreview(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+async function readCheckpointPreview(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
-    const facts = await checkpointFacts(command, entry, repoPath, 'git_checkpoint_preview'); directory = facts.opened.directory
+    const facts = await checkpointFacts(command, entry, repoPath, 'git_checkpoint_preview', options); root = facts.opened.root
     const result = workspaceGitCheckpointPreviewResult.parse({ ok: true, identity: command.identity,
       kind: 'git_checkpoint_preview', operationId: facts.request.operationId, observedAt: new Date().toISOString(), availability: 'online',
       revision: facts.request.revision, headSha: facts.plan.headSha, workingTreeVersion: facts.plan.workingTreeVersion,
       previewVersion: facts.version, clean: facts.plan.conflicts.length === 0 && facts.plan.files.every(file => !file.conflicts),
       files: facts.plan.files, conflicts: facts.plan.conflicts })
     return { result, files: [] }
-  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
+  } catch (cause) { return failure(command, cause) } finally { await root?.close() }
 }
 
-async function readCheckpointRestore(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+async function readCheckpointRestore(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
-    const facts = await checkpointFacts(command, entry, repoPath, 'git_checkpoint_restore'); directory = facts.opened.directory
+    const facts = await checkpointFacts(command, entry, repoPath, 'git_checkpoint_restore', options); root = facts.opened.root
     const request = facts.request as WorkspaceGitCheckpointRestoreRequest
     if (facts.version !== request.previewVersion) throw conflict()
     if (facts.plan.conflicts.length || facts.plan.files.some(file => file.conflicts))
@@ -555,7 +474,7 @@ async function readCheckpointRestore(command: WorkspaceReadCommand, entry: Journ
       headSha: facts.plan.headSha, workingTreeVersion: status.workingTreeVersion, checkpointId: request.checkpointId,
       files: facts.plan.files, idempotent: false })
     return { result, files: [], ...(undo ? { gitUndo: undo } : {}) }
-  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
+  } catch (cause) { return failure(command, cause) } finally { await root?.close() }
 }
 
 function fileResult(identity: WorkspaceReadCommand['identity'], kind: 'file_saved' | 'file_renamed' | 'file_deleted',
@@ -576,16 +495,15 @@ function expectedFenceMatches(observed: ObservedFile, expected: { exists: boolea
 
 /** Editor-controlled file writes. The CAS fence is the file's own observed
  * state: a concurrent Agent/PTY edit changes it and gets a 409, never a
- * silent last-write-wins overwrite. Every byte crosses through the pinned
- * parent descriptors — absolute paths never appear. */
-async function readWorkspaceFileWrite(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+ * silent last-write-wins overwrite. Every byte crosses through the pinned root. */
+async function readWorkspaceFileWrite(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
-    const opened = await openPinnedRoot(command, entry); directory = opened.directory
+    const opened = await openPinnedRoot(command, entry, options); root = opened.root
     const request = command.request
     if (request.kind !== 'file_save' && request.kind !== 'file_rename' && request.kind !== 'file_delete')
       throw new CodingWorkspaceError('workspace_invalid_request')
-    const { signal, git } = await guardedGit(repoPath, opened)
+    const { git } = await guardedGit(repoPath, opened)
     const head = await headSha(git)
     const observed = await observePath(opened.root, request.path, WORKSPACE_MAX_FILE_BYTES)
     if (observed.unsafe) throw new CodingWorkspaceError('workspace_path_unavailable')
@@ -655,24 +573,29 @@ async function readWorkspaceFileWrite(command: WorkspaceReadCommand, entry: Jour
     if ((await headSha(git)) !== head) throw conflict()
     const result = fileResult(command.identity, kind, request.operationId, head, request.path, null, after, applied.idempotent)
     return { result, files: [], ...(!applied.idempotent && observed.bytes ? { gitUndo: { files: applied.undo } } : {}) }
-  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
+  } catch (cause) { return failure(command, cause) } finally { await root?.close() }
 }
 
 /** One receipt entry point for every Git command on the device. Read kinds
  * prove facts; write kinds re-check HEAD, exact content fences and the
  * confirmed preview before touching a single byte. */
-export async function handleWorkspaceGitRequest(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
+export async function handleWorkspaceGitRequest(
+  command: WorkspaceReadCommand,
+  entry: JournalEntry | undefined,
+  repoPath: string,
+  options?: PinnedRootOptions,
+): Promise<WorkspaceReadReceipt> {
   const parsed = workspaceReadCommand.safeParse(command)
   if (!parsed.success) return { result: { ok: false, code: 'workspace_invalid_request' }, files: [] }
   switch (parsed.data.request.kind) {
-    case 'git_status': return readGitStatus(parsed.data, entry, repoPath)
-    case 'git_history': return readGitHistory(parsed.data, entry, repoPath)
-    case 'git_revert_preview': return readWorkspaceRevertPreview(parsed.data, entry, repoPath)
-    case 'git_revert_apply': return readWorkspaceRevertApply(parsed.data, entry, repoPath)
-    case 'git_undo': return readWorkspaceUndo(parsed.data, entry, repoPath)
-    case 'git_checkpoint_preview': return readCheckpointPreview(parsed.data, entry, repoPath)
-    case 'git_checkpoint_restore': return readCheckpointRestore(parsed.data, entry, repoPath)
-    case 'file_save': case 'file_rename': case 'file_delete': return readWorkspaceFileWrite(parsed.data, entry, repoPath)
+    case 'git_status': return readGitStatus(parsed.data, entry, repoPath, options)
+    case 'git_history': return readGitHistory(parsed.data, entry, repoPath, options)
+    case 'git_revert_preview': return readWorkspaceRevertPreview(parsed.data, entry, repoPath, options)
+    case 'git_revert_apply': return readWorkspaceRevertApply(parsed.data, entry, repoPath, options)
+    case 'git_undo': return readWorkspaceUndo(parsed.data, entry, repoPath, options)
+    case 'git_checkpoint_preview': return readCheckpointPreview(parsed.data, entry, repoPath, options)
+    case 'git_checkpoint_restore': return readCheckpointRestore(parsed.data, entry, repoPath, options)
+    case 'file_save': case 'file_rename': case 'file_delete': return readWorkspaceFileWrite(parsed.data, entry, repoPath, options)
     default: return { result: { ok: false, code: 'workspace_invalid_request' }, files: [] }
   }
 }

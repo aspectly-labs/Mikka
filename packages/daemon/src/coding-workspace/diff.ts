@@ -1,5 +1,4 @@
-import { constants, type BigIntStats } from 'node:fs'
-import { open, realpath, mkdtemp, mkdir, writeFile, rm, lstat, type FileHandle } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, lstat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { resolve, dirname, join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -18,7 +17,10 @@ import { worktreeGitDir } from '../agents/publish'
 import { buildChildEnv } from '../env'
 import type { JournalEntry } from '../runs/journal'
 import { diffFiles, versionedRevision, type ObjectFile } from './changes'
-import { mountId, safeFile, type WorkspaceRoot } from './files'
+import {
+  missing, openPinnedRoot, safeFile, statFence, verifyPinnedRoot,
+  type PinnedRootOptions, type PinnedRootStrategy, type PinnedWorkspaceRoot,
+} from './pinned-root'
 import { cleanAction, GitTextStats, CRLFCleaner, type CleanAction, type CleanAttributes } from './eol'
 
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
@@ -32,39 +34,9 @@ type Git = ((args: string[], maximum?: number) => Promise<Buffer>) & { commonDir
 type WorkingConversion = { index: Map<string, ObjectFile>; unmerged: Set<string>; actions: Map<string, CleanAction>; fileMode: boolean;
   fence: string; paths: string[]; rawIndex: string; attributeFences: Map<string, string>; indexCRLF: Map<string, boolean | null> }
 type Snapshot = { revision: DiffRevision; files: DiffFileMetadata[]; conversion?: WorkingConversion }
-const statFence = (stat: BigIntStats) => digest(`${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.mode}`)
-export { statFence }
 function pathsText(bytes: Buffer): string {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
   catch (cause) { throw new CodingWorkspaceError('workspace_unsupported', { cause }) }
-}
-
-export function missing(error: unknown): boolean {
-  for (let depth = 0; error && typeof error === 'object' && depth < 8; depth++) {
-    if ('code' in error && error.code === 'ENOENT') return true
-    error = 'cause' in error ? error.cause : null
-  }
-  return false
-}
-
-/** Pin the authorized checkout for a parsed command. The caller owns the descriptor until all reads or writes finish. */
-export async function openPinnedRoot(command: WorkspaceReadCommand, entry: JournalEntry | undefined) {
-  const { identity, expiresAt } = command
-  const remaining = Date.parse(expiresAt) - Date.now()
-  if (remaining <= 0) throw new CodingWorkspaceError('workspace_request_expired')
-  if (!entry?.worktree || entry.assignment.runId !== identity.runId || entry.assignment.repoId !== identity.repoId
-    || entry.assignment.deviceId !== identity.deviceId
-    || remoteKey(entry.assignment.remoteUrl ?? entry.assignment.expectedRepoRemote ?? '') !== identity.repositoryKey)
-    throw new CodingWorkspaceError('workspace_checkout_unavailable')
-  if (process.platform !== 'linux') throw new CodingWorkspaceError('workspace_unsupported')
-  const path = resolve(entry.worktree)
-  if (await realpath(path) !== path) throw new CodingWorkspaceError('workspace_checkout_unavailable')
-  const directory = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-  try {
-    const root: WorkspaceRoot = { path, handle: directory, device: (await directory.stat({ bigint: true })).dev,
-      mountId: await mountId(directory), gitPath: `/proc/self/fd/${directory.fd}` }
-    return { command, entry, root, directory, remaining }
-  } catch (error) { await directory.close(); throw error }
 }
 
 export async function guardedGit(repoPath: string, opened: Awaited<ReturnType<typeof openPinnedRoot>>) {
@@ -78,14 +50,16 @@ export async function guardedGit(repoPath: string, opened: Awaited<ReturnType<ty
 /** Git reads use the daemon's registered clone, never a .git file in source.
  * No status/add/diff against the filesystem: those can invoke clean filters.
  * Only object reads, index path names and ignore-aware untracked names run. */
-export async function gitFor(repoPath: string, root: WorkspaceRoot, signal: AbortSignal): Promise<Git> {
+export async function gitFor(repoPath: string, root: PinnedWorkspaceRoot, signal: AbortSignal): Promise<Git> {
   const gitDir = await worktreeGitDir(repoPath, root.path, signal)
   const env = { ...buildChildEnv({}), GIT_DIR: gitDir, GIT_COMMON_DIR: resolve(gitDir, '..', '..'),
-    // cwd is resolved while the parent's FD is still open. The child does not
-    // inherit that numeric descriptor, so its work tree must be relative to cwd.
+    // cwd is resolved while the parent's FD is still open on Linux, or verified
+    // before and after spawn on POSIX/Windows. Work tree stays relative to cwd.
     GIT_WORK_TREE: '.', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1' }
   const run = async (args: string[], maximum = MAX_MANIFEST_BYTES, nativeConfig = false) => {
+    await verifyPinnedRoot(root)
+    let stdout: Buffer
     try {
       const childEnv: Record<string, string> = { ...env }
       if (nativeConfig) { delete childEnv.GIT_CONFIG_NOSYSTEM; delete childEnv.GIT_CONFIG_GLOBAL }
@@ -93,8 +67,10 @@ export async function gitFor(repoPath: string, root: WorkspaceRoot, signal: Abor
         '-c', 'protocol.ext.allow=never', ...args], { cwd: root.gitPath, env: childEnv, extendEnv: false,
         encoding: 'buffer', stripFinalNewline: false, stdin: 'ignore', maxBuffer: maximum,
         cancelSignal: signal, killDescendants: true, timeout: 5000 })
-      return Buffer.from(result.stdout)
+      stdout = Buffer.from(result.stdout)
     } catch (cause) { throw new CodingWorkspaceError('workspace_checkout_unavailable', { cause }) }
+    await verifyPinnedRoot(root)
+    return stdout
   }
   return Object.assign(run, { commonDir: env.GIT_COMMON_DIR,
     config: async (key: string, type: 'bool' | 'bool-or-str' | 'path', fallback: string) =>
@@ -122,7 +98,7 @@ async function existsWithoutReading(path: string): Promise<boolean> {
   try { await lstat(path); return true } catch (error) { if (missing(error)) return false; throw error }
 }
 
-async function conversionSettings(git: Git) {
+async function conversionSettings(git: Git, strategy: PinnedRootStrategy) {
   const [autoCRLF, fileMode, external] = await Promise.all([
     git.config('core.autocrlf', 'bool-or-str', 'false'), git.config('core.filemode', 'bool', 'true'),
     git.config('core.attributesfile', 'path', ''),
@@ -131,11 +107,13 @@ async function conversionSettings(git: Git) {
     throw new CodingWorkspaceError('workspace_unsupported')
   // An attributes read must not escape the Run. These external sources are
   // explicitly unsupported, rather than ignored and reported as a fake edit.
-  if (external && external !== '/dev/null') throw new CodingWorkspaceError('workspace_unsupported')
+  const externalNull = external === '/dev/null' || (strategy === 'win32' && external.toLowerCase() === 'nul')
+  if (external && !externalNull) throw new CodingWorkspaceError('workspace_unsupported')
   const host = buildChildEnv({})
   const defaults = ['/etc/gitattributes', '/usr/etc/gitattributes', '/usr/local/etc/gitattributes']
   if (!external) {
-    const configHome = host.XDG_CONFIG_HOME || (host.HOME ? join(host.HOME, '.config') : undefined)
+    const homeDir = host.HOME || (strategy === 'win32' ? host.USERPROFILE : undefined)
+    const configHome = host.XDG_CONFIG_HOME || (homeDir ? join(homeDir, '.config') : undefined)
     if (configHome) defaults.push(join(configHome, 'git', 'attributes'))
   }
   const info = join(git.commonDir, 'info')
@@ -147,9 +125,9 @@ async function conversionSettings(git: Git) {
   return { autoCRLF, fileMode: fileMode === 'true' }
 }
 
-async function workingConversion(git: Git, root: WorkspaceRoot, paths: string[], head: string, signal: AbortSignal,
+async function workingConversion(git: Git, root: PinnedWorkspaceRoot, paths: string[], head: string, signal: AbortSignal,
   budget: { bytes: number }): Promise<WorkingConversion> {
-  const settings = await conversionSettings(git)
+  const settings = await conversionSettings(git, root.strategy)
   const rawIndex = pathsText(await git(['ls-files', '--stage', '-z']))
   const index = new Map<string, ObjectFile>(), unmerged = new Set<string>()
   for (const item of rawIndex.split('\0').filter(Boolean)) {
@@ -223,14 +201,14 @@ async function workingConversion(git: Git, root: WorkspaceRoot, paths: string[],
     fence: digest(JSON.stringify([settings, rawIndex])) }
 }
 
-async function verifyConversion(git: Git, root: WorkspaceRoot, value: WorkingConversion) {
-  const settings = await conversionSettings(git), index = pathsText(await git(['ls-files', '--stage', '-z']))
+async function verifyConversion(git: Git, root: PinnedWorkspaceRoot, value: WorkingConversion) {
+  const settings = await conversionSettings(git, root.strategy), index = pathsText(await git(['ls-files', '--stage', '-z']))
   if (digest(JSON.stringify([settings, index])) !== value.fence) throw new CodingWorkspaceError('workspace_version_conflict')
   for (const [path, expected] of value.attributeFences)
     if (await currentFence(root, path) !== expected) throw new CodingWorkspaceError('workspace_version_conflict')
 }
 
-async function currentFile(root: WorkspaceRoot, path: string, head: string, budget: { bytes: number }, signal: AbortSignal,
+async function currentFile(root: PinnedWorkspaceRoot, path: string, head: string, budget: { bytes: number }, signal: AbortSignal,
   conversion?: WorkingConversion, git?: Git): Promise<{ file: ObjectFile; bytes: Buffer | null; fence: string } | null> {
   try {
     return await safeFile(root, path, async handle => {
@@ -315,7 +293,7 @@ async function currentFile(root: WorkspaceRoot, path: string, head: string, budg
   }
 }
 
-async function currentFence(root: WorkspaceRoot, path: string): Promise<string> {
+async function currentFence(root: PinnedWorkspaceRoot, path: string): Promise<string> {
   try { return await safeFile(root, path, async handle => statFence(await handle.stat({ bigint: true }))) }
   catch (error) {
     if (missing(error)) return 'missing'
@@ -324,7 +302,7 @@ async function currentFence(root: WorkspaceRoot, path: string): Promise<string> 
   }
 }
 
-async function snapshot(git: Git, root: WorkspaceRoot, entry: JournalEntry, request: Extract<WorkspaceDiffReadRequest, { kind: 'diff_snapshot' }>, signal: AbortSignal): Promise<Snapshot> {
+async function snapshot(git: Git, root: PinnedWorkspaceRoot, entry: JournalEntry, request: Extract<WorkspaceDiffReadRequest, { kind: 'diff_snapshot' }>, signal: AbortSignal): Promise<Snapshot> {
   const currentHead = (await git(['rev-parse', '--verify', 'HEAD'])).toString().trim()
   if (!oid.test(currentHead)) throw new CodingWorkspaceError('workspace_checkout_unavailable')
   const headSha = request.source === 'commit' ? request.headSha! : currentHead
@@ -365,23 +343,28 @@ async function snapshot(git: Git, root: WorkspaceRoot, entry: JournalEntry, requ
   if (inventory !== undefined && pathsText(await git(['ls-files', '-z', '--cached', '--others', '--exclude-standard'])) !== inventory)
     throw new CodingWorkspaceError('workspace_version_conflict')
   if (conversion) await verifyConversion(git, root, conversion)
-  if ((await git(['rev-parse', '--verify', 'HEAD'])).toString().trim() !== currentHead || await realpath(root.gitPath) !== root.path)
+  if ((await git(['rev-parse', '--verify', 'HEAD'])).toString().trim() !== currentHead)
     throw new CodingWorkspaceError('workspace_version_conflict')
+  await verifyPinnedRoot(root)
   return { revision, files, ...(conversion ? { conversion } : {}) }
 }
 
-/** A snapshot observes bounded, descriptor-checked source bytes. It never
+/** A snapshot observes bounded, pinned source bytes. It never
  * stages files, writes Git objects/indexes, invokes filters or changes refs. */
-export async function readWorkspaceDiffReceipt(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+export async function readWorkspaceDiffReceipt(
+  command: WorkspaceReadCommand,
+  entry: JournalEntry | undefined,
+  repoPath: string,
+  options?: PinnedRootOptions,
+): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
     const parsed = workspaceReadCommand.safeParse(command)
     if (!parsed.success) throw new CodingWorkspaceError('workspace_invalid_request', { cause: parsed.error })
     const { identity, request, expiresAt } = parsed.data
     if (request.kind !== 'diff_snapshot' && request.kind !== 'diff_file') throw new CodingWorkspaceError('workspace_invalid_request')
-    const opened = await openPinnedRoot(parsed.data, entry)
-    directory = opened.directory
-    const { root } = opened
+    const opened = await openPinnedRoot(parsed.data, entry, options)
+    root = opened.root
     const { git, signal } = await guardedGit(repoPath, opened)
     const selection = request.kind === 'diff_snapshot' ? request : request.revision.source === 'working'
       ? { kind: 'diff_snapshot' as const, source: 'working' as const }
@@ -410,28 +393,33 @@ export async function readWorkspaceDiffReceipt(command: WorkspaceReadCommand, en
     }
     if (value.conversion) await verifyConversion(git, root, value.conversion)
     if (Date.parse(expiresAt) <= Date.now()) throw new CodingWorkspaceError('workspace_request_expired')
-    if ((value.revision.source === 'working' && (await git(['rev-parse', '--verify', 'HEAD'])).toString().trim() !== value.revision.headSha)
-      || await realpath(root.gitPath) !== root.path) throw new CodingWorkspaceError('workspace_version_conflict')
+    if (value.revision.source === 'working' && (await git(['rev-parse', '--verify', 'HEAD'])).toString().trim() !== value.revision.headSha)
+      throw new CodingWorkspaceError('workspace_version_conflict')
+    await verifyPinnedRoot(root)
     return { result: { ...result, format: 'text' }, files: [], blobs: [...blobs].map(([sha, proof]) => ({ sha, base64: proof.bytes.toString('base64'),
       ...(proof.rawSha ? { clean: 'crlf_to_lf' as const, rawSha: proof.rawSha } : {}) })) }
   } catch (cause) {
     return { result: { ok: false, code: Date.parse(command.expiresAt) <= Date.now() ? 'workspace_request_expired'
       : cause instanceof CodingWorkspaceError ? cause.code : 'workspace_checkout_unavailable' }, files: [] }
-  } finally { await directory?.close() }
+  } finally { await root?.close() }
 }
 
 /** Revert preview is a read: it proves the current and base bytes of exactly
  * one file in the same snapshot the client reviewed. It never writes. */
-export async function readWorkspaceRevertPreview(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
-  let directory: FileHandle | undefined
+export async function readWorkspaceRevertPreview(
+  command: WorkspaceReadCommand,
+  entry: JournalEntry | undefined,
+  repoPath: string,
+  options?: PinnedRootOptions,
+): Promise<WorkspaceReadReceipt> {
+  let root: PinnedWorkspaceRoot | undefined
   try {
     const parsed = workspaceReadCommand.safeParse(command)
     if (!parsed.success) throw new CodingWorkspaceError('workspace_invalid_request', { cause: parsed.error })
     const { identity, request, expiresAt } = parsed.data
     if (request.kind !== 'git_revert_preview') throw new CodingWorkspaceError('workspace_invalid_request')
-    const opened = await openPinnedRoot(parsed.data, entry)
-    directory = opened.directory
-    const { root } = opened
+    const opened = await openPinnedRoot(parsed.data, entry, options)
+    root = opened.root
     const { git, signal } = await guardedGit(repoPath, opened)
     const value = await snapshot(git, root, opened.entry, { kind: 'diff_snapshot', source: 'working' }, signal)
     if (value.revision.version !== request.revision.version) throw new CodingWorkspaceError('workspace_version_conflict')
@@ -465,8 +453,9 @@ export async function readWorkspaceRevertPreview(command: WorkspaceReadCommand, 
     }
     if (value.conversion) await verifyConversion(git, root, value.conversion)
     if (Date.parse(expiresAt) <= Date.now()) throw new CodingWorkspaceError('workspace_request_expired')
-    if ((await git(['rev-parse', '--verify', 'HEAD'])).toString().trim() !== value.revision.headSha
-      || await realpath(root.gitPath) !== root.path) throw new CodingWorkspaceError('workspace_version_conflict')
+    if ((await git(['rev-parse', '--verify', 'HEAD'])).toString().trim() !== value.revision.headSha)
+      throw new CodingWorkspaceError('workspace_version_conflict')
+    await verifyPinnedRoot(root)
     const blobs: NonNullable<WorkspaceReadReceipt['blobs']> = []
     if (file.oldBlob && oldBytes) blobs.push({ sha: file.oldBlob, base64: oldBytes.toString('base64') })
     if (file.newBlob && current?.bytes) blobs.push({ sha: file.newBlob, base64: current.bytes.toString('base64'),
@@ -477,5 +466,5 @@ export async function readWorkspaceRevertPreview(command: WorkspaceReadCommand, 
   } catch (cause) {
     return { result: { ok: false, code: Date.parse(command.expiresAt) <= Date.now() ? 'workspace_request_expired'
       : cause instanceof CodingWorkspaceError ? cause.code : 'workspace_checkout_unavailable' }, files: [] }
-  } finally { await directory?.close() }
+  } finally { await root?.close() }
 }

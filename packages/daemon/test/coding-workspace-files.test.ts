@@ -83,7 +83,7 @@ afterEach(() => {
   cleanupTempDirs()
 })
 
-describe.skipIf(process.platform !== 'linux')('coding workspace files on a real Run worktree', () => {
+describe('coding workspace files on a real Run worktree', () => {
   let fixture: Awaited<ReturnType<typeof makeFixture>>
   beforeEach(async () => { fixture = await makeFixture() })
 
@@ -496,7 +496,7 @@ describe.skipIf(process.platform !== 'linux')('coding workspace files on a real 
     expect(replay.idempotent).toBe(true)
   })
 
-  it('overwrites through the CAS fence, preserves the executable bit and stores masked undo bytes', async () => {
+  it.skipIf(process.platform === 'win32')('overwrites through the CAS fence, preserves the executable bit and stores masked undo bytes', async () => {
     fixture.write('run.sh', '#!/bin/sh\necho old\n')
     execFileSync('chmod', ['+x', join(fixture.root, 'run.sh')])
     const before = success(await fixture.read({ kind: 'file', path: 'run.sh' }), 'file')
