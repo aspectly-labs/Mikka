@@ -184,11 +184,12 @@ export async function versionContent(artifactId: string, version: number): Promi
 }
 
 /** The person's artifact file at `version`. */
-export async function readArtifactContent(reader: ArtifactReader, artifactId: string, version: number): Promise<{ kind: ArtifactKind; title: string; content: string } | null> {
+export async function readArtifactContent(reader: ArtifactReader, artifactId: string, version: number, botId?: string): Promise<{ kind: ArtifactKind; title: string; content: string } | null> {
   const [row] = await db.select({ kind: artifacts.kind, title: artifacts.title,
     storageKey: artifactVersions.storageKey, inlineContent: artifactVersions.inlineContent }).from(artifacts)
     .innerJoin(artifactVersions, and(eq(artifactVersions.artifactId, artifacts.id), eq(artifactVersions.version, version)))
-    .where(and(eq(artifacts.id, artifactId), await artifactAccess(reader))).limit(1)
+    .where(and(eq(artifacts.id, artifactId), await artifactAccess(reader),
+      botId ? and(eq(artifacts.engine, 'native'), eq(artifacts.kind, 'markdown'), eq(ownerColumns.botId, botId)) : undefined)).limit(1)
   if (!row) return null
   return { kind: row.kind, title: row.title, content: row.inlineContent ?? await getArtifactObject(row.storageKey) }
 }
