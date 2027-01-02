@@ -8,7 +8,10 @@ import { assertLockedRunProfileClaim, refreshCloudRunProfileClaim } from '@/lib/
 import { hasClaimExecutionAccount } from '@/lib/factory/profile-native-session'
 import type { WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import { executionIdentityForRun, ExecutionIdentityError } from '../execution-identity'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { computerPermission, type ComputerPermission } from './permission'
 import { jsonbFlagIsNotFalseSql } from '../primitives/jsonb-predicates'
 import { runMayUseCredentialSql } from '@/lib/personal-policy'
@@ -18,6 +21,12 @@ import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { advanceTaskAfterRunStart } from '@/lib/task-status-run-start'
 import { taskActivityChanged } from '@/lib/factory/activity-live'
 import { freeDeviceSlots } from '@/lib/device-capacity'
+
+const pgDialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(client: Pick<PoolClient, 'query'>, statement: SQL) => {
+  const { sql: text, params } = pgDialect.sqlToQuery(statement)
+  return client.query<T>(text, params)
+}
 
 /** A run whose claim keeps changing under it is ended after this many requeues, so a refused
  * claim cannot cycle requeue → device wake → claim forever. */
@@ -37,15 +46,15 @@ export async function requeueLocalClaim(pool: Pool, claim: { runId: string; user
   const client = await connectForCommitEffects(pool)
   try {
     await client.query('BEGIN')
-    const { rows: [run] } = await client.query<{ claimRequeues: number }>(`SELECT "claimRequeues" FROM agent_runs
-      WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3 AND status='preparing' AND "leaseExpiresAt"=$4 AND "stopRequestedAt" IS NULL FOR UPDATE`,
-      [claim.runId, claim.userId, claim.deviceId, new Date(claim.leaseExpiresAt)])
+    const { rows: [run] } = await querySql<{ claimRequeues: number }>(client, sql`
+      SELECT "claimRequeues" FROM ${agentRuns}
+      WHERE id=${claim.runId} AND "userId"=${claim.userId} AND "deviceId"=${claim.deviceId} AND status='preparing' AND "leaseExpiresAt"=${new Date(claim.leaseExpiresAt)} AND "stopRequestedAt" IS NULL FOR UPDATE`)
     if (!run || run.claimRequeues >= CLAIM_REQUEUE_LIMIT) { await client.query('ROLLBACK'); return run ? 'limit' : 'unavailable' }
     // A skill receipt is append-only provenance bound to this claim's lease (one per run): a later
     // claim could never record its own, so a run that has one cannot be requeued.
     if ((await client.query('SELECT 1 FROM improvement_skill_receipts WHERE "runId"=$1', [claim.runId])).rowCount) { await client.query('ROLLBACK'); return 'receipted' }
-    await client.query(`UPDATE agent_runs SET status='queued',"startedAt"=NULL,"leaseExpiresAt"=NULL,"deviceTokenId"=NULL,
-      "claimRequeues"="claimRequeues"+1,"updatedAt"=now() WHERE id=$1`, [claim.runId])
+    await querySql(client, sql`UPDATE ${agentRuns} SET status='queued',"startedAt"=NULL,"leaseExpiresAt"=NULL,"deviceTokenId"=NULL,
+      "claimRequeues"="claimRequeues"+1,"updatedAt"=now() WHERE id=${claim.runId}`)
     // A later claim pins the subscription again; the pin is keyed by the run, so a kept row would
     // refuse every later claim with a duplicate key.
     await client.query('DELETE FROM byos_native_runs WHERE "runId"=$1', [claim.runId])
@@ -66,9 +75,9 @@ type Computer = { botId: string; ownerId: string; display: string; policyVersion
  * claim serialized with Bot binding and fail closed until a cloud worker with
  * the computer tool can claim the run. */
 export async function claimLocalRun(pool: Pool, runId: string, deviceId: string, leaseExpiresAt: Date, subscriptionBindingId?: string, beforeClaim?: BeforeClaim, afterClaim?: AfterClaim): Promise<'claimed' | 'unavailable' | 'cloud-required'> {
-  const { rows: [stored] } = await pool.query<{ userId: string; workspaceId: string | null }>(
-    `SELECT r."userId",r."workspaceId" FROM agent_runs r JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
-      WHERE r.id=$1 AND r."deviceId"=$2 AND r."deletedAt" IS NULL`, [runId, deviceId])
+  const { rows: [stored] } = await querySql<{ userId: string; workspaceId: string | null }>(pool, sql`
+    SELECT r."userId",r."workspaceId" FROM ${agentRuns} r JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
+    WHERE r.id=${runId} AND r."deviceId"=${deviceId} AND r."deletedAt" IS NULL`)
   if (!stored?.workspaceId) return 'unavailable'
   const result = await claimQueuedRun(pool, { userId: stored.userId, workspaceId: stored.workspaceId }, runId, deviceId,
     leaseExpiresAt, subscriptionBindingId ?? null, beforeClaim, afterClaim)
@@ -80,9 +89,8 @@ export async function claimLocalRun(pool: Pool, runId: string, deviceId: string,
  * A run without a subscription needs its validated API key or the exact
  * hosted credits gateway credential prepared for this claim. */
 export async function claimCloudRun(pool: Pool, actor: Actor, runId: string, deviceId: string, leaseExpiresAt: Date, subscriptionBindingId: string | null, beforeClaim?: BeforeClaim, afterClaim?: AfterClaim, desktop = true, creditsTokenHash?: string): Promise<Computer | null> {
-  const { rows: [stored] } = await pool.query<{ workspaceId: string | null }>(
-    'SELECT "workspaceId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3 AND "deletedAt" IS NULL',
-    [runId, actor.userId, deviceId])
+  const { rows: [stored] } = await querySql<{ workspaceId: string | null }>(pool, sql`
+    SELECT "workspaceId" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${actor.userId} AND "deviceId"=${deviceId} AND "deletedAt" IS NULL`)
   if (!stored?.workspaceId || stored.workspaceId !== actor.workspaceId) return null
   const result = await claimQueuedRun(pool, actor, runId, deviceId, leaseExpiresAt, subscriptionBindingId, beforeClaim, afterClaim, { desktop, creditsTokenHash })
   return result?.computer ?? null
@@ -152,7 +160,7 @@ async function claimQueuedRun(pool: Pool, actor: Actor, runId: string, deviceId:
         return { local: 'cloud-required' as const }
       }
       if (subscriptionBindingId) await client.query('INSERT INTO byos_native_runs ("runId","bindingId") VALUES ($1,$2)', [runId, subscriptionBindingId])
-      await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
+      await querySql(client, sql`UPDATE ${agentRuns} SET status='preparing',"startedAt"=now(),"leaseExpiresAt"=${leaseExpiresAt},"updatedAt"=now() WHERE id=${runId}`)
       if (run.issueId) advanceTaskAfterRunStart(client, { ...actor, id: runId, issueId: run.issueId })
       else if (run.agentDefinition?.factoryExecution?.entrypoint === 'thread') await syncDirectTurn(client, runId, actor.userId)
       // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).

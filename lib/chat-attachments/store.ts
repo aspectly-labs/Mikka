@@ -1,14 +1,15 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { and, desc, eq, getTableName, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, getTableName, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import {
   CHAT_FILE_BUFFERED_MAX_BYTES, CHAT_FILE_CHUNK_BYTES, CHAT_FILE_MAX_COUNT, CHAT_FILE_MAX_TEXT,
   chatFileContentDisposition, chatFileScopeSchema, isChatInlineMediaType, splitChatFiles, type ChatFileScope,
 } from '@mikka/protocol/chat-attachments'
 import { db, pool } from '@/lib/db'
-import { agentRuns, bots } from '@/lib/db/schema'
+import { correlatedColumn } from '@/lib/db/correlated-column'
+import { agentRuns, bots, threads } from '@/lib/db/schema'
 import { LARGE_CHAT_ATTACHMENT_BYTES } from '@/lib/billing/resource-plan'
 import { readStoragePolicy, storageTransaction } from '@/lib/workspace-storage/quota'
 import { workspaceListChanged } from '@/lib/live/lists'
@@ -123,7 +124,11 @@ export async function readSentBotChatFiles(database: Pool, input: { ownerId: str
     size: attachment.size, createdAt: attachment.createdAt,
   }).from(attachment).where(and(
     eq(attachment.workspaceId, input.workspaceId), eq(attachment.userId, input.ownerId), eq(attachment.botId, input.botId),
-    isNull(attachment.foremanDraftId), eq(attachment.state, 'ready'), isNull(attachment.removedAt), isNotNull(attachment.usedAt),
+    or(
+      isNull(attachment.foremanDraftId),
+      sql`exists (select 1 from ${threads} t where t.id=${correlatedColumn(attachment.foremanThreadId)} and t.kind='bot_home' and t.owner_id=${input.ownerId} and t.workspace_id=${input.workspaceId} and t.bot_id=${input.botId} and t.archived_at is null)`,
+    ),
+    eq(attachment.state, 'ready'), isNull(attachment.removedAt), isNotNull(attachment.usedAt),
   )).orderBy(desc(attachment.createdAt), attachment.id).limit(200)
 }
 

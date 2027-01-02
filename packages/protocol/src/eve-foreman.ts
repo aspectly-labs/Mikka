@@ -35,23 +35,32 @@ export const foremanStreamChunkSchema = z.discriminatedUnion('type', [
 export type ForemanStreamChunk = z.infer<typeof foremanStreamChunkSchema>
 
 const sessionId = z.string().min(1).max(256)
-const deviceForemanAction = z.discriminatedUnion('kind', [
+const foremanAction = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('read'), sessionId: sessionId.nullable() }),
   z.strictObject({ kind: z.literal('bind'), sessionId }),
+  z.strictObject({ kind: z.literal('stream'), sessionId, chunks: z.array(foremanStreamChunkSchema).min(1).max(64) }),
   z.strictObject({ kind: z.literal('finish'), sessionId, result: foremanResultSchema }),
 ])
 export const foremanOperation = foremanRequest.extend({
   operation: z.literal('threadForeman'),
-  action: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('read'), sessionId: sessionId.nullable() }),
-    z.strictObject({ kind: z.literal('bind'), sessionId }),
-    z.strictObject({ kind: z.literal('stream'), sessionId, chunks: z.array(foremanStreamChunkSchema).min(1).max(64) }),
-    z.strictObject({ kind: z.literal('finish'), sessionId, result: foremanResultSchema }),
-  ]),
+  action: foremanAction,
 })
 export type ThreadForemanOperation = z.infer<typeof foremanOperation>
 
-// The child can only read, bind and return the daemon's already-admitted job.
+export const foremanAutomationSourceSchema = z.enum(['github', 'linear', 'slack', 'composio', 'webhook', 'schedule'])
+export const foremanFactoryExecutionSchema = z.strictObject({
+  version: z.literal(1),
+  entrypoint: z.enum(['thread', 'group_chat', 'automation', 'web_subagent']),
+  outcome: z.enum(['answer', 'pull_request', 'deliverable', 'detect']),
+  initialStage: z.enum(['clarify', 'spec', 'execute', 'review', 'approval', 'publish']),
+  nextStageAfterExecute: z.enum(['clarify', 'spec', 'execute', 'review', 'approval', 'publish']).nullable(),
+  skipsReviewAndApproval: z.boolean(),
+  githubWriteAllowed: z.boolean(),
+  readOnly: z.boolean(),
+  workStatus: z.enum(['working', 'waiting', 'needs_you', 'done', 'blocked', 'archived']),
+})
+
+// The child can only read, bind, stream and return the daemon's already-admitted job.
 export const deviceForemanJob = foremanInput.extend({
   message: z.string().trim().min(1).max(10_000),
   referenceContext: z.string().max(100_000).optional(),
@@ -59,7 +68,12 @@ export const deviceForemanJob = foremanInput.extend({
   previousWork: z.strictObject({
     stage: z.string().max(64), status: z.string().max(64), summary: z.string().max(100_000),
   }).optional(),
+  event: z.string().min(1).max(300_000).optional(),
+  eventSource: foremanAutomationSourceSchema.optional(),
+  codeReview: z.literal(true).optional(),
+  readOnly: z.literal(true).optional(),
+  factoryExecution: foremanFactoryExecutionSchema.optional(),
 })
 export const deviceForemanExchange = z.strictObject({
-  id: z.uuid(), input: foremanInput, action: deviceForemanAction,
+  id: z.uuid(), input: foremanInput, action: foremanAction,
 })

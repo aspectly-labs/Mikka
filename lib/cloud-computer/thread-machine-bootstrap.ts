@@ -128,7 +128,7 @@ export async function lockQuestionRuntimeUpgrade(tx: PoolClient, actor: Actor, r
   if (!identity) return unavailable()
   const { rows: [task] } = await tx.query('SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR UPDATE', [identity.taskId, actor.userId])
   if (!task || task.status !== 'running') return unavailable()
-  const { rows } = await tx.query(THREAD_MACHINE_SQL.questionUpgradeDetails, [questionId, actor.userId, task.id, task.attemptId, task.stage, task.candidateId, actor.workspaceId, runId])
+  const { rows } = await THREAD_MACHINE_SQL.questionUpgradeDetails(tx, questionId, actor.userId, task.id, task.attemptId, task.stage, task.candidateId, actor.workspaceId, runId)
   if (rows.length !== 1) return unavailable()
   const { question: q, run, origin, eventId, request, result } = rows[0], saved = result?.task
   const taskFieldsMatch = saved && saved.status === 'running' &&
@@ -166,7 +166,7 @@ export async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, a
     if (expected) throw new ComputerError(409, 'Original question runtime is no longer current')
     return null
   }
-  const { rows: [task] } = await client.query<FactoryTask>(THREAD_MACHINE_SQL.unclaimedQuestionTask, [runId, actor.userId, actor.workspaceId])
+  const { rows: [task] } = await THREAD_MACHINE_SQL.unclaimedQuestionTask<FactoryTask>(client, runId, actor.userId, actor.workspaceId)
   if (!task) return unavailable()
   const { rows: [question] } = await client.query(`SELECT revision,"answerFingerprint",id FROM factory_questions
     WHERE "taskId"=$1 AND "userId"=$2 AND "continuationRunId"=$3 AND stage='spec' AND status='blocked'
@@ -176,7 +176,7 @@ export async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, a
   if (!continuation || continuation.continuationAttemptId !== task.attemptId || continuation.questionId !== question.id) return unavailable()
   // A historical definition can predate executionIdentity. Keep this device
   // fence explicit, including the transaction that publishes new credentials.
-  const device = await client.query(THREAD_MACHINE_SQL.unclaimedQuestionDevice, [runId, actor.userId])
+  const device = await THREAD_MACHINE_SQL.unclaimedQuestionDevice(client, runId, actor.userId)
   if (!device.rowCount) return unavailable()
   const { rows: [receipt] } = await client.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2 FOR SHARE',
     [task.id, continuation.recoveryEventId])
@@ -225,15 +225,15 @@ async function executeMaintenanceSwitch(
       await lockUnclaimedQuestionRuntimeRecovery(client, actor, runId, ctx.unclaimedQuestionRecovery)
     if (ctx.questionRuntimeUpgrade)
       await lockQuestionRuntimeUpgrade(client, actor, runId, run.questionContinuation.questionId, ctx.questionRuntimeUpgrade)
-    const { rows: [maintenanceRun] } = await client.query(THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])
+    const { rows: [maintenanceRun] } = await THREAD_MACHINE_SQL.lockRun(client, runId, actor.userId)
     if (ctx.upgradeRetainedRuntime) {
       if (!maintenanceRun || !isUnclaimedQueuedRun(maintenanceRun)) throw new ComputerError(409, 'Retained task runtime is no longer queued')
       if (action === 'switch') await revalidateExecutionIdentity(client, maintenanceRun)
     }
-    const held = await client.query(THREAD_MACHINE_SQL.maintenanceHeld, [
-      runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, machine!.deviceId, leaseId, ctx.upgradeRetainedRuntime,
+    const held = await THREAD_MACHINE_SQL.maintenanceHeld(
+      client, runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, machine!.deviceId, leaseId, ctx.upgradeRetainedRuntime,
       Boolean(ctx.unclaimedQuestionRecovery && ctx.unclaimedRuntimeSwitchStarted && action === 'rollback'),
-    ])
+    )
     if (!held.rowCount) throw new ComputerError(409, 'Task runtime is busy or its ownership changed')
     if (ctx.unclaimedQuestionRecovery && action === 'switch') ctx.unclaimedRuntimeSwitchStarted = true
     await switchOfficialWorkerRelease(sandbox!, release, { deviceId: machine!.deviceId ?? '', workspaceId: actor.workspaceId, operationId: leaseId }, action, undefined, budget)
@@ -254,10 +254,10 @@ export async function runWorkerRefreshMaintenance(ctx: ProvisionContext, upgrade
     await applyTxBudget(client, ctx.refreshBudget)
     await lockPolicy(client, actor.workspaceId)
     ctx.questionRuntimeUpgrade = await lockQuestionRuntimeUpgrade(client, actor, runId, run.questionContinuation.questionId)
-    const { rows: [current] } = await client.query(THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])
+    const { rows: [current] } = await THREAD_MACHINE_SQL.lockRun(client, runId, actor.userId)
     if (!current || !isUnclaimedNeverStartedRun(current)) throw new ComputerError(409, 'Original question runtime is busy')
     await revalidateExecutionIdentity(client, current)
-    const fenced = await client.query(THREAD_MACHINE_SQL.questionUpgradeFence, [runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, machine!.deviceId, leaseId])
+    const fenced = await THREAD_MACHINE_SQL.questionUpgradeFence(client, runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, machine!.deviceId, leaseId)
     if (!fenced.rowCount) throw new ComputerError(409, 'Original question runtime is busy or its ownership changed')
     await client.query('COMMIT')
   }
@@ -269,7 +269,7 @@ export async function runWorkerRefreshMaintenance(ctx: ProvisionContext, upgrade
     await client.query('COMMIT')
   }
   // Refuse busy/foreign machines before fetching or building any release.
-  const idle = await pool.query(THREAD_MACHINE_SQL.maintenanceIdle, [runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, leaseId, ctx.upgradeRetainedRuntime])
+  const idle = await THREAD_MACHINE_SQL.maintenanceIdle(pool, runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, leaseId, ctx.upgradeRetainedRuntime)
   if (!idle.rowCount) throw new ComputerError(409, 'Task runtime is busy')
   ctx.refreshPhase = ctx.timings.next('stage_release')
   if (!ctx.officialKind) throw new ComputerError(409, 'Verified cloud template required')
@@ -303,7 +303,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
   })
   await verifyWorkerAssignment(ctx)
   // Provision and end both lock the parent run before its machine.
-  const current = (await client.query(ctx.refreshRuntime ? THREAD_MACHINE_SQL.lockRunWithStop : THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])).rows[0]
+  const current = (await (ctx.refreshRuntime ? THREAD_MACHINE_SQL.lockRunWithStop : THREAD_MACHINE_SQL.lockRun)(client, runId, actor.userId)).rows[0]
   const activeLease = await client.query('SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "workerLeaseId"=$2 AND state<>\'ended\' FOR UPDATE', [runId, leaseId])
   if (!activeLease.rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
   if (ctx.questionRuntimeUpgrade && !isUnclaimedNeverStartedRun(current)) throw new ComputerError(409, 'Original question runtime is busy')
@@ -325,10 +325,10 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
   }
   let definition = current.agentDefinition
   const admission = definition?.repositoryAdmission
-  if (current.status === 'queued' && admission) {
+  if (current.status === 'queued' && admission && definition) {
     if ((admission.workspaceId != null && (admission.workspaceId !== current.workspaceId || current.workspaceId !== actor.workspaceId)) ||
       !matchesRepositoryAdmission(admission, {
-        userId: actor.userId, issueId: current.issueId, deviceId: current.deviceId, agentId: current.agentId,
+        userId: actor.userId, issueId: current.issueId ?? '', deviceId: current.deviceId ?? '', agentId: current.agentId,
         remoteKey: run.repoPath, remoteUrl: run.remoteUrl, targetBranch: admission.targetBranch,
         workspaceId: admission.workspaceId, workspaceLinked: admission.workspaceLinked, requestEventId: admission.requestEventId,
       })) throw new ComputerError(409, 'Repository authority unavailable')
@@ -341,7 +341,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
     tokenId: randomUUID(), tokenSha256,
   })
   definition = await rebindExecutionDevice(client, { ...current, agentDefinition: definition }, deviceId)
-  await client.query(THREAD_MACHINE_SQL.updateQueuedRunBinding, [runId, deviceId, repoId, actor.userId, definition ? JSON.stringify(definition) : null])
+  await THREAD_MACHINE_SQL.updateQueuedRunBinding(client, runId, deviceId, repoId, actor.userId, definition ? JSON.stringify(definition) : null)
   await client.query(`UPDATE factory_attempts SET output=jsonb_set(jsonb_set(output,'{check,deviceRepoId}',to_jsonb($2::text)),'{check,environment}',to_jsonb($3::text))
     WHERE "runId"=$1 AND stage='review' AND output ? 'check'`, [runId, repoId, `device:${deviceId}`])
   await client.query('COMMIT')
@@ -424,7 +424,7 @@ export async function publishAndRegisterThreadWorker(
   ctx.refreshPhase = ctx.timings.next('finish')
   ctx.refreshBudget?.(1)
   const finished = await finishThreadRegistration(client, runId, leaseId, deviceId, tokenSha256, handoffStartedAt,
-    ctx.refreshRuntime ? { status: current.status, stopRequestedAt: current.registrationStopRequestedAt } : undefined)
+    ctx.refreshRuntime ? { status: current.status as 'succeeded' | 'failed' | 'stopped' | 'cancelled', stopRequestedAt: current.registrationStopRequestedAt ?? null } : undefined)
   if (!finished.rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
   taskActivityChanged(pool, runId)
   await runChanged(pool, runId)

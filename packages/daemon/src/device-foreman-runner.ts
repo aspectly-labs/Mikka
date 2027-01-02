@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import lockfile from 'proper-lockfile'
 import { z } from 'zod'
 import { deviceForemanExchange, deviceForemanJob, foremanPath, foremanResultSchema,
-  type ThreadForemanInput, type ThreadForemanResult } from '@mikka/protocol/eve-foreman'
+  type ForemanStreamChunk, type ThreadForemanInput, type ThreadForemanResult } from '@mikka/protocol/eve-foreman'
 import { signInternalEveAuthorization } from '@mikka/protocol/eve-host-authorization'
 import { deviceForemanModel } from '@mikka/protocol'
 import { writeJsonAtomic } from './fs-util'
@@ -16,7 +16,7 @@ import { localModelPort, localModelURL } from './local-model'
 
 type Job = z.infer<typeof deviceForemanJob>
 type Model = { model: string; baseURL: string }
-type Options = { signal: AbortSignal; resources: string; dataDir: string }
+type Options = { signal: AbortSignal; resources: string; dataDir: string; onStream?: (chunks: ForemanStreamChunk[]) => void }
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const failed: ThreadForemanResult = { kind: 'failed', text: '' }
 const cancelled: ThreadForemanResult = { kind: 'cancelled', text: '' }
@@ -82,15 +82,28 @@ function openAttempt(directory: string, job: Job, model: Model) {
   const state: z.infer<typeof stateSchema> = existsSync(path)
     ? stateSchema.parse(JSON.parse(readFileSync(path, 'utf8'))) : { fingerprint, sessionId: null, result: null }
   if (state.fingerprint !== fingerprint) throw new Error('threadDeliveryUnavailable')
-  const { message, quote, previousWork, ...input } = intent
+  const { message, quote, previousWork, event, eventSource, codeReview, readOnly, factoryExecution, ...input } = intent
   return {
     input, state,
     exchange(raw: unknown, interruption: ThreadForemanResult | null) {
       const { id, input: observed, action } = deviceForemanExchange.parse(raw)
       if (hash(observed) !== hash(input) || (state.sessionId && action.sessionId !== state.sessionId))
         throw new Error('threadDeliveryUnavailable')
-      if (action.kind === 'read') return { id, ok: true, value: { sessionId: state.sessionId, stopRequested: !!interruption,
-        message, quote, previousWork, referenceContext, runtime: { harness: 'ai_sdk', model: model.model } } }
+      if (action.kind === 'read') return {
+        id, ok: true, value: {
+          sessionId: state.sessionId, stopRequested: !!interruption,
+          message, quote, previousWork, referenceContext,
+          ...(event ? { event, eventSource } : {}),
+          ...(codeReview ? { codeReview } : {}),
+          ...(readOnly ? { readOnly } : {}),
+          ...(factoryExecution ? { factoryExecution } : {}),
+          runtime: { harness: 'ai_sdk', model: model.model },
+        },
+      }
+      if (action.kind === 'stream') {
+        if (!state.sessionId) throw new Error('threadDeliveryUnavailable')
+        return { id, ok: true, streamChunks: action.chunks }
+      }
       if (action.kind === 'finish' && !state.sessionId) throw new Error('threadDeliveryUnavailable')
       const next = action.kind === 'bind' ? { ...state, sessionId: action.sessionId }
         : { ...state, result: state.result ?? interruption ?? action.result }
@@ -182,8 +195,9 @@ async function runPeer(directory: string, attempt: ReturnType<typeof openAttempt
   const finished = new Promise<ThreadForemanResult>((resolve, reject) => {
     onMessage = raw => {
       try {
-        const response = attempt.exchange(raw, options.signal.aborted ? cancelled : signal.aborted ? failed : null)
-        child.send(response, error => {
+        const { streamChunks, ...reply } = attempt.exchange(raw, options.signal.aborted ? cancelled : signal.aborted ? failed : null)
+        if (streamChunks) options.onStream?.(streamChunks)
+        child.send(reply, error => {
           if (error) reject(error)
           else if (attempt.state.result) resolve(attempt.state.result)
         })

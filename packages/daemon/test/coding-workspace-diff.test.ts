@@ -129,7 +129,7 @@ async function afterFileRead(callback: (path: string) => void) {
 
 afterEach(() => { vi.restoreAllMocks(); cleanupTempDirs() })
 
-describe.skipIf(process.platform !== 'linux')('coding workspace Diff on a real Git worktree and journal', () => {
+describe('coding workspace Diff on a real Git worktree and journal', () => {
   let fixture: Awaited<ReturnType<typeof makeFixture>>
   beforeEach(async () => { fixture = await makeFixture() })
 
@@ -592,7 +592,7 @@ describe.skipIf(process.platform !== 'linux')('coding workspace Diff on a real G
     expect(proofs(await fixture.read(fileRequest(second, byPath(second, 'a.txt')))).get(blobId('selected bytes\n'))).toEqual(Buffer.from('selected bytes\n'))
   })
 
-  it('rejects a changed HEAD during a real file read without returning partial proof', async () => {
+  it.skipIf(process.platform !== 'linux')('rejects a changed HEAD during a real file read without returning partial proof', async () => {
     fixture.write('tracked.txt', 'observed bytes\n')
     let advanced = false
     await afterFileRead(path => {
@@ -605,7 +605,7 @@ describe.skipIf(process.platform !== 'linux')('coding workspace Diff on a real G
     expect(git(fixture.root, 'rev-parse', 'HEAD')).not.toBe(fixture.baseSha)
   })
 
-  it('rejects a manifest whose earlier member changes while a later member is read', async () => {
+  it.skipIf(process.platform !== 'linux')('rejects a manifest whose earlier member changes while a later member is read', async () => {
     fixture.write('a.txt', 'before\n'); fixture.write('z.txt', 'last\n')
     let changed = false
     await afterFileRead(path => {
@@ -617,7 +617,7 @@ describe.skipIf(process.platform !== 'linux')('coding workspace Diff on a real G
     expect(changed).toBe(true)
   })
 
-  it('does not publish a snapshot after its deadline passes during a real read', async () => {
+  it.skipIf(process.platform !== 'linux')('does not publish a snapshot after its deadline passes during a real read', async () => {
     fixture.write('tracked.txt', 'deadline observed bytes\n')
     const command = fixture.command({ kind: 'diff_snapshot', source: 'working' })
     const startedAt = Date.now(), expiresAt = Date.parse(command.expiresAt)

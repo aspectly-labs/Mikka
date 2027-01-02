@@ -2,6 +2,9 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { Sandbox, type SandboxApiOpts, type SandboxInfo } from 'e2b'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { pool } from '@/lib/db'
 import { isCloudEdition } from '@/lib/edition'
@@ -102,14 +105,15 @@ type KeepAlivePaymentState = { kind: 'untracked' } | FundedKeepAlivePayment
 async function paidTimeout(lease: Lease, target: Target, requestedMs: number, renew = true, creation = false, beforeRenew?: () => Promise<unknown>): Promise<{ timeoutMs: number; payment: FundedKeepAlivePayment }> {
   let activated: number | undefined
   let refusal: PaidResourceError | undefined
-  const claim = renew ? (await pool.query<{ chunkIndex: number; pendingRunId: string | null }>(
-    `UPDATE e2b_compute_leases SET "pendingAt"=coalesce("pendingAt",greatest(now(),"paidUntil")),
-        "pendingRunId"=CASE WHEN "pendingAt" IS NULL THEN $2 ELSE "pendingRunId" END,
+  const claimStatement = renew ? new PgDialect().sqlToQuery(sql`
+    UPDATE e2b_compute_leases SET "pendingAt"=coalesce("pendingAt",greatest(now(),"paidUntil")),
+        "pendingRunId"=CASE WHEN "pendingAt" IS NULL THEN ${target.runId} ELSE "pendingRunId" END,
         "fundingOpenedAt"=coalesce("fundingOpenedAt",clock_timestamp())
-      WHERE "operationId"=$1 AND ("paidUntil" IS NULL OR "paidUntil"<=now()+least($3::int,$5::int)*interval '1 millisecond')
-        AND (NOT $4::boolean OR "chunkIndex"=-1) AND "renewalReviewAt" IS NULL
-        AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE id=$2 AND "stopRequestedAt" IS NOT NULL)
-      RETURNING "chunkIndex","pendingRunId"`, [lease.operationId, target.runId, E2B_RENEW_LEAD_MS, creation, requestedMs])).rows[0] : undefined
+      WHERE "operationId"=${lease.operationId} AND ("paidUntil" IS NULL OR "paidUntil"<=now()+least(${E2B_RENEW_LEAD_MS}::int,${requestedMs}::int)*interval '1 millisecond')
+        AND (NOT ${creation}::boolean OR "chunkIndex"=-1) AND "renewalReviewAt" IS NULL
+        AND NOT EXISTS (SELECT 1 FROM ${agentRuns} WHERE id=${target.runId} AND "stopRequestedAt" IS NOT NULL)
+      RETURNING "chunkIndex","pendingRunId"`) : undefined
+  const claim = claimStatement ? (await pool.query<{ chunkIndex: number; pendingRunId: string | null }>(claimStatement.sql, claimStatement.params)).rows[0] : undefined
   if (claim) {
     armDueTimerSoon('run-recovery')
     await beforeRenew?.()

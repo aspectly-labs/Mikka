@@ -114,7 +114,7 @@ export async function branchThreadFromAnchor(
   if (!snapshot || !snapshot.entries.length) return null
 
   const { scope } = snapshot
-  if (!scope.environmentId || scope.kind !== 'work') {
+  if (!scope.environmentId || (scope.kind !== 'work' && scope.kind !== 'bot_home')) {
     throw new ActionFailureError('botEnvironmentUnavailable')
   }
 
@@ -122,9 +122,9 @@ export async function branchThreadFromAnchor(
   if (!transcript) return null
   const truncated = snapshot.truncated || transcript.startsWith(OMITTED_PREFIX) || transcript.endsWith(TRUNCATED_SUFFIX)
 
-  const parsedRepoKey = scope.repositoryKey ? projectRepositoryKey.safeParse(scope.repositoryKey) : undefined
+  const parsedRepoKey = scope.kind === 'work' && scope.repositoryKey ? projectRepositoryKey.safeParse(scope.repositoryKey) : undefined
   const repositoryKey = parsedRepoKey?.success ? parsedRepoKey.data : undefined
-  const storedRepoKeys = await readLatestThreadRepositories(pool, scope)
+  const storedRepoKeys = scope.kind === 'work' ? await readLatestThreadRepositories(pool, scope) : []
   const repositoryKeys = storedRepoKeys.length
     ? [...new Set(repositoryKey ? [repositoryKey, ...storedRepoKeys] : storedRepoKeys)].slice(0, 100)
     : undefined

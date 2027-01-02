@@ -1,6 +1,9 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { bots } from '@/lib/db/schema'
 import { z } from 'zod'
 import { botWorkspacePath } from './bot-workspace'
 import { recordBotRuntime } from './bot-runtime'
@@ -14,8 +17,10 @@ export async function ensureBotTaskRuntime(pool: Pool, actor: { userId: string; 
   try {
     if (!existing) await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`bot-runtime:${botId}`])
-    const bot = await client.query(`SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3
-      AND "archivedAt" IS NULL FOR SHARE`, [botId, actor.userId, actor.workspaceId])
+    const botStmt = new PgDialect().sqlToQuery(sql`
+      SELECT id FROM ${bots} WHERE id=${botId} AND "ownerId"=${actor.userId} AND "workspaceId"=${actor.workspaceId}
+      AND "archivedAt" IS NULL FOR SHARE`)
+    const bot = await client.query<{ id: string }>(botStmt.sql, botStmt.params)
     if (!bot.rowCount) throw new Error('Bot runtime unavailable')
     await client.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","operationId")
       VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [actor.workspaceId, actor.userId, randomUUID()])

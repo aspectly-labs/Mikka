@@ -230,9 +230,12 @@ export class ScheduleStore {
       FROM ${coordinatorMessages} WHERE "userId"=${row.owner_id} AND "botId"=${row.bot_id}::uuid ON CONFLICT(id) DO NOTHING`)
     if (inserted.rowCount) await botChatChanged(tx, row.owner_id, row.bot_id)
     if (inserted.rowCount) await coordinatorSessionChanged(tx, row.owner_id, row.bot_id)
+    const localForeman = Boolean(row.workspace_id)
+      && (o.definition.task.kind === 'dispatch_task' || o.definition.task.kind === 'agent_read')
+      && Boolean(await this.automation.usesForemanRead?.(tx, row.owner_id, row.workspace_id!, row.bot_id))
     // A private instruction is already in its Factory. A second hosted
     // triage can spend the creator's credits on the runner's local work.
-    if (error !== 'scheduleDeviceUnavailable' && (o.definition.task.kind !== 'dispatch_task' || o.trigger)) {
+    if (!localForeman && (o.definition.task.kind !== 'dispatch_task' || o.trigger)) {
       await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1,$2,$3,'run_report',$4,$5) ON CONFLICT("dedupeKey") DO NOTHING`, [o.id, row.owner_id, row.bot_id, `schedule_result:${o.id}`, { source: 'schedule_result', scheduleId: row.id, title: o.definition.title, occurrenceId: o.id, operationId: o.operation_id, status, error }])
       wakeCoordinatorAfterCommit(tx, row.owner_id)
     }
@@ -280,6 +283,7 @@ export class ScheduleStore {
         // The task is created and handed over after this commit, outside the schedule's locks; the lease fences it.
         if (!skipReason && task.kind === 'dispatch_task') return { dispatch: o, runner }
         if (!skipReason && task.kind === 'agent_read') {
+          if (row.workspace_id && this.automation.dispatchRead && await this.automation.usesForemanRead?.(tx, row.owner_id, row.workspace_id, row.bot_id)) return { dispatch: o, runner }
           const eventId = randomUUID()
           await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$4,$5,'attention')`, [eventId, row.owner_id, row.bot_id, `schedule_due:${o.id}:${o.attempts}`, { source: 'schedule_due', scheduleId: row.id, title: o.definition.title, occurrenceId: o.id }])
           await botChatChanged(tx, row.owner_id, row.bot_id)
@@ -297,14 +301,21 @@ export class ScheduleStore {
   /** Creates and hands over the task as its creator, then records the run and posts its task line in the chat. */
   private async finishDispatch(row: Schedule, o: Occurrence, runner: string) {
     const d = o.definition, task = d.task, workspaceId = row.workspace_id
-    if (!this.automation.dispatch || !workspaceId || task.kind !== 'dispatch_task') throw new ScheduleError('scheduleDispatchUnavailable', 503)
-    const described = o.trigger ? describeOccurrenceTrigger(o.trigger) : undefined
-    if (described && !await evaluateRunWhen(this.automation, row, o, described.event)) return this.skipQuietly(row, o, 'runWhenNotMet')
-    const result = await this.automation.dispatch({
-      ownerId: runner, workspaceId, scheduleId: row.id, occurrenceId: o.id, task, ...(described ? { event: described.event, source: described.source } : {}),
-      ...(o.trigger && 'event' in o.trigger && o.trigger.event.source === 'github' ? { repositoryKey: o.trigger.event.repository } : {}),
-      ...(d.eachRun === 'same_task' ? { single: true as const } : {}), ...(d.eachRun === 'existing_thread' && d.singleThreadId ? { thread: d.singleThreadId } : {}), environmentId: d.environmentId,
-    })
+    if (!workspaceId) throw new ScheduleError('scheduleDispatchUnavailable', 503)
+    let result: DispatchResult
+    if (task.kind === 'agent_read') {
+      if (!this.automation.dispatchRead || !row.bot_id) throw new ScheduleError('scheduleDispatchUnavailable', 503)
+      result = await this.automation.dispatchRead({ ownerId: runner, workspaceId, botId: row.bot_id, scheduleId: row.id, occurrenceId: o.id, task })
+    } else {
+      if (!this.automation.dispatch || task.kind !== 'dispatch_task') throw new ScheduleError('scheduleDispatchUnavailable', 503)
+      const described = o.trigger ? describeOccurrenceTrigger(o.trigger) : undefined
+      if (described && !await evaluateRunWhen(this.automation, row, o, described.event)) return this.skipQuietly(row, o, 'runWhenNotMet')
+      result = await this.automation.dispatch({
+        ownerId: runner, workspaceId, scheduleId: row.id, occurrenceId: o.id, task, ...(described ? { event: described.event, source: described.source } : {}),
+        ...(o.trigger && 'event' in o.trigger && o.trigger.event.source === 'github' ? { repositoryKey: o.trigger.event.repository } : {}),
+        ...(d.eachRun === 'same_task' ? { single: true as const } : {}), ...(d.eachRun === 'existing_thread' && d.singleThreadId ? { thread: d.singleThreadId } : {}), environmentId: d.environmentId,
+      })
+    }
     const recorded = await this.workspace(row.owner_id, workspaceId, () => this.transaction(async tx => {
       await tx.query('SELECT id FROM user_schedules WHERE id=$1 FOR UPDATE', [row.id])
       // A lost lease means another worker owns this occurrence; it repeats the same idempotent dispatch.

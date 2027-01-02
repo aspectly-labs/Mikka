@@ -253,15 +253,15 @@ test('Web Subagent entrypoint seals GitHub writes, maps lifecycle states, and cr
   const rows = new Map<string, Record<string, unknown>>()
   const fakePool = {
     async query(sqlText: string, params: unknown[] = []) {
-      if (sqlText.startsWith('SELECT id FROM bots')) return { rows: [{ id: params[0] }] }
-      if (sqlText.startsWith('INSERT INTO bot_subagents')) {
+      if (/^SELECT id FROM "?bots"?\b/.test(sqlText)) return { rows: [{ id: params[0] }] }
+      if (/^INSERT INTO "?bot_subagents"?\b/.test(sqlText)) {
         const id = String(params[0])
         if (rows.has(id)) return { rows: [] }
         const row = { id, ownerId: params[1], workspaceId: params[2], botId: params[3], task: params[4], status: 'queued', step: '', needs: null, targetId: null }
         rows.set(id, row)
         return { rows: [row] }
       }
-      if (sqlText.startsWith('SELECT * FROM bot_subagents')) {
+      if (/^SELECT \* FROM "?bot_subagents"?\b/.test(sqlText)) {
         const hit = rows.get(String(params[0]))
         return { rows: hit ? [hit] : [] }
       }

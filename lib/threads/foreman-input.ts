@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { visibleWorkspacePath, workspacePath } from '@mikka/protocol/coding-workspace-common'
+import { foremanAutomationSourceSchema } from '@mikka/protocol/eve-foreman'
 import { factoryExecutionEnvelopeSchema } from '../factory/execution-envelope'
 import { threadModelChoice } from '../thread-model-choice'
 import { MODEL_ROUTING_EFFORTS } from '../model-routing'
@@ -25,7 +26,7 @@ export const foremanModel = z.strictObject({
 export const foremanAutomation = z.strictObject({
   scheduleId: z.uuid(),
   occurrenceId: z.uuid(),
-  source: z.enum(['github', 'linear', 'slack', 'composio', 'webhook']),
+  source: foremanAutomationSourceSchema,
   event: z.string().min(1).max(300_000).optional(),
   codeReview: z.literal(true).optional(),
   readOnly: z.boolean().optional(),
@@ -73,7 +74,7 @@ export const factoryThreadStart = z.strictObject({
   message: z.string().trim().min(1).max(10_000),
   repositoryKeys: z.array(projectRepositoryKey).min(1).max(100).refine(keys => new Set(keys).size === keys.length).optional(),
   ...foremanSettings.omit({repositories:true,workerModel:true,reference:true,branchContext:true,automation:true,machine:true,model:true}).shape,
-}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey && !input.repositoryKeys && !input.referencedFiles) : input.expectedQuestionId === undefined)
+}).refine(input => input.surface ? (!input.delivery && !input.needsSpec) : input.expectedQuestionId === undefined)
   .refine(input => !input.repositoryKeys || !input.repositoryKey || input.repositoryKeys.includes(input.repositoryKey))
   .refine(input => !(input.delivery || input.needsSpec) || Boolean(input.repositoryKey && input.environmentId))
   .refine(input => input.delivery !== 'report' || !input.needsSpec)

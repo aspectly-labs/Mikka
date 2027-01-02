@@ -120,32 +120,55 @@ export async function bindForemanSession(input: ThreadForemanInput, sessionId: s
   })
 }
 
-/** Persist bounded incremental streaming chunks on the active hosted Foreman attempt and push live thread invalidation. */
-export async function recordForemanStream(input: ThreadForemanInput, sessionId: string, chunks: readonly ForemanStreamChunk[]) {
-  if (!sessionId || !chunks.length) return
+type Authority = { deviceId: string; tokenId: string } | 'stop'
+
+/** Acquire device and device_foremen locks in the same total order as foreman-intake before locking thread/turn rows. */
+async function lockLiveDeviceForeman(
+  client: Pick<PoolClient, 'query'>,
+  ownerId: string,
+  device: Exclude<Authority, 'stop'>,
+): Promise<string[] | null> {
+  const { rows: [live] } = await client.query<{ models: string[] }>(`SELECT f.models FROM devices d
+    JOIN device_foremen f ON f.device_id=d.id AND f.owner_id=d."ownerId"
+    WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='local' AND d."removedAt" IS NULL
+      AND f.token_id=$3 AND ${foremanAvailable}
+    FOR SHARE OF d,f`, [device.deviceId, ownerId, device.tokenId])
+  return live?.models ?? null
+}
+
+/** Persist bounded incremental streaming chunks on the active Foreman attempt and push live thread invalidation. */
+export async function recordForemanStream(
+  input: ThreadForemanInput,
+  sessionId: string | null,
+  chunks: readonly ForemanStreamChunk[],
+  device?: Exclude<Authority, 'stop'>,
+): Promise<boolean> {
+  if ((!sessionId && !device) || !chunks.length) return false
   await requireTaskWorkspace(input.ownerId, input.workspaceId)
   // Load vault fingerprints outside row locks so no nested pool connection is held inside the transaction.
-  const [masked, fingerprints] = [
-    maskDeep(chunks, credentialMasker) as ForemanStreamChunk[],
-    await credentialChatFingerprints(input.ownerId),
-  ]
-  await writeTransaction(pool, async client => {
+  const fingerprints = await credentialChatFingerprints(input.ownerId)
+  return writeTransaction(pool, async client => {
+    const liveModels = device ? await lockLiveDeviceForeman(client, input.ownerId, device) : null
+    if (device && !liveModels) return false
     const row = await turn(client, input, true)
-    if (row.execution_device_id || row.outcome || row.stop_requested_at || row.session_id !== sessionId) return
+    if (row.outcome || row.stop_requested_at || row.session_id !== sessionId) return false
+    if ((device?.deviceId ?? null) !== row.execution_device_id) return false
+    if (device && (device.tokenId !== row.execution_token_id || !row.runtime.model || !liveModels!.includes(row.runtime.model))) {
+      return false
+    }
     const { rows: [attempt] } = await client.query<{ stream: unknown }>(
       `SELECT output->'foremanStream' AS stream FROM factory_attempts WHERE id=$1`, [input.attemptId])
-    const next = reduceForemanStream(attempt?.stream, masked)
-    // Check accumulated state (not just the single batch) so secrets split across flush boundaries cannot persist.
+    // Mask and check the accumulated stream state (not just the single batch) so tokens split across chunk boundaries cannot persist.
+    const next = maskDeep(reduceForemanStream(attempt?.stream, chunks), credentialMasker)
     assertNoSecret(input.ownerId, next, fingerprints)
     await client.query(
       `UPDATE factory_attempts SET output=output || jsonb_build_object('foremanStream', $2::jsonb) WHERE id=$1`,
       [input.attemptId, JSON.stringify(next)],
     )
     await foremanStreamChanged(client, input.threadId, input.ownerId, input.workspaceId)
+    return true
   })
 }
-
-type Authority = { deviceId: string; tokenId: string } | 'stop'
 
 async function persistSettledForemanOutput(
   client: PoolClient,
@@ -183,33 +206,33 @@ async function prepareChildThreadSettings(input: ThreadForemanInput, row: Turn):
 
 async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: string | null,
   result: ThreadForemanResult, authority?: Authority, failureCode?: string) {
-  if (authority && authority !== 'stop') {
-    // Configuration and completion take the device lock first.
-    await client.query('SELECT id FROM devices WHERE id=$1 AND "ownerId"=$2 FOR SHARE', [authority.deviceId,input.ownerId])
-  }
+  const liveModels = authority && authority !== 'stop'
+    ? await lockLiveDeviceForeman(client, input.ownerId, authority)
+    : null
   const row = await turn(client, input, true)
   if (row.session_id !== sessionId) throw new ActionFailureError('threadReplaced')
   if (authority !== 'stop') {
     if ((authority?.deviceId ?? null) !== row.execution_device_id ||
         (authority && authority.tokenId !== row.execution_token_id))
       throw new ActionFailureError('threadReplaced')
-    if (authority && !row.outcome) {
-      const { rowCount } = await client.query(`SELECT 1 FROM devices d
-        JOIN device_foremen f ON f.device_id=d.id AND f.owner_id=d."ownerId"
-        WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='local' AND d."removedAt" IS NULL
-          AND $3=ANY(f.models) AND f.token_id=$4 AND ${foremanAvailable}
-          FOR SHARE OF d,f`, [authority.deviceId,input.ownerId,row.runtime.model,authority.tokenId])
-      if (!rowCount) throw new ActionFailureError('threadReplaced')
+    if (authority && !row.outcome && (!row.runtime.model || !liveModels?.includes(row.runtime.model))) {
+      throw new ActionFailureError('threadReplaced')
     }
   }
   if (row.outcome) return
+  const { delivery, needsSpec, reference, automation } = foremanSettings.parse(row.settings)
+  const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
   const { kind: outcome } = result
   // A device result must respect the same limits as Eve's structured reply.
   const { text, files } = splitChatFiles(row.message)
   const directReply = outcome === 'answer' || outcome === 'question'
+  const readOnlyEscalation = sealedReadOnly && (outcome === 'execution' || outcome === 'question')
   const research = outcome === 'research' || (files.length > 0 && !text.trim())
   const kind = row.stop_requested_at ? 'cancelled'
-    : files.length && directReply ? 'failed' : outcome === 'research' ? 'execution' : outcome
+    : (files.length && directReply) || readOnlyEscalation ? 'failed' : outcome === 'research' ? 'execution' : outcome
+  const effectiveFailureCode = kind === 'failed'
+    ? failureCode ?? (readOnlyEscalation ? 'threadCannotContinue' : 'coordinatorUnavailable')
+    : null
   if ((kind === 'question' || kind === 'answer' || kind === 'execution') && !result.text.trim())
     throw new ActionFailureError('validationGeneric')
   const previous = row.continuation
@@ -221,9 +244,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     const current = await boundWorkerContext(client,{...input,environmentId:row.environment_id},previous.runId,true)
     if (!isDeepStrictEqual(previous,current)) throw new ActionFailureError('threadReplaced')
   }
-  const { delivery, needsSpec, reference, automation } = foremanSettings.parse(row.settings)
   if (reference && kind === 'execution') throw new ActionFailureError('threadCannotContinue')
-  const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
   const automationOutcome = automation?.factoryExecution.outcome === 'detect'
     ? (automation.factoryExecution.githubWriteAllowed ? 'pull_request' : 'deliverable')
     : automation?.factoryExecution.outcome
@@ -255,7 +276,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
   if (worker) await client.query(...copyThreadOrganization(work, worker.runId))
   const response = kind === 'answer' || kind === 'question' ? result.text : null
   await client.query(`UPDATE factory_thread_turns SET outcome=$2,response=$3,worker_run_id=$4,failure_code=$5,finished_at=clock_timestamp()
-    WHERE attempt_id=$1`, [input.attemptId,kind,response,worker?.runId ?? null,kind === 'failed' ? failureCode ?? 'coordinatorUnavailable' : null])
+    WHERE attempt_id=$1`, [input.attemptId,kind,response,worker?.runId ?? null,effectiveFailureCode])
   // Publish the new device snapshot after commit. A cancelled turn disappears
   // and the next queued conversation, if any, becomes visible.
   if (row.execution_device_id) afterDatabaseCommit(client, 'foreman:' + row.execution_device_id,
@@ -281,7 +302,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
     })
   }
   if(row.home_event_id) await projectHomeResult(client,input,
-    kind==='cancelled'?{kind,text:''}:kind==='execution'?{kind,text:result.text}:result, row.runtime.model, worker?.runId, failureCode)
+    kind==='cancelled'?{kind,text:''}:kind==='execution'?{kind,text:result.text}:result, row.runtime.model, worker?.runId, effectiveFailureCode ?? undefined)
   await client.query('UPDATE threads SET updated_at=clock_timestamp() WHERE id=$1', [input.threadId])
   await threadReadChanged(client, input.ownerId, input.workspaceId)
   if (previous) {

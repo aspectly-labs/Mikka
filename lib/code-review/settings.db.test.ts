@@ -256,11 +256,35 @@ dbTest('repository configuration uses the native durable GitHub event queue and 
     return prevFetch(target as Parameters<typeof fetch>[0], init)
   }) as typeof fetch
   try {
-    // Device Foreman cannot receive external event automations (lacks untrusted evidence + read-only sealing).
+    // Device Foreman receives sealed read-only code-review automation metadata and fails closed on escalation.
+    const { readDeviceForemanCommand } = await import('../threads/device-relay')
+    const { deviceModelMenu } = await import('../threads/device-models')
     const deviceActor = { ownerId: owner, deviceId, tokenId: randomUUID() }
     await relayForeman(deviceActor, { action: 'configure', model: 'test-foreman' })
-    await assert.rejects(runtime.automationSeams.dispatch!(input), /scheduleDeviceUnavailable/)
+    await deviceModelMenu({ ownerId: owner, workspaceId }, reviewBot.id, { save: `device:${deviceId}:test-foreman` })
+    const deviceOccurrenceId = randomUUID()
+    const deviceDispatched = await runtime.automationSeams.dispatch!({ ...input, occurrenceId: deviceOccurrenceId })
+    assert.ok(deviceDispatched.threadId)
+    assert.equal(await readDeviceForemanCommand(deviceActor, { references: true, automation: false }), null)
+    const deviceJob = await readDeviceForemanCommand(deviceActor, { references: true, automation: true })
+    assert.ok(deviceJob)
+    assert.equal(deviceJob.threadId, deviceDispatched.threadId)
+    assert.equal(deviceJob.codeReview, true)
+    assert.equal(deviceJob.readOnly, true)
+    assert.equal(deviceJob.eventSource, 'github')
+    assert.equal(deviceJob.factoryExecution?.readOnly, true)
+    assert.equal(deviceJob.factoryExecution?.githubWriteAllowed, false)
+    assert.deepEqual(
+      await relayForeman(deviceActor, { action: 'finish', attemptId: deviceJob.attemptId, result: { kind: 'question', text: 'Should I push a fix?' } }),
+      { accepted: true },
+    )
+    const { rows: [blockedTurn] } = await pool.query<{ outcome: string | null; failure_code: string | null; worker_run_id: string | null; response: string | null }>(
+      'SELECT outcome, failure_code, worker_run_id, response FROM factory_thread_turns WHERE attempt_id=$1',
+      [deviceJob.attemptId],
+    )
+    assert.deepEqual(blockedTurn, { outcome: 'failed', failure_code: 'threadCannotContinue', worker_run_id: null, response: null })
     await relayForeman(deviceActor, { action: 'configure', model: null })
+    await pool.query('DELETE FROM bot_device_models WHERE bot_id=$1', [reviewBot.id])
 
     await runtime.schedules().tick()
     const outcome = (await pool.query('SELECT status,result,error FROM schedule_occurrences WHERE id=$1', [occurrence.id])).rows[0]
