@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
+import { parseJsonResult } from './primitives/json'
 
 const targetSchema = z.object({
   id: z.uuid(), ownerId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), workspaceId: z.uuid(),
@@ -17,6 +18,13 @@ function signingKey(operator: string) {
   if (operator.length < 32) throw new Error('binding_operator_unavailable')
   return createHmac('sha256', operator).update('mikka.byos.enrollment.bind.key.v1').digest()
 }
+function parseTarget(value: EnrollmentBindingTarget): EnrollmentBindingTarget | null {
+  const parsed = targetSchema.safeParse(value)
+  if (!parsed.success) return null
+  const origin = URL.parse(parsed.data.origin)
+  if (!origin || origin.protocol !== 'https:' || origin.origin !== parsed.data.origin || origin.username || origin.password) return null
+  return parsed.data
+}
 function target(value: EnrollmentBindingTarget) {
   const parsed = targetSchema.parse(value), origin = new URL(parsed.origin)
   if (origin.protocol !== 'https:' || origin.origin !== parsed.origin || origin.username || origin.password) throw new Error('binding_origin_refused')
@@ -32,19 +40,20 @@ export function mintEnrollmentBindingProof(operator: string, value: EnrollmentBi
   return `${payload}.${signature}`
 }
 export function verifyEnrollmentBindingProof(operator: string, proof: string, expected: EnrollmentBindingTarget, now = Date.now()) {
-  try {
-    if (proof.length > 2048 || !Number.isSafeInteger(now)) return false
-    const parts = proof.split('.')
-    if (parts.length !== 2 || !parts.every(part => /^[A-Za-z0-9_-]+$/.test(part))) return false
-    const [payload, signature] = parts, supplied = Buffer.from(signature, 'base64url')
-    const wanted = createHmac('sha256', signingKey(operator)).update(payload).digest()
-    if (supplied.length !== wanted.length || supplied.toString('base64url') !== signature || !timingSafeEqual(supplied, wanted)) return false
-    const raw = Buffer.from(payload, 'base64url')
-    if (raw.toString('base64url') !== payload) return false
-    const parsed = proofSchema.parse(JSON.parse(raw.toString('utf8'))), wantedTarget = target(expected)
-    if (parsed.expiresAt <= now || parsed.expiresAt > now + 300000) return false
-    return Object.entries(wantedTarget).every(([key, value]) => parsed[key as keyof EnrollmentBindingTarget] === value)
-  } catch { return false }
+  if (operator.length < 32 || proof.length > 2048 || !Number.isSafeInteger(now)) return false
+  const parts = proof.split('.')
+  if (parts.length !== 2 || !parts.every(part => /^[A-Za-z0-9_-]+$/.test(part))) return false
+  const [payload, signature] = parts, supplied = Buffer.from(signature, 'base64url')
+  const wanted = createHmac('sha256', signingKey(operator)).update(payload).digest()
+  if (supplied.length !== wanted.length || supplied.toString('base64url') !== signature || !timingSafeEqual(supplied, wanted)) return false
+  const raw = Buffer.from(payload, 'base64url')
+  if (raw.toString('base64url') !== payload) return false
+  const json = parseJsonResult(raw.toString('utf8'))
+  if (!json.ok) return false
+  const parsed = proofSchema.safeParse(json.value), wantedTarget = parseTarget(expected)
+  if (!parsed.success || !wantedTarget) return false
+  if (parsed.data.expiresAt <= now || parsed.data.expiresAt > now + 300000) return false
+  return Object.entries(wantedTarget).every(([key, value]) => parsed.data[key as keyof EnrollmentBindingTarget] === value)
 }
 
 export function enrollmentBindingPage() {

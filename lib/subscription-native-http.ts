@@ -6,6 +6,7 @@ import { isDeviceAuthorityError } from "./db/device-scope";
 import { ModelAdmissionError } from "./model-admission/contract";
 import type { SubscriptionService } from "./subscription-service";
 import { subscriptionNativeTiming } from "./subscription-native-timing";
+import { publishDiagnosticError } from "./primitives/diagnostics";
 
 const input = z.object({ action: z.literal("context"), requireModelCatalogue: z.literal(true).optional() }).strict();
 export function subscriptionNativeHTTP(deps: {
@@ -72,7 +73,9 @@ export function subscriptionNativeHTTP(deps: {
           code: typeof code === "string" && /^[a-z_]{1,64}$/.test(code) ? code : "subscription_unavailable",
           errorClass: subscription ? "SubscriptionRefusal" : worker ? "WorkerRefusal" : model ? "ModelAdmissionError" : error instanceof z.ZodError ? "ZodError" : "unknown",
         }));
-      } catch { /* A diagnostic failure cannot replace the refusal. */ }
+      } catch (logError) {
+        publishDiagnosticError('subscription.nativeHttp.log', logError, { operation, phase })
+      }
       return Response.json(
         { error: "subscription_unavailable" },
         // A failed authority/database lookup is unavailable, not a revoked grant.

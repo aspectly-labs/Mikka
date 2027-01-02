@@ -7,6 +7,7 @@ import { WorkspaceError } from '../workspace-error'
 import { effectiveSecretDelivery, secretDeliveryInput, type SecretDeliveryInput } from './delivery'
 import type { UserSecretView } from './user-store'
 import type { WorkspaceSecretView } from './store'
+import { bestEffortCleanup } from '../primitives/cleanup'
 
 export const SECRET_DELIVERY_MAX_BODY_BYTES = 128 * 1024
 export interface SecretDeliveryActor { id: string; name: string }
@@ -47,7 +48,7 @@ async function readBody(request: Request): Promise<{ ok: true; value: unknown } 
     }
     return { ok: true, value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))) }
   } catch { return { ok: false, status: 400 } }
-  finally { await reader.cancel().catch(() => {}) }
+  finally { await bestEffortCleanup('secrets.deliveryHttp.cancelReader', () => reader.cancel()) }
 }
 
 export function createSecretDeliveryHandler(dependencies: {

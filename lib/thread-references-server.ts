@@ -5,6 +5,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { bots, issues, runPublications } from '@/lib/db/schema'
 import { readEnv } from '@/lib/env/server'
+import { safeErrorSummary } from './primitives/cleanup'
 
 const dialect = new PgDialect()
 
@@ -105,6 +106,21 @@ async function resolvePathMention(
   return { kind, id: clean, state: 'ok', title: label ?? clean, detail: kind }
 }
 
+async function loadVerifiedSlackChannels(
+  ownerId: string,
+  workspaceId: string | null,
+): Promise<readonly { id: string; name: string }[] | null> {
+  try {
+    const app = readEnv('SLACK_APP_ID')?.trim()
+    if (!app || !workspaceId) return null
+    const { slackInstallationChannels } = await import('@/lib/slack/automation-channels')
+    return await slackInstallationChannels(app, ownerId, workspaceId)
+  } catch (error) {
+    console.warn('[thread-references] slack channel lookup failed', safeErrorSummary(error))
+    return null
+  }
+}
+
 /**
  * Resolve typed `mentions[]` sent alongside composer text (#3333).
  * Never throws per mention; unavailable or cross-tenant entities stay `'broken'`.
@@ -125,14 +141,7 @@ export async function resolveStructuredMentions(
   let slackChannelsPromise: Promise<readonly { id: string; name: string }[] | null> | null = null
   const readVerifiedSlackChannels = () => {
     if (options && 'slackChannels' in options) return Promise.resolve(options.slackChannels ?? null)
-    if (!slackChannelsPromise) {
-      slackChannelsPromise = (async () => {
-        const app = readEnv('SLACK_APP_ID')?.trim()
-        if (!app || !workspaceId) return null
-        const { slackInstallationChannels } = await import('@/lib/slack/automation-channels')
-        return await slackInstallationChannels(app, ownerId, workspaceId)
-      })().catch(() => null)
-    }
+    slackChannelsPromise ??= loadVerifiedSlackChannels(ownerId, workspaceId)
     return slackChannelsPromise
   }
   const runtimeSkillByLower = new Map<string, { name: string; description?: string }>()

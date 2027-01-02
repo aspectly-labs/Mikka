@@ -15,6 +15,7 @@ import { USER_FACT_KINDS, type UserFactKind, type UserFactState, type MemorySour
 import type { ExternalNotification } from '@/lib/suggestions/notification'
 import type { DecisionAnswer, DecisionQuestion } from '@/lib/coordinator/decision'
 import { notificationSourceKind } from './provenance'
+import { parseJsonResult } from '../primitives/json'
 
 /** Most facts one notification may add. */
 const FACTS_PER_ITEM = 3
@@ -111,8 +112,9 @@ export function parseFacts(text: string): ExtractedFact[] {
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
   if (start < 0 || end <= start) return []
-  let body: unknown
-  try { body = JSON.parse(text.slice(start, end + 1)) } catch { return [] }
+  const parsed = parseJsonResult(text.slice(start, end + 1))
+  if (!parsed.ok) return []
+  const body = parsed.value
   const list = body && typeof body === 'object' ? (body as { facts?: unknown }).facts : null
   if (!Array.isArray(list)) return []
   const facts: ExtractedFact[] = []

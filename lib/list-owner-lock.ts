@@ -1,5 +1,6 @@
 import "server-only";
 import type { Pool, PoolClient } from "pg";
+import { rollbackQuietly } from "./primitives/cleanup";
 
 /**
  * Runs `work` in one transaction that holds a per-person, per-workspace lock, so concurrent pins
@@ -19,7 +20,7 @@ export async function withListOwnerLock<T>(
     await tx.query("COMMIT");
     return value;
   } catch (error) {
-    await tx.query("ROLLBACK").catch(() => {});
+    await rollbackQuietly(tx, "list-owner-lock.rollback");
     throw error;
   } finally {
     tx.release();
