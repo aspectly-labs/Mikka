@@ -458,6 +458,17 @@ it.each([null, 'task'])('reports only selected repository edits without certifyi
     const report = f.completion()?.report
     expect(report?.filesChanged.slice().sort()).toEqual(['org/first/README.md', 'org/first/new file.txt',
       'org/second/README.md', 'org/second/new file.txt'])
+    expect(report?.repositoryChanges?.files.slice().sort((a, b) => {
+      const ka = a.repositoryKey + '/' + a.path
+      const kb = b.repositoryKey + '/' + b.path
+      return ka < kb ? -1 : ka > kb ? 1 : 0
+    })).toEqual([
+      { repositoryKey: 'v2/github.com/org/first', path: 'README.md', status: 'modified' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'new file.txt', status: 'untracked' },
+      { repositoryKey: 'v2/github.com/org/second', path: 'README.md', status: 'modified' },
+      { repositoryKey: 'v2/github.com/org/second', path: 'new file.txt', status: 'untracked' },
+    ])
+    expect(report?.repositoryChanges?.unavailable).toBeUndefined()
     expect(report?.safePoint?.checkpoint).toBe('unavailable')
     expect(f.saved).toHaveLength(issueId ? 1 : 0)
     if (issueId) {
@@ -465,5 +476,86 @@ it.each([null, 'task'])('reports only selected repository edits without certifyi
       expect(f.saved[0]?.turn).toBeUndefined()
       expect(gunzipSync(Buffer.from(f.saved[0]!.patch, 'base64')).toString()).not.toMatch(/private|old.txt|org\/second/)
     }
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it('reports exact git statuses (added, modified, deleted, untracked, renamed) and preserves partial read failures', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const first = await makeRepo(), second = await makeRepo(), threadId = crypto.randomUUID()
+  const firstUrl = 'https://github.com/org/first.git', siblingUrl = 'https://github.com/org/second.git'
+  writeFileSync(join(first, 'keep.txt'), 'original\n')
+  writeFileSync(join(first, 'remove.txt'), 'bye\n')
+  writeFileSync(join(first, 'rename-from.txt'), 'move me cleanly with enough content\n')
+  execFileSync('git', ['add', '.'], { cwd: first })
+  execFileSync('git', ['commit', '-m', 'seed'], { cwd: first })
+  const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' }, undefined,
+    undefined, null, runPolicy(undefined), deps => {
+      const primary = deps.repository
+      deps.repository = assignment => !assignment.remoteUrl ? primary(assignment)
+        : { ...primary(assignment), path: assignment.remoteUrl === siblingUrl ? second : first }
+      deps.prepareEnvironmentRepositories = async (_assignment, _root, signal) => {
+        await deps.worktrees.prepareThreadWorktree(threadId, firstUrl, first, 'main', false, signal)
+        await deps.worktrees.prepareThreadWorktree(threadId, siblingUrl, second, 'main', false, signal)
+      }
+      return {
+        threadId,
+        projectEnvironment: {
+          id: crypto.randomUUID(), revision: 1, threadScoped: true,
+          startupRepositories: ['first', 'second'].map(name => ({ key: 'v2/github.com/org/' + name, baseBranch: null })),
+        },
+      }
+    })
+  try {
+    await f.entered.promise
+    const firstPath = f.deps.worktrees.threadWorktree(threadId, firstUrl)
+    const siblingPath = f.deps.worktrees.threadWorktree(threadId, siblingUrl)
+    writeFileSync(join(firstPath, 'keep.txt'), 'edited\n')
+    writeFileSync(join(firstPath, 'staged.txt'), 'tracked add\n')
+    execFileSync('git', ['add', 'staged.txt'], { cwd: firstPath })
+    writeFileSync(join(firstPath, 'untracked.txt'), 'draft\n')
+    rmSync(join(firstPath, 'remove.txt'))
+    execFileSync('git', ['mv', 'rename-from.txt', 'rename-to.txt'], { cwd: firstPath })
+    // Simulate sibling failure after turn baseline by removing its worktree directory.
+    rmSync(siblingPath, { recursive: true, force: true })
+    f.release.resolve()
+    await f.supervisor.idle()
+    const report = f.completion()?.report
+    expect(report?.repositoryChanges?.files.slice().sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { repositoryKey: 'v2/github.com/org/first', path: 'keep.txt', status: 'modified' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'remove.txt', status: 'deleted' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'rename-to.txt', status: 'renamed' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'staged.txt', status: 'added' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'untracked.txt', status: 'untracked' },
+    ])
+    expect(report?.repositoryChanges?.unavailable).toEqual(['v2/github.com/org/second'])
+    expect(report?.knownIssues).toContain('File changes unavailable for org/second')
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it('refuses to silently recreate a deleted thread worktree when checkoutReady is true', async () => {
+  const first = await makeRepo(), second = await makeRepo(), threadId = crypto.randomUUID()
+  const firstUrl = 'https://github.com/org/first.git', siblingUrl = 'https://github.com/org/second.git'
+  const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' }, undefined,
+    undefined, null, runPolicy(undefined), deps => {
+      const primary = deps.repository
+      deps.repository = assignment => !assignment.remoteUrl ? primary(assignment)
+        : { ...primary(assignment), path: assignment.remoteUrl === siblingUrl ? second : first }
+      deps.prepareEnvironmentRepositories = async (_assignment, _root, signal, existing) => {
+        await deps.worktrees.prepareThreadWorktree(threadId, firstUrl, first, 'main', existing, signal)
+        await deps.worktrees.prepareThreadWorktree(threadId, siblingUrl, second, 'main', existing, signal)
+      }
+      return {
+        threadId,
+        projectEnvironment: {
+          id: crypto.randomUUID(), revision: 1, threadScoped: true, checkoutReady: true,
+          startupRepositories: ['first', 'second'].map(name => ({ key: 'v2/github.com/org/' + name, baseBranch: null })),
+        },
+      }
+    })
+  try {
+    f.release.resolve()
+    await f.supervisor.idle()
+    expect(f.completion()?.stopReason).toBe('error')
+    expect(f.deps.journal.get(f.runId)?.error).toContain('Original thread repository is unavailable')
   } finally { f.release.resolve(); await f.supervisor.stop() }
 })

@@ -1,8 +1,7 @@
 import 'server-only'
 import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { z } from 'zod'
-import type { ProjectExecutionSnapshot } from '@/lib/project-resources/contracts'
-import { scopedTurnFiles } from '@/lib/thread-turn-patch'
+import { scopedRepositoryChanges } from '@/lib/thread-turn-patch'
 import type { Pool } from 'pg'
 import { getApiSession, apiWorkspaceAllowed } from '@/lib/api-auth'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
@@ -45,23 +44,28 @@ function parsePorcelain(output: string): ThreadTouchedFile[] {
 /** The thread's touched files: a live `git status` of the running machine's
  * worktree when one is attached, the frozen `report.filesChanged` otherwise.
  * Never fabricates — an unavailable live read degrades to the report. */
-async function readThreadTouchedFiles(pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, signal: AbortSignal) {
+export async function readThreadTouchedFiles(pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, signal: AbortSignal) {
   if (!z.uuid().safeParse(runId).success) throw new ComputerError(404, 'Thread unavailable')
-  const run = (await pool.query<{ worktreePath: string | null; filesChanged: unknown
-    execution: ProjectExecutionSnapshot | null; knownIssues: string[] | null }>(
-    `SELECT r."worktreePath",r.report->'filesChanged' AS "filesChanged", r.report->'knownIssues' AS "knownIssues",
-      r."agentDefinition"->'projectExecution' AS execution FROM agent_runs r
-    WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3`,
-    [runId, actor.userId, actor.workspaceId])).rows[0]
+  const { readThreadRunFilesRecord } = await import('@/lib/tenant-data/thread-checkout')
+  const run = await readThreadRunFilesRecord(pool, actor, runId)
   if (!run) throw new ComputerError(404, 'Thread unavailable')
 
   // Live status is bound only to the primary. It cannot attest to sibling worktrees.
   const execution = run.execution
   if (execution?.environment?.threadScoped && execution.environment.repositoryKeys.some(key => key !== execution.repositoryKey)) {
-    const files = scopedTurnFiles(execution.environment.repositoryKeys, run.filesChanged)
-    if (!files || (!files.length && run.knownIssues?.some(issue => issue.startsWith('File changes unavailable for '))))
+    const result = scopedRepositoryChanges(
+      execution.environment.repositoryKeys,
+      run.repositoryChanges,
+      run.filesChanged,
+      run.knownIssues,
+    )
+    if (!result || (!result.files.length && result.unavailable.length > 0))
       throw new ComputerError(404, 'Repository changes unavailable')
-    return { files, source: 'report' as const }
+    return {
+      files: result.files,
+      ...(result.unavailable.length ? { unavailable: result.unavailable } : {}),
+      source: 'report' as const,
+    }
   }
 
   const machine = (await pool.query<{ sandboxId: string | null; snapshotId: string | null; state: string }>(

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, mock, test } from 'node:test'
 import type { RequestLogEntry } from '../../../../../lib/request-log'
-import { MAILBOX_NOTICE_HEADER } from '@mikka/protocol/device'
+import { MAILBOX_NOTICE_HEADER, THREAD_WORKTREES_HEADER, type ThreadCheckoutCommand } from '@mikka/protocol/device'
 import { WORKSPACE_REQUEST_HEADER, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-review'
 import { WORKSPACE_GIT_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-git'
@@ -22,14 +22,16 @@ const pendingWorkspaceReads = mock.fn(async (_database: unknown, _membership: un
 mock.module(new URL('../../../../../lib/coding-workspace/requests.ts', import.meta.url).href, { namedExports: { pendingWorkspaceReads } })
 const pendingDeviceCommands = mock.fn(async (_id: string, _completed: string[]) => [{ id: 'update-command', kind: 'update' }])
 const pendingMcpChecks = mock.fn(async (_userId: string, _deviceId: string): Promise<McpDeviceCheckCommand[]> => [])
+const readPendingThreadCheckout = mock.fn(async (_pool: unknown, _actor: { ownerId: string; deviceId: string }): Promise<ThreadCheckoutCommand | null> => null)
 mock.module(new URL('../../../../../lib/plugins/runtime.ts', import.meta.url).href, { namedExports: { mcpDeviceChecks: { pending: pendingMcpChecks } } })
 mock.module(new URL('../../../../../lib/device-management.ts', import.meta.url).href, { namedExports: { pendingDeviceCommands } })
+mock.module(new URL('../../../../../lib/threads/thread-checkout.ts', import.meta.url).href, { namedExports: { readPendingThreadCheckout } })
 const authenticateDevice = mock.fn(async () => ({ userId: 'owner', tokenId: 'token' }) as object | null)
 const ownsDevice = mock.fn(async () => ({ id: 'device-1', enabled: true }) as object | null)
 const tokenActsAsDevice = mock.fn(async (_caller: { userId: string; tokenId: string }, _deviceId: string) => true)
 type Work = { commands: unknown[]; queuedRuns: string[] }
-type Check = { work: boolean; foreman?: boolean; deviceCommand: { id: string; kind: 'redetect' | 'restart' | 'update' | 'uninstall' } | null }
-const deviceMayHaveWork = mock.fn(async (_deviceId: string, _skip: readonly string[], _options?: { mailboxNotices?: boolean; queued?: boolean; skipDeviceCommands?: readonly string[] }): Promise<Check> => ({ work: true, deviceCommand: null }))
+type Check = { work: boolean; foreman?: boolean; threadCheckout?: boolean; deviceCommand: { id: string; kind: 'redetect' | 'restart' | 'update' | 'uninstall' } | null }
+const deviceMayHaveWork = mock.fn(async (_deviceId: string, _skip: readonly string[], _options?: { mailboxNotices?: boolean; queued?: boolean; threadWorktrees?: boolean; skipDeviceCommands?: readonly string[] }): Promise<Check> => ({ work: true, deviceCommand: null }))
 const deviceWork = mock.fn(async (_deviceId: string, _skip: readonly string[], _options?: { mailboxNotices?: boolean; queued?: boolean; inputTokenId?: string }): Promise<Work> => ({ commands: [], queuedRuns: [] }))
 type Versions = { min: string; latest?: string }
 let releases: Versions | undefined
@@ -74,6 +76,8 @@ beforeEach(() => {
   pendingWorkspaceReads.mock.resetCalls()
   pendingMcpChecks.mock.resetCalls()
   pendingMcpChecks.mock.mockImplementation(async () => [])
+  readPendingThreadCheckout.mock.resetCalls()
+  readPendingThreadCheckout.mock.mockImplementation(async () => null)
   pendingWorkspaceReads.mock.mockImplementation(async () => {
     assert.fail('A daemon without the Files capability must never query source requests')
   })
@@ -295,4 +299,52 @@ test('without daemonLatest, no releases or device commands are read', async () =
   assert.deepEqual(await (await GET(request(), params)).json(), { commands: [], foreman: null })
   assert.equal(deviceMayHaveWork.mock.calls[0].arguments[2]?.skipDeviceCommands, undefined)
   assert.equal(daemonVersions.mock.callCount(), 0)
+})
+
+test('threadCheckout delivery requires capability header, enabled local device, and paired device token', async () => {
+  const checkout: ThreadCheckoutCommand = {
+    attemptId: '10000000-0000-4000-8000-000000000001',
+    threadId: '20000000-0000-4000-8000-000000000002',
+    repositories: [{ key: 'v2/github.com/owner/project', baseBranch: 'main' }],
+  }
+  deviceMayHaveWork.mock.mockImplementation(async () => ({ work: false, threadCheckout: true, deviceCommand: null }))
+  readPendingThreadCheckout.mock.mockImplementation(async () => checkout)
+  const capable = () => {
+    const req = request()
+    req.headers.set(THREAD_WORKTREES_HEADER, '1')
+    return req
+  }
+
+  // Without capability header: never queried.
+  assert.deepEqual(await (await GET(request(), params)).json(), { commands: [], foreman: null })
+  assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
+  assert.equal(deviceMayHaveWork.mock.calls.at(-1)?.arguments[2]?.threadWorktrees, undefined)
+
+  // Disabled device: never queried.
+  ownsDevice.mock.mockImplementationOnce(async () => ({ id: 'device-1', enabled: false }))
+  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
+  assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
+
+  // Cloud-scoped credential: never queried.
+  authenticateDevice.mock.mockImplementationOnce(async () => ({ userId: 'owner', tokenId: 'token', scopeDeviceId: 'device-1', scopeWorkspaceId: 'ws-1' }))
+  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
+  assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
+
+  // Removing credential: never queried.
+  authenticateDevice.mock.mockImplementationOnce(async () => ({ userId: 'owner', tokenId: 'token', removingDeviceId: 'device-1' }))
+  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
+  assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
+
+  // Unpaired account token: never queried.
+  tokenActsAsDevice.mock.mockImplementationOnce(async () => false)
+  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
+  assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
+
+  // Authorized capable local device: delivered and logged as work.
+  logs.length = 0
+  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null, threadCheckout: checkout })
+  assert.equal(readPendingThreadCheckout.mock.callCount(), 1)
+  assert.deepEqual(readPendingThreadCheckout.mock.calls[0].arguments[1], { ownerId: 'owner', deviceId: 'device-1' })
+  assert.equal(deviceMayHaveWork.mock.calls.at(-1)?.arguments[2]?.threadWorktrees, true)
+  assert.equal(logs[0]?.outcome, 'work')
 })

@@ -206,3 +206,47 @@ test('reported files keep distinct frozen repository identities and never resolv
   for (const value of [null, ['team/one-other/README'], ['team/one/../two/README'], ['team/one/.env'], ['README']])
     assert.equal(scopedTurnFiles(keys, value), null)
 })
+
+test('structured repositoryChanges preserves real git statuses and partial unavailable failures', async () => {
+  const { scopedRepositoryChanges } = await import('./thread-turn-patch')
+  const keys = ['v2/github.com/team/one', 'v2/github.com/team/two']
+  assert.deepEqual(
+    scopedRepositoryChanges(keys, {
+      files: [
+        { repositoryKey: keys[0], path: 'README.md', status: 'modified' },
+        { repositoryKey: keys[0], path: 'added.ts', status: 'added' },
+        { repositoryKey: keys[0], path: 'draft.txt', status: 'untracked' },
+        { repositoryKey: keys[0], path: 'gone.ts', status: 'deleted' },
+        { repositoryKey: keys[0], path: 'moved.ts', status: 'renamed' },
+      ],
+      unavailable: [keys[1]],
+    }, []),
+    {
+      files: [
+        { repositoryKey: keys[0], path: 'README.md', status: 'modified', committed: false },
+        { repositoryKey: keys[0], path: 'added.ts', status: 'added', committed: false },
+        { repositoryKey: keys[0], path: 'draft.txt', status: 'untracked', committed: false },
+        { repositoryKey: keys[0], path: 'gone.ts', status: 'deleted', committed: false },
+        { repositoryKey: keys[0], path: 'moved.ts', status: 'renamed', committed: false },
+      ],
+      unavailable: [keys[1]],
+    },
+  )
+  // Legacy fallback retains partial unavailable repositories from knownIssues.
+  assert.deepEqual(
+    scopedRepositoryChanges(keys, undefined, ['team/one/README.md'], ['File changes unavailable for team/two']),
+    {
+      files: [{ repositoryKey: keys[0], path: 'README.md', status: 'modified', committed: false }],
+      unavailable: [keys[1]],
+    },
+  )
+  // Out-of-scope repository keys, hidden files, and malformed payloads fail closed.
+  for (const invalid of [
+    { files: [{ repositoryKey: 'v2/github.com/team/other', path: 'a.ts', status: 'modified' }] },
+    { files: [{ repositoryKey: keys[0], path: '.env', status: 'untracked' }] },
+    { files: [], unavailable: ['v2/github.com/team/other'] },
+    { files: 'bad' },
+  ]) {
+    assert.equal(scopedRepositoryChanges(keys, invalid, []), null)
+  }
+})

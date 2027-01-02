@@ -29,6 +29,7 @@ import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import { assertHostedStart, deviceModelForTurn, type ForemanHost } from './device-models'
 import { frozenForemanModel } from './foreman-model'
+import { enqueueThreadCheckout, resolveCheckoutDevice } from './thread-checkout'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 
 type Owner = { ownerId: string; workspaceId: string }
@@ -41,7 +42,7 @@ type Request = {
 }
 type Target = ForemanScope & { environmentId: string }
 type Previous = Target & { attemptId: string | null; settings: ForemanSettings; outcome: string | null; host?: ForemanHost }
-type Receipt = { input: ThreadForemanInput; duplicate: boolean; settled: boolean; deviceId?: string | null }
+type Receipt = { input: ThreadForemanInput; duplicate: boolean; settled: boolean; deviceId?: string | null; checkoutDeviceId?: string | null }
 
 function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspaceId: string; requestId: string; source?: 'queue' }, message: string): Request {
   if (data.expectedOwnerId !== owner.ownerId) throw new ActionFailureError('authRequired')
@@ -52,15 +53,21 @@ function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspac
 
 async function replay(client: Pick<PoolClient,'query'>, req: Request): Promise<Receipt | undefined> {
   const { rows: [row] } = await client.query<{
-    attempt_id: string; thread_id: string; bot_id: string; request_hash: string; same: boolean; settled: boolean; execution_device_id: string | null
+    attempt_id: string; thread_id: string; bot_id: string; request_hash: string; same: boolean; settled: boolean
+    execution_device_id: string | null; checkout_device_id: string | null
   }>(`SELECT f.attempt_id,f.thread_id,f.bot_id,f.request_hash,f.outcome IS NOT NULL AS settled, f.execution_device_id,
+      c.device_id AS checkout_device_id,
       f.workspace_id=$3 AND t.owner_id=f.owner_id AND t.bot_id=f.bot_id AND t.workspace_id=f.workspace_id
       AND t.archived_at IS NULL AND t.environment_id=f.environment_id AS same
     FROM factory_thread_turns f JOIN threads t ON t.id=f.thread_id
+    LEFT JOIN thread_checkout_attempts c ON c.attempt_id=f.attempt_id AND c.state='pending'
     WHERE f.owner_id=$1 AND f.request_id=$2`, [req.owner.ownerId,req.requestId,req.owner.workspaceId])
   if (!row) return
   if (!row.same || row.request_hash !== req.hash) throw new ActionFailureError('submissionConflict')
-  return { input: { ...req.owner, botId: row.bot_id, threadId: row.thread_id, attemptId: row.attempt_id }, duplicate: true, settled: row.settled, deviceId: row.execution_device_id }
+  return {
+    input: { ...req.owner, botId: row.bot_id, threadId: row.thread_id, attemptId: row.attempt_id },
+    duplicate: true, settled: row.settled, deviceId: row.execution_device_id, checkoutDeviceId: row.checkout_device_id,
+  }
 }
 
 async function latest(client: Pick<PoolClient,'query'>, owner: Owner, threadId: string, runId?: string, purpose: 'reply' | 'menu' | 'revalidate' = 'reply'): Promise<Previous> {
@@ -123,6 +130,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
     if (!bot) throw new ActionFailureError('botNotFound')
     if (!bot.environmentId || (target.environmentId && bot.environmentId !== target.environmentId))
       throw new ActionFailureError('botEnvironmentUnavailable')
+    let checkoutDeviceId: string | null = null
     if (!target.threadId && !target.surface && !settings.automation) {
       const scope = await readThreadRepositories(ownerId, workspaceId, bot.environmentId, target.repositoryKeys, settings.repositoryKey,
         Boolean(settings.delivery || settings.needsSpec))
@@ -145,6 +153,9 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
         const saved = await saveDeviceModel(client, req.owner, target.botId, deviceId, runtime.model!, true)
         if (!saved.rowCount) throw new ActionFailureError('threadModelUnavailable')
       }
+    }
+    if (!target.threadId && !target.surface && !settings.automation && settings.repositories?.length) {
+      checkoutDeviceId = await resolveCheckoutDevice(client, { ownerId, workspaceId, botId: target.botId }, settings)
     }
     const binding = { ownerId, workspaceId, botId: target.botId, environmentId: bot.environmentId }
     const home = target.surface
@@ -184,11 +195,26 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,request_id,request_hash,message,settings,runtime,execution_device_id,home_event_id,execution_token_id,created_at
     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,clock_timestamp())`,
     [attemptId,threadId,ownerId,workspaceId,scope.botId,scope.environmentId,req.requestId,req.hash,req.message,settings,runtime,deviceId??null,home?.eventId??null,deviceTokenId])
-    return { input: { ownerId, workspaceId, botId: target.botId, threadId, attemptId }, duplicate: false, settled: false, deviceId }
+    if (checkoutDeviceId && settings.repositories?.length) {
+      await enqueueThreadCheckout(client, {
+        attemptId,
+        threadId,
+        ownerId,
+        workspaceId,
+        botId: scope.botId,
+        environmentId: scope.environmentId,
+        deviceId: checkoutDeviceId,
+        repositories: settings.repositories,
+      })
+    }
+    return { input: { ownerId, workspaceId, botId: target.botId, threadId, attemptId }, duplicate: false, settled: false, deviceId, checkoutDeviceId }
   }))
 }
 
 async function deliver(receipt: Receipt) {
+  if (receipt.checkoutDeviceId && (receipt.settled || receipt.checkoutDeviceId !== receipt.deviceId)) {
+    notifyDeviceWork(receipt.checkoutDeviceId)
+  }
   if (!receipt.settled && receipt.deviceId) notifyDeviceWork(receipt.deviceId)
   else if (!receipt.settled) {
     const { driveThreadForeman } = await import('../eve/foreman/driver')

@@ -18,7 +18,7 @@ import type { DeviceRepo, RunAssignment } from "../server-link"
 import type { SpanHandle } from "../tracing"
 import type { WorktreeManager } from "../worktrees"
 import { checkBenchmarkFixture, fixedCandidateSha, fixedCheckSnapshot } from "./check"
-import { hasThreadSiblings } from './thread-changes'
+import { applyThreadReportChanges, type ThreadChangesActive } from './thread-changes'
 import { quotaStopApplies } from "./quota-exhausted"
 import type { JournalEntry, RunJournal } from "./journal"
 
@@ -85,11 +85,9 @@ interface PublicationContext {
 interface FinishContext {
   runId: string
   entry?: JournalEntry
-  active?: RunStop & {
+  active?: RunStop & ThreadChangesActive & {
     span?: SpanHandle
     safePoint?: HandoffReport["safePoint"]
-    turnFiles?: string[]
-    unavailableRepositories?: string[]
     session: Pick<AgentSession, "runtimeModel"> | null
   }
   closeOutput(report: HandoffReport, planning: boolean): void
@@ -197,22 +195,16 @@ export function finishRun(
   const readOnlyTask = entry && (isReadOnlyTask(entry.assignment) || entry.assignment.factoryCheck !== undefined || entry.assignment.factoryExecuteKind === 'deliverable')
   // Never copy trusted evidence from an adapter/model report.
   const { sourceCommit: _source, deliverableCommit: _delivery, skillMount: _mount, skillPrompt: _prompt,
-    execution: _execution, runtime: _runtime, safePoint: _safePoint, providerFailure, providerCheckpoint, ...content } = report
+    execution: _execution, runtime: _runtime, safePoint: _safePoint, repositoryChanges: _repositoryChanges,
+    providerFailure, providerCheckpoint, ...content } = report
   const skillPrompt = entry && skillPromptOf(entry.assignment)
-  const scoped = entry && hasThreadSiblings(entry.assignment)
-  const unavailable = active?.unavailableRepositories ?? (scoped ? ['thread repositories'] : [])
   report = {
     ...content,
-    ...(entry?.assignment.issueId === null || scoped ? { filesChanged: active?.turnFiles?.slice(0, MAX_REPORTED_FILES) ?? [] } : {}),
-    ...(unavailable.length ? { knownIssues: [
-      ...unavailable.map(name => ('File changes unavailable for ' + name).slice(0, 1000)),
-      ...(content.knownIssues ?? []),
-    ].slice(0, MAX_REPORTED_FILES) } : {}),
+    ...applyThreadReportChanges(content, entry, active, MAX_REPORTED_FILES),
     ...(stopReason === "provider_failure" && providerFailure ? { providerFailure } : {}),
     ...((stopReason === "provider_failure" || stopReason === "quota_exhausted") && providerCheckpoint ? { providerCheckpoint } : {}),
     ...(active?.safePoint ? { safePoint: active.safePoint } : {}),
-    ...(entry?.baseCommit && /^[a-f0-9]{40}$/.test(entry.baseCommit)
-      ? { sourceCommit: entry.baseCommit } : {}),
+    ...(entry?.baseCommit && /^[a-f0-9]{40}$/.test(entry.baseCommit) ? { sourceCommit: entry.baseCommit } : {}),
     ...(entry?.assignment.factoryExecuteKind === 'deliverable' && entry.deliverableCommit ? { deliverableCommit: entry.deliverableCommit } : {}),
     // What the prompt actually carried of the run's skills; a deferred body
     // is a fact the person needs to see, not something to leave unsaid.

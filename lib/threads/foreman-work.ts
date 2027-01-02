@@ -98,6 +98,6 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
 
   function workerWake(runId: string, repository: boolean) {
     const device = machine?.kind === 'device' ? machine.deviceId : null
-    return { runId, wake: () => wakeThreadExecution(userId, workspaceId, runId, device, repository ? 'factoryPending' : 'standalonePending') }
+    return { runId, deviceId: device, wake: () => wakeThreadExecution(userId, workspaceId, runId, device, repository ? 'factoryPending' : 'standalonePending') }
   }
 }

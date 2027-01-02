@@ -8,23 +8,13 @@
 // the git dir the main repo lists for this worktree (never what a `.git`
 // file in the tree says), and hooks, fsmonitor, signing and `ext::`
 // transports are off.
-import {
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { assertSafeId } from "../ids"
-
-import type { RunGitIdentity, RunPublish } from "@mikka/protocol"
-import { execa } from "execa"
-
+import { RUN_CHECKPOINT_TURN_MAX_INFLATED, type RunGitIdentity, type RunPublish } from "@mikka/protocol"
 import { visibleWorkspacePath } from "@mikka/protocol/coding-workspace-common"
-import { RUN_CHECKPOINT_TURN_MAX_INFLATED } from "@mikka/protocol"
+import { execa } from "execa"
 import { runBranch } from "../worktrees"
 
 export interface PublishOptions {

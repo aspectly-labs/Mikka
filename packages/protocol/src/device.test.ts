@@ -14,8 +14,12 @@ import {
   runAssignmentSchema,
   runCheckpointSchema,
   runCommandSchema,
+  runCommandsAck,
+  runCommandsResponse,
   runGitIdentitySchema,
   runPatchSchema,
+  threadCheckoutCommandSchema,
+  threadCheckoutReceiptSchema,
 } from "./device"
 import { TASK_SECRET_MAX_CAPABILITIES, TASK_SECRET_MAX_TOKEN_BYTES } from './task-secrets'
 import { TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from './task-mcp'
@@ -429,5 +433,54 @@ describe("git author identity schemas", () => {
       name: "Alice",
       email: "alice@example.com",
     })
+  })
+})
+
+describe("thread checkout command and receipt schemas", () => {
+  const attemptId = "10000000-0000-4000-8000-000000000001"
+  const command = {
+    attemptId,
+    threadId: "thread-1",
+    repositories: [{ key: "v2/github.com/owner/project", baseBranch: "main" }],
+  }
+
+  it("accepts valid threadCheckout commands, receipts, and checkoutReady flags", () => {
+    expect(threadCheckoutCommandSchema.parse(command)).toEqual(command)
+    expect(runCommandsResponse.parse({ commands: [], threadCheckout: command }).threadCheckout).toEqual(command)
+    expect(runCommandsResponse.parse({ commands: [] }).threadCheckout).toBeUndefined()
+    for (const state of ["ready", "failed"] as const) {
+      const receipt = { attemptId, state }
+      expect(threadCheckoutReceiptSchema.parse(receipt)).toEqual(receipt)
+      expect(runCommandsAck.parse({ delivered: [], threadCheckout: receipt }).threadCheckout).toEqual(receipt)
+    }
+    const threadId = "20000000-0000-4000-8000-000000000002"
+    const assignment = {
+      runId: "r1", issueId: "i1", threadId, deviceId: "d1", repoId: "repo", harness: "mock" as const, prompt: "p",
+      projectEnvironment: { id: attemptId, revision: 1, threadScoped: true as const, checkoutReady: true as const },
+    }
+    expect(runAssignmentSchema.parse(assignment).projectEnvironment?.checkoutReady).toBe(true)
+    expect(runAssignmentSchema.safeParse({
+      ...assignment, projectEnvironment: { ...assignment.projectEnvironment, checkoutReady: false },
+    }).success).toBe(false)
+  })
+
+  it("rejects malformed threadCheckout commands and receipts", () => {
+    for (const invalid of [
+      { ...command, attemptId: "not-a-uuid" },
+      { ...command, threadId: "" },
+      { ...command, repositories: [] },
+      { ...command, repositories: [{ key: "", baseBranch: null }] },
+      { ...command, repositories: [{ key: "v2/github.com/owner/project", baseBranch: "" }] },
+      { ...command, extra: true },
+    ]) {
+      expect(threadCheckoutCommandSchema.safeParse(invalid).success).toBe(false)
+    }
+    for (const invalid of [
+      { attemptId: "not-a-uuid", state: "ready" },
+      { attemptId, state: "pending" },
+      { attemptId, state: "ready", extra: true },
+    ]) {
+      expect(threadCheckoutReceiptSchema.safeParse(invalid).success).toBe(false)
+    }
   })
 })

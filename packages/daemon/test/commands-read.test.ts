@@ -33,7 +33,7 @@ function readsCommands(fetchCommands: ServerLink['fetchCommands'], overrides: Pa
   Reflect.set(daemon, 'registered', true)
   const entry = { state: 'running' }
   Reflect.set(daemon, 'journal', { get: () => entry, update: (_runId: string, patch: object) => Object.assign(entry, patch) })
-  Reflect.set(daemon, 'supervisor', { send, notifyMailbox, stop: async () => {}, activeRunIds: () => [] })
+  Reflect.set(daemon, 'supervisor', { send, notifyMailbox, stop: async () => {}, activeRunIds: () => [], list: () => [] })
   daemons.push(daemon)
   /** What the session does on a push: one read. */
   const read = (signal = new AbortController().signal): Promise<void> => Reflect.get(daemon, 'pullSignaledWork').call(daemon, 'device-1', signal)
@@ -80,7 +80,7 @@ it('binds thread checkout credentials and receipts to the attempt without a run 
   ])
 })
 
-function checkoutFixture() {
+function checkoutFixture(runs: Array<{ threadId?: string; state: string }> = []) {
   const lease = vi.fn<NonNullable<ServerLink['threadCheckoutLease']>>().mockResolvedValue({ token: 'fixture', expiresAt: null })
   const fetch = vi.fn<ServerLink['fetchCommands']>().mockResolvedValue({ commands: [], threadCheckout })
   const fixture = readsCommands(fetch, {
@@ -89,12 +89,21 @@ function checkoutFixture() {
   })
   const start = vi.fn(async () => ({}))
   const prepare = vi.fn(async () => {})
-  Reflect.set(fixture.daemon, 'supervisor', { start, send: fixture.send, stop: async () => {} })
+  Reflect.set(fixture.daemon, 'supervisor', { start, send: fixture.send, stop: async () => {}, list: () => runs })
   Reflect.set(fixture.daemon, 'journal', { get: () => undefined })
   Reflect.set(fixture.daemon, 'repositories', { prepare: async () => {}, baseRef: async () => 'HEAD', pathFor: () => '/cache' })
   Reflect.set(fixture.daemon, 'worktrees', { prepareThreadWorktree: prepare })
   return { ...fixture, fetch, start, prepare, lease }
 }
+
+it('skips thread checkout when the same thread already has a non-terminal run active', async () => {
+  const { read, lease, prepare, ackCommands } = checkoutFixture([{ threadId: threadCheckout.threadId, state: 'running' }])
+  await read()
+  await Promise.resolve()
+  expect(lease).not.toHaveBeenCalled()
+  expect(prepare).not.toHaveBeenCalled()
+  expect(ackCommands).not.toHaveBeenCalled()
+})
 
 it('prepares once across pushes, lets other threads start, then releases the waiting worker', async () => {
   const { read, fetch, start, prepare, lease, ackCommands, send } = checkoutFixture()

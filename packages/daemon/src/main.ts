@@ -1,4 +1,3 @@
-import type { ThreadCheckoutCommand } from '@mikka/protocol/device'
 import type { McpDeviceCheckCommand } from '@mikka/protocol/mcp-check'
 import { captureRunFailure } from "@mikka/protocol/run-failure"
 import { sensitiveRunInput } from './agents/run-input'
@@ -25,24 +24,15 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import {
-  COMMANDS_MAX_SKIP,
-  DAEMON_PROTOCOL_VERSION,
-  DAEMON_RPC_ERRORS,
-  isTerminalRunState,
-  type DaemonStatus,
-  type DeviceManagementCommand,
-  type DeviceReport,
-  type DeviceReportResult,
-  type Harness,
-  unknownQuotaReport,
-  type RunCommand,
+  COMMANDS_MAX_SKIP, DAEMON_PROTOCOL_VERSION, DAEMON_RPC_ERRORS, isTerminalRunState, unknownQuotaReport,
+  type DaemonStatus, type DeviceManagementCommand, type DeviceReport, type DeviceReportResult, type Harness, type RunCommand,
 } from "@mikka/protocol"
 
 import { MockAdapter } from "./adapters/mock"
 import type { AgentAdapter } from "./adapters/types"
 import { publishRun, snapshotTree } from "./agents/publish"
 import { agentPublishedReceipt, githubReceiptEnvironment } from './agents/github-runtime'
-import { checkoutEnvironmentRepositories, prepareThreadRepositories } from './environment-repositories'
+import { hasNonTerminalThreadRun, prepareRunEnvironmentRepositories, ThreadCheckoutCoordinator } from './thread-checkout'
 import { prepareLocalGitHub } from './agents/local-github'
 import { runPaths } from "./agents/run-context"
 import { CAPTURES_DIR, CaptureUploader } from "./captures"
@@ -181,9 +171,11 @@ export class Daemon {
   private reportOnOpen = false
   /** A device command waiting to run (until idle, or until its runs end). */
   private heldDeviceCommand: DeviceManagementCommand | undefined
-  private sessionSignal = this.lifetime.signal
-  private threadCheckouts = new Map<string, { attemptId: string; signal: AbortSignal; done: Promise<void> }>()
-  private lastCheckoutAck?: string
+  private threadCheckouts = new ThreadCheckoutCoordinator({
+    worktrees: () => this.worktrees, repositories: () => this.repositories, link: () => this.options.link, log: () => this.log,
+    lifetimeSignal: this.lifetime.signal, isStopped: () => this.stopped,
+    hasActiveThreadRun: threadId => hasNonTerminalThreadRun(this.supervisor.list(), threadId), redialSession: () => this.session?.redial(),
+  })
   private mcpChecks = new Map<string, Promise<void>>()
   private completedMcpChecks = new Set<string>()
   private heldCommandPass: Promise<void> | null = null
@@ -445,17 +437,9 @@ export class Daemon {
             return result
           }
         : undefined,
-      prepareEnvironmentRepositories: (assignment, root, signal, existing) => {
-        const repositories = assignment.projectEnvironment!.startupRepositories!
-        const readToken = async (key: string) => {
-          const link = this.options.link
-          if (!this.device.deviceId || !link.githubLease) throw new Error('Environment repository authorization unavailable')
-          return (await link.githubLease(this.device.deviceId, assignment.runId, signal, key)).token
-        }
-        if (assignment.projectEnvironment?.threadScoped && assignment.threadId)
-          return prepareThreadRepositories(this.worktrees, this.repositories, assignment.threadId, repositories, readToken, signal, existing)
-        return checkoutEnvironmentRepositories(root, repositories, readToken, signal)
-      },
+      prepareEnvironmentRepositories: (assignment, root, signal, existing) => prepareRunEnvironmentRepositories(
+        { worktrees: this.worktrees, repositories: this.repositories, link: this.options.link, deviceId: () => this.device.deviceId },
+        assignment, root, signal, existing),
       repository: assignment => this.repository(assignment),
       prepareRepository: (assignment, signal, githubEnvironment, policyReady, onRepositoryTiming) => prepareRunRepository(this.repositories,
         runPaths(this.paths.adapterState, assignment.runId).privateDir, assignment, signal, githubEnvironment, policyReady, this.options.collectCliTiming, onRepositoryTiming),
@@ -571,7 +555,7 @@ export class Daemon {
       onOpen: () => this.onSessionOpen(),
       onClose: (error, opened) => this.onSessionClose(error, opened),
       onWork: signal => {
-        this.sessionSignal = signal
+        this.threadCheckouts.setSessionSignal(signal)
         return this.sessionPass()
       },
       verdict: error => this.sessionVerdict(error),
@@ -907,39 +891,6 @@ export class Daemon {
     }
   }
 
-  private prepareThreadCheckout(deviceId: string, command: ThreadCheckoutCommand, readSignal: AbortSignal) {
-    const { threadId, attemptId, repositories } = command
-    const previous = this.threadCheckouts.get(threadId)
-    if (this.lastCheckoutAck === attemptId || (previous?.attemptId === attemptId && !previous.signal.aborted)) return
-    const signal = AbortSignal.any([this.lifetime.signal, this.sessionSignal, readSignal])
-    const { link } = this.options
-    const done = (async () => {
-      // A replacement session must let the interrupted Git process settle first.
-      await previous?.done
-      if (signal.aborted || this.stopped) return
-      let state: 'ready' | 'failed' = 'ready'
-      try {
-        await prepareThreadRepositories(this.worktrees, this.repositories, threadId, repositories, async key => {
-          if (!link.threadCheckoutLease) throw new Error('Environment repository authorization unavailable')
-          return (await link.threadCheckoutLease(deviceId, attemptId, key, signal)).token
-        }, signal, false)
-      } catch {
-        // Never forward Git diagnostics or credential details.
-        state = 'failed'
-      }
-      if (signal.aborted || this.stopped) return
-      await link.ackCommands(deviceId, [], [], { attemptId, state }, signal)
-      this.lastCheckoutAck = attemptId
-    })().catch(() => {
-      if (signal.aborted || this.stopped) return
-      this.log.warn('Thread checkout receipt unavailable; redialing')
-      this.session?.redial()
-    }).finally(() => {
-      if (this.threadCheckouts.get(threadId)?.done === done) this.threadCheckouts.delete(threadId)
-    })
-    this.threadCheckouts.set(threadId, { attemptId, signal, done })
-  }
-
   /** One read after a push, or right after the socket opens. */
   private async pullSignaledWork(deviceId: string, signal: AbortSignal) {
     const failedClaims = [...this.queuedClaims].flatMap(([id, state]) => state === "failed" ? [id] : [])
@@ -954,7 +905,7 @@ export class Daemon {
     if (this.stopped || signal.aborted) return
     if (response.foreman !== undefined) this.foreman?.sync(response.foreman)
     const { workspaceRequests, mcpChecks, daemonVersions, deviceCommands, commands, queuedRuns } = response
-    if (response.threadCheckout) this.prepareThreadCheckout(deviceId, response.threadCheckout, signal)
+    if (response.threadCheckout) this.threadCheckouts.prepare(deviceId, response.threadCheckout, signal)
     if (workspaceRequests?.length) this.answerWorkspaceRequests(deviceId, workspaceRequests)
     if (mcpChecks?.length) this.answerMcpChecks(deviceId, mcpChecks)
     if (daemonVersions || deviceCommands?.length) {
@@ -1390,8 +1341,7 @@ export class Daemon {
     }
     if (assignment.computer && (!this.cloudComputerBroker || !cloudComputerGrantMatches(assignment, runId, deviceId))) throw new Error('Cloud computer runtime unavailable')
     // Queue offers have only run IDs. The claim identifies the shared thread.
-    while (assignment.threadId && this.threadCheckouts.has(assignment.threadId))
-      await this.threadCheckouts.get(assignment.threadId)!.done
+    await this.threadCheckouts.waitForThread(assignment.threadId)
     // A response may arrive after shutdown began, including while repository
     // validation awaited I/O. Its server lease can expire; never launch it.
     if (this.stopped) throw new DaemonError(DAEMON_RPC_ERRORS.draining, "Daemon is draining")
@@ -1721,7 +1671,7 @@ export class Daemon {
     if (this.rotationTimer) clearTimeout(this.rotationTimer)
     await this.quota?.stop()
     this.lifetime.abort()
-    await Promise.allSettled([...this.threadCheckouts.values()].map(checkout => checkout.done))
+    await this.threadCheckouts.drain()
     await Promise.allSettled(this.mcpChecks.values())
     for (const arrived of [...this.credentialArrived]) arrived()
     await this.session?.stop()
