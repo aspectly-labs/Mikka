@@ -8,7 +8,7 @@ import test from 'node:test'
 import { getEventListeners } from 'node:events'
 import { waitForApiReady } from '../../../scripts/dev-local/shutdown.mjs'
 import { apiProxyOptions, developmentDocument, developmentRequest } from './dev-http.mjs'
-import { closeDevelopment, developmentOptions, developmentResponse, developmentWorkerReady, openPublicPort, staleRouteFiles, staleRoutesRefusal } from './dev.mjs'
+import { closeDevelopment, configureDevelopmentWorker, DEV_LOOPBACK_NODE_SERVER_OPTIONS, developmentOptions, developmentResponse, developmentWorkerReady, openPublicPort, staleRouteFiles, staleRoutesRefusal } from './dev.mjs'
 
 const request = (path, options) => new Request(`http://localhost:3000${path}`, options)
 const html = '<!doctype html><html lang="zh-CN"><head></head><body><div id="root"></div></body></html>'
@@ -314,3 +314,25 @@ test('owned API readiness ignores unrelated IPC and preserves failure before rea
   await assert.rejects(waitForApiReady(child("process.send({ type: 'api-ready', origin: 'http://localhost:9000' })"), origin, AbortSignal.timeout(10_000)), /API_DEV_ORIGIN_MISMATCH/)
   await assert.rejects(waitForApiReady(child('setTimeout(() => {}, 10000)'), origin, AbortSignal.timeout(100)), { name: 'TimeoutError' })
 })
+
+test('configureDevelopmentWorker disables the 5s server keep-alive timer while preserving tracing order', async t => {
+  assert.deepEqual(DEV_LOOPBACK_NODE_SERVER_OPTIONS, { keepAliveTimeout: 0 })
+  const nitro = { options: { devServer: {} } }
+  configureDevelopmentWorker(nitro, 'globalThis.__devTracingLoaded = true\n')
+  assert.equal(nitro.options.devServer.drain, true)
+  const emitted = new Map()
+  nitro.options.rolldownConfig.plugins[0].generateBundle.call({
+    emitFile(asset) { emitted.set(asset.fileName, asset.source) },
+  })
+  const entrySource = emitted.get('index.mjs')
+  assert.ok(entrySource && entrySource.startsWith('import "./mikka-tracing.mjs"\n'))
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-dev-worker-entry-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, 'mikka-tracing.mjs'), emitted.get('mikka-tracing.mjs'), { mode: 0o600 })
+  await writeFile(join(directory, 'mikka-application.mjs'), 'export default { fetch() {}, node: { maxHeaderSize: 16384 } }\n', { mode: 0o600 })
+  await writeFile(join(directory, 'index.mjs'), entrySource, { mode: 0o600 })
+  const loaded = (await import(new URL(`file://${join(directory, 'index.mjs')}`).href)).default
+  assert.equal(typeof loaded.fetch, 'function')
+  assert.deepEqual(loaded.node, { maxHeaderSize: 16384, keepAliveTimeout: 0 })
+})
+
