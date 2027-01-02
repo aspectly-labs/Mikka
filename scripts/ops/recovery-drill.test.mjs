@@ -11,6 +11,7 @@ import test from 'node:test'
 const exec = promisify(execFile)
 const docker = (...args) => exec('docker', ['--host=unix:///var/run/docker.sock', ...args], { timeout: 120_000 })
 
+// Starts a real PG17 Docker container and runs a 180s-bounded backup recovery drill.
 test('the isolation-checked recovery CLI replays the deletion journal from a real PG17 backup', { timeout: 240_000 }, async t => {
   const name = 'mikka-recovery-' + randomUUID()
   const directory = await mkdtemp(join(tmpdir(), 'mikka-recovery-test-'))

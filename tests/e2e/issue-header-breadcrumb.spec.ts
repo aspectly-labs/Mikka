@@ -21,7 +21,7 @@ async function header(page: Page) {
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`任务详情面包屑与右侧操作在各宽度不重叠，编号不截断 ${scheme}`, async ({ page }, testInfo) => {
-    // 5 widths × sidebar states × screenshots outgrow the 90s default on CI runners.
+    // Seven viewport widths × sidebar states × screenshots exceed the 180s E2E default on CI.
     test.setTimeout(300_000)
     await page.emulateMedia({ colorScheme: scheme })
     await register(page)
@@ -99,6 +99,7 @@ for (const scheme of ['light', 'dark'] as const) {
 // @2xl/header breakpoint so the ellipsis and the full breadcrumb swap. No video: a recording keeps the
 // typed sign-up credentials, and the evidence scan rejects recordings (playwright.config.ts).
 test('面包屑动效：菜单进出与宽度拖动', async ({ page }) => {
+  // Breakpoint drag animation and menu transition sweeps exceed the 180s E2E default on CI.
   test.setTimeout(300_000)
   await page.setViewportSize({ width: 1280, height: 800 })
   const title = `面包屑动效 ${randomUUID().slice(0, 6)} 一个足够长的任务标题用于观察截断`

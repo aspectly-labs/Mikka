@@ -80,7 +80,7 @@ function timely<T>(promise: Promise<T>) {
   return Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('read did not cross the held-query barrier')), 10_000) })]).finally(() => clearTimeout(timer))
 }
 
-test('overlapping reads with identical authorization and proofs join exactly one list payload query', { skip: !enabled, timeout: 180_000 }, async () => {
+test('overlapping reads with identical authorization and proofs join exactly one list payload query', { skip: !enabled }, async () => {
   const { actAs } = await import('../lib/acting-user')
   const { pollIssues } = await import('../app/actions/issues')
   const { owner, personal } = await fixture('single-flight-identical')
@@ -106,7 +106,7 @@ test('overlapping reads with identical authorization and proofs join exactly one
   }
 })
 
-test('concurrent reads of two people, or of a removed member, are never shared', { skip: !enabled, timeout: 180_000 }, async () => {
+test('concurrent reads of two people, or of a removed member, are never shared', { skip: !enabled }, async () => {
   const { workspacePool } = await import('../lib/workspace-db')
   const { actAs } = await import('../lib/acting-user')
   const { pollIssues, saveIssue } = await import('../app/actions/issues')
@@ -132,7 +132,7 @@ test('concurrent reads of two people, or of a removed member, are never shared',
   assert.ok(revoked.items?.every((item: { ownerId: string }) => item.ownerId === peer.owner), 'a removed member sees none of the workspace list')
 })
 
-test('concurrent empty, partial and full snapshots of one owner each receive the rows they need', { skip: !enabled, timeout: 180_000 }, async () => {
+test('concurrent empty, partial and full snapshots of one owner each receive the rows they need', { skip: !enabled }, async () => {
   const { actAs } = await import('../lib/acting-user')
   const { pollIssues } = await import('../app/actions/issues')
   const { owner, personal } = await fixture('single-flight-proofs')
@@ -156,7 +156,7 @@ test('concurrent empty, partial and full snapshots of one owner each receive the
   } finally { barrier.restore(); await pending.catch(() => undefined) }
 })
 
-test('a request after membership revocation cannot join the older authorized manifest still in flight', { skip: !enabled, timeout: 180_000 }, async () => {
+test('a request after membership revocation cannot join the older authorized manifest still in flight', { skip: !enabled }, async () => {
   const { workspacePool } = await import('../lib/workspace-db')
   const { actAs } = await import('../lib/acting-user')
   const { pollIssues, saveIssue } = await import('../app/actions/issues')

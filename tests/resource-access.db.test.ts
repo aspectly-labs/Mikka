@@ -16,7 +16,7 @@ const url = process.env.E2E_DATABASE_URL
 if (url && !disposableDatabase()) throw new Error('Resource ACL tests require isolated loopback *_e2e databases')
 if (!url && process.env.REQUIRE_DB === '1') throw new Error('Resource ACL tests cannot skip in required CI')
 
-test('resource ACL: real split PostgreSQL migrations, fresh grants and concurrent revocation', { skip: !url, timeout: 240_000 }, async t => {
+test('resource ACL: real split PostgreSQL migrations, fresh grants and concurrent revocation', { skip: !url }, async t => {
   const suffix = randomUUID().replaceAll('-', '')
   const appName = `acl_app_${suffix}_e2e`, wsName = `acl_ws_${suffix}_e2e`
   const admin = new Pool({ connectionString: url, max: 1 })

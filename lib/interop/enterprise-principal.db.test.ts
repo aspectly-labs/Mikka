@@ -8,7 +8,7 @@ import { dbUrl, seedBot, seedUser, seedWorkRun, seedWorkspace } from '../../test
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 import { enterprisePrincipal } from '../enterprise/principal'
 
-test('v1 PAT Enterprise principal survives threads, bots, Drive and grant management adapters', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('v1 PAT Enterprise principal survives threads, bots, Drive and grant management adapters', { skip: !dbUrl }, async t => {
   const wakes = await isolateCoordinatorWakes(t)
   const pool = new Pool({ connectionString: dbUrl, max: 3, connectionTimeoutMillis: 5_000,
     statement_timeout: 8_000, lock_timeout: 3_000, idle_in_transaction_session_timeout: 10_000 })

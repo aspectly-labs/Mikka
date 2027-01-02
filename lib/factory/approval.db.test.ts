@@ -23,7 +23,7 @@ const rejects = (fn: () => Promise<unknown>, code: string) =>
   assert.rejects(fn, (e) => e instanceof FactoryError && e.code === code);
 test(
   "Factory evidence and the browser approval boundary",
-  { skip: !db, timeout: 120000 },
+  { skip: !db },
   async (t) => {
     const f = await factory194Fixture(db!);
     try {

@@ -10,7 +10,6 @@ test(
   "real isolated HTTP: retired stages and routes are unavailable, review retry respects owner/revision/stop/access boundaries",
   {
     skip: process.env.FACTORY_CYCLE_LOCAL_HTTP !== "1",
-    timeout: 120000,
   },
   async t => {
     const origin = new URL(process.env.FACTORY_CYCLE_HTTP_ORIGIN!);

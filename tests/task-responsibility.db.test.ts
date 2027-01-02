@@ -6,7 +6,7 @@ import { measured, readMetrics } from './helpers/read-metrics'
 import './fixtures/activity-runtime.mjs'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
-test('Task responsibility: actual actions, MCP compatibility, tenant denial and live membership projection', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('Task responsibility: actual actions, MCP compatibility, tenant denial and live membership projection', { skip: !dbUrl }, async t => {
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { actAs } = await import('../lib/acting-user')

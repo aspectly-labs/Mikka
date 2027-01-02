@@ -71,7 +71,7 @@ async function assertSchema(pool, modules) {
 
 for (const separateTargets of [false, true]) {
   test(`pnpm migrate bootstraps empty ${separateTargets ? 'separate targets' : 'shared target'} and safely reruns`, {
-    skip: !enabled, timeout: 180000,
+    skip: !enabled,
   }, async () => {
     const rootTarget = ciTarget()
     const rootAdmin = new Pool({ connectionString: rootTarget.toString(), max: 1 })

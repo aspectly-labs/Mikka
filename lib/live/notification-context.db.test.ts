@@ -15,7 +15,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('real Factory notifications retain their database across COMMIT and delayed Next after callbacks', { skip: !url, timeout: 180_000 }, async t => {
+test('real Factory notifications retain their database across COMMIT and delayed Next after callbacks', { skip: !url }, async t => {
   const queued: (() => Promise<void>)[] = []
   const nextServer = await import('@/lib/server-runtime/server')
   const scheduler = mock.module('@/lib/server-runtime/server', { namedExports: { ...nextServer,

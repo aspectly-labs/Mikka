@@ -25,7 +25,7 @@ const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE)
 else if (process.env.REQUIRE_DB === '1') assert.fail('REQUIRE_DB=1 needs E2E_DATABASE_URL')
 
-test('dispatch freezes the resolved route on the attempt; the execution view reads one envelope', { skip: !url, timeout: 180_000 }, async t => {
+test('dispatch freezes the resolved route on the attempt; the execution view reads one envelope', { skip: !url }, async t => {
   const live = await ownLiveRuntime(t)
   const admin = new Pool({ connectionString: url, max: 1 })
   const database = `exec_route_${randomUUID().replaceAll('-', '')}_e2e`

@@ -13,7 +13,7 @@ if (target) {
 }
 if (!target && process.env.REQUIRE_DB === '1') throw new Error('Org invitation acceptance requires isolated PG17')
 
-test('Organization invitations grant only a verified Member without inheriting Workspace ACL', { skip: !target, timeout: 120_000 }, async t => {
+test('Organization invitations grant only a verified Member without inheriting Workspace ACL', { skip: !target }, async t => {
   const previousEdition = process.env.MIKKA_EDITION
   process.env.MIKKA_EDITION = 'cloud'
   t.after(() => { if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition })

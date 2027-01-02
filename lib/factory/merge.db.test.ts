@@ -49,7 +49,7 @@ function fakeGitHub() {
   return { port, calls, state, setHead: (sha: string) => { headSha = sha; } };
 }
 
-test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, async (t) => {
+test("acceptance merges the PR as the person", { skip: !db }, async (t) => {
   const f = await factory194Fixture(db!);
   const { pool, actor } = f;
   try {

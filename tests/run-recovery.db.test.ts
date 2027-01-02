@@ -20,7 +20,7 @@ if (connection) {
 }
 if (process.env.REQUIRE_DB === '1' && !connection) throw new Error('Recovery DB tests cannot skip when required')
 
-test('independent run recovery: concurrency, STOP, renewed leases and attempt fencing', { skip: !connection, timeout: 120_000 }, async t => {
+test('independent run recovery: concurrency, STOP, renewed leases and attempt fencing', { skip: !connection }, async t => {
   t.mock.property(process, 'env', { ...process.env, MIKKA_BYOS_ENABLED: '1' })
   const pool = new Pool({ connectionString: connection, max: 14 })
   const { reclaimLostRuns, sweepExpiredRunLeases, latestCheckpoint, failQueuedSubscriptionRuntime, failRunForDaemonUpgrade } = await import('../lib/run-leases')

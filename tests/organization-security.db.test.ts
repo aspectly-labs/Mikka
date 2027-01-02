@@ -46,7 +46,7 @@ class Browser {
   }
 }
 
-test('native second-factor verification enforces Organization security without denying personal recovery', { skip: !target, timeout: 120_000 }, async t => {
+test('native second-factor verification enforces Organization security without denying personal recovery', { skip: !target }, async t => {
   const database = new Pool({ connectionString: target })
   const { auth, authBaseURL } = await import('../lib/auth')
   const { pool } = await import('../lib/db')

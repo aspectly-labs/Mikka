@@ -17,7 +17,7 @@ Socket.prototype.connect = function (this: Socket, ...args: unknown[]) { sockets
 const received = () => [...sockets].reduce((sum, socket) => sum + socket.bytesRead, 0)
 async function measured<T>(work: () => Promise<T>) { const before = received(); const value = await work(); return { value, bytes: received() - before } }
 
-test('the chat\'s first read is one page and the Bot list reads only metadata (#1414)', { skip: !enabled, timeout: 120_000 }, async t => {
+test('the chat\'s first read is one page and the Bot list reads only metadata (#1414)', { skip: !enabled }, async t => {
   const { pool } = await import('../lib/db')
   const store = await import('../lib/coordinator/store')
   const { listOwnerBots } = await import('../lib/coordinator/coordinator-bot')

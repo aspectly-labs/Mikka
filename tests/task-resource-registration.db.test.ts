@@ -17,7 +17,7 @@ const url = process.env.E2E_DATABASE_URL
 if (url && !disposableDatabase()) throw new Error('Task ACL tests require isolated loopback *_e2e databases')
 if (!url && process.env.REQUIRE_DB === '1') throw new Error('Task ACL tests cannot skip in required CI')
 
-test('Task registration works with legacy and private SQL defaults; kind authority stays in WS', { skip: !url, timeout: 180_000 }, async t => {
+test('Task registration works with legacy and private SQL defaults; kind authority stays in WS', { skip: !url }, async t => {
   const suffix = randomUUID().replaceAll('-', '')
   const admin = new Pool({ connectionString: url, max: 1 })
   const appName = `task_acl_app_${suffix}_e2e`, wsName = `task_acl_ws_${suffix}_e2e`

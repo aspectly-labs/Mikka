@@ -1,4 +1,3 @@
-import { observePoolCommits } from '../db/commit-effects';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { seedWorkerAssignments } from '../../tests/support/worker-routing';
 import { addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
@@ -7,10 +6,8 @@ import { addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evi
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
-import { Pool, type PoolClient } from "pg";
+import type { PoolClient } from "pg";
 import { workspacePool } from "../workspace-db";
-import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { createFactoryStore } from "./store";
 import { freezeWorkerDefinition } from "../agent-kit/worker";
 import { emptyRunReport, runReport } from '@mikka/protocol/run';
@@ -37,29 +34,15 @@ import { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTrans
 import { factoryCheckIndependent } from "./check-independence";
 import { reconcileFactoryAfterCompletion } from "../run-completion-effects";
 import { advanceTaskForStartedRun } from "../task-status-run-start";
-import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
+import { dropTestDatabase, openIsolatedTestDatabase, requireDisposableDatabaseUrl } from "../../tests/support/drop-test-database";
 
-const url = process.env.E2E_DATABASE_URL;
-if (url) {
-  const u = new URL(url);
-  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(u.hostname), "loopback only");
-  assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
-} else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
+const url = requireDisposableDatabaseUrl();
 
-test("run completion enters review without the Coordinator; replays do not advance twice", { skip: !url, timeout: 180000 }, async (t) => {
-  const admin = new Pool({ connectionString: url, max: 1 });
-  const database = `fac_complete_${randomUUID().replaceAll("-", "")}_e2e`;
-  await createTestDatabase(admin, database, 'template0');
-  const target = new URL(url!);
-  target.pathname = `/${database}`;
-  const pool = new Pool({ connectionString: target.toString(), max: 8 });
-  observePoolCommits(pool);
+test("run completion enters review without the Coordinator; replays do not advance twice", { skip: !url }, async (t) => {
+  const { admin, database, target, pool } = await openIsolatedTestDatabase(url!, "fac_complete", { max: 8, observeCommits: true });
   const authorityWorkspaces: string[] = [];
   const flags = { r: process.env.MIKKA_FACTORY_ROUTING_ENABLED, l: process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED };
   try {
-    const dir = new URL("../../drizzle/", import.meta.url);
-    for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
-      await pool.query(await readFile(new URL(f, dir), "utf8"));
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','Fixture','complete@example.invalid',true,now(),now())`);
     const workspaceId = await seedFixtureWorkspace(pool, 'owner', 'team');
     // Request database scope changes APP only. Completion still checks the

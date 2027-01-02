@@ -29,6 +29,7 @@ async function emittedAssets(directory) {
   return hashes
 }
 
+// Runs two full Vite web builds (incremental + clean) back to back to verify asset determinism.
 test('real frontend builds retain incremental files without fingerprinting them and clean builds remove them', { timeout: 120_000, skip: needsOfficialUi }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-build-output-'))
   const previous = process.env.MIKKA_DEPLOYMENT_ID
@@ -80,6 +81,7 @@ test('real frontend builds retain incremental files without fingerprinting them 
   }
 })
 
+// Runs a real headless Vite web build from scratch on cold CI runners.
 test('without the official UI the public build ships only the headless page', { timeout: 120_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-headless-'))
   const saved = { dir: process.env.MIKKA_UI_OVERLAY_DIR, sha: process.env.MIKKA_UI_OVERLAY_SHA }

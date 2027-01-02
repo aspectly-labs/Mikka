@@ -17,7 +17,7 @@ const databaseUrl = process.env.E2E_DATABASE_URL
 const eligible = databaseUrl && isE2eTarget(databaseUrl) && databaseUrl === process.env.DATABASE_URL && databaseUrl === process.env.MIKKA_DATABASE_URL
 if (!eligible && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=1 requires the matching isolated loopback database')
 
-test('PG17 + real FFmpeg: oversized video is trimmed, compressed and stored once with its remapped timeline', { skip: !eligible, timeout: 90_000 }, async t => {
+test('PG17 + real FFmpeg: oversized video is trimmed, compressed and stored once with its remapped timeline', { skip: !eligible }, async t => {
   const [{ createRequestDatabaseScope, pool }, captures, { artifactStorage }] = await Promise.all([import('../db'), import('./store'), import('../artifacts/storage')])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const directory = await mkdtemp(join(tmpdir(), 'capture-evidence-db-'))

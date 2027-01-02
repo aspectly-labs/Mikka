@@ -71,7 +71,7 @@ const dbURL = disposableDatabase() ? process.env.E2E_DATABASE_URL : undefined;
 
 test(
   "PG17 human approval, task evidence and authenticated skill activation",
-  { skip: !dbURL, timeout: 120000 },
+  { skip: !dbURL },
   async (t) => {
     const fixtureURL = await isolatedPostgresURL(dbURL!);
     const schema = `factory_194_${randomUUID().replaceAll("-", "")}`;

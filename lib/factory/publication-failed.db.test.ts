@@ -25,7 +25,7 @@ function guarded(url: string) {
   return u;
 }
 
-test('only successful activations can replay and a superseded candidate invalidates its approvals', { skip: !base, timeout: 120_000 }, async () => {
+test('only successful activations can replay and a superseded candidate invalidates its approvals', { skip: !base }, async () => {
   const admin = guarded(base!);
   const name = `fac_x_${randomUUID().replaceAll('-', '')}_e2e`;
   const adminPool = new Pool({ connectionString: admin.toString(), max: 1 });

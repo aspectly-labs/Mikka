@@ -12,7 +12,7 @@ if (target) {
 }
 if (!target && process.env.REQUIRE_DB === '1') throw new Error('Domain admission requires isolated PG17')
 
-test('Verified domain admission stays within the chosen Organization', { skip: !target, timeout: 120_000 }, async t => {
+test('Verified domain admission stays within the chosen Organization', { skip: !target }, async t => {
   // DNS is the external boundary; grants, authorization and verification persistence use PG17.
   const dnsRecords = new Map<string, string[][]>()
   let dnsError: string | undefined
