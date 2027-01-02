@@ -5,11 +5,17 @@ import { join, resolve } from 'node:path'
 import {
   CodingWorkspaceError, visibleWorkspacePath, type WorkspaceReadCommand,
 } from '@mikka/protocol/coding-workspace'
-import { remoteKey } from '@mikka/protocol/repository'
 import type { JournalEntry } from '../runs/journal'
+import {
+  resolveEntryRepository, type DaemonRepositoryResolverDeps,
+} from '../runs/repositories'
 
 export type PinnedRootStrategy = 'linux' | 'posix' | 'win32'
-export type PinnedRootOptions = { strategy?: PinnedRootStrategy; platform?: NodeJS.Platform }
+export type PinnedRootOptions = {
+  strategy?: PinnedRootStrategy
+  platform?: NodeJS.Platform
+  repositories?: DaemonRepositoryResolverDeps
+}
 
 export type PinnedWorkspaceRoot = {
   readonly strategy: PinnedRootStrategy
@@ -143,13 +149,9 @@ export async function openPinnedRoot(command: WorkspaceReadCommand, entry: Journ
   const { identity, expiresAt } = command
   const remaining = Date.parse(expiresAt) - Date.now()
   if (remaining <= 0) throw new CodingWorkspaceError('workspace_request_expired')
-  if (!entry?.worktree || entry.assignment.runId !== identity.runId || entry.assignment.repoId !== identity.repoId
-    || entry.assignment.deviceId !== identity.deviceId
-    || remoteKey(entry.assignment.remoteUrl ?? entry.assignment.expectedRepoRemote ?? '') !== identity.repositoryKey) {
-    throw unavailable()
-  }
-  const root = await openPinnedWorkspaceRoot(entry.worktree, options)
-  return { command, entry, root, remaining }
+  const target = resolveEntryRepository(entry, identity, options?.repositories, options)
+  const root = await openPinnedWorkspaceRoot(target.worktreePath, options)
+  return { command, entry: entry!, target, root, remaining }
 }
 
 /** Re-verify the pinned root has not been moved, swapped, or replaced by a symlink. */

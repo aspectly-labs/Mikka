@@ -72,7 +72,7 @@ export async function readWorkspaceReceipt(command: WorkspaceReadCommand, entry:
     if (!isFileReadRequest(request)) throw new CodingWorkspaceError('workspace_unsupported')
     const opened = await openPinnedRoot(parsed, entry, options)
     root = opened.root
-    const journalEntry = opened.entry
+    const targetBaseCommit = opened.target.baseCommit ?? undefined
     const topLevel = (await git(root, ['rev-parse', '--show-toplevel'])).trim()
     const originUrl = (await git(root, ['config', '--get', 'remote.origin.url'])).trim()
     if (!isSameWorkspacePath(topLevel, root.path, root.strategy) || remoteKey(originUrl) !== identity.repositoryKey)
@@ -89,7 +89,7 @@ export async function readWorkspaceReceipt(command: WorkspaceReadCommand, entry:
         const before = await file.stat({ bigint: true })
         const size = Number(before.size)
         const base = { ...observation, kind: 'file' as const, path: request.path, size, language: extname(request.path).slice(1) || null,
-          revision: revision(headSha, journalEntry.baseCommit, `${headSha}:${request.path}:${before.ino}:${before.mtimeNs}:${before.ctimeNs}:${before.size}`),
+          revision: revision(headSha, targetBaseCommit, `${headSha}:${request.path}:${before.ino}:${before.mtimeNs}:${before.ctimeNs}:${before.size}`),
           content: null, contentSha256: null, startLine: request.range?.startLine ?? 1, endLine: 0, totalLines: null, truncated: false, editable: false as const }
         if (size > WORKSPACE_MAX_FILE_BYTES) {
           if (request.expected) throw new CodingWorkspaceError('workspace_version_conflict')
@@ -102,7 +102,7 @@ export async function readWorkspaceReceipt(command: WorkspaceReadCommand, entry:
         const contents = bytes.subarray(0, size)
         const contentSha256 = hash(contents)
         if (request.expected && (request.expected.headSha !== headSha || request.expected.contentSha256 !== contentSha256)) throw new CodingWorkspaceError('workspace_version_conflict')
-        const versioned = { ...base, contentSha256, revision: revision(headSha, journalEntry.baseCommit, `${headSha}:${request.path}:${contentSha256}`) }
+        const versioned = { ...base, contentSha256, revision: revision(headSha, targetBaseCommit, `${headSha}:${request.path}:${contentSha256}`) }
         let text: string
         try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(contents) }
         catch { return { ...versioned, format: 'binary' as const } }
@@ -155,7 +155,7 @@ export async function readWorkspaceReceipt(command: WorkspaceReadCommand, entry:
         files.push(file)
       }
       if (!files.length) throw new CodingWorkspaceError('workspace_unsupported')
-      result = { ...observation, kind: 'context', revision: revision(headSha, journalEntry.baseCommit, JSON.stringify(files.map(file => [file.path, file.contentSha256]))), files, omitted }
+      result = { ...observation, kind: 'context', revision: revision(headSha, targetBaseCommit, JSON.stringify(files.map(file => [file.path, file.contentSha256]))), files, omitted }
     } else {
       const entries = new Map<string, WorkspaceEntry>()
       for (const path of paths) {
@@ -170,7 +170,7 @@ export async function readWorkspaceReceipt(command: WorkspaceReadCommand, entry:
       }
       if (request.kind === 'tree' && request.path && (!visibleWorkspacePath(request.path) || !entries.size)) throw denied()
       const values = [...entries.values()].sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.path.localeCompare(b.path))
-      const current = revision(headSha, journalEntry.baseCommit, JSON.stringify([headSha, values]))
+      const current = revision(headSha, targetBaseCommit, JSON.stringify([headSha, values]))
       let offset = 0
       if (request.kind === 'tree' && request.cursor) {
         const match = /^([a-f0-9]{64}):([0-9]{1,8})$/.exec(request.cursor)

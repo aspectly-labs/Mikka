@@ -1,7 +1,7 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import type { Pool, PoolClient } from 'pg'
-import { agentRuns, bots, devices, threads } from '../db/schema'
+import { agentRuns, bots, deviceRepos, devices, threads } from '../db/schema'
 import type { ProjectExecutionSnapshot } from '../project-resources/contracts'
 import { pgStatement } from './pg-statement'
 
@@ -91,11 +91,17 @@ export async function readAuthorizedCheckoutAttempt(
 }
 
 export type ThreadRunFilesRecord = {
+  deviceRepoId: string | null
+  threadId: string | null
+  remoteKey: string | null
+  baseBranch: string | null
   worktreePath: string | null
   filesChanged: unknown
   repositoryChanges: unknown
   knownIssues: string[] | null
   execution: ProjectExecutionSnapshot | null
+  threadScoped: boolean
+  startupRepositories: unknown
 }
 
 export async function readThreadRunFilesRecord(
@@ -104,10 +110,15 @@ export async function readThreadRunFilesRecord(
   runId: string,
 ) {
   const { rows: [row] } = await dbPool.query<ThreadRunFilesRecord>(...pgStatement(sql`
-    SELECT r."worktreePath", r.report->'filesChanged' AS "filesChanged",
+    SELECT r."deviceRepoId", r.thread_id AS "threadId", p."repoPath" AS "remoteKey",
+      COALESCE(r."baseBranch", p."baseBranch") AS "baseBranch", r."worktreePath",
+      r.report->'filesChanged' AS "filesChanged",
       r.report->'repositoryChanges' AS "repositoryChanges", r.report->'knownIssues' AS "knownIssues",
-      r."agentDefinition"->'projectExecution' AS execution
+      r."agentDefinition"->'projectExecution' AS execution,
+      COALESCE((r."agentDefinition"->'projectEnvironment'->>'threadScoped') = 'true', false) AS "threadScoped",
+      r."agentDefinition"->'projectEnvironment'->'startupRepositories' AS "startupRepositories"
     FROM ${agentRuns} r
+    LEFT JOIN ${deviceRepos} p ON p.id=r."deviceRepoId" AND p."userId"=r."userId"
     WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}`))
   return row
 }
