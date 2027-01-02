@@ -6,11 +6,10 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2248,
-    "totalProductionLines": 200470
+    "filesScanned": 2250,
+    "totalProductionLines": 200639
   },
   "fileLines": {
-    "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 452,
     "lib/db/schema.ts": 1733,
     "lib/factory/approval.ts": 491,
     "lib/factory/checks.ts": 555,
@@ -166,52 +165,7 @@
     "lib/workspace-storage/quota.ts": 1
   },
   "boundaryFallbacks": {
-    "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 1,
-    "lib/account/export-files.ts": 1,
-    "lib/agent-runs-dispatch.ts": 1,
-    "lib/artifacts/storage.ts": 2,
-    "lib/billing/seat-sync-lock.ts": 1,
-    "lib/chat-attachments/store.ts": 1,
-    "lib/chat-attachments/upload.ts": 1,
-    "lib/cloud-computer/thread-machine-sandbox.ts": 1,
-    "lib/coordinator/decide.ts": 1,
-    "lib/coordinator/execution-context.ts": 1,
-    "lib/coordinator/github-context.ts": 2,
-    "lib/coordinator/group-turn-rounds.ts": 1,
-    "lib/coordinator/group-turns.ts": 4,
-    "lib/coordinator/message-safety.ts": 1,
-    "lib/coordinator/repository-resolution.ts": 1,
-    "lib/coordinator/tool-boundary-timing.ts": 1,
-    "lib/coordinator/tool-detail.ts": 2,
-    "lib/coordinator/wake-after-commit.ts": 1,
-    "lib/desktop-rpc/output-schemas-thread.ts": 1,
-    "lib/drive/store.ts": 1,
-    "lib/drive/volumes.ts": 2,
-    "lib/due-timer.ts": 4,
-    "lib/factory/check-recovery.ts": 1,
-    "lib/factory/merge.ts": 2,
-    "lib/factory/questions/wake.ts": 1,
-    "lib/github/connect-callback.ts": 1,
-    "lib/github/eve-cloud-webhook.ts": 1,
-    "lib/github/http-json.ts": 1,
-    "lib/github/pull-review.ts": 1,
-    "lib/github/review-checks.ts": 1,
-    "lib/github/run-token-exchange.ts": 1,
-    "lib/model-order-mutations.ts": 1,
-    "lib/model-order.ts": 1,
-    "lib/project-resources/environment-snapshots.ts": 3,
-    "lib/replay-readiness.ts": 4,
-    "lib/request-log.ts": 2,
-    "lib/run-leases.ts": 1,
-    "lib/self-improvement/comparison-collector.ts": 1,
-    "lib/self-improvement/evaluations.ts": 1,
-    "lib/self-improvement/proposal-judgment.ts": 1,
-    "lib/settings/activity-cursor.ts": 1,
-    "lib/settings/device-repositories.ts": 1,
-    "lib/settings/http.ts": 1,
-    "lib/subscription-service.ts": 1,
-    "lib/thread-commands.ts": 1,
-    "lib/thread-delivery-queue.ts": 1
+    "lib/desktop-rpc/output-schemas-thread.ts": 1
   },
   "discardedAllSettled": {}
 }

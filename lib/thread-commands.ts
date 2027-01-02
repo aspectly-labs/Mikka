@@ -26,6 +26,7 @@ import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
 import { readThreadRunIds } from '@/lib/threads/read'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
+import { rollbackQuietly } from '@/lib/primitives/cleanup'
 
 type ThreadDatabase = Pool | PoolClient
 
@@ -224,8 +225,7 @@ export async function appendThreadSystemEvent(runId: string, userId: string, dat
     await threadChanged(client, runId)
     await client.query('COMMIT')
   } catch (error) {
-    // boundary-fallback: preserve primary transaction error if PostgreSQL connection already closed before ROLLBACK
-    await client.query('ROLLBACK').catch(() => undefined)
+    await rollbackQuietly(client, 'thread-commands.rollback', { runId })
     throw error
   } finally {
     client.release()

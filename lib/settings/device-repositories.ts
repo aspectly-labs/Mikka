@@ -10,6 +10,7 @@ import type { EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { ActionFailureError } from '@/lib/action-error'
 import { ownerListChanged } from '@/lib/live/lists'
 import { runtimeEnv } from '@/lib/env/server'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 import {
   patchDeviceRepositoryInput,
   upsertDeviceRepositoryInput,
@@ -83,8 +84,8 @@ function resolveRepositorySetupKey(repoPath: string, remoteUrl: string | null): 
   if (remoteUrl) {
     try {
       return remoteKey(remoteUrl)
-    } catch {
-      // boundary-fallback: legacy or non-standard remoteUrl may fail remoteKey parsing; fall back to canonical repoPath
+    } catch (error) {
+      console.warn('[settings/device-repositories] Skipping unparseable remoteUrl; using canonical repoPath', safeErrorSummary(error))
     }
   }
   return repoPath

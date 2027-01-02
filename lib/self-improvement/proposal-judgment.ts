@@ -1,5 +1,6 @@
 import type { DecisionAnswer, DecisionQuestion } from '@/lib/coordinator/decision'
 import { SCORER } from './scorer'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 // Whether a bucket's failures are enough to propose an improvement to the
 // agent's Skill is judged by the Decision API, not a fixed count or age
@@ -66,8 +67,8 @@ export const decisionProposalJudge: ProposalJudge = async (userId, input, questi
     ])
     const workspaceId = await executionWorkspace(userId, null)
     return await hostedBillingScope.run({ workspaceId, ownerId: userId }, () => decide('self-improvement-proposal', input, questions))
-  } catch {
-    // boundary-fallback: decide() never throws; billing-scope or workspace lookup failure degrades to no Decision API answer
+  } catch (error) {
+    console.warn('[self-improvement] Proposal judgment unavailable', safeErrorSummary(error))
     return null
   }
 }

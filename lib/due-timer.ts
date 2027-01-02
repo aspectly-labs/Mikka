@@ -2,7 +2,11 @@ import { afterDatabaseCommit } from './db/commit-effects'
 import { releaseBuiltAfter } from '@mikka/protocol/deployment-id'
 import { configuredDeploymentId } from './deployment-id.mjs'
 import { wakeTokens, wakeTransport, workflowWakesEnabled } from './workflow-wake'
+import { channel } from 'node:diagnostics_channel'
 import { readEnv } from '@/lib/env/server'
+import { bestEffortCleanup, safeErrorSummary } from '@/lib/primitives/cleanup'
+
+const dueTimerResumeMissChannel = channel('mikka:due-timer:resume-miss')
 
 /**
  * Jobs whose work carries a persisted due time (#1212 D). Instead of a minute
@@ -92,8 +96,8 @@ async function timerHolder(token: string): Promise<DueTimerHolder | null> {
   if (dueTimerTransport.holder) return dueTimerTransport.holder(token)
   const { getHookByToken } = await import('workflow/api')
   let runId: string
-  try { ({ runId } = await getHookByToken(token)) } catch {
-    // boundary-fallback: workflow/api getHookByToken throws when no active timer holds the token
+  try { ({ runId } = await getHookByToken(token)) } catch (error) {
+    dueTimerResumeMissChannel.publish({ stage: 'get_hook_by_token', ...safeErrorSummary(error) })
     return null
   }
   const { getWorld } = await import('workflow/runtime')
@@ -202,19 +206,23 @@ export async function armDueTimer(kind: DueKind): Promise<void> {
     const resume = wakeTransport.resume ?? (await import('workflow/api')).resumeHook
     await resume(wakeTokens.dueTimer(kind), {})
     return
-  } catch { /* boundary-fallback: workflow/api resumeHook throws when no running timer holds the token; fall through to startDueTimer */ }
+  } catch (error) {
+    dueTimerResumeMissChannel.publish({ stage: 'resume_hook', kind, ...safeErrorSummary(error) })
+  }
   try {
     await startDueTimer(kind)
   } catch (error) {
-    console.error('Due timer start failed', { kind, name: error instanceof Error ? error.name : typeof error })
+    console.error('Due timer start failed', { kind, ...safeErrorSummary(error) })
   }
 }
 
 /** armDueTimer after the current request, for a write that has already committed. */
 export function armDueTimerSoon(kind: DueKind) {
   if (!workflowWakesEnabled()) return
-  // boundary-fallback: best-effort post-commit timer wake; slow reconciliation cron recovers a lost arm
-  void import('./background').then(({ afterJob }) => afterJob('after:due-timer', () => armDueTimer(kind), { orRun: true })).catch(() => {})
+  void bestEffortCleanup('due-timer.armSoon', async () => {
+    const { afterJob } = await import('./background')
+    afterJob('after:due-timer', () => armDueTimer(kind), { orRun: true })
+  }, { kind })
 }
 
 /** armDueTimer once this transaction commits; nothing on rollback. Never fails the write. */
@@ -225,5 +233,7 @@ export function armDueTimerAfterCommit(executor: object, kind: DueKind) {
       const { afterJob } = await import('./background')
       afterJob('after:due-timer', () => armDueTimer(kind), { orRun: true })
     })
-  } catch { /* boundary-fallback: executor without observed commit tracking cannot register hooks; slow reconciliation cron re-arms */ }
+  } catch (error) {
+    console.warn('[due-timer] Commit hook registration skipped; reconciliation cron re-arms', { kind, ...safeErrorSummary(error) })
+  }
 }

@@ -1,6 +1,7 @@
 import messages from '@/messages/en.json'
 import type { PoolDevice } from '../model-order-plan'
 import { byoE2BKeyEnabled } from '../secrets/flag'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 /**
  * What the Bot knows each turn about where the person's work can run, so it
@@ -94,8 +95,8 @@ const PART_TIMEOUT_MS = 3_000
 async function read<T>(work: () => Promise<T>, timeoutMs: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
-    work().catch(() => {
-      // boundary-fallback: optional prompt execution-fact source failure omits only that section instead of blocking the turn
+    work().catch((error: unknown) => {
+      console.warn('[coordinator/execution-context] Optional prompt context source failed', safeErrorSummary(error))
       return null
     }),
     new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs) }),

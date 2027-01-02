@@ -2,6 +2,7 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import { getArtifactObjectStream } from '@/lib/artifacts/storage'
 import { readAccountExportFileState, scopedAccountExportFileRows, type ExportAuthorization } from '@/lib/tenant-data/export-readers'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 type FileKind = 'artifact' | 'capture' | 'checkpoint' | 'attachment'
 export interface ExportFile {
@@ -97,9 +98,7 @@ export async function* streamExportFiles(authorization: ExportAuthorization, sig
       exported++; bytes += seen
     } finally {
       if (!ended) {
-        await reader.cancel().catch(() => {
-          // boundary-fallback: preserve primary stream or authorization error if upstream reader cancel also rejects
-        })
+        await bestEffortCleanup('account.export.cancelReader', () => reader.cancel())
       }
       reader.releaseLock()
     }

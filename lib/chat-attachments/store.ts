@@ -24,6 +24,7 @@ import { chatAttachmentStorageEtag } from './storage-version'
 import { readRunChain } from '@/lib/threads/read'
 import { boundedChatFileBytes, ChatFileError } from './extract'
 import { buildChatFileContent, chatFileExpired, expireWorkspaceAttachments, fileScope, type FileRow } from './content'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 export {
   artifactStorage, canDirectUploadArtifactFromBrowser, chatFileExpired, copyArtifactObject, deleteArtifactObject,
@@ -343,8 +344,9 @@ export async function cleanupChatFiles() {
       await deleteArtifactObject(row.storageKey)
       await pool.query('DELETE FROM chat_attachment_retirements WHERE "storageKey"=$1', [row.storageKey])
       removed++
-    } catch {
-      // boundary-fallback: durable chat_attachment_retirements queue retains failed R2 object deletes for retry
+    } catch (error) {
+      // Durable chat_attachment_retirements queue retains failed R2 object deletes for retry.
+      console.warn('[chat-attachments] Failed to delete retired object; retaining in retirement queue', safeErrorSummary(error))
     }
   }
   return { retired: removed, taskInlineFiles }

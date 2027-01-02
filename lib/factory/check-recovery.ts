@@ -23,6 +23,7 @@ import {
   recoveryFail as fail,
 } from "./check-recovery-evidence";
 import type { createFactoryStore, FactorySnapshot, FactoryTask } from "./store";
+import { safeErrorSummary } from "@/lib/primitives/cleanup";
 
 export type FactoryCheckRecoveryInput = z.infer<
   typeof factoryCheckRecoverySchema
@@ -178,8 +179,8 @@ async function invokeRecoveryDecision(
       { workspaceId, ownerId: userId, workspaceIds: taskScope.workspaceId ? [taskScope.workspaceId] : [] },
       call,
     );
-  } catch {
-    // boundary-fallback: external decision model invocation, abort, or billing refusal (PaidResourceError) leaves result null so the reservation settles as model_unavailable
+  } catch (error) {
+    console.warn('[factory/check-recovery] Decision model call unavailable', safeErrorSummary(error));
     return null;
   }
 }

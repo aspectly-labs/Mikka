@@ -1,5 +1,6 @@
 import type { ChatTool } from './context'
 import { toolAction } from './tool-activity'
+import { parseJsonResult } from '@/lib/primitives/json'
 
 /**
  * A preview's top-level fields. A preview is cut at 200 characters, so when it is not whole JSON its leading
@@ -7,11 +8,10 @@ import { toolAction } from './tool-activity'
  */
 function previewFields(text: string | undefined): Record<string, unknown> {
   if (!text) return {}
-  try {
-    const parsed: unknown = JSON.parse(text)
+  const whole = parseJsonResult(text)
+  if (whole.ok) {
+    const parsed = whole.value
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : Array.isArray(parsed) ? { items: parsed } : {}
-  } catch {
-    // boundary-fallback: stored 200-char tool previews are truncated mid-JSON; fall back to incremental leading-pair parser
   }
   const fields: Record<string, unknown> = {}
   const pair = /"([^"\\]+)"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null)\s*[,}]/y
@@ -29,9 +29,9 @@ function previewFields(text: string | undefined): Record<string, unknown> {
   const cut = tail.exec(text)
   if (cut) {
     const partial = cut[2].replace(/\\u[0-9a-fA-F]{0,3}$/, '')
-    try { fields[cut[1]] = `${(JSON.parse(`"${partial}"`) as string).trimEnd()}…` }
-    catch {
-      // boundary-fallback: partial trailing string escape split by 200-char truncation cannot be unescaped; omit only that tail field
+    const unescaped = parseJsonResult(`"${partial}"`)
+    if (unescaped.ok && typeof unescaped.value === 'string') {
+      fields[cut[1]] = `${unescaped.value.trimEnd()}…`
     }
   }
   return fields
