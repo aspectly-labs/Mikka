@@ -10,7 +10,7 @@ import {
 import { claimOperation, type GitOperationRow } from './ops'
 import { requestWorkspaceMutation, requestWorkspaceRead } from '../requests'
 import { readRunChain } from '../../threads/read'
-import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
+import { withOptionalHistoricalReviewTransaction, withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
 import { diffDigest as digest } from '../diff/patch'
 import type { WorkspaceQuery } from '../identity'
 
@@ -27,32 +27,43 @@ async function liveRead<T extends GitStatus | GitHistory>(dependencies: GitDepen
   return { value: result as T, live: (result as GitStatus | GitHistory).identity }
 }
 
+async function readFrozenResult(client: WorkspaceQuery, scope: ReviewScope, runId: string, repoId: string,
+  kind: 'git_status' | 'git_history', reason: string): Promise<Live<GitFrozen>> {
+  const { rows: [publication] } = await client.query<{ branch: string | null; pullRequest: unknown }>(
+    `SELECT branch,"pullRequest" FROM run_publications WHERE "runId"=$1 AND "userId"=$2 AND "remoteKey"=$3
+      ORDER BY "updatedAt" DESC LIMIT 1`, [runId, scope.identity.ownerId, scope.identity.repositoryKey])
+  const { rows: [checkpoint] } = await client.query<{ baseSha: string; headSha: string | null; treeSha: string | null }>(
+    `SELECT "baseSha","headSha","treeSha" FROM coding_workspace_checkpoint_reviews
+      WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3`, [runId, repoId, scope.identity.workspaceId])
+  const { rows: [snapshot] } = await client.query<{ snapshot: unknown }>(
+    `SELECT snapshot FROM coding_workspace_snapshots WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3 AND source='commit'
+      ORDER BY "createdAt" DESC LIMIT 1`, [runId, repoId, scope.identity.workspaceId])
+  const retained = snapshot ? diffSnapshot.parse(snapshot.snapshot).revision : null
+  const pullRequest = parsePublication(publication?.pullRequest)
+  const source = pullRequest ? 'pull_request' as const : checkpoint ? 'checkpoint' as const : 'commit' as const
+  const baseSha = checkpoint?.baseSha ?? retained?.baseSha ?? null
+  const commitSha = pullRequest?.headSha ?? checkpoint?.headSha ?? retained?.headSha ?? null
+  const value: GitFrozen = { ok: true, identity: scope.identity, kind, observedAt: new Date().toISOString(),
+    availability: 'offline', frozen: true, reason: reason === 'workspace_not_found' ? 'no_live_checkout'
+      : reason === 'workspace_checkout_unavailable' ? 'checkout_unavailable' : 'machine_unavailable',
+    source, branch: publication?.branch ?? null, commitSha, baseSha, pullRequest, commits: [] }
+  return { value, live: null }
+}
+
 /** A stopped or unreachable Run falls back only to retained, provable facts:
  * a publication, the checkpoint review and commit snapshots. It never
  * fabricates a live branch, clean status or commit authorship. */
 async function frozenRead(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string,
   kind: 'git_status' | 'git_history', reason: string, signal?: AbortSignal): Promise<Live<GitFrozen>> {
-  return withReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId, async (client, scope) => {
-    const { rows: [publication] } = await client.query<{ branch: string | null; pullRequest: unknown }>(
-      `SELECT branch,"pullRequest" FROM run_publications WHERE "runId"=$1 AND "userId"=$2 AND "remoteKey"=$3
-        ORDER BY "updatedAt" DESC LIMIT 1`, [runId, scope.identity.ownerId, scope.identity.repositoryKey])
-    const { rows: [checkpoint] } = await client.query<{ baseSha: string; headSha: string | null; treeSha: string | null }>(
-      `SELECT "baseSha","headSha","treeSha" FROM coding_workspace_checkpoint_reviews
-        WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3`, [runId, repoId, scope.identity.workspaceId])
-    const { rows: [snapshot] } = await client.query<{ snapshot: unknown }>(
-      `SELECT snapshot FROM coding_workspace_snapshots WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3 AND source='commit'
-        ORDER BY "createdAt" DESC LIMIT 1`, [runId, repoId, scope.identity.workspaceId])
-    const retained = snapshot ? diffSnapshot.parse(snapshot.snapshot).revision : null
-    const pullRequest = parsePublication(publication?.pullRequest)
-    const source = pullRequest ? 'pull_request' as const : checkpoint ? 'checkpoint' as const : 'commit' as const
-    const baseSha = checkpoint?.baseSha ?? retained?.baseSha ?? null
-    const commitSha = pullRequest?.headSha ?? checkpoint?.headSha ?? retained?.headSha ?? null
-    const value: GitFrozen = { ok: true, identity: scope.identity, kind, observedAt: new Date().toISOString(),
-      availability: 'offline', frozen: true, reason: reason === 'workspace_not_found' ? 'no_live_checkout'
-        : reason === 'workspace_checkout_unavailable' ? 'checkout_unavailable' : 'machine_unavailable',
-      source, branch: publication?.branch ?? null, commitSha, baseSha, pullRequest, commits: [] }
-    return { value, live: null }
-  }, { historical: true, signal })
+  return withReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId,
+    (client, scope) => readFrozenResult(client, scope, runId, repoId, kind, reason), { historical: true, signal })
+}
+
+async function optionalFrozenRead(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string,
+  kind: 'git_status' | 'git_history', reason: string, signal?: AbortSignal): Promise<Live<GitFrozen | null>> {
+  const result = await withOptionalHistoricalReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId,
+    (client, scope) => readFrozenResult(client, scope, runId, repoId, kind, reason), { signal })
+  return result ?? { value: null, live: null }
 }
 
 function parsePublication(value: unknown): GitFrozen['pullRequest'] {
@@ -80,6 +91,16 @@ async function liveOrFrozenRead<T extends GitStatus | GitHistory>(
 
 export function getRunGitStatus(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string, signal?: AbortSignal) {
   return liveOrFrozenRead<GitStatus>(dependencies, actor, runId, repoId, 'git_status', { kind: 'git_status' }, signal)
+}
+
+export async function getOptionalRunGitStatus(
+  dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string, signal?: AbortSignal,
+): Promise<Live<GitStatus | GitFrozen | null>> {
+  try { return await liveRead<GitStatus>(dependencies, actor, runId, repoId, { kind: 'git_status' }, signal) }
+  catch (error) {
+    if (!(error instanceof CodingWorkspaceError) || !frozenCodes.has(error.code)) throw error
+    return optionalFrozenRead(dependencies, actor, runId, repoId, 'git_status', error.code, signal)
+  }
 }
 
 export function listRunGitHistory(dependencies: GitDependencies, actor: ReviewActor, runId: string,

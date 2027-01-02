@@ -612,6 +612,49 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     await assert.rejects(botAdmin.saveBotDefaults(admin, ws.id, { defaultModel: 'gpt-x' as never }))
     assert.deepEqual(await botAdmin.saveBotDefaults(admin, ws.id, { defaultModel: 'codex', defaultRepository: repo }), { defaultModel: 'codex', defaultRepository: repo })
     assert.deepEqual(await botAdmin.saveBotDefaults(admin, ws.id, { defaultRepository: null }), { defaultModel: 'codex', defaultRepository: null })
+
+    const { saveGitHubConnection } = await import('../lib/github/connection')
+    const prevAppId = process.env.GITHUB_APP_ID
+    const prevFetch = globalThis.fetch
+    let githubCalls = 0
+    process.env.GITHUB_APP_ID = '9002'
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (url.origin === 'https://api.github.com') {
+        githubCalls++
+        if (url.pathname === '/user') return Response.json({ id: 5252, login: 'bot-default-actor' })
+        if (url.pathname === '/user/installations') return Response.json({ installations: [{ id: 88, app_id: 9002, suspended_at: null, account: { login: 'acme' } }] })
+        if (url.pathname === '/user/installations/88/repositories') return Response.json({ repositories: [{ id: 8801, full_name: 'acme/synced-only', private: true }] })
+        return Response.json({ message: 'Not Found' }, { status: 404 })
+      }
+      return prevFetch(input as Parameters<typeof fetch>[0], init)
+    }) as typeof fetch
+    try {
+      await saveGitHubConnection(member, { githubAccountId: '5251', githubLogin: 'member-actor' }, { access_token: 'ghu_member_probe' })
+      await saveGitHubConnection(admin, { githubAccountId: '5252', githubLogin: 'admin-actor' }, { access_token: 'ghu_admin_probe' })
+      await rejects(botAdmin.saveBotDefaults(member, ws.id, { defaultRepository: 'v2/github.com/acme/non-admin-probe' }), 'workspaceAccessDenied')
+      assert.equal(githubCalls, 0, 'non-admin saveBotDefaults must not trigger live GitHub egress')
+
+      await rejects(botAdmin.saveBotDefaults(admin, ws.id, { defaultRepository: 'v2/github.com/acme/bogus-1' }), 'botDefaultRepositoryUnavailable')
+      assert.ok(githubCalls >= 3, 'first admin cache miss performs one GitHub refresh')
+      const callsAfterFirstMiss = githubCalls
+      await rejects(botAdmin.saveBotDefaults(admin, ws.id, { defaultRepository: 'v2/github.com/acme/bogus-2' }), 'botDefaultRepositoryUnavailable')
+      assert.equal(githubCalls, callsAfterFirstMiss, 'consecutive bogus repository misses within cooldown do not amplify GitHub API calls')
+    } finally {
+      globalThis.fetch = prevFetch
+      if (prevAppId === undefined) delete process.env.GITHUB_APP_ID
+      else process.env.GITHUB_APP_ID = prevAppId
+      await pool.query('delete from github_connections where "userId"=any($1)', [[member, admin]])
+      await pool.query('delete from github_repository_installations where "userId"=any($1) and "remoteKey"=$2', [[member, admin], 'v2/github.com/acme/synced-only'])
+    }
+
+    await pool.query(
+      `insert into workspace_repository_policies ("workspaceId",mode,"repositoryKeys",revision,"updatedBy") values ($1,'restricted',$2::jsonb,1,$3)`,
+      [ws.id, JSON.stringify(['v2/github.com/acme/only-allowed']), admin],
+    )
+    assert.deepEqual((await botAdmin.botDefaultOptions(ws.id)).repositories, [], 'restricted workspace policy filters installed bot default repositories')
+    await rejects(botAdmin.saveBotDefaults(admin, ws.id, { defaultRepository: repo }), 'botDefaultRepositoryUnavailable')
+    await pool.query('delete from workspace_repository_policies where "workspaceId"=$1', [ws.id])
     assert.deepEqual(await botAdmin.workspaceBotDefaults(other.id), { defaultModel: null, defaultRepository: null }, 'defaults are per workspace')
 
     const idle = await seedBot(pool, ws.id, admin, 'Idle')
