@@ -81,7 +81,9 @@ async function retainBinding(database: WorkspaceQuery, membership: WorkspaceQuer
 }
 
 type HistoricalBindingRow = {
-  ownerId: string; issueId: string | null; deviceId: string | null; repoId: string | null; repositoryKey: string | null; remoteUrl: string | null;
+  ownerId: string; issueId: string | null; status: string; worktreePath: string | null;
+  runWorkspace: string | null; runRepoId: string | null;
+  deviceId: string | null; repoId: string | null; repositoryKey: string | null; remoteUrl: string | null;
   frozenWorkspace: string | null; admissionWorkspace: string | null; projectWorkspace: string | null;
   frozenKey: string | null; projectKey: string | null; publicationKey: string | null;
 }
@@ -92,8 +94,8 @@ type HistoricalBindingCheck =
   | { status: 'denied' }
 
 /** Inspects whether a stopped/unbound Run has provable host repository
- * provenance. Distinguishes absent provenance ('unavailable') from tenant
- * mismatches, key conflicts, or unauthorized callers ('denied'). */
+ * provenance. Enforces tenant, ownership, workspace, and repoId discrimination
+ * before returning 'unavailable' for absent devices/provenance or pre-checkout runs. */
 async function inspectHistoricalBinding(
   client: PoolClient,
   workspace: PoolClient,
@@ -101,7 +103,9 @@ async function inspectHistoricalBinding(
   runId: string,
   expectedRepoId: string,
 ): Promise<HistoricalBindingCheck> {
-  const { rows: [row] } = await client.query<HistoricalBindingRow>(...pgStatement(sql`SELECT r."userId" AS "ownerId",r."issueId",d.id AS "deviceId",p.id AS "repoId",p."repoPath" AS "repositoryKey",p."remoteUrl",
+  const { rows: [row] } = await client.query<HistoricalBindingRow>(...pgStatement(sql`SELECT r."userId" AS "ownerId",r."issueId",r.status,r."worktreePath",
+    r."workspaceId" AS "runWorkspace",r."deviceRepoId" AS "runRepoId",
+    d.id AS "deviceId",p.id AS "repoId",p."repoPath" AS "repositoryKey",p."remoteUrl",
     r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",
     r."agentDefinition"#>>'{repositoryAdmission,workspaceId}' AS "admissionWorkspace",
     r."agentDefinition"#>>'{projectExecution,workspaceId}' AS "projectWorkspace",
@@ -119,18 +123,22 @@ async function inspectHistoricalBinding(
   const member = await workspace.query(`SELECT 1 FROM mikka_workspaces w JOIN mikka_workspace_members m ON m."workspaceId"=w.id
     WHERE w.id=$1 AND m."userId"=$2 AND m.status='active'`, [actor.workspaceId, actor.userId])
   if (!member.rowCount) return { status: 'denied' }
-  if (!row.deviceId || !row.repoId || !row.repositoryKey) return { status: 'unavailable' }
-  if (row.repoId !== expectedRepoId) return { status: 'denied' }
-  const workspaceId = row.frozenWorkspace ?? row.admissionWorkspace ?? row.projectWorkspace
-  if ([row.frozenWorkspace, row.admissionWorkspace, row.projectWorkspace].some(value => value && value !== actor.workspaceId)) {
+  if ([row.runWorkspace, row.frozenWorkspace, row.admissionWorkspace, row.projectWorkspace].some(value => value && value !== actor.workspaceId)) {
     return { status: 'denied' }
   }
-  if (!workspaceId || !(row.frozenKey ?? row.projectKey ?? row.publicationKey)) {
-    return { status: 'unavailable' }
-  }
+  if (row.runRepoId && row.runRepoId !== expectedRepoId) return { status: 'denied' }
+  if (!row.deviceId || !row.repoId || !row.repositoryKey) return { status: 'unavailable' }
+  if (row.repoId !== expectedRepoId) return { status: 'denied' }
   if ([row.frozenKey, row.projectKey, row.publicationKey].some(value => value && value !== row.repositoryKey)
     || !repositoryBindingMatches(row.repositoryKey, row.remoteUrl, { allowFile: true })) {
     return { status: 'denied' }
+  }
+  const workspaceId = row.frozenWorkspace ?? row.admissionWorkspace ?? row.projectWorkspace
+  if (!workspaceId || !(row.frozenKey ?? row.projectKey ?? row.publicationKey)) {
+    return { status: 'unavailable' }
+  }
+  if (!row.worktreePath && (row.status === 'queued' || row.status === 'preparing')) {
+    return { status: 'unavailable' }
   }
   const locked = await client.query('SELECT 1 FROM device_repos p JOIN devices d ON d.id=p."deviceId" WHERE p.id=$1 AND d.id=$2 FOR SHARE OF p,d',
     [row.repoId, row.deviceId])

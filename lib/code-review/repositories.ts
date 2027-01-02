@@ -46,7 +46,7 @@ export async function saveReviewRepository(context: SettingsContext, raw: unknow
   // and must never nest inside a held Workspace lock.
   let coordinator: Awaited<ReturnType<typeof coordinatorBot>> | null = null
   if (input.enabled) {
-    await ensureWorkspaceRepositoriesSynced(context.workspaceId, context.userId, [input.repository])
+    await ensureWorkspaceRepositoriesSynced(context.workspaceId, context.userId, [input.repository], { requireAdmin: true })
     await workspaceDb.transaction(async tx => {
       await requireWorkspace(tx, context.workspaceId, context.userId, true, undefined, 'share')
       if (!await repositoryAvailable(context.workspaceId, input.repository)) throw new WorkspaceError('botDefaultRepositoryUnavailable')

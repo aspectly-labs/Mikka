@@ -22,10 +22,13 @@ export const botDefaultsInput = z.object({
   defaultRepository: z.string().trim().min(1).max(300).nullable().optional(),
 }).strict()
 
-async function activeMemberIds(workspaceId: string) {
-  const rows = await workspaceDb.select({ userId: workspaceMembers.userId }).from(workspaceMembers)
+async function activeMembers(workspaceId: string) {
+  return workspaceDb.select({ userId: workspaceMembers.userId, role: workspaceMembers.role }).from(workspaceMembers)
     .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.status, 'active')))
-  return rows.map(row => row.userId)
+}
+
+async function activeMemberIds(workspaceId: string) {
+  return (await activeMembers(workspaceId)).map(row => row.userId)
 }
 
 async function workspaceAllowedRepositoryKeys(workspaceId: string): Promise<Set<string> | null> {
@@ -53,7 +56,24 @@ async function installedRepositories(workspaceId: string) {
   return allowed ? repositories.filter(repo => allowed.has(repo)) : repositories
 }
 
-async function refreshActorRepositoryInstallations(actorId: string): Promise<void> {
+const REPO_SYNC_COOLDOWN_MS = 60_000
+const REPO_SYNC_CACHE_MAX = 4_096
+const actorSyncInFlight = new Map<string, Promise<void>>()
+const actorLastSyncedAt = new Map<string, number>()
+
+function pruneActorSyncCooldown(now: number) {
+  if (actorLastSyncedAt.size < REPO_SYNC_CACHE_MAX) return
+  for (const [key, at] of actorLastSyncedAt) {
+    if (now - at >= REPO_SYNC_COOLDOWN_MS) actorLastSyncedAt.delete(key)
+  }
+  while (actorLastSyncedAt.size >= REPO_SYNC_CACHE_MAX) {
+    const oldest = actorLastSyncedAt.keys().next().value
+    if (oldest === undefined) break
+    actorLastSyncedAt.delete(oldest)
+  }
+}
+
+async function refreshActorRepositoryInstallations(actorId: string): Promise<boolean> {
   const [{ linkedGitHubAccountId }, { useCloudGitHub }, { CloudServiceError }] = await Promise.all([
     import('@/lib/github/repository-installation'),
     import('@/lib/github/cloud'),
@@ -70,15 +90,36 @@ async function refreshActorRepositoryInstallations(actorId: string): Promise<voi
     }
   }
   const linkedAccount = cloudConnected ? null : await linkedGitHubAccountId(actorId)
-  if (!cloudConnected && !linkedAccount) return
+  if (!cloudConnected && !linkedAccount) return false
   const { listRepositoriesForUser, GitHubAccessError } = await import('@/lib/github/user-access')
   try {
     await listRepositoriesForUser(actorId, { budget: { deadline: Date.now() + 10_000 } })
+    return true
   } catch (error) {
-    if (error instanceof GitHubAccessError && (error.status < 500 || error.code === 'githubNotConfigured')) return
-    if (error instanceof CloudServiceError && ['cloud_not_connected', 'cloud_scope_missing', 'cloud_server_revoked'].includes(error.code)) return
+    if (error instanceof GitHubAccessError && (error.status < 500 || error.code === 'githubNotConfigured')) return true
+    if (error instanceof CloudServiceError && ['cloud_not_connected', 'cloud_scope_missing', 'cloud_server_revoked'].includes(error.code)) return true
     throw error
   }
+}
+
+function refreshActorRepositoryInstallationsCoalesced(actorId: string): Promise<void> {
+  const existing = actorSyncInFlight.get(actorId)
+  if (existing) return existing
+  const now = Date.now()
+  const lastSynced = actorLastSyncedAt.get(actorId)
+  if (lastSynced !== undefined && now - lastSynced < REPO_SYNC_COOLDOWN_MS) return Promise.resolve()
+  const task = refreshActorRepositoryInstallations(actorId)
+    .then(attempted => {
+      if (!attempted) return
+      const doneAt = Date.now()
+      pruneActorSyncCooldown(doneAt)
+      actorLastSyncedAt.set(actorId, doneAt)
+    })
+    .finally(() => {
+      if (actorSyncInFlight.get(actorId) === task) actorSyncInFlight.delete(actorId)
+    })
+  actorSyncInFlight.set(actorId, task)
+  return task
 }
 
 /**
@@ -90,17 +131,20 @@ export async function ensureWorkspaceRepositoriesSynced(
   workspaceId: string,
   actorId: string,
   repositories: readonly string[],
+  options: { requireAdmin?: boolean } = {},
 ): Promise<void> {
   const unique = [...new Set(repositories.filter(Boolean))]
   if (!unique.length) return
-  const members = await activeMemberIds(workspaceId)
-  if (!members.includes(actorId)) return
+  const members = await activeMembers(workspaceId)
+  const actor = members.find(member => member.userId === actorId)
+  if (!actor) return
+  if (options.requireAdmin && actor.role !== 'admin') return
   const allowed = await workspaceAllowedRepositoryKeys(workspaceId)
   const candidates = allowed ? unique.filter(repo => allowed.has(repo)) : unique
   if (!candidates.length) return
-  const cached = new Set(await cachedInstalledRepositories(members))
+  const cached = new Set(await cachedInstalledRepositories(members.map(member => member.userId)))
   if (candidates.every(repo => cached.has(repo))) return
-  await refreshActorRepositoryInstallations(actorId)
+  await refreshActorRepositoryInstallationsCoalesced(actorId)
 }
 
 /** True when workspace repository policy admits `repository` and an active member's installation cache has it. Lock-safe (DB only). */
@@ -129,7 +173,7 @@ export async function botDefaultOptions(workspaceId: string): Promise<BotDefault
 export async function saveBotDefaults(actorId: string, workspaceId: string, input: z.input<typeof botDefaultsInput>): Promise<BotDefaults> {
   const values = botDefaultsInput.parse(input)
   if (values.defaultRepository) {
-    await ensureWorkspaceRepositoriesSynced(workspaceId, actorId, [values.defaultRepository])
+    await ensureWorkspaceRepositoriesSynced(workspaceId, actorId, [values.defaultRepository], { requireAdmin: true })
   }
   return workspaceDb.transaction(async tx => {
     await requireWorkspace(tx, workspaceId, actorId, true)

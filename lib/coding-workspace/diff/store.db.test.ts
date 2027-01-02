@@ -62,7 +62,7 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
     mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined, getAll: () => [], has: () => false, set() {}, delete() {} }) } })
     mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => 'en', getTranslations: async () => Object.assign((key: string) => key, { has: () => true }) } })
     const { resolveRunWorktree } = await import('../identity')
-    const { resolveReviewScope, withReviewTransaction } = await import('./authority')
+    const { resolveReviewScope, withOptionalHistoricalReviewTransaction, withReviewTransaction } = await import('./authority')
     const { manifestRevision, retainDiffSnapshot, readDiffSnapshot, latestDiffSnapshot, readDiffFilePage, readStoredDiffFile, retainDiffFilePatch } = await import('./store')
     const { validateDiffReceipt } = await import('./receipt')
     const { diffFileVersion, validateReviewAnchor } = await import('./patch')
@@ -746,6 +746,50 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
       assert.equal(scope.identity.workspaceId, f.where.id)
       assert.equal(scope.identity.ownerId, f.person.id)
       await assert.rejects(() => ensureScope(f, actor(member, f.where)), code('workspace_not_found'))
+    })
+
+    await t.test('optional historical review denies cross-workspace and repoId mismatches before treating deleted devices or pre-checkout runs as unavailable', async () => {
+      const deleted = await fixture({ task: false })
+      await pool.query('UPDATE agent_runs SET "workspaceId"=$2 WHERE id=$1', [deleted.runId, deleted.where.id])
+      await retire(deleted)
+      await assert.rejects(
+        () => withOptionalHistoricalReviewTransaction(pool, pool, actor(owner, otherWorkspace), deleted.runId, deleted.repoId, async () => 'unexpected'),
+        code('workspace_not_found'),
+      )
+      assert.equal(
+        await withOptionalHistoricalReviewTransaction(pool, pool, deleted.who, deleted.runId, deleted.repoId, async () => 'unexpected'),
+        null,
+      )
+      await assertUnbound(deleted)
+
+      const mismatched = await fixture({ task: false })
+      await pool.query('UPDATE agent_runs SET "workspaceId"=$2 WHERE id=$1', [mismatched.runId, mismatched.where.id])
+      await stopWithoutLiveToken(mismatched)
+      await assert.rejects(
+        () => withOptionalHistoricalReviewTransaction(pool, pool, mismatched.who, mismatched.runId, randomUUID(), async () => 'unexpected'),
+        code('workspace_not_found'),
+      )
+      await assert.rejects(
+        () => withOptionalHistoricalReviewTransaction(pool, pool, actor(owner, otherWorkspace), mismatched.runId, mismatched.repoId, async () => 'unexpected'),
+        code('workspace_not_found'),
+      )
+      await assertUnbound(mismatched)
+
+      const preCheckout = await fixture({ task: false })
+      await pool.query('UPDATE agent_runs SET status=\'queued\',"worktreePath"=NULL,"workspaceId"=$2 WHERE id=$1', [preCheckout.runId, preCheckout.where.id])
+      assert.equal(
+        await withOptionalHistoricalReviewTransaction(pool, pool, preCheckout.who, preCheckout.runId, preCheckout.repoId, async () => 'unexpected'),
+        null,
+      )
+      await assert.rejects(
+        () => withOptionalHistoricalReviewTransaction(pool, pool, actor(owner, otherWorkspace), preCheckout.runId, preCheckout.repoId, async () => 'unexpected'),
+        code('workspace_not_found'),
+      )
+      await assert.rejects(
+        () => withOptionalHistoricalReviewTransaction(pool, pool, preCheckout.who, preCheckout.runId, randomUUID(), async () => 'unexpected'),
+        code('workspace_not_found'),
+      )
+      await assertUnbound(preCheckout)
     })
 
     await t.test('an unbound Run whose device was physically deleted cannot acquire history from a same-name replacement repository', async () => {

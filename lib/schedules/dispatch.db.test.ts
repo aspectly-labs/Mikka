@@ -1671,11 +1671,18 @@ test('dispatch_task automations run as their creator through their Factory', { s
       assert.equal(triggered.schedule.status, 'active')
       assert.equal(githubCalls, callsBeforeCached, 'subsequent checks reuse synced github_repository_installations without extra GitHub requests')
 
+      const callsBeforeBogus = githubCalls
       await assert.rejects(
         create({ ...definition(envBot), events: [{ source: 'github', event: 'pull_request_opened', repositories: ['v2/github.com/acme/not-installed'] }] }),
         /scheduleRepositoryUnavailable/,
         'a repository absent from live GitHub installations still fails closed',
       )
+      await assert.rejects(
+        create({ ...definition(envBot), events: [{ source: 'github', event: 'pull_request_opened', repositories: ['v2/github.com/acme/not-installed-2'] }] }),
+        /scheduleRepositoryUnavailable/,
+        'repeated bogus repository misses still fail closed',
+      )
+      assert.equal(githubCalls, callsBeforeBogus, 'cooldown prevents repeated bogus repository misses from amplifying GitHub API calls')
 
       await fixture.query(
         `INSERT INTO workspace_repository_policies("workspaceId",mode,"repositoryKeys",revision,"updatedBy")

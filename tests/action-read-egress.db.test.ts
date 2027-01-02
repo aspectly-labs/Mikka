@@ -587,6 +587,17 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
           { code: 'workspace_not_found' },
           'revoked session still fails closed instead of returning null',
         )
+        await assert.rejects(
+          withActivitySession(owner, () => getThreadGitStatus(null, factoryQueuedRun), workspace),
+          { code: 'workspace_not_found' },
+          'revoked session fails closed on pre-checkout preparing Factory run',
+        )
+        await pool.query('UPDATE agent_runs SET status=\'queued\' WHERE id=$1', [factoryQueuedRun])
+        await assert.rejects(
+          withActivitySession(owner, () => getThreadGitStatus(null, factoryQueuedRun), workspace),
+          { code: 'workspace_not_found' },
+          'revoked session fails closed on pre-checkout queued Factory run',
+        )
       } finally {
         await pool.query('DELETE FROM "session" WHERE id=$1', [ownerSessionId])
         await pool.query('DELETE FROM run_checkpoints WHERE "runId"=ANY($1::uuid[])', [[continued, peerRun, solo]])

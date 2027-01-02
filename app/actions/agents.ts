@@ -285,13 +285,8 @@ export async function syncThreadPullMerges(issueId: string | null, runId: string
 
 export async function getThreadGitStatus(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/git-status', async () => {
-    const { row } = await readableThread(issueId, runId, {
-      ...threadIdentityColumns,
-      deviceRepoId: agentRuns.deviceRepoId,
-      worktreePath: agentRuns.worktreePath,
-      status: agentRuns.status,
-    })
-    if (!row.deviceRepoId || (!row.worktreePath && (row.status === 'queued' || row.status === 'preparing'))) return null
+    const { row } = await readableThread(issueId, runId, { ...threadIdentityColumns, deviceRepoId: agentRuns.deviceRepoId })
+    if (!row.deviceRepoId) return null
     const actor = await threadReviewActor()
     const [{ getOptionalRunGitStatus }, { workspacePool }] = await Promise.all([
       import('@/lib/coding-workspace/git/service'),

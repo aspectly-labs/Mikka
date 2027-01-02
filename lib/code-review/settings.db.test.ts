@@ -110,6 +110,29 @@ dbTest('review repository endpoints enforce authentication, current workspace me
   assert.equal(read.status, 200)
   assert.deepEqual((await read.json()).availableRepositories, [repository])
   assert.equal((await saveRepository({ repository })).status, 403)
+  const { saveGitHubConnection } = await import('@/lib/github/connection')
+  const prevAppId = process.env.GITHUB_APP_ID
+  const prevFetch = globalThis.fetch
+  let memberGitHubCalls = 0
+  process.env.GITHUB_APP_ID = '9003'
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.origin === 'https://api.github.com') {
+      memberGitHubCalls++
+      return Response.json({ message: 'Forbidden' }, { status: 500 })
+    }
+    return prevFetch(input as Parameters<typeof fetch>[0], init)
+  }) as typeof fetch
+  try {
+    await saveGitHubConnection(member, { githubAccountId: '6363', githubLogin: 'review-member' }, { access_token: 'ghu_review_member_probe' })
+    assert.equal((await saveRepository({ repository: 'v2/github.com/acme/non-admin-review-probe' })).status, 403)
+    assert.equal(memberGitHubCalls, 0, 'non-admin review repository write must not trigger live GitHub egress')
+  } finally {
+    globalThis.fetch = prevFetch
+    if (prevAppId === undefined) delete process.env.GITHUB_APP_ID
+    else process.env.GITHUB_APP_ID = prevAppId
+    await pool.query('DELETE FROM github_connections WHERE "userId"=$1', [member])
+  }
   assert.equal((await repositories.DELETE(request(path, 'DELETE', { repository }), context())).status, 403)
   assert.equal((await workspace.PATCH(request(`workspace/${workspaceId}`, 'PATCH', patch({ codeReviewOutput: 'comments' })), context())).status, 403)
   assert.equal((await workspaceReset.POST(request(`workspace/${workspaceId}/reset`, 'POST', { group: 'code-review' }), context())).status, 403)
