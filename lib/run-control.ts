@@ -5,6 +5,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { ActionFailureError } from './action-error'
 import { agentRuns, bots, deviceRepos, runMessages } from './db/schema'
 import { matchesRepositoryAdmission } from './repository-admission'
+import { replyCapabilities } from './tenant-data/standalone-replies'
 import { standaloneRunBinding } from './tenant-data/thread-bindings'
 import { ownsCloudTaskWorkspace } from './computer/cloud-task-target'
 import { remoteKey } from '@mikka/protocol/repository'
@@ -19,6 +20,13 @@ import { pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql
 type RunControlDatabase = Pick<typeof db, 'transaction'>
 type RunMessageWriter = Pick<typeof db, 'select' | 'insert' | 'execute'>
 type SupersededFactoryQueue = Readonly<{ taskId: string; workspaceId: string }>
+
+// Only Codex exposes a native active-turn steer receipt.
+export async function assertActiveTurnSteer(tx: Pick<RunMessageWriter, 'execute'>, userId: string, runId: string) {
+  const { rows: [run] } = await tx.execute(replyCapabilities(userId, runId))
+  if (run?.status !== 'running' || run.stopRequestedAt || run.harness !== 'codex' || !run.canSteer)
+    throw new ActionFailureError('threadDeliveryUnavailable')
+}
 
 /** Lock the owned run before checking its state so completion and messages serialize. */
 export async function sendOwnedRunMessage(database: RunControlDatabase, userId: string, input: { runId: string; text: string; messageId?: string }, origin: 'user' | 'peer' = 'user') {

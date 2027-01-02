@@ -2,6 +2,7 @@ import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
+import { ownerReferences } from '../factory/worker-input'
 import { FactoryError } from '../factory/contract'
 import { AgentProfileError } from '../factory/agent-profile-definition'
 import type { PoolClient } from 'pg'
@@ -81,7 +82,9 @@ export async function readForemanTurn(input: ThreadForemanInput) {
   if (row.execution_device_id || row.outcome || row.runtime.harness !== 'ai_sdk' || !row.runtime.model) throw new ActionFailureError('threadCannotContinue')
   const parsed = foremanSettings.parse(row.settings)
   const automation = parsed.automation
+  const [reference] = automation ? [] : await ownerReferences(input.ownerId, input.workspaceId, row.message)
   return {
+    ...(reference ? { referenceContext: reference.text } : {}),
     ...await previousWorkForEve(pool, input, parsed.reference?.quote),
     ...(automation?.event ? { event: automation.event, eventSource: automation.source } : {}),
     ...(automation ? {

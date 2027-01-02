@@ -61,8 +61,8 @@ test('the packaged Eve peer survives a daemon restart, replays exact receipts an
     const model = { model: 'qwen3:fixture', baseURL: 'http://127.0.0.1:' + address.port + '/v1' }
     const options = { resources, dataDir, signal: t.signal }
     const question = { kind: 'question', text: 'Which project?' }
-    assert.deepEqual(await runDeviceForeman(job, model, options), question)
-    assert.deepEqual(await runDeviceForeman(job, model, options), question)
+    assert.deepEqual(await runDeviceForeman({ ...job, referenceContext: 'Task: draft' }, model, options), question)
+    assert.deepEqual(await runDeviceForeman({ ...job, referenceContext: 'Task: complete' }, model, options), question)
     // Simulate loss of the daemon's terminal callback. The real Eve history
     // must restore this exact reply without asking the model twice.
     const receipt = join(dataDir, (await readdir(dataDir))[0], job.attemptId + '.json')
