@@ -100,12 +100,33 @@ test('POST /api/threads/[runId]/branch inherits context, enforces auth/idempoten
   const previousEnv = Object.keys(fixtureEnv).map(key => [key, process.env[key]] as const)
   Object.assign(process.env, fixtureEnv)
   const realFetch = globalThis.fetch
+  const commitSha = '1'.repeat(40)
+  const treeSha = '2'.repeat(40)
+  const blobSha = '3'.repeat(40)
   const githubHttp = await startGitHubAccessHttp({
     getUser: () => ({ id: 42, login: 'branch-tester' }),
     getRepositories: () => [
       { id: 101, full_name: 'acme/alpha', private: true },
       { id: 102, full_name: 'acme/beta', private: true },
     ],
+    onRequest: (url) => {
+      if (url.pathname === '/repositories/101/commits/main') {
+        return new Response(JSON.stringify({ sha: commitSha, commit: { tree: { sha: treeSha } } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === `/repositories/101/git/trees/${treeSha}`) {
+        return new Response(JSON.stringify({
+          sha: treeSha,
+          truncated: false,
+          tree: [{ path: 'src/index.ts', type: 'blob', mode: '100644', sha: blobSha, size: 120 }],
+        }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+    },
   })
   globalThis.fetch = githubHttp.routeFetch(realFetch) as typeof fetch
   t.after(async () => {
@@ -788,5 +809,232 @@ test('POST /api/threads/[runId]/branch inherits context, enforces auth/idempoten
       false,
       'freezeFactoryInput must omit branchContext evidence on thread_continuation',
     )
+  })
+
+  await t.test('6. coordinator.pollChat projects homeThreadId & settled attemptId for device and hosted Bot turns -> branch (201) + mentions (200) + fail-closed isolation', async () => {
+    const { pollCoordinatorChat } = await import('../app/actions/coordinator')
+    const { GET: mentionsRoute } = await import('../app/api/mentions/route')
+    const { startFactoryThreadWithAttempt } = await import('../lib/threads/foreman-intake')
+    const { admitHostedBotMessage, lockBotChat, projectEventMessage } = await import('../lib/threads/foreman-home')
+    const { projectTurnState } = await import('../lib/eve/projection')
+    const { pollCoordinatorChatOutput } = await import('../lib/desktop-rpc/output-schemas-coordinator')
+    const { recordPersonalSubmission } = await import('../lib/coordinator/record-submission')
+    const { bots, coordinatorMessages } = await import('../lib/db/schema')
+
+    // Enable local device Foreman again for the device Bot turn, on a fresh owned Bot bound to the same environment.
+    assert.deepEqual(await relayForeman(deviceActor, { action: 'configure', model: 'qwen', models: ['qwen'] }), { configured: true })
+    const pollBotId = randomUUID()
+    await drizzle(pool).insert(bots).values({
+      id: pollBotId,
+      ownerId: owner.id,
+      workspaceId,
+      environmentId,
+      name: 'Poll Parity Bot',
+    })
+
+    const runAuthed = async <T>(
+      fn: () => Promise<T>,
+      opts?: { token?: string; workspace?: string | null },
+    ): Promise<T> => {
+      const ws = opts?.workspace === undefined ? workspaceId : opts.workspace
+      const req = new Request(`${origin}/mikka/api/desktop-rpc`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${opts?.token ?? ownerSession!.token}`,
+          ...(ws ? { 'x-mikka-workspace-id': ws } : {}),
+          origin,
+        },
+      })
+      const scope = createRequestScope(req)
+      try {
+        return await runRequestScope(scope, fn)
+      } finally {
+        await scope.after.finish()
+      }
+    }
+
+    const getMentions = async (query: string, opts?: { token?: string; workspace?: string }) => {
+      const req = new Request(`${origin}/mikka/api/mentions?${query}`, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${opts?.token ?? ownerSession!.token}`,
+          'x-mikka-workspace-id': opts?.workspace ?? workspaceId,
+          origin,
+        },
+      })
+      const scope = createRequestScope(req)
+      try {
+        return await runRequestScope(scope, () => mentionsRoute(req))
+      } finally {
+        await scope.after.finish()
+      }
+    }
+
+    // 1. Before any Bot turn exists, homeThreadId is omitted.
+    const emptyChat = await runAuthed(() => pollCoordinatorChat(pollBotId))
+    assert.equal(pollCoordinatorChatOutput.safeParse(emptyChat).success, true)
+    assert.equal(emptyChat.homeThreadId, undefined)
+
+    // 2. Send a real surface: 'bot' message -> while in-flight, homeThreadId exists, but unsettled turn has no attemptId yet.
+    const started = await startFactoryThreadWithAttempt({ ownerId: owner.id, workspaceId }, {
+      expectedOwnerId: owner.id,
+      expectedWorkspaceId: workspaceId,
+      requestId: randomUUID(),
+      surface: 'bot',
+      botId: pollBotId,
+      environmentId,
+      message: 'Summarize the alpha repo entrypoint',
+    })
+    assert.ok(started.threadId && started.attemptId)
+    const inflightChat = await runAuthed(() => pollCoordinatorChat(pollBotId))
+    assert.equal(pollCoordinatorChatOutput.safeParse(inflightChat).success, true)
+    assert.equal('unchanged' in inflightChat, false)
+    assert.equal(inflightChat.homeThreadId, started.threadId)
+    assert.deepEqual(inflightChat.deviceTurn, { threadId: started.threadId, attemptId: started.attemptId })
+    if (!('unchanged' in inflightChat)) {
+      const inflightUser = inflightChat.items.find(item => item.from === 'person')
+      assert.ok(inflightUser)
+      assert.equal(inflightUser.attemptId, undefined, 'unsettled in-flight turn must not expose attemptId')
+    }
+
+    // 3. Settle the device Bot turn -> pollCoordinatorChat returns homeThreadId AND settled attemptId on person + coordinator items.
+    await relayForeman(deviceActor, {
+      action: 'finish',
+      attemptId: started.attemptId,
+      result: { kind: 'answer', text: 'Entrypoint is src/index.ts.' },
+    })
+    const settledChat = await runAuthed(() => pollCoordinatorChat(pollBotId))
+    assert.equal(pollCoordinatorChatOutput.safeParse(settledChat).success, true)
+    assert.equal('unchanged' in settledChat, false)
+    if ('unchanged' in settledChat) throw new Error('expected full chat')
+    assert.equal(settledChat.homeThreadId, started.threadId)
+    const personItem = settledChat.items.find(item => item.from === 'person' && item.text.includes('Summarize the alpha repo'))
+    const assistantItem = settledChat.items.find(item => item.from === 'coordinator' && item.text.includes('Entrypoint is src/index.ts.'))
+    assert.equal(personItem?.attemptId, started.attemptId)
+    assert.equal(assistantItem?.attemptId, started.attemptId)
+
+    // Unchanged poll preserves homeThreadId cleanly and passes output schema.
+    const unchangedChat = await runAuthed(() => pollCoordinatorChat(pollBotId, settledChat.version))
+    assert.equal(pollCoordinatorChatOutput.safeParse(unchangedChat).success, true)
+    assert.equal('unchanged' in unchangedChat && unchangedChat.unchanged, true)
+    assert.equal(unchangedChat.homeThreadId, started.threadId)
+
+    // 4. Branch directly from settled assistantItem.attemptId on chat.homeThreadId -> 201 work thread!
+    const branchRes = await postBranch(settledChat.homeThreadId!, {
+      anchor: { kind: 'foreman_turn', attemptId: assistantItem!.attemptId! },
+      message: 'Refactor src/index.ts in a dedicated thread',
+    })
+    const branched = await branchRes.json()
+    assert.equal(branchRes.status, 201, JSON.stringify(branched))
+    assert.equal(branched.sourceThreadId, settledChat.homeThreadId)
+    const [branchedTurn] = await drizzle(pool).select().from(factoryThreadTurns).where(eq(factoryThreadTurns.threadId, branched.threadId))
+    assert.ok(branchedTurn)
+    assert.ok(String((branchedTurn.settings as { branchContext?: { transcript?: string } }).branchContext?.transcript).includes('Entrypoint is src/index.ts.'))
+    await relayForeman(deviceActor, {
+      action: 'finish',
+      attemptId: branchedTurn.attemptId,
+      result: { kind: 'answer', text: 'Refactored cleanly.' },
+    })
+
+    // 5. GET /api/mentions?type=repo_file&threadId=<homeThreadId> returns 200 with environment repo files!
+    const mentionsRes = await getMentions(
+      `workspaceId=${encodeURIComponent(workspaceId)}&type=repo_file&threadId=${encodeURIComponent(settledChat.homeThreadId!)}&q=index`,
+    )
+    const mentionsBody = await mentionsRes.json()
+    assert.equal(mentionsRes.status, 200, JSON.stringify(mentionsBody))
+    assert.ok(Array.isArray(mentionsBody.items) && mentionsBody.items.some((item: { path?: string }) => item.path === 'src/index.ts'))
+
+    // 6. Hosted Bot turn path (admitHostedBotMessage + projectTurnState) also persists verified attemptId and branches cleanly!
+    const hostedText = 'Hosted question about alpha'
+    const hostedRecorded = await recordPersonalSubmission(drizzle(pool), owner.id, hostedText, {
+      botId: pollBotId,
+      submissionId: randomUUID(),
+    }, async () => { throw new Error('messageRequired') })
+    await pool.query(`UPDATE coordinator_events SET "deliveredAt"=now() WHERE id=$1`, [hostedRecorded.eventId])
+    await drizzle(pool).transaction(async tx => {
+      await lockBotChat(tx, { ownerId: owner.id, botId: pollBotId })
+      await admitHostedBotMessage(tx, { ownerId: owner.id, workspaceId, botId: pollBotId }, hostedRecorded.eventId, null, {
+        message: hostedText,
+        sessionId: 'eve-hosted-poll-1',
+      })
+      await projectEventMessage(tx, { ownerId: owner.id, botId: pollBotId }, {
+        id: hostedRecorded.eventId,
+        kind: 'user_message',
+        runId: null,
+        issueId: null,
+        payload: { source: 'person', text: hostedText },
+        tier: 'immediate',
+        createdAt: new Date(),
+      })
+    })
+    await pool.query(
+      `INSERT INTO eve_sessions(session_id,owner_id,bot_id,workspace_id,surface) VALUES($1,$2,$3,$4,'web')`,
+      ['eve-hosted-poll-1', owner.id, pollBotId, workspaceId],
+    )
+    await projectTurnState(
+      { ownerId: owner.id, workspaceId, botId: pollBotId, surface: 'web' },
+      'eve-hosted-poll-1',
+      'turn-hosted-1',
+      false,
+      [{ role: 'assistant', content: [{ type: 'text', text: 'Hosted settled answer.' }], mikkaStreamId: 'eve:eve-hosted-poll-1:turn-hosted-1' }],
+      { outcome: 'completed', sourceEventId: hostedRecorded.eventId },
+    )
+    const hostedChat = await runAuthed(() => pollCoordinatorChat(pollBotId))
+    assert.equal(pollCoordinatorChatOutput.safeParse(hostedChat).success, true)
+    assert.equal('unchanged' in hostedChat, false)
+    if ('unchanged' in hostedChat) throw new Error('expected full chat after hosted turn')
+    const hostedReply = hostedChat.items.find(item => item.from === 'coordinator' && item.text.includes('Hosted settled answer.'))
+    assert.equal(hostedReply?.attemptId, hostedRecorded.eventId)
+    const hostedBranchRes = await postBranch(hostedChat.homeThreadId!, {
+      anchor: { kind: 'foreman_turn', attemptId: hostedReply!.attemptId! },
+      message: 'Branch from hosted reply',
+    })
+    const hostedBranched = await hostedBranchRes.json()
+    assert.equal(hostedBranchRes.status, 201, JSON.stringify(hostedBranched))
+    const [hostedBranchedTurn] = await drizzle(pool).select().from(factoryThreadTurns).where(eq(factoryThreadTurns.threadId, hostedBranched.threadId))
+    assert.ok(hostedBranchedTurn)
+    await relayForeman(deviceActor, {
+      action: 'finish',
+      attemptId: hostedBranchedTurn.attemptId,
+      result: { kind: 'answer', text: 'Done.' },
+    })
+
+    // 7. Security & isolation: forged mikkaAttemptId in JSONB is dropped, foreign/wrong-workspace callers rejected, archived Bot strips homeThreadId & attemptId.
+    await drizzle(pool).insert(coordinatorMessages).values({
+      id: randomUUID(),
+      userId: owner.id,
+      botId: pollBotId,
+      position: 999,
+      message: { role: 'assistant', content: 'Forged turn anchor', mikkaAttemptId: randomUUID(), mikkaStreamId: 'eve:forged:1' },
+    })
+    const forgedChat = await runAuthed(() => pollCoordinatorChat(pollBotId))
+    assert.equal('unchanged' in forgedChat, false)
+    if (!('unchanged' in forgedChat)) {
+      const forgedItem = forgedChat.items.find(item => item.text.includes('Forged turn anchor'))
+      assert.ok(forgedItem)
+      assert.equal(forgedItem.attemptId, undefined, 'forged foreign mikkaAttemptId must never be projected')
+    }
+
+    await assert.rejects(
+      () => runAuthed(() => pollCoordinatorChat(pollBotId), { token: outsiderSession!.token }),
+      { code: 'workspaceAccessDenied' },
+    )
+    await assert.rejects(
+      () => runAuthed(() => pollCoordinatorChat(pollBotId), { token: outsiderSession!.token, workspace: null }),
+      { code: 'botNotFound' },
+    )
+    await assert.rejects(
+      () => runAuthed(() => pollCoordinatorChat(pollBotId), { workspace: otherWorkspace.id }),
+      { code: 'botNotFound' },
+    )
+
+    await pool.query(`UPDATE bots SET "archivedAt"=now() WHERE id=$1`, [pollBotId])
+    const archivedChat = await runAuthed(() => pollCoordinatorChat(pollBotId, hostedChat.version))
+    assert.equal(pollCoordinatorChatOutput.safeParse(archivedChat).success, true)
+    assert.equal('unchanged' in archivedChat, false, 'archiving Bot must invalidate prior snapshot version')
+    assert.equal(archivedChat.homeThreadId, undefined, 'archived Bot must not project homeThreadId')
+    if (!('unchanged' in archivedChat)) {
+      assert.equal(archivedChat.items.some(item => item.attemptId !== undefined), false, 'archived Bot must not project branchable attemptIds')
+    }
   })
 })

@@ -9,7 +9,7 @@
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
   "frozenActionCount": 110,
-  "schemaDigest": "8d9cfcee1d62ef981730982c86e1dd026ee4e7cc40d39aa6a83a6c62ac9826de",
+  "schemaDigest": "95822210d19913c71a6605d4e7c53611f29cfe0b32af04216580339e5127ecf1",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -15527,7 +15527,7 @@
       }
     },
     "coordinator.coordinatorHistory": {
-      "schemaDigest": "6c24fca625c0b9428a3e13536f39baf9684ad0e622294edc521b0fa5b1524238",
+      "schemaDigest": "325505386c38c42d55c94f19dffdcc512d3ab4735c90172021ebc28e44fb78e6",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -16581,6 +16581,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "homeThreadId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string"
+          },
           "items": {
             "items": {
               "additionalProperties": false,
@@ -16665,6 +16670,11 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "attemptId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
                 },
                 "createdAt": {
                   "format": "date-time",
@@ -22070,7 +22080,7 @@
       }
     },
     "coordinator.pollCoordinatorChat": {
-      "schemaDigest": "686c7803e6bf08356e65716191a3a143ef7c7893e24315f7d240d96b55aa906d",
+      "schemaDigest": "09e0f573f28356ebe58d9db9d34e2e02a5d5fe9c23eaca2e401077dbda99bc72",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -23164,6 +23174,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "homeThreadId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
               "items": {
                 "items": {
                   "additionalProperties": false,
@@ -23248,6 +23263,11 @@
                         "type": "string"
                       },
                       "type": "array"
+                    },
+                    "attemptId": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
                     },
                     "createdAt": {
                       "format": "date-time",
@@ -29523,6 +29543,11 @@
                   }
                 ]
               },
+              "homeThreadId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
               "live": {
                 "additionalProperties": false,
                 "properties": {
@@ -31334,7 +31359,7 @@
       }
     },
     "coordinator.syncCoordinatorChat": {
-      "schemaDigest": "ff5f211c545b17f60a787669d7b7a870af82da169baad6fa541e0b315ab974f9",
+      "schemaDigest": "f410c8e6ed1c4a37bcd7ca6b1d81c26b9057c38c964dace4d8bb0b4c8abb4464",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -32433,6 +32458,11 @@
                         "minimum": 0,
                         "type": "integer"
                       },
+                      "homeThreadId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
                       "items": {
                         "items": {
                           "additionalProperties": false,
@@ -32517,6 +32547,11 @@
                                 "type": "string"
                               },
                               "type": "array"
+                            },
+                            "attemptId": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                              "type": "string"
                             },
                             "createdAt": {
                               "format": "date-time",
@@ -38791,6 +38826,11 @@
                             "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
                           }
                         ]
+                      },
+                      "homeThreadId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
                       },
                       "live": {
                         "additionalProperties": false,

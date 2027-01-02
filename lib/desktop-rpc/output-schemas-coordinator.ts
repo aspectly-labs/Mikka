@@ -94,6 +94,7 @@ const chatToolOutput = object({
 const chatItemOutput = object({
   submissionId: z.string().optional(),
   id: z.string().optional(),
+  attemptId: uuid.optional(),
   position: count,
   from: z.enum(['person', 'coordinator', 'event']),
   modelLabel: z.string().optional(),
@@ -278,6 +279,7 @@ const chatArtifactsMap = z.record(z.string(), artifactSummary)
 
 export const coordinatorHistoryOutput = object({
   version: z.string().optional(),
+  homeThreadId: uuid.optional(),
   items: z.array(chatItemOutput),
   streamRunId: z.string().optional(),
   cursor: count.optional(),
@@ -308,6 +310,7 @@ const coordinatorChatOutput = coordinatorHistoryOutput.extend({
 })
 
 const unchangedChatOutput = object({
+  homeThreadId: uuid.optional(),
   expectedQuestionId: uuid.nullable(),
   deviceTurn: deviceTurnOutput.optional(),
   unchanged: z.literal(true),

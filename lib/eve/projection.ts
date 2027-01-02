@@ -118,7 +118,12 @@ export async function projectTurnState(scope:EveScope,sessionId:string,turnId:st
         })
       }
       const position = Number((await tx.execute(sql`SELECT coalesce(max(position),0) AS last FROM coordinator_messages WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)).rows[0]?.last ?? 0)
-      for (const [index,message] of reply.entries()) await tx.execute(sql`INSERT INTO coordinator_messages(id,"userId","botId",position,message) VALUES(${crypto.randomUUID()}::uuid,${scope.ownerId},${scope.botId}::uuid,${position+index+1},${JSON.stringify(message)}::jsonb)`)
+      for (const [index, message] of reply.entries()) {
+        const stored = settlement?.sourceEventId && message && typeof message === 'object' && 'role' in message && message.role === 'assistant'
+          ? { ...message, mikkaAttemptId: settlement.sourceEventId }
+          : message
+        await tx.execute(sql`INSERT INTO coordinator_messages(id,"userId","botId",position,message) VALUES(${crypto.randomUUID()}::uuid,${scope.ownerId},${scope.botId}::uuid,${position+index+1},${JSON.stringify(stored)}::jsonb)`)
+      }
     }
     const leaseUntil = working ? new Date(Date.now()+24*60*60*1000) : null
     if (working) await tx.execute(sql`INSERT INTO coordinator_sessions("userId","botId","leaseHolder","leaseUntil","updatedAt") VALUES(${scope.ownerId},${scope.botId}::uuid,${sessionId},${leaseUntil},now()) ON CONFLICT("userId","botId") DO UPDATE SET "leaseHolder"=excluded."leaseHolder","leaseUntil"=excluded."leaseUntil","lastError"=null,"lastErrorAt"=null,"lastFailure"=null,"updatedAt"=now()`)

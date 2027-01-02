@@ -24,7 +24,7 @@ export const sessionOf = (userId: string, botId: string) => and(eq(coordinatorSe
 export const messagesOf = (userId: string, botId: string) => and(eq(coordinatorMessages.userId, userId), eq(coordinatorMessages.botId, botId))
 export const eventsOf = (userId: string, botId: string) => and(eq(coordinatorEvents.userId, userId), eq(coordinatorEvents.botId, botId))
 
-export async function chatReader(userId: string, botId: string): Promise<Exclude<IssueReader, string>> {
+export async function chatReader(userId: string, botId: string): Promise<Exclude<IssueReader, string> & { [tokenWorkspace]: string }> {
   const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, userId))).limit(1)
   if (!bot) throw new ActionFailureError('botNotFound')
   await requireTaskWorkspace(userId, bot.workspaceId)
