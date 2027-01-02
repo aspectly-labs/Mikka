@@ -804,7 +804,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       const replyReceipt = await replyFactoryThread({ ownerId: teammate, workspaceId: team.id }, {
         expectedOwnerId: teammate, expectedWorkspaceId: team.id,
         threadId: accepted.threadId, expectedTurnId: command.attemptId, expectedLatestRunId: firstRun.id,
-        requestId: replyRequestId, text: 'Run one more check.',
+        requestId: replyRequestId, text: `Run one more check. [[run:${accepted.threadId}]]`,
       })
       assert.equal(replyReceipt.threadId, accepted.threadId)
       const { rows: [replyTurn] } = await pool.query<{ attempt_id: string; settings: Record<string, unknown> }>(
@@ -815,6 +815,13 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       assert.equal('model' in replyTurn.settings, false, 'reply must strip direct-API model override')
       const followUpCmd = await readDeviceForemanCommand(actor)
       assert.ok(followUpCmd && followUpCmd.attemptId === replyTurn.attempt_id)
+      assert.equal(followUpCmd.message, 'Run one more check. [thread unavailable on this device]')
+      assert.equal('referenceContext' in followUpCmd, false)
+      const capable = await readDeviceForemanCommand(actor, true)
+      assert.ok(capable?.referenceContext)
+      assert.equal(capable.message, `Run one more check. [[run:${accepted.threadId}]]`)
+      assert.equal(JSON.parse(capable.referenceContext).references[0].id, accepted.threadId)
+      assert.deepEqual(capable.previousWork, followUpCmd.previousWork)
       assert.deepEqual(await relayForeman(actor, {
         action: 'finish', attemptId: followUpCmd.attemptId, result: { kind: 'execution', text: 'Run one more check.' },
       }), { accepted: true })

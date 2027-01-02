@@ -89,7 +89,7 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
       : undefined
     const { text, files } = splitChatFiles(message)
     const attachments = files.length ? JSON.stringify({ attachmentNames: files.map(file => file.name) }) : undefined
-    const blocks = [context, triggerContext, attachments, text].flatMap(value => value?.trim() ? [{ type: 'text' as const, text: value }] : [])
+    const blocks = [context, triggerContext, turn.referenceContext, attachments, text].flatMap(value => value?.trim() ? [{ type: 'text' as const, text: value }] : [])
     const { kind } = foremanReply.shape
     const sealedReadOnly = Boolean(readOnly || codeReview || factoryExecution?.readOnly)
     const reply = quote != null ? foremanReply.extend({ kind: kind.extract(['answer', 'question']) })
@@ -98,7 +98,7 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
       : foremanReply
     let delivery
     try {
-      delivery = await session.send(context || triggerContext || attachments ? blocks : message, {
+      delivery = await session.send(context || triggerContext || turn.referenceContext || attachments ? blocks : message, {
         auth, turnPolicy: 'queue', idempotencyKey: foremanIssuer(input),
         outputSchema: z.toJSONSchema(reply) as Parameters<Session['send']>[1]['outputSchema'],
       })

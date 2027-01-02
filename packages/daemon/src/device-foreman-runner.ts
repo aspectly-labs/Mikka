@@ -76,11 +76,13 @@ async function closePeer(child: ChildProcess) {
 
 function openAttempt(directory: string, job: Job, model: Model) {
   const path = join(directory, job.attemptId + '.json')
-  const fingerprint = hash([job, model.model, model.baseURL])
+  // The server reauthorizes and refreshes reference titles and status on each read.
+  const { referenceContext, ...intent } = job
+  const fingerprint = hash([intent, model.model, model.baseURL])
   const state: z.infer<typeof stateSchema> = existsSync(path)
     ? stateSchema.parse(JSON.parse(readFileSync(path, 'utf8'))) : { fingerprint, sessionId: null, result: null }
   if (state.fingerprint !== fingerprint) throw new Error('threadDeliveryUnavailable')
-  const { message, quote, previousWork, ...input } = job
+  const { message, quote, previousWork, ...input } = intent
   return {
     input, state,
     exchange(raw: unknown, interruption: ThreadForemanResult | null) {
@@ -88,7 +90,7 @@ function openAttempt(directory: string, job: Job, model: Model) {
       if (hash(observed) !== hash(input) || (state.sessionId && action.sessionId !== state.sessionId))
         throw new Error('threadDeliveryUnavailable')
       if (action.kind === 'read') return { id, ok: true, value: { sessionId: state.sessionId, stopRequested: !!interruption,
-        message, quote, previousWork, runtime: { harness: 'ai_sdk', model: model.model } } }
+        message, quote, previousWork, referenceContext, runtime: { harness: 'ai_sdk', model: model.model } } }
       if (action.kind === 'finish' && !state.sessionId) throw new Error('threadDeliveryUnavailable')
       const next = action.kind === 'bind' ? { ...state, sessionId: action.sessionId }
         : { ...state, result: state.result ?? interruption ?? action.result }
