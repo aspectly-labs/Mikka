@@ -119,7 +119,8 @@ export function createWebTransport(options: {
       headers.set('origin', new URL(request.url).origin)
       headers.set('sec-fetch-site', 'same-origin')
     }
-    return { request: new RouteRequest(request, { headers }), response: response => {
+    // Fetch redirect mode is not sent over HTTP. Restore the connected client's policy for route handlers.
+    return { request: new RouteRequest(request, { headers, redirect: 'error' }), response: response => {
       // The Eve client validates the schema before reading a line and uses the tail for replay.
       const stream = method === 'GET' && route.startsWith('/api/agents/') && new URL(request.url).pathname.endsWith('/stream')
         && response.ok && response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/x-ndjson'
