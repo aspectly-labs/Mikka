@@ -873,14 +873,18 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     }
   })
 
-  await t.test('/api/v1/threads POST + /api/v1/threads/[runId]/stop: Foreman & Worker stop, Stripe Idempotency-Key, and cross-tenant fail-closed', async () => {
+  await t.test('/api/v1/threads POST + stream + stop: Foreman-only SSE follow, partial chain stop, archived/replaced fail-closed, and Stripe Idempotency-Key', async () => {
     const { createPersonalAccessToken } = await import('../tokens/store')
+    const { relayForeman } = await import('../threads/device-relay')
     const { pairForeman } = await import('../../tests/support/native-thread')
     const threadsRoute = await import('../../app/api/v1/threads/route')
+    const messagesRoute = await import('../../app/api/v1/threads/[runId]/messages/route')
+    const streamRoute = await import('../../app/api/v1/threads/[runId]/stream/route')
     const stopRoute = await import('../../app/api/v1/threads/[runId]/stop/route')
 
     const localDevice = randomUUID()
     const botId = await seedBoundBot(pool, team.id, teammate)
+    const archivedBotId = await seedBoundBot(pool, team.id, teammate)
     const serviceId = randomUUID()
     const svcToken = `mksvc_${randomBytes(32).toString('base64url')}`
     await pool.query(
@@ -894,17 +898,24 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     )
     const teammateWritePat = (await createPersonalAccessToken(teammate, team.id, { name: 'cli write', scopes: ['threads:read', 'threads:write'] })).token
     const teammateReadPat = (await createPersonalAccessToken(teammate, team.id, { name: 'cli read', scopes: ['threads:read'] })).token
-    const ownerWritePat = (await createPersonalAccessToken(owner, team.id, { name: 'owner write', scopes: ['threads:write'] })).token
-    const outsiderWritePat = (await createPersonalAccessToken(outsider, other.id, { name: 'outsider write', scopes: ['threads:write'] })).token
+    const ownerWritePat = (await createPersonalAccessToken(owner, team.id, { name: 'owner write', scopes: ['threads:read', 'threads:write'] })).token
+    const outsiderWritePat = (await createPersonalAccessToken(outsider, other.id, { name: 'outsider write', scopes: ['threads:read', 'threads:write'] })).token
 
     const botEnvironmentId = (await pool.query<{ environmentId: string }>('SELECT "environmentId" FROM bots WHERE id=$1', [botId])).rows[0]!.environmentId
+    const archivedBotEnvId = (await pool.query<{ environmentId: string }>('SELECT "environmentId" FROM bots WHERE id=$1', [archivedBotId])).rows[0]!.environmentId
     const queuedRunId = randomUUID()
     const workerThread = await createThread(db, { workspaceId: team.id, ownerId: teammate, botId, environmentId: botEnvironmentId, title: 'Worker stop test' })
     const deletedRunId = randomUUID()
     const deletedThread = await createThread(db, { workspaceId: team.id, ownerId: teammate, botId, environmentId: botEnvironmentId, title: 'Deleted stop test' })
+    const replacedRunId = randomUUID()
+    const replacedThread = await createThread(db, { workspaceId: team.id, ownerId: teammate, botId, environmentId: botEnvironmentId, title: 'Replaced stop test' })
+    const partialEarlyRunId = randomUUID()
+    const partialLatestRunId = randomUUID()
+    const partialThread = await createThread(db, { workspaceId: team.id, ownerId: teammate, botId, environmentId: botEnvironmentId, title: 'Partial chain stop test' })
+    const archivedBotThread = await createThread(db, { workspaceId: team.id, ownerId: teammate, botId: archivedBotId, environmentId: archivedBotEnvId, title: 'Archived bot thread' })
 
     try {
-      await pairForeman(teammate, localDevice, 'qwen-stop-test')
+      const actor = await pairForeman(teammate, localDevice, 'qwen-stop-test')
 
       // 1. POST /api/v1/threads with Stripe Idempotency-Key: create, replay (duplicate), and conflict (400).
       const createKey = randomUUID()
@@ -941,6 +952,61 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       assert.equal(conflictRes.status, 400)
       assert.deepEqual(await conflictRes.json(), { error: 'interop_invalid_request' })
 
+      // 1b. Brand-new Foreman-only Blueprint thread (0 agent_runs rows) supports /messages and /stream (`mikka new --follow`)
+      //     and fails closed (404) for teammates and other tenants.
+      const callStream = (id: string, token: string, query = '?closeOnTerminal=1') => streamRoute.GET(
+        new Request(`http://localhost/mikka/api/v1/threads/${id}/stream${query}`, {
+          headers: { authorization: `Bearer ${token}`, 'x-mikka-api-version': '1' },
+        }),
+        { params: Promise.resolve({ runId: id }) },
+      )
+      const callMessages = (id: string, token: string) => messagesRoute.GET(
+        new Request(`http://localhost/mikka/api/v1/threads/${id}/messages`, {
+          headers: { authorization: `Bearer ${token}`, 'x-mikka-api-version': '1' },
+        }),
+        { params: Promise.resolve({ runId: id }) },
+      )
+
+      assert.equal((await callStream(created.threadId, ownerWritePat)).status, 404, 'teammate cannot stream unshared Foreman thread')
+      assert.equal((await callStream(created.threadId, outsiderWritePat)).status, 404, 'outsider cannot stream cross-tenant Foreman thread')
+      assert.equal((await callMessages(created.threadId, outsiderWritePat)).status, 404)
+
+      const initialMessagesRes = await callMessages(created.threadId, teammateReadPat)
+      assert.equal(initialMessagesRes.status, 200)
+      const initialMessages = await initialMessagesRes.json() as { threadId: string; attempts: { runId: string; status: string; messages: { text: string }[] }[] }
+      assert.equal(initialMessages.threadId, created.threadId)
+      assert.equal(initialMessages.attempts[0]?.runId, created.eventId)
+      assert.equal(initialMessages.attempts[0]?.status, 'running')
+      assert.equal(initialMessages.attempts[0]?.messages[0]?.text, 'Inspect live queues')
+
+      const streamRes = await callStream(created.threadId, teammateReadPat)
+      assert.equal(streamRes.status, 200)
+      assert.equal(streamRes.headers.get('content-type'), 'text/event-stream; charset=utf-8')
+      const reader = streamRes.body!.getReader()
+      const decoder = new TextDecoder()
+      const readUntil = async (needle: string, buf = ''): Promise<string> => {
+        let acc = buf
+        const deadline = Date.now() + 5_000
+        while (!acc.includes(needle)) {
+          if (Date.now() > deadline) throw new Error(`Timed out waiting for ${needle} in SSE buffer:\n${acc}`)
+          const next = await reader.read()
+          if (next.done) break
+          acc += decoder.decode(next.value, { stream: true })
+        }
+        return acc
+      }
+      let sseBuf = await readUntil('event: snapshot')
+      assert.ok(sseBuf.includes(`"threadId":"${created.threadId}"`))
+
+      // Relay a live Foreman stream chunk and verify SSE emits an `event: delta` frame.
+      assert.deepEqual(await relayForeman(actor, {
+        action: 'stream',
+        attemptId: created.eventId,
+        chunks: [{ type: 'text-delta', delta: 'Checking queue depth...' }],
+      }), { accepted: true })
+      sseBuf = await readUntil('Checking queue depth...', sseBuf)
+      assert.ok(sseBuf.includes('event: delta'))
+
       // 2. POST /api/v1/threads/[runId]/stop: fail-closed auth, scope, cross-user, cross-tenant, and validation checks.
       const callStop = (id: string, options: { token?: string; key?: string; body?: string } = {}) => stopRoute.POST(
         new Request(`http://localhost/mikka/api/v1/threads/${id}/stop`, {
@@ -965,7 +1031,8 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       assert.equal((await callStop(created.threadId, { token: teammateWritePat, key: '   ' })).status, 400)
       assert.equal((await callStop(created.threadId, { token: teammateWritePat, body: '{"unexpected":true}' })).status, 400)
 
-      // Active Foreman turn was untouched by all unauthorized/invalid attempts, then stops cleanly on owner's call.
+      // Active Foreman turn was untouched by all unauthorized/invalid attempts, then stops cleanly on owner's call
+      // AND wakes the open Foreman-only SSE stream to emit cancelled + done!
       const stopKey = `cli_stop_${randomUUID()}`
       const stoppedForemanRes = await callStop(created.threadId, { token: teammateWritePat, key: stopKey, body: '{}' })
       assert.equal(stoppedForemanRes.status, 200)
@@ -977,6 +1044,10 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
         stoppedRunIds: [],
         stoppedTurnId: created.eventId,
       })
+      sseBuf = await readUntil('event: done', sseBuf)
+      assert.ok(sseBuf.includes('"status":"cancelled"'))
+      await reader.cancel()
+
       const { rows: [turnAfterStop] } = await pool.query<{ outcome: string | null }>(
         'SELECT outcome FROM factory_thread_turns WHERE attempt_id=$1',
         [created.eventId],
@@ -1027,19 +1098,47 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
         stoppedTurnId: null,
       })
 
-      // 4. Soft-deleted thread fails closed with 404.
+      // 4. Partial chain stop: earlier attempt still `queued` while newer attempt already `failed` must still stop the active attempt.
+      await pool.query(
+        `INSERT INTO agent_runs(id,"userId","agentId","workspaceId","botId",thread_id,status,"createdAt","continuesRunId") VALUES
+          ($1,$3,$4,$5,$6,$7,'queued',now(),NULL),
+          ($2,$3,$4,$5,$6,$7,'failed',now()+interval '1 minute',$1)`,
+        [partialEarlyRunId, partialLatestRunId, teammate, teammateAgent, team.id, botId, partialThread.id],
+      )
+      const partialStopRes = await callStop(partialThread.id, { token: teammateWritePat, key: 'cli_stop_partial_1' })
+      assert.equal(partialStopRes.status, 200)
+      assert.deepEqual(await partialStopRes.json(), {
+        threadId: partialThread.id,
+        stopped: true,
+        alreadyIdle: false,
+        stoppedRunIds: [partialEarlyRunId],
+        stoppedTurnId: null,
+      })
+
+      // 5. Soft-deleted, replaced, and archived-Bot threads all fail closed with 404.
       await pool.query(
         `INSERT INTO agent_runs(id,"userId","agentId","workspaceId","botId",thread_id,status,"deletedAt") VALUES($1,$2,$3,$4,$5,$6,'succeeded',now())`,
         [deletedRunId, teammate, teammateAgent, team.id, botId, deletedThread.id],
       )
       assert.equal((await callStop(deletedThread.id, { token: teammateWritePat })).status, 404)
+
+      await pool.query(
+        `INSERT INTO agent_runs(id,"userId","agentId","workspaceId","botId",thread_id,status,"threadReplacedBy") VALUES($1,$2,$3,$4,$5,$6,'succeeded',$7)`,
+        [replacedRunId, teammate, teammateAgent, team.id, botId, replacedThread.id, queuedRunId],
+      )
+      assert.equal((await callStop(replacedThread.id, { token: teammateWritePat })).status, 404)
+      assert.equal((await callStop(replacedRunId, { token: teammateWritePat })).status, 404)
+
+      await pool.query(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [archivedBotId])
+      assert.equal((await callStop(archivedBotThread.id, { token: teammateWritePat })).status, 404, 'archived Bot thread fails closed on stop')
+      assert.equal((await callStream(archivedBotThread.id, teammateReadPat)).status, 404, 'archived Bot thread fails closed on stream')
     } finally {
       await pool.query('DELETE FROM factory_thread_turns WHERE owner_id=$1', [teammate])
       await pool.query('DELETE FROM factory_tasks WHERE "userId"=$1', [teammate])
       await pool.query('DELETE FROM device_foremen WHERE device_id=$1', [localDevice])
       await pool.query('DELETE FROM devices WHERE id=$1', [localDevice])
-      await pool.query('DELETE FROM agent_runs WHERE id=ANY($1)', [[queuedRunId, deletedRunId]])
-      await pool.query('DELETE FROM threads WHERE id=ANY($1)', [[workerThread.id, deletedThread.id]])
+      await pool.query('DELETE FROM agent_runs WHERE id=ANY($1)', [[queuedRunId, deletedRunId, replacedRunId, partialEarlyRunId, partialLatestRunId]])
+      await pool.query('DELETE FROM threads WHERE id=ANY($1)', [[workerThread.id, deletedThread.id, replacedThread.id, partialThread.id, archivedBotThread.id]])
       await pool.query('DELETE FROM mikka_workspace_service_identities WHERE id=$1', [serviceId])
     }
   })

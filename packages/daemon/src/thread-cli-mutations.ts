@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { CliIO } from './cli'
-import { apiHeaders, handleErrorResponse, type ResolvedCliConnection, type ThreadCliDeps } from './thread-cli-auth'
+import { apiHeaders, handleErrorResponse, parseApiJson, type ResolvedCliConnection, type ThreadCliDeps } from './thread-cli-auth'
 import {
   botListResponseSchema,
   createThreadResponseSchema,
@@ -25,7 +25,8 @@ async function resolveDefaultBotId(
   // A minimal PAT with `threads:write` only may not carry `bots:read`; defer to the server's default Bot.
   if (response.status === 403) return { ok: true }
   if (!response.ok) return { ok: false, exitCode: await handleErrorResponse(response, io, 'Bots endpoint not found (HTTP 404).') }
-  const parsed = botListResponseSchema.parse(await response.json())
+  const parsed = await parseApiJson(response, botListResponseSchema, io, '/api/v1/bots')
+  if (!parsed) return { ok: false, exitCode: 1 }
   const owned = parsed.bots.filter(bot => bot.ownedByOwner)
   if (owned.length === 1) return { ok: true, botId: owned[0]!.id }
   if (owned.length > 1) {
@@ -113,7 +114,8 @@ export async function runNewThread(
     signal: deps.signal,
   })
   if (!response.ok) return handleErrorResponse(response, io, 'Bot or environment not found (HTTP 404).')
-  const parsed = createThreadResponseSchema.parse(await response.json())
+  const parsed = await parseApiJson(response, createThreadResponseSchema, io, '/api/v1/threads')
+  if (!parsed) return 1
   if (options.follow) {
     if (options.json) io.out(JSON.stringify({ event: 'created', data: parsed }))
     else io.out(`Created thread ${parsed.threadId} (bot ${parsed.botId}${parsed.duplicate ? ', duplicate' : ''})`)
@@ -164,7 +166,8 @@ export async function runSendMessage(
     },
   )
   if (!response.ok) return handleErrorResponse(response, io)
-  const parsed = sendResponseSchema.parse(await response.json())
+  const parsed = await parseApiJson(response, sendResponseSchema, io, `/api/v1/threads/${threadId}/messages`)
+  if (!parsed) return 1
   if (options.json) {
     io.out(JSON.stringify(parsed, null, 2))
   } else {
@@ -199,7 +202,8 @@ export async function runStopThread(
     },
   )
   if (!response.ok) return handleErrorResponse(response, io)
-  const parsed = stopThreadResponseSchema.parse(await response.json())
+  const parsed = await parseApiJson(response, stopThreadResponseSchema, io, `/api/v1/threads/${threadId}/stop`)
+  if (!parsed) return 1
   if (options.json) {
     io.out(JSON.stringify(parsed, null, 2))
   } else if (parsed.alreadyIdle) {

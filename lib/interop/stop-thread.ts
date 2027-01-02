@@ -5,7 +5,8 @@ import { ActionFailureError } from '@/lib/action-error'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { requestRunStop } from '@/lib/agent-runs'
 import { db, pool } from '@/lib/db'
-import { agentRuns, factoryThreadTurns, threads } from '@/lib/db/schema'
+import { agentRuns, factoryThreadTurns } from '@/lib/db/schema'
+import { readAuthorizedThreadScopeRow } from '@/lib/tenant-data/thread-context'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
 import { stopForemanTurn } from '@/lib/threads/foreman-runtime'
 import { InteropError } from './errors'
@@ -24,11 +25,13 @@ export interface StopInteropThreadResult {
 
 /**
  * Stops an owned Thread through the same canonical Foreman (`stopForemanTurn`)
- * and Worker (`requestRunStop`) primitives used by the web UI.
+ * and Worker (`requestRunStop`) primitives used by the web UI, authorized through
+ * the single `readAuthorizedThreadScopeRow` boundary.
  *
  * Accepts either a Thread ID or any run UUID belonging to that Thread.
- * Cross-tenant, foreign, missing, archived, or soft-deleted threads fail closed
- * with `interop_not_found`. Stopping an already-idle owned Thread is idempotent.
+ * Cross-tenant, foreign, missing, archived-Bot, hidden-parent, archived, or
+ * soft-deleted/replaced threads fail closed with `interop_not_found`.
+ * Stopping an already-idle owned Thread is idempotent.
  */
 export async function stopInteropThread(
   principal: Extract<InteropPrincipal, { kind: 'account' }>,
@@ -42,28 +45,20 @@ export async function stopInteropThread(
   const chain = await readOwnedThread(pool, { ownerId: userId, workspaceId, runId: normalizedId })
   const threadId = chain?.threadId ?? normalizedId
 
-  const [threadRow] = await db
-    .select({ id: threads.id, ownerId: threads.ownerId, kind: threads.kind, archivedAt: threads.archivedAt })
-    .from(threads)
-    .where(and(eq(threads.id, threadId), eq(threads.workspaceId, workspaceId)))
-    .limit(1)
+  const scope = await readAuthorizedThreadScopeRow(pool, { ownerId: userId, workspaceId }, threadId)
+  if (!scope || scope.kind !== 'work') {
+    throw new InteropError('interop_not_found')
+  }
 
   if (chain) {
     const [rootRun] = await db
-      .select({ deletedAt: agentRuns.deletedAt })
+      .select({ deletedAt: agentRuns.deletedAt, threadReplacedBy: agentRuns.threadReplacedBy })
       .from(agentRuns)
       .where(and(eq(agentRuns.id, chain.rootRunId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId)))
       .limit(1)
-    if (
-      !rootRun
-      || rootRun.deletedAt !== null
-      || threadRow?.archivedAt != null
-      || (threadRow?.ownerId && threadRow.ownerId !== userId)
-    ) {
+    if (!rootRun || rootRun.deletedAt !== null || rootRun.threadReplacedBy !== null) {
       throw new InteropError('interop_not_found')
     }
-  } else if (!threadRow || threadRow.ownerId !== userId || threadRow.archivedAt !== null || threadRow.kind !== 'work') {
-    throw new InteropError('interop_not_found')
   }
 
   const [activeTurn] = await db
@@ -80,7 +75,11 @@ export async function stopInteropThread(
   if (activeTurn) {
     try {
       const stopped = await stopForemanTurn(userId, workspaceId, threadId, activeTurn.attemptId)
-      if (chain) publishThreadStream(chain.rootRunId, { kind: 'status', runId: chain.latestRunId })
+      publishThreadStream(threadId, {
+        kind: 'status',
+        runId: activeTurn.attemptId,
+        extraKeys: chain ? [chain.rootRunId, chain.latestRunId] : undefined,
+      })
       return {
         threadId,
         stopped: true,
@@ -89,6 +88,9 @@ export async function stopInteropThread(
         stoppedTurnId: stopped.stoppedTurnId,
       }
     } catch (error) {
+      if (error instanceof ActionFailureError && (error.code === 'runNotFound' || error.code === 'workspaceAccessDenied')) {
+        throw new InteropError('interop_not_found', { cause: error })
+      }
       if (!(error instanceof ActionFailureError && error.code === 'threadReplaced')) throw error
       // The Foreman turn settled concurrently; fall through to check whether a worker run started.
     }
@@ -97,14 +99,20 @@ export async function stopInteropThread(
   const latestChain = activeTurn
     ? await readOwnedThread(pool, { ownerId: userId, workspaceId, threadId })
     : chain
-  const hasUnfinishedRun = Boolean(
-    latestChain?.attempts.some(attempt => UNFINISHED_RUN_STATUSES.some(status => status === attempt.status)),
+  // Target the earliest unfinished attempt so `requestRunStop(..., 'chain')` stops
+  // every active attempt in the chain even if a newer attempt already terminated.
+  const firstUnfinished = latestChain?.attempts.find(attempt =>
+    UNFINISHED_RUN_STATUSES.some(status => status === attempt.status),
   )
 
-  if (latestChain && hasUnfinishedRun) {
+  if (latestChain && firstUnfinished) {
     try {
-      const { stoppedRunIds } = await requestRunStop(userId, latestChain.latestRunId, 'chain')
-      publishThreadStream(latestChain.rootRunId, { kind: 'status', runId: latestChain.latestRunId })
+      const { stoppedRunIds } = await requestRunStop(userId, firstUnfinished.runId, 'chain')
+      publishThreadStream(latestChain.rootRunId, {
+        kind: 'status',
+        runId: latestChain.latestRunId,
+        extraKeys: [threadId],
+      })
       return {
         threadId,
         stopped: true,

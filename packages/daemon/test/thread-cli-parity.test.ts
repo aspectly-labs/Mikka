@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli'
-import { writeJsonAtomic } from '../src/fs-util'
+import { writeFileAtomic, writeJsonAtomic } from '../src/fs-util'
 import { accountDataDir, daemonPaths } from '../src/paths'
 import { runThreadCli } from '../src/thread-cli'
 import { cleanupTempDirs, tempDir } from './helpers'
@@ -470,5 +471,125 @@ describe('mikka CLI parity: login, logout, new, stop', () => {
     expect(helpLoginIo.stdout.join('\n')).toContain('mikka login')
     expect(helpLoginIo.stdout.join('\n')).toContain('mikka new')
     expect(helpLoginIo.stdout.join('\n')).toContain('mikka stop')
+  })
+
+  it('enforces 0700 profile dirs, 0600 auth files, symlink rejection, and atomic temp cleanup on write failure', async () => {
+    const root = tempDir()
+    const nestedProfile = join(root, 'new-profile')
+    const server = 'https://self.example/mikka'
+    const workspaceId = randomUUID()
+    const mockFetch: typeof fetch = vi.fn(async () => Response.json({
+      principalKind: 'account',
+      workspaceId,
+      userId: 'user_bob',
+      scopes: ['threads:read'],
+      apiVersion: 1,
+    }))
+
+    const loginIo = makeIo()
+    expect(await runThreadCli(
+      ['login', '--server', server, '--data-dir', nestedProfile, '--token', 'mkp_secret_perm_check'],
+      loginIo.io,
+      { fetch: mockFetch, env: {} },
+    )).toBe(0)
+    if (process.platform !== 'win32') {
+      expect(statSync(nestedProfile).mode & 0o777).toBe(0o700)
+      expect(statSync(daemonPaths(nestedProfile).cliAuth).mode & 0o777).toBe(0o600)
+    }
+
+    // writeFileAtomic cleans up its random O_EXCL temp file if rename fails (e.g. target is a directory).
+    const collisionDir = join(root, 'collision-target')
+    mkdirSync(collisionDir)
+    expect(() => writeFileAtomic(collisionDir, 'mkp_must_not_leak')).toThrow()
+    expect(readdirSync(root).filter(name => name.includes('.tmp'))).toEqual([])
+
+    // Symlink at cli-auth.json must be rejected fail-closed without following target or calling fetch.
+    const symlinkDir = tempDir()
+    const decoyTarget = join(root, 'decoy-auth.json')
+    writeFileSync(decoyTarget, JSON.stringify({
+      serverUrl: server,
+      token: 'mkp_symlink_target_token',
+      principalKind: 'account',
+      workspaceId,
+      userId: 'user_decoy',
+      scopes: ['threads:read'],
+    }))
+    symlinkSync(decoyTarget, daemonPaths(symlinkDir).cliAuth)
+
+    const unusedFetch = vi.fn()
+    const symlinkIo = makeIo()
+    expect(await runThreadCli(
+      ['threads', '--server', server, '--data-dir', symlinkDir],
+      symlinkIo.io,
+      { fetch: unusedFetch, env: {} },
+    )).toBe(1)
+    expect(symlinkIo.stderr[0]).toContain('Saved CLI credentials file is invalid')
+    expect(unusedFetch).not.toHaveBeenCalled()
+
+    // Logout removes only the symlink, never the target file.
+    const logoutIo = makeIo()
+    expect(await runThreadCli(['logout', '--server', server, '--data-dir', symlinkDir], logoutIo.io, { env: {} })).toBe(0)
+    expect(existsSync(decoyTarget)).toBe(true)
+  })
+
+  it('fails closed on explicit empty --token or MIKKA_API_TOKEN without falling back to saved credentials', async () => {
+    const dir = tempDir()
+    const server = 'https://self.example/mikka'
+    const threadId = randomUUID()
+    writeJsonAtomic(daemonPaths(dir).cliAuth, {
+      serverUrl: server,
+      token: 'mkp_saved_ambient_token',
+      principalKind: 'account',
+      workspaceId: randomUUID(),
+      userId: 'user_alice',
+      scopes: ['threads:read', 'threads:write'],
+    })
+
+    const unusedFetch = vi.fn()
+
+    const emptyFlagIo = makeIo()
+    expect(await runThreadCli(
+      ['stop', threadId, '--data-dir', dir, '--token', ''],
+      emptyFlagIo.io,
+      { fetch: unusedFetch, env: { MIKKA_API_TOKEN: 'mkp_env_should_not_be_used' } },
+    )).toBe(2)
+    expect(emptyFlagIo.stderr[0]).toContain('Expected a non-empty API token for --token')
+
+    const whitespaceFlagIo = makeIo()
+    expect(await runThreadCli(
+      ['threads', '--data-dir', dir, '--token', '   '],
+      whitespaceFlagIo.io,
+      { fetch: unusedFetch, env: {} },
+    )).toBe(2)
+    expect(whitespaceFlagIo.stderr[0]).toContain('Expected a non-empty API token for --token')
+
+    const emptyEnvIo = makeIo()
+    expect(await runThreadCli(
+      ['stop', threadId, '--data-dir', dir],
+      emptyEnvIo.io,
+      { fetch: unusedFetch, env: { MIKKA_API_TOKEN: '   ' } },
+    )).toBe(2)
+    expect(emptyEnvIo.stderr[0]).toContain('MIKKA_API_TOKEN is set but empty')
+    expect(unusedFetch).not.toHaveBeenCalled()
+  })
+
+  it('exits 1 cleanly without crashing when an upstream proxy returns non-JSON HTML on 200', async () => {
+    const server = 'https://self.example/mikka'
+    const threadId = randomUUID()
+    const htmlFetch: typeof fetch = vi.fn(async () => new Response('<html><body>Proxy error</body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    }))
+
+    for (const argv of [
+      ['login', '--server', server, '--data-dir', tempDir(), '--token', 'mkp_test'],
+      ['threads', '--server', server, '--token', 'mkp_test'],
+      ['new', 'Hello', '--bot', randomUUID(), '--server', server, '--token', 'mkp_test'],
+      ['stop', threadId, '--server', server, '--token', 'mkp_test'],
+    ]) {
+      const io = makeIo()
+      expect(await runThreadCli(argv, io.io, { fetch: htmlFetch, env: {} })).toBe(1)
+      expect(io.stderr[0]).toContain('invalid JSON response')
+    }
   })
 })

@@ -13,6 +13,12 @@ import { latestThreadRunsSql } from '@/lib/threads/history-sql'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep, maskStreamStep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
+import {
+  readAuthorizedForemanThreadTarget,
+  readForemanThreadMessages,
+  readForemanThreadStreamDelta,
+  readForemanThreadStreamSnapshot,
+} from './foreman-thread-view'
 import { publishThreadStream } from './thread-stream'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ContinuationGrantRequired, hasExplicitContinuationGrant, type ContinuationSubject } from './continuation-grant'
@@ -30,14 +36,19 @@ const MESSAGE_LIMIT = 50
 const DIFF_LIMIT = 512 * 1024
 const uuid = z.uuid()
 
-export type ThreadTarget = { ownerId: string; workspaceId: string; chain: RunChain & { threadId: string } }
+export type ThreadTarget = { ownerId: string; workspaceId: string; chain: RunChain & { threadId: string }; foremanOnly?: true }
 
 /**
  * The thread `runId` belongs to, after the principal passes the ACL on its root
  * run. A thread of another tenant, a missing one and a forbidden one are all
  * `interop_not_found`.
  */
-export async function authorizedThread(principal: InteropPrincipal, runId: string, action: 'canReadContent' | 'canSteer'): Promise<ThreadTarget> {
+export async function authorizedThread(
+  principal: InteropPrincipal,
+  runId: string,
+  action: 'canReadContent' | 'canSteer',
+  options?: { includeForemanOnly?: boolean },
+): Promise<ThreadTarget> {
   if (!uuid.safeParse(runId).success) throw new InteropError('interop_not_found')
   await admitPrincipal(principal)
   const rows = await db.selectDistinct({ userId: agentRuns.userId }).from(agentRuns)
@@ -45,7 +56,14 @@ export async function authorizedThread(principal: InteropPrincipal, runId: strin
       or(eq(agentRuns.id, runId), eq(agentRuns.threadId, runId))))
     .limit(2)
   const [run] = rows
-  if (!run || rows.length !== 1) throw new InteropError('interop_not_found')
+  if (!run) {
+    if (action === 'canReadContent' && options?.includeForemanOnly) {
+      const foreman = await readAuthorizedForemanThreadTarget(principal, runId)
+      if (foreman) return foreman
+    }
+    throw new InteropError('interop_not_found')
+  }
+  if (rows.length !== 1) throw new InteropError('interop_not_found')
   const chain = await readOwnedThread(pool, { ownerId: run.userId, workspaceId: principal.workspaceId, runId })
   if (!chain) throw new InteropError('interop_not_found')
   await requireInterop(principal, { kind: 'thread', id: chain.rootRunId }, action)
@@ -97,7 +115,8 @@ function agentTextFromChunks(chunks: readonly Record<string, unknown>[], limit =
 
 /** The thread's attempts with what was sent to it and what its agent said, masked with the owner's Secrets. */
 export async function readThreadMessages(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[] }> {
-  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const { ownerId, workspaceId, chain, foremanOnly } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
+  if (foremanOnly) return readForemanThreadMessages(ownerId, workspaceId, chain.threadId)
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [{ rows: reports }, { rows: messages }, { rows: chunks }] = await Promise.all([
     pool.query<{ id: string; summary: string | null }>(`SELECT id, report->>'summary' AS summary FROM agent_runs WHERE id=ANY($1::uuid[])`, [runIds]),
@@ -186,7 +205,8 @@ function isAfterMessageCursor(row: { createdAt: string; id: string }, cursor: Th
  * or saturate at `MESSAGE_LIMIT`.
  */
 export async function readThreadStreamSnapshot(principal: InteropPrincipal, runId: string): Promise<ThreadStreamSnapshot> {
-  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const { ownerId, workspaceId, chain, foremanOnly } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
+  if (foremanOnly) return readForemanThreadStreamSnapshot(ownerId, workspaceId, chain.threadId)
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [reports, messages, chunkGroups, mask] = await Promise.all([
     db.select({ id: agentRuns.id, report: agentRuns.report }).from(agentRuns).where(inArray(agentRuns.id, runIds)),
@@ -249,7 +269,10 @@ export async function readThreadStreamDelta(
   pendingByRun: ReadonlyMap<string, string>,
   afterMessageByRun: ReadonlyMap<string, ThreadMessageCursor>,
 ): Promise<ThreadStreamDelta> {
-  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const { ownerId, workspaceId, chain, foremanOnly } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
+  if (foremanOnly) {
+    return readForemanThreadStreamDelta(ownerId, workspaceId, chain.threadId, afterSeqByRun, pendingByRun, afterMessageByRun)
+  }
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [reports, messages, chunkGroups, mask] = await Promise.all([
     db.select({ id: agentRuns.id, report: agentRuns.report }).from(agentRuns).where(inArray(agentRuns.id, runIds)),

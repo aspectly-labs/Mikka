@@ -4,12 +4,12 @@ import type { CliIO } from './cli'
 import {
   apiHeaders,
   handleErrorResponse,
+  parseApiJson,
   resolveThreadCliConnection,
-  runLogin,
-  runLogout,
   type ResolvedCliConnection,
   type ThreadCliDeps,
 } from './thread-cli-auth'
+import { runLogin, runLogout } from './thread-cli-login'
 import {
   createSseParser,
   renderSseFrame,
@@ -59,7 +59,8 @@ async function runListThreads(
     signal: deps.signal,
   })
   if (!response.ok) return handleErrorResponse(response, io)
-  const parsed = threadListResponseSchema.parse(await response.json())
+  const parsed = await parseApiJson(response, threadListResponseSchema, io, '/api/v1/threads')
+  if (!parsed) return 1
   if (options.json) {
     io.out(JSON.stringify(parsed, null, 2))
     return 0
@@ -98,7 +99,8 @@ async function runViewThread(
       signal: deps.signal,
     })
     if (!response.ok) return handleErrorResponse(response, io)
-    const parsed = threadMessagesResponseSchema.parse(await response.json())
+    const parsed = await parseApiJson(response, threadMessagesResponseSchema, io, `/api/v1/threads/${threadId}/messages`)
+    if (!parsed) return 1
     if (options.json) io.out(JSON.stringify(parsed, null, 2))
     else renderThreadSnapshot(parsed, io)
     return 0

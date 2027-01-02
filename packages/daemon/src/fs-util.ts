@@ -1,32 +1,41 @@
+import { randomBytes } from "node:crypto"
 import {
   closeSync,
+  constants,
   fchmodSync,
   fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeSync,
 } from "node:fs"
 import { dirname } from "node:path"
 
 /**
- * Write a temp file, fsync it, then rename over the target, so a crash or
- * power loss leaves either the old or the new file, never half of one
- * (`runs.json`, `device.json`, `cli-auth.json`, acks).
+ * Write a unique temp file (`O_EXCL | O_NOFOLLOW`, mode `0600`), fsync it, then
+ * atomically rename over the target so a crash or error never leaves a half-written
+ * file or leaked secret temp file (`runs.json`, `device.json`, `cli-auth.json`, acks).
  */
 export function writeFileAtomic(file: string, data: string, mode = 0o600) {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  const fd = openSync(tmp, "w", mode)
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
+  const fd = openSync(tmp, flags, mode)
+  let closed = false
   try {
     if (process.platform !== "win32") fchmodSync(fd, mode)
     writeSync(fd, data)
     fsyncSync(fd)
-  } finally {
     closeSync(fd)
+    closed = true
+    renameSync(tmp, file)
+  } catch (error) {
+    if (!closed) closeSync(fd)
+    rmSync(tmp, { force: true })
+    throw error
   }
-  renameSync(tmp, file)
 }
 
 export function writeJsonAtomic(file: string, value: unknown) {
