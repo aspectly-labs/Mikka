@@ -4,6 +4,7 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import { wakeThreadDelivery } from '../run-completion-effects'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 import { isCloudEdition } from '@/lib/edition'
 import { e2bCreateAccount } from '@/lib/secrets/e2b-resource'
 import { agentRuns } from '../db/schema'
@@ -371,11 +372,13 @@ export async function ensureThreadMachine(
       throw error
     } finally {
       if (!resourceRefused) {
-        // boundary-fallback: advisory lifecycleAt nudge in finally must not mask primary outcome; previous durable deadline remains
-        await pool.query(`UPDATE thread_machines SET "lifecycleAt"=CASE WHEN "lifecycleAt">now() THEN "lifecycleAt" ELSE now() END
-          WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
-            AND (state<>'ended' OR "sandboxId" IS NOT NULL OR "workerLeaseUntil" IS NOT NULL)`, [runId, actor.userId, actor.workspaceId])
-          .catch(() => {})
+        await bestEffortCleanup(
+          'cloud-computer.provision.nudgeLifecycleAt',
+          () => pool.query(`UPDATE thread_machines SET "lifecycleAt"=CASE WHEN "lifecycleAt">now() THEN "lifecycleAt" ELSE now() END
+            WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
+              AND (state<>'ended' OR "sandboxId" IS NOT NULL OR "workerLeaseUntil" IS NOT NULL)`, [runId, actor.userId, actor.workspaceId]),
+          { runId },
+        )
         armDueTimerSoon('run-recovery')
       }
     }

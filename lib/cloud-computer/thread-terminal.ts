@@ -11,6 +11,7 @@ import { beginReviewSession, readReviewSession, closeReviewSession, revokeReview
 import { prepareTerminal, existingTerminal, terminalRequest } from '@/lib/coding-workspace/terminal/runtime'
 import { terminalGrant } from '@/lib/coding-workspace/terminal/wire'
 import { HEADERS, origin, body, failure, relayTerminal } from '@/lib/coding-workspace/terminal/http'
+import { bestEffortCleanup, drainResponseBody } from '@/lib/primitives/cleanup'
 import { hostedSnapshot } from './sponsored-task'
 
 /** #2940: an owner's terminal on the thread's own machine. Unlike a task-review
@@ -116,8 +117,13 @@ export function threadTerminalHandlers(deps: Dependencies) {
         'X-Accel-Buffering': 'no', 'X-Terminal-Session-Id': admitted.lease.id } })
     } catch (error) {
       if (opened) {
-        // boundary-fallback: preserve primary terminal stream error if lease revocation fails during cleanup
-        await deps.revoke(opened.scope, { kind: 'terminal', id: opened.lease.id }).catch(() => undefined)
+        const leaseScope = opened.scope
+        const leaseId = opened.lease.id
+        await bestEffortCleanup(
+          'cloud-computer.terminal.revokeLease',
+          () => deps.revoke(leaseScope, { kind: 'terminal', id: leaseId }),
+          { leaseId },
+        )
       }
       return failure(error)
     }
@@ -136,7 +142,7 @@ export function threadTerminalHandlers(deps: Dependencies) {
       return { scope: current, lease, ticket: deps.grant(prepared, current, lease, operation, payload) }
     }, expectOf(scope))
     const response = await deps.request(prepared, operation, admitted.ticket, payload, request.signal)
-    await response.body?.cancel()
+    await drainResponseBody(response, 'cloud-computer.terminal.control', { operation })
     return new Response(null, { status: 204, headers: { ...HEADERS, ...(requestId ? { 'X-Terminal-Request-Id': requestId } : {}) } })
   })
 
