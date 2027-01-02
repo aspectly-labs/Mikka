@@ -17,7 +17,7 @@ import { workerModelDispatchFromTarget, type WorkerDefinitionSnapshot, type Work
 import { issueVisibility } from '@/lib/issue-visibility'
 import { createHash } from 'node:crypto'
 import { assertNativeToolScope, type NativeToolScope } from './tool-scope'
-import { and, asc, desc, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
 import type { TaskThreadRun } from '@/lib/thread-dispatch'
 import { actAs } from '@/lib/acting-user'
@@ -509,19 +509,23 @@ async function dispatchByRules(userId: string, { sponsoredDefault, requestedMode
     ...('failedRunId' in cloud ? { failedRunId: cloud.failedRunId } : {}) }
 }
 
-/** Only the person's own Bots in workspaces they still belong to are listed. */
+/** Only active memberships and live shared Environment choices are listed. */
 export async function listComputerWorkspaces(userId: string, scope?: NativeToolScope) {
   'use step'
   await assertNativeToolScope(userId, scope)
   if (!cloudComputerRunsEnabled()) return { error: 'cloudComputerUnavailable' }
   const [{ workspaceDb }, { workspaces, workspaceMembers }] = await Promise.all([import('@/lib/workspace-db'), import('@/lib/db/workspace-schema')])
-  return workspaceDb.select({ id: workspaces.id, name: workspaces.name }).from(workspaces)
+  return workspaceDb.select({
+    id: workspaces.id, name: workspaces.name,
+    environments: sql<{ id: string; name: string }[]>`coalesce((select jsonb_agg(jsonb_build_object('id', e.id, 'name', e.name) order by e.name, e.id)
+      from workspace_environments e where e."workspaceId"=${workspaces.id} and e.scope='workspace' and e."archivedAt" is null), '[]'::jsonb)`,
+  }).from(workspaces)
     .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
     .where(and(eq(workspaceMembers.userId, userId), eq(workspaceMembers.status, 'active'))).orderBy(asc(workspaces.createdAt)).limit(50)
 }
 
 /** The tool call id makes a retried Bot creation idempotent. */
-export async function createComputerBot(userId: string, input: { workspaceId: string; name: string }, toolCallId: string, scope?: NativeToolScope) {
+export async function createComputerBot(userId: string, input: { workspaceId: string; environmentId: string; name: string }, toolCallId: string, scope?: NativeToolScope) {
   'use step'
   await assertNativeToolScope(userId, scope)
   if (!cloudComputerRunsEnabled() || !toolCallId || toolCallId.length > 200) return { error: 'cloudComputerUnavailable' }
@@ -530,9 +534,12 @@ export async function createComputerBot(userId: string, input: { workspaceId: st
     const hash = createHash('sha256').update(JSON.stringify(['create-bot', userId, toolCallId])).digest('hex')
     const botId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`
     const { ComputerStore } = await import('@/lib/computer/store')
-    const bot = await new ComputerStore(pool).createBot({ userId, workspaceId: input.workspaceId }, input.name, { id: botId })
+    const bot = await new ComputerStore(pool).createBot({ userId, workspaceId: input.workspaceId }, input.name, { id: botId, environmentId: input.environmentId })
     return { id: bot.id, name: bot.name }
-  } catch { return { error: 'cloudComputerUnavailable' } }
+  } catch (error) {
+    if (error instanceof ActionFailureError && error.code === 'botEnvironmentUnavailable') return { error: error.code }
+    return { error: 'cloudComputerUnavailable' }
+  }
 }
 
 export async function listComputerBots(userId: string, scope?: NativeToolScope) {

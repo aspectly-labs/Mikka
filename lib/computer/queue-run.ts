@@ -350,5 +350,9 @@ async function resolveProjectExecutionAndQueue(
   }
   return withProjectExecution({ threadRepositories: frozenThreadRepositories(target.sourceExecution) ?? factoryContext?.threadRepositories,
       userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch, runtime: 'cloud', harness: target.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
-    snapshot => queueCloudRun(pool, actor, input, existing, factoryContext, snapshot), Boolean(existing))
+    snapshot => queueCloudRun(pool, actor, input, existing, factoryContext, snapshot), Boolean(existing)).catch((error: unknown) => {
+      if (error instanceof ActionFailureError && error.code === 'botEnvironmentUnavailable')
+        throw new ComputerError(409, 'Bot computer task is unavailable', { cause: error })
+      throw error
+    })
 }

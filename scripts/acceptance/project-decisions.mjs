@@ -21,7 +21,7 @@ import { assertReportIdentity, downloadReleaseReport, readReleaseArtifact, TEMPL
 export const ORIGIN = 'https://app.aspectlylabs.com'
 export const REPOSITORY = 'aspectly-labs/Mikka'
 export const CASES = Object.freeze(SUBSCRIPTION_CASES.map(item => ({ ...item, id: 'official_' + item.id, kind: 'subscription' })))
-const UI_ACTIONS = Object.freeze({ saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
+const UI_ACTIONS = Object.freeze({ saveEnvironment: 'project-resources.saveEnvironment', saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
   moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
   getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
   syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
@@ -529,7 +529,10 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
         && linked.some(value => value.id === project.id && value.userId === ownerId && value.issueIds.length === 1 && value.issueIds[0] === issue.id),
       'structure_missing', 'failed')
       check((await decisions()).length === 0, 'previous_fixture')
-      bot = await json('/api/bots', { name: marker })
+      const environment = await action('saveEnvironment', [{ workspaceId, name: marker, scope: 'workspace', configuration: {} }])
+      check(uuid(environment?.id), 'bot_scope', 'failed')
+      result.environmentId = environment.id
+      bot = await json('/api/bots', { name: marker, environmentId: environment.id })
       check(uuid(bot?.id) && bot.ownerId === ownerId && bot.workspaceId === workspaceId, 'bot_scope', 'failed')
       result.botId = bot.id
       result.cleanup.botRetained = true
