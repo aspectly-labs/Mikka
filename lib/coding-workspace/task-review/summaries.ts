@@ -7,6 +7,7 @@ import { pool } from '../../db'
 import { workspacePool } from '../../workspace-db'
 import { actingContext } from '../../activity-actor'
 import { jsonbSafeIntSql } from '../../primitives/jsonb-predicates'
+import { safeErrorSummary } from '../../primitives/cleanup'
 import { issuesForUser } from '../../issues-for-user'
 import type { IssueReader } from '../../issue-visibility'
 import { enterprisePrincipal } from '../../enterprise/principal'
@@ -202,7 +203,9 @@ async function currentPullSummaries(userId: string, sources: Map<string, Source>
           for (const [number, value] of values) for (const taskId of group.pulls.get(number)!) result.set(taskId, value)
         // error-cause: GitHub failures can contain credentials or private response bodies.
         // This optional display batch stays unknown; never fall back to archive metadata.
-        } catch { /* Other complete batches may still succeed within the shared deadline. */ }
+        } catch (error) {
+          console.warn('[coding-workspace] pullSummaries batch failed', safeErrorSummary(error))
+        }
       }
     }
   }))

@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import type { PoolClient, QueryResult } from 'pg'
 import { deploymentSwitch } from '@/lib/deployment-switches'
 import { currentRoute, routeScope } from '@/lib/tracing/labels'
+import { safeErrorSummary } from '../primitives/cleanup'
 
 // JSON-result diagnostics, separate from Neon's actual billed wire transfer.
 // A sampled query writes one JSON line: the request's route
@@ -67,7 +69,9 @@ export function sampleClient(client: PoolClient, on: () => boolean = sampling, r
         // Every large result is observed. Only extrapolate sampled small reads.
         if (bytes >= LARGE_RESULT_BYTES) sample.sampleRate = 1
         sink(JSON.stringify(sample))
-      } catch { /* sampling never breaks a query */ }
+      } catch (error) {
+        channel('mikka:diagnostics:error').publish({ source: 'db.egress-sample', ...safeErrorSummary(error) })
+      }
     }
     const callback = args.at(-1)
     if (typeof callback === 'function') {

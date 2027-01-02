@@ -10,6 +10,7 @@ import { diffDigest } from './patch'
 import { GitHubDiffClient } from './github-api'
 import { mapGitHubAccessError, readGitHubPull, type GitHubPullGrant } from './github'
 import { nativeBatchSource, nativeReviewComment, type NativeBatchSource } from './native-contract'
+import { safeErrorSummary } from '../../primitives/cleanup'
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
 const id = z.union([z.number().int().positive().max(Number.MAX_SAFE_INTEGER).transform(String), z.string().regex(/^[1-9]\d{0,39}$/)])
@@ -191,7 +192,10 @@ export async function publishNativeGitHubReview(grant: NativeReviewGrant, snapsh
   try {
     const current = await readGitHubPull(grant, bound.number)
     receipt.outdated = current.head.sha !== bound.head || current.base.sha !== bound.base
-  } catch { /* The accepted receipt is still authoritative; head state is unknown. */ }
+  } catch (error) {
+    // The accepted receipt is still authoritative; head state is unknown.
+    console.warn('[coding-workspace] pull head readback failed', safeErrorSummary(error))
+  }
   return receipt
 }
 

@@ -7,6 +7,7 @@ import { cloudJson, parseCloudToken, readCloudJson } from './transport'
 import type { AVAILABLE_CLOUD_SCOPES, CloudRegistration, CloudScope, CloudToken } from './types'
 import { remainingRequestBudget, requestBudgetSignal, type RequestBudget } from '../request-budget'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
+import { rollbackQuietly } from '../primitives/cleanup'
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const opaque = () => randomBytes(32).toString('base64url')
@@ -36,7 +37,7 @@ export class CloudClientStore {
       // Some failures deliberately persist a revoked binding before refusing.
       if (result instanceof CloudServiceError) throw result
       return result
-    } catch (error) { if (!committed) await client.query('ROLLBACK').catch(() => {}); throw error }
+    } catch (error) { if (!committed) await rollbackQuietly(client, 'cloud-services.store'); throw error }
     finally { client.release() }
   }
 

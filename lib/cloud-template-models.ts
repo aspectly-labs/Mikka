@@ -3,6 +3,7 @@ import sizes from '../scripts/e2b/machine-sizes.json'
 import { harnessInfoSchema } from '@mikka/protocol/harness'
 import type { OrderEntry } from './model-order-plan'
 import { runtimeEnv } from '@/lib/env/server'
+import { parseJsonResult } from './primitives/json'
 export const cloudTemplateKindSchema = z.enum(['desktop', 'claude', 'codex'])
 export type CloudTemplateKind = z.infer<typeof cloudTemplateKindSchema>
 const template = z.object({ templateId: z.string().regex(/^[A-Za-z0-9_-]+$/), models: z.array(harnessInfoSchema).max(4),
@@ -25,27 +26,35 @@ const cloudTemplateModelsSchema = z.object({
 })
 export type CloudModelState = 'ready' | 'cloudModelsUnknown' | 'cloudModelNotReported'
 export function cloudTemplateModels(env: Record<string, string | undefined> = runtimeEnv()) {
-  try {
-    const result = cloudTemplateModelsSchema.parse(JSON.parse(env.MIKKA_CLOUD_TEMPLATE_MODELS ?? ''))
-    if (result.workerSha !== env.MIKKA_CLOUD_WORKER_SHA
-      || (result.sourceCommit !== undefined && result.sourceCommit !== env.MIKKA_CLOUD_WORKER_SOURCE_COMMIT)) return null
-    for (const [kind, variable] of Object.entries({ desktop: 'E2B_BYO_COMPUTER_TEMPLATE', claude: 'E2B_CLAUDE_TEMPLATE', codex: 'E2B_CODEX_TEMPLATE' }) as [keyof typeof result.templates, string][]) {
-      const row = result.templates[kind]
-      if (row.templateId !== env[variable] || (row.baseTemplate !== undefined && row.baseTemplate !== kind)
-        || (row.preinstalled !== undefined && row.preinstalled !== (row.templateId !== kind))) return null
-    }
-    return result
-  } catch { return null }
+  const raw = env.MIKKA_CLOUD_TEMPLATE_MODELS
+  if (!raw) return null
+  const decoded = parseJsonResult(raw)
+  if (!decoded.ok) return null
+  const parsed = cloudTemplateModelsSchema.safeParse(decoded.value)
+  if (!parsed.success) return null
+  const result = parsed.data
+  if (result.workerSha !== env.MIKKA_CLOUD_WORKER_SHA
+    || (result.sourceCommit !== undefined && result.sourceCommit !== env.MIKKA_CLOUD_WORKER_SOURCE_COMMIT)) return null
+  for (const [kind, variable] of Object.entries({ desktop: 'E2B_BYO_COMPUTER_TEMPLATE', claude: 'E2B_CLAUDE_TEMPLATE', codex: 'E2B_CODEX_TEMPLATE' }) as [keyof typeof result.templates, string][]) {
+    const row = result.templates[kind]
+    if (row.templateId !== env[variable] || (row.baseTemplate !== undefined && row.baseTemplate !== kind)
+      || (row.preinstalled !== undefined && row.preinstalled !== (row.templateId !== kind))) return null
+  }
+  return result
 }
 
 function releasedCloudTemplates(env: Record<string, string | undefined>) {
   const catalogues = [cloudTemplateModels(env)]
-  try {
-    const previous = JSON.parse(env.MIKKA_CLOUD_RUNTIME_PREVIOUS ?? '')
-    if (previous.version === 1 && previous.configuration && Object.values(previous.configuration).every(value => typeof value === 'string')) {
-      catalogues.push(cloudTemplateModels(previous.configuration))
-    }
-  } catch { /* No previous release is configured. */ }
+  const rawPrevious = env.MIKKA_CLOUD_RUNTIME_PREVIOUS
+  if (!rawPrevious) return catalogues
+  const decoded = parseJsonResult(rawPrevious)
+  if (!decoded.ok || !decoded.value || typeof decoded.value !== 'object') return catalogues
+  const previous = decoded.value as { version?: unknown; configuration?: unknown }
+  if (previous.version !== 1 || !previous.configuration || typeof previous.configuration !== 'object' || Array.isArray(previous.configuration)) return catalogues
+  const config = previous.configuration as Record<string, unknown>
+  if (Object.values(config).every(value => typeof value === 'string')) {
+    catalogues.push(cloudTemplateModels(config as Record<string, string>))
+  }
   return catalogues
 }
 

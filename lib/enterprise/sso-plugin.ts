@@ -9,6 +9,7 @@ import { openSecret, sealSecret, type Sealed } from '../secrets/crypto'
 import { identityTokenHash } from './scim-store'
 import { enterpriseOidcLogoutEndpoints } from './oidc-logout'
 import type { VerifiedSamlLogout } from './saml-session-lineage'
+import { bestEffortCleanup } from '../primitives/cleanup'
 
 export type EnterpriseLoginProof = { organizationId: string; providerId: string; directoryUserId: string | null; identityId: string; userId: string }
 type Proof = EnterpriseLoginProof
@@ -156,7 +157,7 @@ async function finishEnterpriseAuthentication(ctx: EnterpriseAuthenticationConte
     } catch (error) {
       ctx.context.responseHeaders?.delete('set-cookie')
       ctx.context.newSession = null
-      try { await ctx.context.internalAdapter.deleteSession(session.session.token) } catch { /* Withhold the bearer even if a database outage prevents cleanup. */ }
+      await bestEffortCleanup('enterprise.sso.deleteSession', () => ctx.context.internalAdapter.deleteSession(session.session.token))
       throw error // The outer handler records safe cause fields and withholds the HTTP result.
     }
     return

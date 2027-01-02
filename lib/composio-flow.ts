@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { COMPOSIO_AUTH_CALLBACK_PATH } from '@/lib/auth-return'
 import { withBasePath } from '@/lib/base-path'
 import { safeReturnPath } from '@/lib/composio-accounts'
+import { parseJsonResult } from './primitives/json'
 
 /** Holds the `ComposioFlow` between starting a link and its callback. */
 export const COMPOSIO_FLOW_COOKIE = 'mikka_composio_flow'
@@ -24,14 +25,12 @@ export function encodeComposioFlow(flow: ComposioFlow) {
 
 export function decodeComposioFlow(value: string | undefined): ComposioFlow | null {
   if (!value || value.length > 2048) return null
-  try {
-    const parsed = composioFlowSchema.safeParse(JSON.parse(Buffer.from(value, 'base64url').toString('utf8')))
-    if (!parsed.success) return null
-    const returnTo = parsed.data.returnTo === undefined ? undefined : safeReturnPath(parsed.data.returnTo) ?? undefined
-    return { ...parsed.data, returnTo }
-  } catch {
-    return null
-  }
+  const decoded = parseJsonResult(Buffer.from(value, 'base64url').toString('utf8'))
+  if (!decoded.ok) return null
+  const parsed = composioFlowSchema.safeParse(decoded.value)
+  if (!parsed.success) return null
+  const returnTo = parsed.data.returnTo === undefined ? undefined : safeReturnPath(parsed.data.returnTo) ?? undefined
+  return { ...parsed.data, returnTo }
 }
 
 /** One set of cookie options for setting and clearing, so `secure` always matches. */

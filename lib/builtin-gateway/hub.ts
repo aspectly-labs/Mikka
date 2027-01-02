@@ -5,6 +5,8 @@ import { liveInvalidations, liveReady, withoutRevisions, type LiveInvalidation }
 import { presenceCommand } from '@mikka/protocol/live-presence'
 import { PresenceWatches, type DeviceSnapshot } from './presence'
 import { DeviceSessionReports, type SessionReportOptions } from './session-reports'
+import { safeErrorSummary } from '../primitives/cleanup'
+import { parseJsonResult } from '../primitives/json'
 
 /**
  * A device is online while its socket is open and it connected or pinged
@@ -89,7 +91,11 @@ export class GatewayHub {
     if (socket.kind !== 'live' || !socket.sessionId) return true
     if (!this.authorizeSession || socket.expiresAt <= this.now()) return false
     try { return await this.authorizeSession(socket.sessionId, socket.key) && !this.revokedLive.has(socket.key) }
-    catch { return false } // An unavailable fresh authority never keeps a live capability open.
+    catch (error) {
+      // An unavailable fresh authority never keeps a live capability open.
+      console.warn('[builtin-gateway] authorizeSession failed', safeErrorSummary(error))
+      return false
+    }
   }
 
   async open(peer: GatewayPeer, socket: GatewaySocket) {
@@ -136,8 +142,9 @@ export class GatewayHub {
       return
     }
     if (connection.socket.kind !== 'live' || !connection.socket.presence || data.length > 2048) return
-    let command
-    try { command = presenceCommand(JSON.parse(data)) } catch { return }
+    const parsed = parseJsonResult(data)
+    if (!parsed.ok) return
+    const command = presenceCommand(parsed.value)
     if (command) return this.presence.command(peer, connection.socket, command)
   }
 
@@ -158,7 +165,11 @@ export class GatewayHub {
     if (connection.socket.kind === 'device' && connection.claimed && connection.socketId && code !== DEVICE_SOCKET_REPLACED_CODE && !this.stopping) {
       this.sessions.closed(connection.socket.key, id, connection.socketId, this.now())
     }
-    if (code !== undefined) { try { connection.peer.close(code, reason) } catch { /* already closed */ } }
+    if (code !== undefined) {
+      try { connection.peer.close(code, reason) } catch (error) {
+        console.warn('[builtin-gateway] peer.close failed', safeErrorSummary(error))
+      }
+    }
   }
 
   private localPresence(key: string): number {

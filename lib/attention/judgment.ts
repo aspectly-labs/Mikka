@@ -1,6 +1,7 @@
 import type { DecisionAnswer, DecisionQuestion } from '@/lib/coordinator/decision'
 import type { ExternalNotification } from '@/lib/suggestions/notification'
 import type { SuggestionDecider } from '@/lib/db/schema'
+import { safeErrorSummary } from '../primitives/cleanup'
 
 // Layer 1 of the attention model (R-20). The questions, levels and floors are
 // adapted from Comma's attention judgment (github.com/AFK-surf/Comma,
@@ -168,12 +169,18 @@ export interface AttentionScore {
 export async function judgeAttention(notification: ExternalNotification, matters: readonly MatterContext[], same: MatterContext | null, now: Date, judge: AttentionJudge, reread: (current: ExternalNotification) => Promise<string | null>, rejudgments: number): Promise<AttentionScore | null> {
   let current = notification
   for (let attempt = 0; attempt <= rejudgments; attempt++) {
-    const answers = await judge(current, attentionState(current, now, matters, same), attentionQuestions(matters)).catch(() => null)
+    const answers = await judge(current, attentionState(current, now, matters, same), attentionQuestions(matters)).catch(error => {
+      console.warn('[attention] judge failed', safeErrorSummary(error))
+      return null
+    })
     const judgment = answers && readJudgment(answers, matters.map(matter => matter.id))
     if (!judgment) return null
     if (judgment.level !== 'unclear') return { level: judgment.level, handOver: judgment.handOver, decidedBy: 'model', assessment: judgment.assessment, continues: judgment.continues }
     if (attempt === rejudgments) break
-    const fuller = await reread(current).catch(() => null)
+    const fuller = await reread(current).catch(error => {
+      console.warn('[attention] reread failed', safeErrorSummary(error))
+      return null
+    })
     if (!fuller || fuller.length <= current.excerpt.length) break
     current = { ...current, excerpt: fuller }
   }

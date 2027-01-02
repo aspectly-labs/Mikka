@@ -10,6 +10,9 @@ import { canonicalOrigin, CredentialError } from '@mikka/protocol/credential-con
 import type { BrowserCaller } from './actors'
 import { credentialKms } from './kms'
 import { isCloudEdition } from '@/lib/edition'
+import { safeErrorSummary } from '../primitives/cleanup'
+import { readJsonBodyResult } from '../primitives/http-body'
+import { parseJsonResult } from '../primitives/json'
 import { CredentialStore } from './store'
 import type { BrowserTarget } from '@mikka/credential-security/access'
 import { credentialVaultEnabled } from './feature'
@@ -58,8 +61,12 @@ async function brokerErrorCode(response: Response): Promise<unknown> {
       if (size > 4096) { await reader.cancel(); return null }
       chunks.push(value)
     }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))?.error
-  } catch { return null } finally { reader.releaseLock() }
+    const parsed = parseJsonResult(Buffer.concat(chunks).toString('utf8'))
+    return parsed.ok && parsed.value && typeof parsed.value === 'object' ? (parsed.value as { error?: unknown }).error : null
+  } catch (error) {
+    console.warn('[credentials] broker error body read failed', safeErrorSummary(error))
+    return null
+  } finally { reader.releaseLock() }
 }
 
 export async function executeCredentialLease(lease: string, origin: string, scope: LiveScope) {
@@ -92,8 +99,9 @@ export async function executeCredentialLease(lease: string, origin: string, scop
       throw new Error()
     }
     // Do not forward arbitrary responses from another process to the model.
-    const result = await response.json().catch(() => null)
-    if (!result || !['submitted', 'session_applied', 'guarded'].includes(result.status) || result.origin !== origin) throw new CredentialError('credential_outcome_unknown', 409)
+    const body = await readJsonBodyResult(response)
+    const result = body.ok && body.value && typeof body.value === 'object' ? body.value as { status?: unknown; origin?: unknown } : null
+    if (!result || typeof result.status !== 'string' || !['submitted', 'session_applied', 'guarded'].includes(result.status) || result.origin !== origin) throw new CredentialError('credential_outcome_unknown', 409)
     // The broker's success response follows its event COMMIT. Keep the gateway
     // credential and Next lifecycle in the app; the isolated broker needs neither.
     if (result.status !== 'guarded') notifySubagentEvents(scope)

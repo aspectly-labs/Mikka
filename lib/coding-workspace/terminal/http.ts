@@ -9,6 +9,7 @@ import { beginReviewSession, readReviewSession, closeReviewSession, revokeReview
 import { resumeReviewMachine } from '../review-machine'
 import { prepareTerminal, existingTerminal, terminalRequest } from './runtime'
 import { terminalGrant, type TerminalLease, type TerminalPrepared } from './wire'
+import { bestEffortCleanup } from '../../primitives/cleanup'
 
 export const HEADERS = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
 type Dependencies = {
@@ -83,12 +84,16 @@ export function relayTerminal(response: Response, onEnded: () => Promise<void>, 
         if (/(?:^|\n)event: ended\r?\n/.test(buffer)) ended = true
         controller.enqueue(value.value)
       } catch {
-        await reader.cancel().catch(() => undefined)
+        await bestEffortCleanup('terminal.reader.cancel', () => reader.cancel())
         reader.releaseLock()
         if (!cancelled) controller.close()
       }
     },
-    async cancel() { cancelled = true; abort.abort(); await reader.cancel().catch(() => undefined); reader.releaseLock() },
+    async cancel() {
+      cancelled = true; abort.abort()
+      await bestEffortCleanup('terminal.reader.cancel', () => reader.cancel())
+      reader.releaseLock()
+    },
   })
 }
 
@@ -122,7 +127,10 @@ export function reviewTerminalHandlers(deps: Dependencies = runtime) {
       // A concurrent reconnect can reuse this lease. Persist its fence before
       // cleanup even when this request did not issue a ticket; only a remote
       // close ACK can delete it. Unknown results remain pending and bounded.
-      if (opened) await deps.revoke(opened.scope, { kind: 'terminal', id: opened.lease.id }).catch(() => undefined)
+      if (opened) {
+        const current = opened
+        await bestEffortCleanup('terminal.lease.revoke', () => deps.revoke(current.scope, { kind: 'terminal', id: current.lease.id }))
+      }
       return failure(error)
     }
   }

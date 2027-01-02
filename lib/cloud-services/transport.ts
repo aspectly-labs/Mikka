@@ -1,6 +1,7 @@
 import { cloudEndpoint } from './config'
 import { CloudServiceError, cloudErrorCode } from './errors'
 import { cloudScopes, type CloudToken } from './types'
+import { bestEffortCleanup } from '../primitives/cleanup'
 
 export async function readCloudJson(response: Response): Promise<Record<string, unknown>> {
   const reader = response.body?.getReader()
@@ -18,7 +19,7 @@ export async function readCloudJson(response: Response): Promise<Record<string, 
     if (!response.ok) throw new CloudServiceError(cloudErrorCode(value.code) ?? cloudErrorCode(value.error) ?? 'cloud_unavailable', 'response')
     return value
   } catch (error) {
-    await reader.cancel().catch(() => {})
+    await bestEffortCleanup('cloud-services.reader.cancel', () => reader.cancel())
     if (error instanceof CloudServiceError) throw error
     throw new CloudServiceError('cloud_unavailable', 'protocol', error)
   } finally { reader.releaseLock() }

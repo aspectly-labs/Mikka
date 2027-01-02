@@ -1,10 +1,19 @@
 import { z } from 'zod'
+import { visibleWorkspacePath, workspacePath } from '@mikka/protocol/coding-workspace-common'
 import { factoryExecutionEnvelopeSchema } from '../factory/execution-envelope'
 import { threadModelChoice } from '../thread-model-choice'
 import { MODEL_ROUTING_EFFORTS } from '../model-routing'
 import { projectRepositoryKey, threadRepositories } from '../project-resources/contracts'
 import { taskDestinationSchema } from '../task-destination'
 import { taskRunSettingsSchema } from '../task-run-settings-schema'
+
+const referencedFileSchema = z.strictObject({
+  repositoryKey: projectRepositoryKey,
+  path: workspacePath.refine(value => value.length > 0 && visibleWorkspacePath(value)),
+})
+export const referencedFilesSchema = z.array(referencedFileSchema).min(1).max(5)
+  .refine(files => new Set(files.map(file => `${file.repositoryKey}::${file.path}`)).size === files.length)
+export type ReferencedFile = z.infer<typeof referencedFileSchema>
 
 // The model is the one used by the Foreman. A Worker is selected separately,
 // from the active Factory's actual execution profile after triage.
@@ -48,6 +57,7 @@ export const foremanSettings = z.strictObject({
   workerModel: threadModelChoice.optional(),
   repositoryKey: projectRepositoryKey.optional(),
   repositories: threadRepositories.optional(),
+  referencedFiles: referencedFilesSchema.optional(),
   delivery: z.enum(['pull_request', 'report']).optional(),
   needsSpec: z.boolean().optional(),
   // Server-authorized direct-API execution overrides (POST /api/v1/threads).
@@ -63,7 +73,7 @@ export const factoryThreadStart = z.strictObject({
   message: z.string().trim().min(1).max(10_000),
   repositoryKeys: z.array(projectRepositoryKey).min(1).max(100).refine(keys => new Set(keys).size === keys.length).optional(),
   ...foremanSettings.omit({repositories:true,workerModel:true,reference:true,branchContext:true,automation:true,machine:true,model:true}).shape,
-}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey && !input.repositoryKeys) : input.expectedQuestionId === undefined)
+}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey && !input.repositoryKeys && !input.referencedFiles) : input.expectedQuestionId === undefined)
   .refine(input => !input.repositoryKeys || !input.repositoryKey || input.repositoryKeys.includes(input.repositoryKey))
   .refine(input => !(input.delivery || input.needsSpec) || Boolean(input.repositoryKey && input.environmentId))
   .refine(input => input.delivery !== 'report' || !input.needsSpec)
@@ -78,6 +88,7 @@ export const foremanReply = z.strictObject({
   requestId: z.uuid(), threadId: z.uuid(), expectedTurnId: z.uuid().nullable(),
   expectedLatestRunId: z.uuid().optional(), foremanModel: foremanModel.nullish(),
   workerModel: threadModelChoice.optional(),
+  referencedFiles: referencedFilesSchema.optional(),
   text: z.string().trim().min(1).max(10_000),
 }).refine(input => input.expectedTurnId !== null || Boolean(input.expectedLatestRunId))
   .refine(input => !input.workerModel || Boolean(input.expectedLatestRunId))

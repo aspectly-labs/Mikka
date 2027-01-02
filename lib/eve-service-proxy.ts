@@ -2,6 +2,7 @@ import { channel } from 'node:diagnostics_channel'
 import { trace } from '@opentelemetry/api'
 import { DEFAULT_LOCAL_EVE_ORIGIN } from '@/lib/env/hosts'
 import { runtimeEnv } from '@/lib/env/server'
+import { safeErrorSummary } from './primitives/cleanup'
 
 /** The eve service owns its protocol and authentication. This proxy supplies
  * the app's same-origin mount without interpreting or buffering its events. */
@@ -76,7 +77,9 @@ export async function proxyEveRequest(request: Request, upstreamPath?: string, o
     if (request.signal.aborted) throw error
     // The existing subscriber keeps only safe error names/codes from the cause
     // chain, on the request span and its correlated failure log.
-    try { requestErrorChannel.publish(error) } catch { /* diagnostics never change the response */ }
+    try { requestErrorChannel.publish(error) } catch (publishError) {
+      channel('mikka:diagnostics:error').publish({ source: 'eve-service-proxy.error-channel', ...safeErrorSummary(publishError) })
+    }
     // URL, cookie and provider error messages must not enter an error body.
     return Response.json({ ok: false, error: 'coordinatorUnavailable' }, { status: 503, headers: { 'cache-control': 'no-store' } })
   }

@@ -11,6 +11,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   REQUEST_ID_HEADER,
 } from '@/lib/primitives/define-route'
+import { drainResponseBody } from '../primitives/cleanup'
 import { InteropError } from './errors'
 import { interopFailure } from './tools'
 import type { InteropPrincipal } from './principal'
@@ -131,10 +132,15 @@ export async function accountApi(request: Request, scope: ApiScope, work: (manag
 export async function interopBody(request: Request): Promise<Record<string, unknown>> {
   if (!request.body) throw new InteropError('interop_invalid_request')
   if (Number(request.headers.get('content-length')) > BODY_LIMIT) {
-    void request.body.cancel().catch(() => undefined)
+    void drainResponseBody(request, 'interop.body.cancel')
     throw new InteropError('interop_invalid_request')
   }
-  const bytes = await boundedBytes(request.body, BODY_LIMIT).catch(() => null)
+  let bytes: Uint8Array | null
+  try {
+    bytes = await boundedBytes(request.body, BODY_LIMIT)
+  } catch (error) {
+    throw new InteropError('interop_invalid_request', { cause: error })
+  }
   if (!bytes) throw new InteropError('interop_invalid_request')
   let value: unknown
   try { value = JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) } catch (error) { throw new InteropError('interop_invalid_request', { cause: error }) }

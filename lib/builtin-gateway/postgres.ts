@@ -8,6 +8,8 @@ import { PRESENCE_MAX_DEVICES } from '@mikka/protocol/live-presence'
 import { liveSessionIdValid } from '../live/session-ticket'
 import type { GatewayBus, GatewayMessage } from './hub'
 import { cancelGatewayQuery, type BackendKey } from './postgres-cancel'
+import { bestEffortCleanup } from '../primitives/cleanup'
+import { parseJsonResult } from '../primitives/json'
 
 const CHANNEL = 'mikka_builtin_gateway_v1'
 const CRON_LOCK = 1_561_001
@@ -109,13 +111,13 @@ export class PostgresGatewayBus implements GatewayBus {
     client.on('end', lost)
     client.on('notification', notification => {
       if (this.client !== client || notification.channel !== CHANNEL || !notification.payload) return
-      try {
-        const envelope = JSON.parse(notification.payload)
-        const message = gatewayMessage(envelope.message)
-        if (typeof envelope.node !== 'string' || !LIVE_ID.test(envelope.node)) return
-        if (envelope.node === this.node && message?.type !== 'claim') return
-        if (message) for (const listener of this.listeners) listener.receive(message, envelope.node)
-      } catch { /* malformed notifications have no authority */ }
+      const parsed = parseJsonResult(notification.payload)
+      if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return
+      const envelope = parsed.value as { node?: unknown; message?: unknown }
+      const message = gatewayMessage(envelope.message)
+      if (typeof envelope.node !== 'string' || !LIVE_ID.test(envelope.node)) return
+      if (envelope.node === this.node && message?.type !== 'claim') return
+      if (message) for (const listener of this.listeners) listener.receive(message, envelope.node)
     })
     try {
       await client.connect()
@@ -125,7 +127,7 @@ export class PostgresGatewayBus implements GatewayBus {
       if (this.stopped) { await client.end(); throw new CodedError('BUILTIN_GATEWAY_STOPPED') }
       this.node = source
       this.client = client
-    } catch (error) { await client.end().catch(() => {}); throw error }
+    } catch (error) { await bestEffortCleanup('builtin-gateway.connect.end', () => client.end()); throw error }
   }
 
   async publish(message: GatewayMessage) {
@@ -155,7 +157,7 @@ export class PostgresGatewayBus implements GatewayBus {
     for (const [source, watch] of this.sources) this.closeSource(source, watch, true)
     // Releasing this session's exclusive lease also invalidates its remote
     // observers when a publish fails but the TCP connection is still alive.
-    void client.end().catch(() => {})
+    void bestEffortCleanup('builtin-gateway.lost.end', () => client.end())
   }
 
   /** One bounded, shared waiter per observed remote source. An idle observer
@@ -280,7 +282,7 @@ export class PostgresGatewayBus implements GatewayBus {
 
   async stop() {
     this.stopped = true
-    await this.connecting?.catch(() => {})
+    if (this.connecting) await bestEffortCleanup('builtin-gateway.stop.connecting', () => this.connecting)
     const client = this.client
     this.client = undefined
     this.leader = false

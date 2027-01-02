@@ -6,7 +6,8 @@ import { readSearchPage, SearchAccessError } from '@/lib/federated-search/store'
 import { pool } from '@/lib/db'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { workspaceIdQuery } from '@/lib/workspace-selection'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { defineRoute, routeError } from '@/lib/primitives/define-route'
+import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
 export const maxDuration = 30
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
@@ -29,7 +30,7 @@ export const GET = defineRoute({
   onAuthFailure: () => RouteResponse.json({ error: 'authRequired' }, { status: 401, headers }),
   onAuthError: () => RouteResponse.json({ error: 'searchFailed' }, { status: 500, headers }),
   onWorkspaceError: () => RouteResponse.json({ error: 'searchAccessDenied' }, { status: 403, headers }),
-}, async ({ request, user, workspace: { id: workspaceId } }) => {
+}, async ({ request, requestId, user, workspace: { id: workspaceId } }) => {
   try {
     const params = new URL(request.url).searchParams
     const type = params.get('type')
@@ -71,6 +72,27 @@ export const GET = defineRoute({
         const idx = q ? Math.max(0, (r.files ?? []).findIndex(f => f.path?.toLowerCase().includes(q.toLowerCase()))) : 0
         return { type: 'file', id: r.id, offset: idx, title: r.files?.[idx]?.path ?? null, detail: `${r.files?.length ?? 0} file${r.files?.length === 1 ? '' : 's'}` }
       }) }, { headers })
+    }
+    if (type === 'repo_file') {
+      const { parseRepoFileMentionQuery, RepoFileMentionError } = await import('@/lib/threads/repo-file-mentions-query')
+      try {
+        const parsed = parseRepoFileMentionQuery(params)
+        if (!('threadId' in parsed) && !parsed.environmentId && !parsed.repositoryKeys?.length && !parsed.repositoryKey) {
+          return RouteResponse.json({ type, items: [] }, { headers })
+        }
+        const { searchReferencedRepositoryFiles } = await import('@/lib/threads/repo-file-mentions')
+        const result = await actAs(user, () => searchReferencedRepositoryFiles({ userId: user.id, workspaceId }, parsed))
+        return RouteResponse.json({ type, ...result }, { headers })
+      } catch (error) {
+        if (error instanceof RepoFileMentionError) {
+          return routeError(toMikkaErrorContract(error.contractCode), {
+            requestId,
+            ...(error.param ? { param: error.param } : {}),
+            headers,
+          })
+        }
+        throw error
+      }
     }
     return RouteResponse.json({ error: 'searchInvalidParam' }, { status: 400, headers })
   } catch (error) {

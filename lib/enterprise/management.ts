@@ -33,9 +33,14 @@ const publicHttps = z.url().max(2048).refine(value => {
 })
 const providerId = z.string().regex(/^enterprise-[a-z0-9][a-z0-9-]{1,100}$/)
 const domain = z.string().toLowerCase().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)
-const certificate = z.string().max(12000).refine(value => {
-  try { const cert = new X509Certificate(value); return Date.parse(cert.validTo) > Date.now() && Date.parse(cert.validFrom) <= Date.now() }
-  catch { return false }
+const certificate = z.string().max(12000).superRefine((value, ctx) => {
+  try {
+    const cert = new X509Certificate(value)
+    if (Date.parse(cert.validTo) > Date.now() && Date.parse(cert.validFrom) <= Date.now()) return
+    ctx.addIssue({ code: 'custom', message: 'A current X.509 certificate is required' })
+  } catch {
+    ctx.addIssue({ code: 'custom', message: 'Invalid X.509 certificate' })
+  }
 })
 const configureInput = z.discriminatedUnion('protocol', [
   z.object({ action: z.literal('configure-provider'), providerId, domain, protocol: z.literal('oidc'),
