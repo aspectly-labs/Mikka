@@ -489,8 +489,12 @@ test('Rule M3b requires an existing/added ADR file plus start-of-line Architectu
     for (const spoofBody of [
       'Mentions `Architecture-Approval: Alex` in inline prose without granting approval.',
       'Architecture-Approval: none',
+      'Architecture-Approval:  none',
       'Architecture-Approval: TBD',
       'Architecture-Approval: self',
+      'Architecture-Approval:  self',
+      'Architecture-Approval:  `Alex`',
+      'Architecture-Approval:   ',
     ]) {
       const spoofed = evaluateArchitectureApprovalGate({
         files: [

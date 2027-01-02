@@ -80,7 +80,7 @@ const EVIDENCE_PATTERNS = Object.freeze([
   },
   {
     kind: 'architecture_approval',
-    regex: /^[ \t]*Architecture-Approval:[ \t]+(?![`*_"'[])(?!(?:none|n\/a|tbd|pending|self)\b)[^\r\n]+/im,
+    regex: /^[ \t]*Architecture-Approval:[ \t]+(?![\s`*_"'[])(?!(?:none|n\/a|tbd|pending|self)\b)\S[^\r\n]*/im,
   },
   {
     kind: 'issue',
