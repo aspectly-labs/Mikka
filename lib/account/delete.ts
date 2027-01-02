@@ -5,6 +5,9 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { getTableName, type Table } from 'drizzle-orm'
 import { workspaceDb } from '@/lib/workspace-db'
+import { agentRuns, artifacts, artifactVersions, bots, issues, runCaptures, runCheckpoints, runMessages } from '@/lib/db/schema'
+import { chatAttachments } from '@/lib/chat-attachments/table'
+import { querySql } from '@/lib/primitives/pg-sql'
 import * as workspaceSchema from '@/lib/db/workspace-schema'
 import * as teamSchema from '@/lib/db/team-schema'
 import * as projectSchema from '@/lib/db/project-schema'
@@ -29,6 +32,10 @@ export { runToFixpoint }
 const { workspaces, workspaceMembers, workspaceInvitations } = workspaceSchema
 const { teams, teamMembers, teamIssues, teamProjects, teamIssueCreateReceipts, teamIssuePromotionReceipts } = teamSchema
 const { projects, projectEvents, projectMembers, projectTasks } = projectSchema
+const issuesTable = getTableName(issues)
+const agentRunsTable = getTableName(agentRuns)
+const botsTable = getTableName(bots)
+const runCapturesTable = getTableName(runCaptures)
 
 /**
  * 「删除账户」 (docs/settings-backend/account.md):
@@ -49,7 +56,7 @@ const SKIPPED = new Map<string, string>([
   ['mikka_task_identifier_aliases', 'workspace history, removed only with its workspace'],
   // Handled explicitly below: team issues in shared workspaces stay.
   ['task_attachments', 'files follow the task through its delete cascade'],
-  ['issues', 'special'], ['issue_documents', 'special'], ['issue_versions', 'special'], ['issue_members', 'special'],
+  [issuesTable, 'special'], ['issue_documents', 'special'], ['issue_versions', 'special'], ['issue_members', 'special'],
   ['conversations', 'special'],
   // Taken by the user row's foreign key.
   ['user', 'user row'],
@@ -71,7 +78,7 @@ const IMMUTABLE_PREFIX = 'improvement_'
  * that points at a kept thread still goes: run tokens, computer bindings and
  * thread machines are their credentials and machines, not the thread.
  */
-const KEPT_THREAD_TABLES = ['run_messages', 'run_checkpoints', 'run_captures', 'run_publications', 'artifacts', 'agent_tool_approvals', 'coordinator_events',
+const KEPT_THREAD_TABLES = [getTableName(runMessages), getTableName(runCheckpoints), runCapturesTable, 'run_publications', getTableName(artifacts), 'agent_tool_approvals', 'coordinator_events',
   'coding_workspace_bindings', 'coding_workspace_snapshots', 'coding_workspace_checkpoint_reviews'] as const
 const KEPT_FACTORY_TABLES = ['factory_evidence_reads', 'factory_approvals', 'factory_approval_controls',
   'factory_monitor_incidents', 'factory_monitor_observations', 'factory_merges', 'factory_deliverable_acceptances',
@@ -83,16 +90,15 @@ interface KeptThreads { bots: string[]; runs: string[]; agents: string[]; artifa
 type TaskRetention = Pick<Plan, 'solo' | 'shared' | 'keptIssueIds'>
 
 async function keptThreads(client: Pick<PoolClient, 'query'>, userId: string, plan: TaskRetention): Promise<KeptThreads> {
-  const bots = (await readBotsKeptAfterDeletion(client, userId, plan.solo)).rows.map(row => row.id)
+  const retainedBots = (await readBotsKeptAfterDeletion(client, userId, plan.solo)).rows.map(row => row.id)
   // Task rows are already locked by freezeTaskRetention. A departed member's
   // bound tenant still owns their history; the membership list is not provenance.
-  const runs = (await lockRunsKeptAfterDeletion(client, userId, plan.solo, plan.keptIssueIds, bots)).rows
+  const runs = (await lockRunsKeptAfterDeletion(client, userId, plan.solo, plan.keptIssueIds, retainedBots)).rows
   const runIds = runs.map(row => row.id)
-  const artifacts = (await client.query<{ id: string }>(
-    `select a.id from artifacts a where a."userId" = $1 and (
-       a."runId" = any($2::uuid[]) or a."issueId" = any($3::uuid[])
-       or (a."workspaceId" is not null and not (a."workspaceId" = any($4::uuid[]))))
-     order by a.id for update of a`, [userId, runIds, plan.keptIssueIds, plan.solo])).rows.map(row => row.id)
+  const retainedArtifacts = (await querySql<{ id: string }>(client, sql`select a.id from ${artifacts} a where a."userId" = ${userId} and (
+       a."runId" = any(${sql.param(runIds)}::uuid[]) or a."issueId" = any(${sql.param(plan.keptIssueIds)}::uuid[])
+       or (a."workspaceId" is not null and not (a."workspaceId" = any(${sql.param(plan.solo)}::uuid[]))))
+     order by a.id for update of a`)).rows.map(row => row.id)
   const factoryTasks = (await client.query<{ id: string }>(
     `select t.id from factory_tasks t where t."userId" = $1 and (
        t."issueId" = any($2::uuid[]) or (t."workspaceId" is not null and not (t."workspaceId" = any($3::uuid[]))))
@@ -105,13 +111,12 @@ async function keptThreads(client: Pick<PoolClient, 'query'>, userId: string, pl
          from factory_questions where "taskId"=any($3::uuid[]))) order by e.id`, [userId, runIds, factoryTasks])).rows.map(row => row.id) : []
   // A mailbox is a history parent, not an execution credential. Preserve the
   // parents referenced by retained runs/messages, then disable their wake path.
-  const mailboxes = runIds.length ? (await client.query<{ id: string }>(
-    `select m.id from session_mailboxes m where m."userId"=$1 and (
-       m."latestRunId"=any($2::uuid[])
-       or m.id in (select "mailboxId" from agent_runs where id=any($2::uuid[]))
-       or m.id in (select unnest(array["mailboxId","senderMailboxId"]) from run_messages where "runId"=any($2::uuid[])))
-     order by m.id for update of m`, [userId, runIds])).rows.map(row => row.id) : []
-  return { bots, runs: runIds, agents: [...new Set(runs.map(row => row.agentId))], artifacts, factoryTasks, events, mailboxes }
+  const mailboxes = runIds.length ? (await querySql<{ id: string }>(client, sql`select m.id from session_mailboxes m where m."userId"=${userId} and (
+       m."latestRunId"=any(${sql.param(runIds)}::uuid[])
+       or m.id in (select "mailboxId" from ${agentRuns} where id=any(${sql.param(runIds)}::uuid[]))
+       or m.id in (select unnest(array["mailboxId","senderMailboxId"]) from ${runMessages} where "runId"=any(${sql.param(runIds)}::uuid[])))
+     order by m.id for update of m`)).rows.map(row => row.id) : []
+  return { bots: retainedBots, runs: runIds, agents: [...new Set(runs.map(row => row.agentId))], artifacts: retainedArtifacts, factoryTasks, events, mailboxes }
 }
 
 /** The rows of `table` that stay, as a condition on $2. */
@@ -120,7 +125,7 @@ function keptCondition(table: string, kept: KeptThreads): { sql: string; ids: st
   if (table === 'agent_runs') return { sql: 'id = any($2::uuid[])', ids: kept.runs }
   if (table === 'agents') return { sql: 'id = any($2::uuid[])', ids: kept.agents }
   if (table === 'artifacts') return { sql: 'id = any($2::uuid[])', ids: kept.artifacts }
-  if (table === 'run_capture_steps') return { sql: '"captureId" in (select id from run_captures where "runId" = any($2::uuid[]))', ids: kept.runs }
+  if (table === 'run_capture_steps') return { sql: `"captureId" in (select id from ${quoteIdent(runCapturesTable)} where "runId" = any($2::uuid[]))`, ids: kept.runs }
   if (table === 'factory_tasks') return { sql: 'id = any($2::uuid[])', ids: kept.factoryTasks }
   if ((KEPT_FACTORY_TABLES as readonly string[]).includes(table)) return { sql: '"taskId" = any($2::uuid[])', ids: kept.factoryTasks }
   if (table === 'coordinator_events') return { sql: 'id = any($2::uuid[])', ids: kept.events }
@@ -199,30 +204,31 @@ export async function freezeTaskRetention(client: Pick<PoolClient, 'query'>, use
   // Match content writers: Workspace authority is already held, then ACL,
   // then Factory/Task rows. Revoking subject grants later cannot invert this
   // order against an in-flight edit of a retained shared Task.
-  if (await localResourceAcl(client)) await client.query(`select p.kind,p.id from resource_access_policies p where p."ownerId"=$1
-    or exists(select 1 from resource_access_grants g where g."resourceKind"=p.kind and g."resourceId"=p.id and g."subjectKind"='account' and g."subjectId"=$1)
-    or (p.kind='task' and (p.id=any($2::uuid[])
-      or exists(select 1 from issue_documents d where d."issueId"=p.id and d."userId"=$1)
-      or exists(select 1 from issue_versions v where v."issueId"=p.id and v."userId"=$1)
-      or exists(select 1 from issue_members m where m."issueId"=p.id and m."userId"=$1)
-      or exists(select 1 from agent_runs r where r."issueId"=p.id and r."userId"=$1)
-      or exists(select 1 from artifacts a where a."issueId"=p.id and a."userId"=$1)
-      or exists(select 1 from factory_tasks f where f."issueId"=p.id and f."userId"=$1)))
-    order by p.kind,p.id for update of p`, [userId, plan.keptIssueIds])
+  if (await localResourceAcl(client)) await querySql(client, sql`select p.kind,p.id from resource_access_policies p where p."ownerId"=${userId}
+    or exists(select 1 from resource_access_grants g where g."resourceKind"=p.kind and g."resourceId"=p.id and g."subjectKind"='account' and g."subjectId"=${userId})
+    or (p.kind='task' and (p.id=any(${sql.param(plan.keptIssueIds)}::uuid[])
+      or exists(select 1 from issue_documents d where d."issueId"=p.id and d."userId"=${userId})
+      or exists(select 1 from issue_versions v where v."issueId"=p.id and v."userId"=${userId})
+      or exists(select 1 from issue_members m where m."issueId"=p.id and m."userId"=${userId})
+      or exists(select 1 from ${agentRuns} r where r."issueId"=p.id and r."userId"=${userId})
+      or exists(select 1 from ${artifacts} a where a."issueId"=p.id and a."userId"=${userId})
+      or exists(select 1 from factory_tasks f where f."issueId"=p.id and f."userId"=${userId})))
+    order by p.kind,p.id for update of p`)
   // Factory writers lock their task before the issue and run. The subject's
   // durable write barrier prevents new rows while this ordered set is held.
   await client.query('select id from factory_tasks where "userId"=$1 order by id for update', [userId])
-  const { rows } = await client.query<{ id: string; workspaceId: string | null; ownershipState: string }>(
-    `select i.id,i."workspaceId",i."ownershipState" from issues i
-     where i."userId"=$1
-        or exists (select 1 from issue_documents d where d."issueId"=i.id and d."userId"=$1)
-        or exists (select 1 from issue_versions v where v."issueId"=i.id and v."userId"=$1)
-        or exists (select 1 from issue_members m where m."issueId"=i.id and m."userId"=$1)
-        or exists (select 1 from agent_runs r where r."issueId"=i.id and r."userId"=$1)
-        or exists (select 1 from artifacts a where a."issueId"=i.id and a."userId"=$1)
-        or exists (select 1 from factory_tasks t where t."issueId"=i.id and t."userId"=$1)
-        or i.id=any($2::uuid[])
-     order by i.id for update of i`, [userId, plan.keptIssueIds])
+  const { rows } = await querySql<{ id: string; workspaceId: string | null; ownershipState: string }>(
+    client,
+    sql`select i.id,i."workspaceId",i."ownershipState" from ${issues} i
+     where i."userId"=${userId}
+        or exists (select 1 from issue_documents d where d."issueId"=i.id and d."userId"=${userId})
+        or exists (select 1 from issue_versions v where v."issueId"=i.id and v."userId"=${userId})
+        or exists (select 1 from issue_members m where m."issueId"=i.id and m."userId"=${userId})
+        or exists (select 1 from ${agentRuns} r where r."issueId"=i.id and r."userId"=${userId})
+        or exists (select 1 from ${artifacts} a where a."issueId"=i.id and a."userId"=${userId})
+        or exists (select 1 from factory_tasks t where t."issueId"=i.id and t."userId"=${userId})
+        or i.id=any(${sql.param(plan.keptIssueIds)}::uuid[])
+     order by i.id for update of i`)
   const solo = new Set(plan.solo), kept = new Set(plan.keptIssueIds)
   for (const row of rows) {
     const deleting = row.ownershipState === 'bound' && row.workspaceId !== null && solo.has(row.workspaceId)
@@ -266,24 +272,25 @@ export async function deleteWorkspaceData(
 export async function accountStorageKeys(client: Pick<PoolClient, 'query'>, userId: string, plan: TaskRetention): Promise<{ keys: string[]; notBefore: Date }> {
   // Use the same retained rows as the owner sweep, including files attached
   // directly to a retained task without an intervening Bot or run.
-  const { runs, artifacts } = await keptThreads(client, userId, plan)
-  const { rows } = await client.query<{ key: string; expiresAt: Date | null }>(
-    `select v."storageKey" as key,NULL::timestamptz as "expiresAt" from artifact_versions v join artifacts a on a.id=v."artifactId" where a."userId"=$1 and v."storageKey" is not null and not (a.id = any($3::uuid[]))
-     union all select "storageKey","expiresAt" from run_captures where "userId"=$1 and "storageKey" is not null and not ("runId" is not null and "runId" = any($2::uuid[]))
-     union all select p."storageKey",NULL from run_capture_posters p join run_captures c on c.id=p."captureId" where c."userId"=$1 and not (c."runId" = any($2::uuid[]))
-     union all select b."storageKey",NULL from drive_blobs b where b."ownerId"=$1 and b."storageKey" is not null
+  const { runs, artifacts: retainedArtifacts } = await keptThreads(client, userId, plan)
+  const { rows } = await querySql<{ key: string; expiresAt: Date | null }>(
+    client,
+    sql`select v."storageKey" as key,NULL::timestamptz as "expiresAt" from ${artifactVersions} v join ${artifacts} a on a.id=v."artifactId" where a."userId"=${userId} and v."storageKey" is not null and not (a.id = any(${sql.param(retainedArtifacts)}::uuid[]))
+     union all select "storageKey","expiresAt" from ${runCaptures} where "userId"=${userId} and "storageKey" is not null and not ("runId" is not null and "runId" = any(${sql.param(runs)}::uuid[]))
+     union all select p."storageKey",NULL from run_capture_posters p join ${runCaptures} c on c.id=p."captureId" where c."userId"=${userId} and not (c."runId" = any(${sql.param(runs)}::uuid[]))
+     union all select b."storageKey",NULL from drive_blobs b where b."ownerId"=${userId} and b."storageKey" is not null
      union all select 'capture-uploads/' || "userId" || '/runs/' || "runId" || '/captures/' || id || '.' ||
        CASE "contentType" WHEN 'image/png' THEN 'png' WHEN 'image/jpeg' THEN 'jpg' WHEN 'image/webp' THEN 'webp' WHEN 'video/mp4' THEN 'mp4' WHEN 'video/webm' THEN 'webm' END,"expiresAt"
-       from run_captures where "userId"=$1 AND source='local' AND "expiresAt" IS NOT NULL and not ("runId" is not null and "runId" = any($2::uuid[]))
-     union all select "storageKey",NULL from user_avatars where "userId"=$1 and "storageKey" is not null
-     union all select "storageKey",NULL from chat_attachments where "userId"=$1 and "storageKey" is not null
-     union all select "uploadKey","uploadExpiresAt" from chat_attachments where "userId"=$1 and "uploadKey" is not null
-     union all select f."storageKey",NULL from task_attachments f join issues i on i.id=f."taskId"
-       where i."userId"=$1 and not (i.id = any($4::uuid[])) and f."storageKey" is not null
-     union all select r."storageKey",r."notBefore" from chat_attachment_retirements r join issues i on i.id=r."taskId"
-       where i."userId"=$1 and not (i.id = any($4::uuid[]))
-     union all select "storageKey","notBefore" from chat_attachment_retirements where "userId"=$1
-     union all select "storageKey",NULL from account_storage_retirements where "userId"=$1`, [userId, runs, artifacts, plan.keptIssueIds])
+       from ${runCaptures} where "userId"=${userId} AND source='local' AND "expiresAt" IS NOT NULL and not ("runId" is not null and "runId" = any(${sql.param(runs)}::uuid[]))
+     union all select "storageKey",NULL from user_avatars where "userId"=${userId} and "storageKey" is not null
+     union all select "storageKey",NULL from ${chatAttachments} where "userId"=${userId} and "storageKey" is not null
+     union all select "uploadKey","uploadExpiresAt" from ${chatAttachments} where "userId"=${userId} and "uploadKey" is not null
+     union all select f."storageKey",NULL from task_attachments f join ${issues} i on i.id=f."taskId"
+       where i."userId"=${userId} and not (i.id = any(${sql.param(plan.keptIssueIds)}::uuid[])) and f."storageKey" is not null
+     union all select r."storageKey",r."notBefore" from chat_attachment_retirements r join ${issues} i on i.id=r."taskId"
+       where i."userId"=${userId} and not (i.id = any(${sql.param(plan.keptIssueIds)}::uuid[]))
+     union all select "storageKey","notBefore" from chat_attachment_retirements where "userId"=${userId}
+     union all select "storageKey",NULL from account_storage_retirements where "userId"=${userId}`)
   return { keys: [...new Set(rows.map(row => row.key).filter((key): key is string => Boolean(key)))], notBefore: new Date(Math.max(Date.now(), ...rows.map(row => row.expiresAt?.getTime() ?? 0))) }
 }
 
@@ -291,8 +298,8 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
   const kept = await keptThreads(client, userId, plan)
   if (kept.mailboxes.length) await client.query('update session_mailboxes set disabled=true,"wakeBudget"=0 where id=any($1::uuid[]) and "userId"=$2', [kept.mailboxes, userId])
   // Nobody is left to run their unfinished threads; they stay as stopped.
-  if (kept.runs.length) await client.query(`update agent_runs set status = 'stopped', "stopRequestedAt" = coalesce("stopRequestedAt", now()), "finishedAt" = coalesce("finishedAt", now()), "leaseExpiresAt" = null, "updatedAt" = now()
-    where id = any($1::uuid[]) and "userId" = $2 and status = any($3::text[])`, [kept.runs, userId, [...UNFINISHED_RUN_STATUSES]])
+  if (kept.runs.length) await querySql(client, sql`update ${agentRuns} set status = 'stopped', "stopRequestedAt" = coalesce("stopRequestedAt", now()), "finishedAt" = coalesce("finishedAt", now()), "leaseExpiresAt" = null, "updatedAt" = now()
+    where id = any(${sql.param(kept.runs)}::uuid[]) and "userId" = ${userId} and status = any(${sql.param([...UNFINISHED_RUN_STATUSES])}::text[])`)
   // Historical publication receipts stay with the task. Unfinished work loses
   // its approval and lease before the account and its provider credentials go.
   if (kept.runs.length) await client.query(`update run_publications set status='blocked',"errorCode"='issue_unavailable',
@@ -304,10 +311,10 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
       where "runId"=any($1::uuid[]) and "userId"=$2 and status in ('pending','approved')`, [kept.runs, userId])
   }
   await revokeRetainedFactoryState(client, userId, kept.factoryTasks)
-  if (kept.events.length) await client.query(`update coordinator_events set
-    "botId"=case when "botId" in (select id from bots where "ownerId"=$1 and not (id=any($3::uuid[]))) then null else "botId" end,
+  if (kept.events.length) await querySql(client, sql`update coordinator_events set
+    "botId"=case when "botId" in (select id from ${bots} where "ownerId"=${userId} and not (id=any(${sql.param(kept.bots)}::uuid[]))) then null else "botId" end,
     "deliveredAt"=coalesce("deliveredAt",now()),"wakeLeaseUntil"=null
-    where id=any($2::uuid[]) and "userId"=$1`, [userId, kept.events, kept.bots])
+    where id=any(${sql.param(kept.events)}::uuid[]) and "userId"=${userId}`)
   // Subject grants end with the account; private retained source rows never
   // become shared or readable by an administrator through this cleanup.
   if (await localResourceAcl(client)) {
@@ -318,12 +325,12 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
   for (const workspaceId of plan.solo) await drizzle(client).execute(workspacePublicationErasure(workspaceId))
   const statements = await deletionStatements(client, userId, plan, kept)
   // Complete child deletes before attempting their execution/task parents.
-  const parentOrder = ['factory_tasks', 'agent_runs', 'agents', 'bots', 'device_repos', 'devices', 'issues']
+  const parentOrder = ['factory_tasks', agentRunsTable, 'agents', botsTable, 'device_repos', 'devices', issuesTable]
   await runToFixpoint(client, statements.filter(statement => !parentOrder.includes(statement.table)))
   await runToFixpoint(client, statements.filter(statement => parentOrder.includes(statement.table))
     .sort((left, right) => parentOrder.indexOf(left.table) - parentOrder.indexOf(right.table)))
   // As when a member leaves (releaseDepartingMember): paused until an admin takes the bot over, now with no owner (「待接管」).
-  if (kept.bots.length) await client.query('update bots set "ownerId" = null, "archivedAt" = coalesce("archivedAt", now()), "updatedAt" = now() where id = any($1::uuid[])', [kept.bots])
+  if (kept.bots.length) await querySql(client, sql`update ${bots} set "ownerId" = null, "archivedAt" = coalesce("archivedAt", now()), "updatedAt" = now() where id = any(${sql.param(kept.bots)}::uuid[])`)
   // A workspace only they belong to goes with them: every row keyed by it, whoever wrote it.
   for (const workspaceId of plan.solo) await deleteWorkspaceRows(client, workspaceId)
   await client.query('delete from "user" where id=$1', [userId])
@@ -363,8 +370,8 @@ export async function deletionStatements(client: Pick<PoolClient, 'query'>, user
   for (const { table, column } of ownedTables) {
     const rows = ownedRows(table, column)
     // Run.mailboxId is NO ACTION while mailbox.latestRunId is SET NULL.
-    if (table === 'session_mailboxes' && ownerColumn.has('agent_runs')) continue
-    if (table === 'agent_runs' && ownerColumn.has('session_mailboxes')) {
+    if (table === 'session_mailboxes' && ownerColumn.has(agentRunsTable)) continue
+    if (table === agentRunsTable && ownerColumn.has('session_mailboxes')) {
       const mailbox = ownedRows('session_mailboxes', ownerColumn.get('session_mailboxes')!)
       statements.push({ table, values: [...rows.values, keptRows.mailboxes],
         text: `with removed_mailboxes as (delete from session_mailboxes where ${mailbox.where.replaceAll('$2', '$3')} returning id)
@@ -378,7 +385,7 @@ export async function deletionStatements(client: Pick<PoolClient, 'query'>, user
     { table: 'issue_documents', values: [userId, kept], text: 'delete from issue_documents where "userId" = $1 and not ("issueId" = any($2::uuid[]))' },
     { table: 'issue_versions', values: [userId, kept], text: 'delete from issue_versions where "userId" = $1 and not ("issueId" = any($2::uuid[]))' },
     { table: 'issue_members', values: [userId, kept], text: 'delete from issue_members where ("userId" = $1 and not ("issueId" = any($2::uuid[]))) or "memberId" = $1' },
-    { table: 'issues', values: [userId, kept], text: 'delete from issues where "userId" = $1 and not (id = any($2::uuid[]))' },
+    { table: issuesTable, values: [userId, kept], text: `delete from ${quoteIdent(issuesTable)} where "userId" = $1 and not (id = any($2::uuid[]))` },
     // Public links the person made to a kept thread's files close with their account.
     { table: 'artifact_shares', values: [userId], text: 'delete from artifact_shares where "createdBy" = $1' },
     { table: 'run_capture_shares', values: [userId], text: 'delete from run_capture_shares where "createdBy" = $1' },

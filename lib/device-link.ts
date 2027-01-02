@@ -278,22 +278,22 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
  */
 export async function deviceWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; goalTokenId?: string; inputTokenId?: string; queued?: boolean } = {}): Promise<{ commands: RunCommand[]; queuedRuns: string[] }> {
   const skipUuids = skip.filter(id => z.uuid().safeParse(id).success)
-  const takenBackExpr = takenBackSql('"agent_runs"')
+  const takenBackCondition = sql`(${agentRuns.leaseExpiresAt}<=now() AND ${agentRuns.leaseExpiresAt}>now()-interval '${sql.raw(TAKEN_BACK_WINDOW)}' AND (${agentRuns.status} IN ('preparing','running','paused','waiting_input','finishing') OR ${agentRuns.stopReason}='device_lost'))`
   const rows = await db
     .select({ id: agentRuns.id, status: agentRuns.status, stopRequestedAt: agentRuns.stopRequestedAt,
       inputs: sql<typeof agentRuns.$inferSelect.inputRequests>`CASE WHEN ${agentRuns.deviceTokenId}=${options.inputTokenId ?? null}
         AND ${agentRuns.leaseExpiresAt}>now() AND ${agentRuns.deletedAt} IS NULL AND ${agentRuns.status} IN ('running','waiting_input')
         THEN ${agentRuns.inputRequests} END`,
-      takenBack: sql<boolean>`${sql.raw(takenBackExpr)}` })
+      takenBack: sql<boolean>`${takenBackCondition}` })
     .from(agentRuns)
     .where(and(
       eq(agentRuns.deviceId, deviceId),
       skipUuids.length ? notInArray(agentRuns.id, skipUuids) : undefined,
-      or(inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), sql.raw(takenBackExpr)),
+      or(inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), takenBackCondition),
       sql`(${agentRuns.status} <> 'queued' OR ${agentRuns.deletedAt} IS NULL)`,
     ))
     .orderBy(
-      sql`CASE WHEN ${agentRuns.stopRequestedAt} IS NOT NULL OR ${sql.raw(takenBackExpr)} THEN 0 WHEN ${agentRuns.status} IN ('preparing','running','paused','waiting_input','finishing') THEN 1 ELSE 2 END`,
+      sql`CASE WHEN ${agentRuns.stopRequestedAt} IS NOT NULL OR ${takenBackCondition} THEN 0 WHEN ${agentRuns.status} IN ('preparing','running','paused','waiting_input','finishing') THEN 1 ELSE 2 END`,
       asc(agentRuns.createdAt),
     )
     .limit(DEVICE_WORK_RUN_LIMIT)
@@ -311,15 +311,15 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
     .select({ id: runMessages.id, runId: runMessages.runId, text: runMessages.text, origin: runMessages.origin,
       fileContext: runMessages.fileContext,
       review: sql<ReviewSource & { input: unknown } | null>`review.feedback`,
-      steer: sql<boolean>`EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id="run_messages".id AND e."userId"="run_messages"."userId" AND e.payload#>>'{threadSubmission,delivery}'='steer')`,
-      control: sql<Record<string, unknown> | null>`(SELECT e.payload->'threadSubmission'->'control' FROM coordinator_events e WHERE e.id="run_messages".id AND e."userId"="run_messages"."userId" LIMIT 1)` })
+      steer: sql<boolean>`EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=${runMessages.id} AND e."userId"=${runMessages.userId} AND e.payload#>>'{threadSubmission,delivery}'='steer')`,
+      control: sql<Record<string, unknown> | null>`(SELECT e.payload->'threadSubmission'->'control' FROM coordinator_events e WHERE e.id=${runMessages.id} AND e."userId"=${runMessages.userId} LIMIT 1)` })
     .from(runMessages)
     // Start with the live runs' indexed bindings and boards. Only the accepted
     // delivery receipt identifies a review, never the display text.
     .leftJoin(sql`(SELECT r.id AS "runId", r."userId", b.receipt#>>'{delivery,id}' AS "messageId",
         jsonb_build_object('input',b.input,'snapshotId',b."snapshotId",'repositoryKey',board."repositoryKey",
           'revision',s.snapshot->'revision') AS feedback
-      FROM coding_workspace_bindings binding JOIN agent_runs r ON r.id=binding."runId" AND r."userId"=binding."ownerId"
+      FROM coding_workspace_bindings binding JOIN ${agentRuns} r ON r.id=binding."runId" AND r."userId"=binding."ownerId"
       JOIN coding_workspace_review_boards board ON board."workspaceId"=binding."workspaceId"
         AND board."taskId"=r."issueId" AND board."repositoryKey"=binding."repositoryKey"
       JOIN coding_workspace_review_batches b ON b."boardId"=board.id AND b."userId"=r."userId"
@@ -385,8 +385,11 @@ async function deliveredReferences(messages: { id: string; runId: string | null;
   const resolved = new Map<string, Awaited<ReturnType<typeof import('./message-references').resolveMessageReferences>>>()
   if (!owned.length) return resolved
   const ownedById = new Map(owned.map(message => [message.id, message]))
-  const { rows } = await pool.query<{ id: string; userId: string; workspaceId: string | null }>(
-    'SELECT m.id, r."userId", r."workspaceId" FROM run_messages m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."userId" WHERE m.id=ANY($1::uuid[])', [owned.map(message => message.id)])
+  const rows = await db
+    .select({ id: runMessages.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId })
+    .from(runMessages)
+    .innerJoin(agentRuns, and(eq(agentRuns.id, runMessages.runId), eq(agentRuns.userId, runMessages.userId)))
+    .where(inArray(runMessages.id, owned.map(message => message.id)))
   const groups = new Map<string, { reader: { userId: string; workspaceId: string }; items: { id: string; text: string }[] }>()
   for (const row of rows) {
     const message = ownedById.get(row.id)
@@ -414,10 +417,10 @@ async function deliveredReferences(messages: { id: string; runId: string | null;
 /** Marks messages the agent now holds; called by the daemon's ack. */
 export async function ackCommands(deviceId: string, delivered: readonly string[], refusedSteers: readonly string[] = []): Promise<void> {
   if (refusedSteers.length) {
-    const refused = await pool.query<{ runId: string }>(`UPDATE run_messages m SET failure='threadDeliveryUnavailable'
-      FROM agent_runs r,coordinator_events e WHERE m.id=ANY($2::uuid[]) AND m."runId"=r.id AND r."deviceId"=$1
+    const refused = await db.execute<{ runId: string }>(sql`UPDATE ${runMessages} m SET failure='threadDeliveryUnavailable'
+      FROM ${agentRuns} r,coordinator_events e WHERE m.id=ANY(${sql.param([...refusedSteers])}::uuid[]) AND m."runId"=r.id AND r."deviceId"=${deviceId}
         AND r."userId"=m."userId" AND e.id=m.id AND e."userId"=m."userId" AND e.payload#>>'{threadSubmission,delivery}'='steer'
-        AND m."deliveredAt" IS NULL AND m.failure IS NULL RETURNING m."runId"`, [deviceId, refusedSteers])
+        AND m."deliveredAt" IS NULL AND m.failure IS NULL RETURNING m."runId"`)
     const { runChanged } = await import('./live/panels')
     for (const runId of new Set(refused.rows.map(row => row.runId))) await runChanged(pool, runId)
   }

@@ -1,4 +1,7 @@
+import { sql } from 'drizzle-orm'
 import type { Pool, PoolClient } from 'pg'
+import { agentRuns } from '@/lib/db/schema'
+import { querySql } from '@/lib/primitives/pg-sql'
 import { lockCliRunPolicy, cliPolicyGuard, policyMemberships, realCliMembershipGuard, type CliMembershipGuard } from './policy-store'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { runChanged } from '@/lib/live/panels'
@@ -13,7 +16,8 @@ export class AgentToolApprovalStore {
   /** Locks the run before every state mutation so stop, lease and ownership are checked. */
   private async transaction<T>(runId: string, userId: string, work: (client: PoolClient) => Promise<T>, allowPaused = false, liveness?: { deviceId: string; revision: string }, guard = cliPolicyGuard(runId,userId,this.membership)): Promise<T> {
     const result = await writeTransaction<{ unavailable: ApprovalUnavailable } | { value: T }>(this.pool, async client => {
-      const run = await client.query(`SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND status=ANY($3::text[]) AND "stopRequestedAt" IS NULL AND "leaseExpiresAt">now() FOR UPDATE`, [runId, userId, ['preparing','running','waiting_input', ...(allowPaused ? ['paused'] : [])]])
+      const statuses = ['preparing','running','waiting_input', ...(allowPaused ? ['paused'] : [])]
+      const run = await querySql(client, sql`SELECT id FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId} AND status=ANY(${sql.param(statuses)}::text[]) AND "stopRequestedAt" IS NULL AND "leaseExpiresAt">now() FOR UPDATE`)
       if (!run.rowCount) {
         const reason = liveness ? await this.revocationReason(client, runId, userId, liveness.deviceId) : undefined
         if (!reason || !liveness || (await lockCliRunPolicy(client,runId,userId)).revision !== liveness.revision) throw new ApprovalUnavailable()
@@ -30,9 +34,9 @@ export class AgentToolApprovalStore {
   private async revocationReason(client: PoolClient, runId: string, userId: string, deviceId: string): Promise<'device_lost' | undefined> {
     // Lock the exact owned device/run before reading host records, including
     // after a lock wait. transaction() then checks the policy/member fence.
-    const { rows: [run] } = await client.query(`SELECT "stopRequestedAt", "leaseExpiresAt"<=now() AS expired
-      FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3
-        AND status=ANY($4::text[]) FOR UPDATE`, [runId,userId,deviceId,['preparing','running','waiting_input','paused']])
+    const { rows: [run] } = await querySql<{ stopRequestedAt: Date | null; expired: boolean }>(client, sql`SELECT "stopRequestedAt", "leaseExpiresAt"<=now() AS expired
+      FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId} AND "deviceId"=${deviceId}
+        AND status=ANY(${sql.param(['preparing','running','waiting_input','paused'])}::text[]) FOR UPDATE`)
     if (!run) return
     if (!run.stopRequestedAt) return run.expired ? 'device_lost' : undefined
     // A stop flag alone also covers the person's Stop. Only the current
@@ -57,7 +61,7 @@ export class AgentToolApprovalStore {
     // lease and COMMIT without resolving the same policy a second time.
     let current: Awaited<ReturnType<typeof lockCliRunPolicy>> | undefined
     return this.transaction(runId, actor.userId, async client => {
-      const owned = await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "deviceId"=$2',[runId,actor.deviceId])
+      const owned = await querySql(client, sql`SELECT id FROM ${agentRuns} WHERE id=${runId} AND "deviceId"=${actor.deviceId}`)
       if (!owned.rowCount) throw new ApprovalUnavailable()
       current = await lockCliRunPolicy(client,runId,actor.userId)
       if (revision && current.revision !== revision) throw new ApprovalUnavailable()
@@ -72,16 +76,16 @@ export class AgentToolApprovalStore {
     return this.transaction(runId, actor.userId, async client => {
       // The existing desktop control lease expires without a new timer. A
       // liveness poll restores the held session once that lease has expired.
-      const current = await client.query('SELECT status FROM agent_runs WHERE id=$1 AND "deviceId"=$2', [runId, actor.deviceId])
+      const current = await querySql<{ status: string }>(client, sql`SELECT status FROM ${agentRuns} WHERE id=${runId} AND "deviceId"=${actor.deviceId}`)
       if (current.rows[0]?.status === 'paused') {
-        const resumed = await client.query(`UPDATE agent_runs r SET status=COALESCE(r."resumeStatus",'running'),"resumeStatus"=NULL,"pauseReason"=NULL,"updatedAt"=now()
+        const resumed = await querySql(client, sql`UPDATE ${agentRuns} r SET status=COALESCE(r."resumeStatus",'running'),"resumeStatus"=NULL,"pauseReason"=NULL,"updatedAt"=now()
         FROM computer_run_bindings b JOIN bot_desktops d ON d."botId"=b."botId" AND d."ownerId"=b."ownerId" AND d."workspaceId"=b."workspaceId"
-        WHERE r.id=$1 AND b."runId"=r.id AND b."ownerId"=r."userId" AND r.status='paused' AND r."pauseReason"='human_control'
-          AND (d.control<>'user' OR d."controlUntil" IS NULL OR d."controlUntil"<=now()) RETURNING r.id`, [runId])
+        WHERE r.id=${runId} AND b."runId"=r.id AND b."ownerId"=r."userId" AND r.status='paused' AND r."pauseReason"='human_control'
+          AND (d.control<>'user' OR d."controlUntil" IS NULL OR d."controlUntil"<=now()) RETURNING r.id`)
         if (resumed.rowCount) { await runListChanged(client, runId); await runChanged(client, runId) }
       }
       const row = current.rows[0]?.status === 'paused'
-        ? await client.query('SELECT status FROM agent_runs WHERE id=$1 AND "deviceId"=$2', [runId, actor.deviceId])
+        ? await querySql<{ status: string }>(client, sql`SELECT status FROM ${agentRuns} WHERE id=${runId} AND "deviceId"=${actor.deviceId}`)
         : current
       if (!row.rowCount) throw new ApprovalUnavailable()
       return { live: (await lockCliRunPolicy(client, runId, actor.userId)).revision === revision, paused: row.rows[0].status === 'paused' }

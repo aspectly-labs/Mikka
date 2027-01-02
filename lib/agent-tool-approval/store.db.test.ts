@@ -219,7 +219,7 @@ test('human control preserves the existing lease, then expires through the exist
     const client = await pool.connect()
     return new Proxy(client, { get(target, key) {
       if (key === 'query') return (...args: unknown[]) => {
-        if (String(args[0]).startsWith('SELECT status FROM agent_runs')) statusReads++
+        if (/^SELECT status FROM "?agent_runs"?/.test(String(args[0]))) statusReads++
         return Reflect.apply(target.query, target, args)
       }
       const value = Reflect.get(target, key, target)
@@ -280,7 +280,7 @@ test('policy distribution resolves each fresh request once under the original tr
     assert.equal(resolutions,1,'each fresh request must resolve its locked policy once')
     assert.equal(statements[0],'BEGIN')
     assert.equal(statements.at(-1),'COMMIT')
-    assert.equal(statements.filter(sql => sql.startsWith('SELECT id FROM agent_runs') && sql.includes('FOR UPDATE')).length,1)
+    assert.equal(statements.filter(sql => /^SELECT id FROM "?agent_runs"?/.test(sql) && sql.includes('FOR UPDATE')).length,1)
   }
 })
 

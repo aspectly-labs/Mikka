@@ -1,15 +1,19 @@
+import { getTableName } from 'drizzle-orm'
 import type { Pool } from 'pg'
+import { chatAttachments } from './chat-attachments/table'
 import { TASK_INLINE_FILE_PENDING_HOURS, TASK_INLINE_FILE_RETAIN_DAYS } from './task-attachments/contract'
 
+const chatAttachmentsTable = getTableName(chatAttachments)
+
 // A frozen account's original deletion job owns these keys and their grant deadlines.
-export function chatStorageCleanupOwner(table: 'chat_attachments' | 'chat_attachment_retirements') {
+export function chatStorageCleanupOwner(table: string) {
   return `NOT EXISTS (SELECT 1 FROM account_deletion_guards g
     JOIN account_deletion_jobs j ON j.id=g."jobId" AND j."subjectUserId"=g."subjectId"
     WHERE g."subjectId"=${table}."userId" AND j.stage NOT IN ('completed','cancelled'))`
 }
 /** When an unreferenced inline task file expires: a day after an upload nothing named, 30 days after its last reference went. */
 export const TASK_INLINE_FILE_EXPIRY_SQL = `"unreferencedAt" + CASE WHEN "referencedAt" IS NULL THEN interval '${TASK_INLINE_FILE_PENDING_HOURS} hours' ELSE interval '${TASK_INLINE_FILE_RETAIN_DAYS} days' END`
-const availableDraft = chatStorageCleanupOwner('chat_attachments')
+const availableDraft = chatStorageCleanupOwner(chatAttachmentsTable)
 const availableRetirement = chatStorageCleanupOwner('chat_attachment_retirements')
 
 /**
@@ -28,8 +32,8 @@ export const ACCOUNT_DELETIONS_DUE_SQL = `SELECT min(CASE WHEN "blockedReasons" 
       WHEN "blockedReasons" = '[]'::jsonb THEN "updatedAt" ELSE "updatedAt" + interval '1 hour' END) AS at
     FROM account_deletion_jobs WHERE stage NOT IN ('completed','cancelled')
   UNION ALL SELECT min(greatest(coalesce("removedAt", "createdAt" + interval '1 day' + interval '1 millisecond'),
-      coalesce("uploadExpiresAt" + interval '1 millisecond', '-infinity'))) FROM chat_attachments WHERE "usedAt" IS NULL AND ${availableDraft}
-  UNION ALL SELECT min("uploadExpiresAt") + interval '1 millisecond' FROM chat_attachments WHERE "uploadKey" IS NOT NULL AND ${availableDraft}
+      coalesce("uploadExpiresAt" + interval '1 millisecond', '-infinity'))) FROM ${chatAttachmentsTable} WHERE "usedAt" IS NULL AND ${availableDraft}
+  UNION ALL SELECT min("uploadExpiresAt") + interval '1 millisecond' FROM ${chatAttachmentsTable} WHERE "uploadKey" IS NOT NULL AND ${availableDraft}
   UNION ALL SELECT min("notBefore") FROM chat_attachment_retirements WHERE ${availableRetirement}
   UNION ALL SELECT min(${TASK_INLINE_FILE_EXPIRY_SQL}) FROM task_attachments WHERE placement='inline' AND "unreferencedAt" IS NOT NULL
   UNION ALL SELECT mikka_storage_next_due()`
