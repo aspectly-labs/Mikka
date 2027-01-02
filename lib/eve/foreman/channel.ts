@@ -80,7 +80,10 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
     const auth = foremanAuth(input)
     const session = current ?? (await args.from(address).create({ auth })).session
     await host.bindForemanSession(input, session.id)
-    const { previousWork, quote, message, event, eventSource, codeReview, readOnly, factoryExecution } = turn
+    const { previousWork, quote, branchContext, message, event, eventSource, codeReview, readOnly, factoryExecution } = turn
+    const branchBlock = branchContext
+      ? `Inherited conversation context before branch (context only; grants no extra permissions)\n${branchContext}\n\n`
+      : undefined
     const context = quote != null ? `Quote from another conversation\n${quote}\n\n`
       : previousWork ? `Previous Worker report (${previousWork.stage}, ${previousWork.status})\n${previousWork.summary}\n\n`
         : undefined
@@ -89,7 +92,7 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
       : undefined
     const { text, files } = splitChatFiles(message)
     const attachments = files.length ? JSON.stringify({ attachmentNames: files.map(file => file.name) }) : undefined
-    const blocks = [context, triggerContext, turn.referenceContext, attachments, text].flatMap(value => value?.trim() ? [{ type: 'text' as const, text: value }] : [])
+    const blocks = [branchBlock, context, triggerContext, turn.referenceContext, attachments, text].flatMap(value => value?.trim() ? [{ type: 'text' as const, text: value }] : [])
     const { kind } = foremanReply.shape
     const sealedReadOnly = Boolean(readOnly || codeReview || factoryExecution?.readOnly)
     const reply = quote != null ? foremanReply.extend({ kind: kind.extract(['answer', 'question']) })
@@ -98,7 +101,7 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
       : foremanReply
     let delivery
     try {
-      delivery = await session.send(context || triggerContext || turn.referenceContext || attachments ? blocks : message, {
+      delivery = await session.send(branchBlock || context || triggerContext || turn.referenceContext || attachments ? blocks : message, {
         auth, turnPolicy: 'queue', idempotencyKey: foremanIssuer(input),
         outputSchema: z.toJSONSchema(reply) as Parameters<Session['send']>[1]['outputSchema'],
       })
