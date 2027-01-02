@@ -726,6 +726,28 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
       await assertUnbound(f)
     })
 
+    await t.test('standalone Factory runs with host-frozen projectExecution retain historical bindings while conflicting projectExecution fails closed', async () => {
+      const f = await fixture({ task: false })
+      await stopWithoutLiveToken(f)
+      for (const conflicting of [
+        { executionIdentity: { workspaceId: f.where.id }, projectExecution: { workspaceId: f.where.id, repositoryKey: remoteKey('https://github.com/mikka-fixtures/another.git') } },
+        { executionIdentity: { workspaceId: f.where.id }, projectExecution: { workspaceId: otherWorkspace.id, repositoryKey: remoteKey(remote) } },
+      ]) {
+        await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.runId, conflicting])
+        await assert.rejects(() => ensureScope(f), code('workspace_not_found'))
+        await assertUnbound(f)
+      }
+      await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.runId, {
+        executionIdentity: { workspaceId: f.where.id },
+        projectExecution: { workspaceId: f.where.id, repositoryKey: remoteKey(remote) },
+      }])
+      const scope = await ensureScope(f)
+      assert.equal(scope.identity.repositoryKey, remoteKey(remote))
+      assert.equal(scope.identity.workspaceId, f.where.id)
+      assert.equal(scope.identity.ownerId, f.person.id)
+      await assert.rejects(() => ensureScope(f, actor(member, f.where)), code('workspace_not_found'))
+    })
+
     await t.test('an unbound Run whose device was physically deleted cannot acquire history from a same-name replacement repository', async () => {
       const f = await fixture()
       await assertUnbound(f)

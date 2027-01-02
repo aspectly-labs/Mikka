@@ -6,7 +6,7 @@ import { db, pool, withDatabaseClient } from '@/lib/db'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { workspaceDb } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
-import { botDefaultOptions, repositoryAvailable } from '@/lib/workspace-admin/bots'
+import { botDefaultOptions, ensureWorkspaceRepositoriesSynced, repositoryAvailable } from '@/lib/workspace-admin/bots'
 import { workspaceListChanged } from '@/lib/live/lists'
 import { coordinatorBot } from '@/lib/coordinator/coordinator-bot'
 import { schedules } from '@/lib/schedules/runtime'
@@ -46,6 +46,7 @@ export async function saveReviewRepository(context: SettingsContext, raw: unknow
   // and must never nest inside a held Workspace lock.
   let coordinator: Awaited<ReturnType<typeof coordinatorBot>> | null = null
   if (input.enabled) {
+    await ensureWorkspaceRepositoriesSynced(context.workspaceId, context.userId, [input.repository])
     await workspaceDb.transaction(async tx => {
       await requireWorkspace(tx, context.workspaceId, context.userId, true, undefined, 'share')
       if (!await repositoryAvailable(context.workspaceId, input.repository)) throw new WorkspaceError('botDefaultRepositoryUnavailable')

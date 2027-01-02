@@ -62,6 +62,33 @@ export const automationSeams:AutomationSeams={
       if(!await repositoryAvailable(workspaceId,repository))throw new ScheduleError('scheduleRepositoryUnavailable',403)
     }
   },
+  async prepareRepositories(ownerId,workspaceId,repositories,task){
+    const targetRepos = [...repositories]
+    if (task) {
+      const [{ db }, { and, asc, eq, isNull }, { bots }, { botRepository }] = await Promise.all([
+        import('@/lib/db'), import('drizzle-orm'), import('@/lib/db/schema'), import('@/lib/bot-environment'),
+      ])
+      const botId = task.botId ?? null
+      const [bot] = botId
+        ? await db.select({ environmentId: bots.environmentId }).from(bots)
+          .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
+          .limit(1)
+        : await db.select({ environmentId: bots.environmentId }).from(bots)
+          .where(and(eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
+          .orderBy(asc(bots.createdAt))
+          .limit(1)
+      if (bot?.environmentId) {
+        const envRepo = await botRepository({ workspaceId, environmentId: bot.environmentId }).catch((error: unknown) => {
+          if (error instanceof ActionFailureError && error.code === 'botEnvironmentUnavailable') return null
+          throw error
+        })
+        if (envRepo) targetRepos.push(envRepo)
+      }
+    }
+    if (!targetRepos.length) return
+    const { ensureWorkspaceRepositoriesSynced } = await import('@/lib/workspace-admin/bots')
+    await ensureWorkspaceRepositoriesSynced(workspaceId, ownerId, targetRepos)
+  },
   /** Use the occurrence as the ordinary Foreman admission key on every retry. */
   async dispatch(input){
     const { withWorkspaceFactorJob } = await import('@/lib/enterprise/workspace-factor-job')

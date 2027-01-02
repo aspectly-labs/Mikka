@@ -544,7 +544,53 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [linked, deviceRepo])
       await assert.rejects(withActivitySession(peer, () => getThreadGitStatus(issue, linked), workspace), { code: 'runNotFound' })
       await assert.rejects(withActivitySession(owner, () => getThreadGitStatus(issue, solo), workspace), { code: 'runNotFound' })
-      await pool.query('DELETE FROM run_checkpoints WHERE "runId"=ANY($1::uuid[])', [[continued, peerRun, solo]])
+      const ownerSessionId = `activity-fixture:${owner}`
+      await pool.query('INSERT INTO "session"(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'1 hour\',now(),now()) ON CONFLICT (id) DO NOTHING',
+        [ownerSessionId, randomUUID(), owner])
+      try {
+        assert.equal(await withActivitySession(owner, () => getThreadGitStatus(issue, linked), workspace), null, 'authorized offline run with no frozen provenance returns null cleanly instead of 500')
+
+        const factoryRemote = 'https://github.com/mikka-fixture/factory-git-status.git'
+        const factoryRemoteKey = 'v2/github.com/mikka-fixture/factory-git-status'
+        const factoryDeviceRepo = randomUUID()
+        const factoryQueuedRun = randomUUID()
+        const factoryOfflineRun = randomUUID()
+        runIds.push(factoryQueuedRun, factoryOfflineRun)
+        await pool.query('INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch") VALUES($1,$2,$3,$4,$5,\'main\')',
+          [factoryDeviceRepo, owner, device, factoryRemoteKey, factoryRemote])
+        const factoryDefinition = {
+          executionIdentity: { workspaceId: workspace },
+          projectExecution: { version: 1, workspaceId: workspace, repositoryKey: factoryRemoteKey, baseBranch: 'main' },
+        }
+        const queuedThread = await admitWorkThread(db, { workspaceId: workspace, ownerId: owner, issueId: null, botId: bot, environmentId: null })
+        const offlineThread = await admitWorkThread(db, { workspaceId: workspace, ownerId: owner, issueId: null, botId: bot, environmentId: null })
+        await pool.query(
+          `INSERT INTO agent_runs(id,"userId","agentId","botId","deviceId","deviceRepoId",status,"agentDefinition","workspaceId",thread_id)
+           VALUES($1,$2,$3,$4,$5,$6,'queued',$7::jsonb,$8,$9),($10,$2,$3,$4,$5,$6,'succeeded',$7::jsonb,$8,$11)`,
+          [factoryQueuedRun, owner, agent, bot, device, factoryDeviceRepo, JSON.stringify(factoryDefinition), workspace, queuedThread, factoryOfflineRun, offlineThread],
+        )
+        assert.equal(await withActivitySession(owner, () => getThreadGitStatus(null, factoryQueuedRun), workspace), null, 'pre-checkout queued Factory run returns null without throwing or binding')
+        assert.equal((await pool.query('SELECT 1 FROM coding_workspace_bindings WHERE "runId"=$1', [factoryQueuedRun])).rowCount, 0)
+        await pool.query('UPDATE agent_runs SET status=\'preparing\' WHERE id=$1', [factoryQueuedRun])
+        assert.equal(await withActivitySession(owner, () => getThreadGitStatus(null, factoryQueuedRun), workspace), null, 'pre-checkout preparing Factory run returns null without throwing')
+
+        const offlineStatus = await withActivitySession(owner, () => getThreadGitStatus(null, factoryOfflineRun), workspace)
+        assert.ok(offlineStatus && offlineStatus.ok === true && offlineStatus.availability === 'offline' && 'frozen' in offlineStatus && offlineStatus.frozen === true, 'offline standalone Factory run with projectExecution returns frozen Git status')
+        assert.equal(offlineStatus.identity.repositoryKey, factoryRemoteKey)
+        await assert.rejects(withActivitySession(peer, () => getThreadGitStatus(null, factoryOfflineRun), workspace), { code: 'runNotFound' })
+        await assert.rejects(withActivitySession(outsider, () => getThreadGitStatus(null, factoryOfflineRun), workspace), { code: 'runNotFound' })
+        await assert.rejects(withActivitySession(owner, () => getThreadGitStatus(null, factoryOfflineRun), personalWorkspace), { code: 'runNotFound' })
+
+        await pool.query('DELETE FROM "session" WHERE id=$1', [ownerSessionId])
+        await assert.rejects(
+          withActivitySession(owner, () => getThreadGitStatus(null, factoryOfflineRun), workspace),
+          { code: 'workspace_not_found' },
+          'revoked session still fails closed instead of returning null',
+        )
+      } finally {
+        await pool.query('DELETE FROM "session" WHERE id=$1', [ownerSessionId])
+        await pool.query('DELETE FROM run_checkpoints WHERE "runId"=ANY($1::uuid[])', [[continued, peerRun, solo]])
+      }
     })
     await t.test('a cyclic thread returns no checkpoint or turn content', async () => {
       const first = randomUUID(), second = randomUUID()

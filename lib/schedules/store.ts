@@ -9,7 +9,7 @@ import type { ComposioAutomationEvent } from './composio-events'
 import type { GitHubAutomationEvent } from './github-events'
 import type { LinearAutomationEvent } from './linear-events'
 import type { SlackAutomationEvent } from './slack-events'
-import { checkTriggerPermissions, describeOccurrenceTrigger, evaluateRunWhen } from './trigger-eval'
+import { checkTriggerPermissions, describeOccurrenceTrigger, evaluateRunWhen, prepareCommandRepositories } from './trigger-eval'
 import { nextTime } from './time'
 import { botChatChanged } from '../live/chats'
 import { observePoolCommits } from '../db/commit-effects'
@@ -136,6 +136,7 @@ export class ScheduleStore {
     const parsed = commandSchema.safeParse(raw)
     if (!parsed.success) throw new ScheduleError('invalidScheduleCommand', 400)
     const cmd = parsed.data
+    if (!existing) await prepareCommandRepositories(this.pool, this.automation, actor, cmd)
     const host = this.getHost()
     if (cmd.action === 'duplicate') return duplicateSchedule(host, actor, cmd)
     return this.workspace(actor.ownerId, actor.workspaceId, access => this.transaction(tx => this.runCommandInTx(host, tx, actor, access, cmd), existing))

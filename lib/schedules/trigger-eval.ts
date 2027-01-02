@@ -1,10 +1,40 @@
-import { ScheduleError, type ComposioEventTrigger, type Definition, type EventTrigger } from './contract'
+import type { Pool } from 'pg'
+import { definitionSchema, ScheduleError, type Actor, type Command, type ComposioEventTrigger, type Definition, type EventTrigger } from './contract'
 import { describeComposioEvent, resolveComposioTriggerAccount } from './composio-events'
 import { describeGitHubEvent } from './github-events'
 import { describeLinearEvent } from './linear-events'
 import { describeSlackEvent } from './slack-events'
 import type { AutomationSeams, DispatchInput, Occurrence, OccurrenceTrigger, Schedule } from './store-types'
 import { describeWebhook } from './webhook'
+
+const REPOSITORY_SYNC_ACTIONS = new Set(['create', 'update', 'resume', 'restore', 'run_now', 'duplicate'])
+
+/** Warms GitHub repository installation caches BEFORE ScheduleStore opens DB locks. */
+export async function prepareCommandRepositories(
+  pool: Pool,
+  automation: AutomationSeams,
+  actor: Actor,
+  cmd: Command,
+): Promise<void> {
+  if (!automation.prepareRepositories || !REPOSITORY_SYNC_ACTIONS.has(cmd.action)) return
+  const workspaceId = cmd.action === 'duplicate' ? (cmd.targetWorkspaceId ?? actor.workspaceId) : actor.workspaceId
+  if (!workspaceId) return
+  let def: Definition | null = null
+  if (cmd.action === 'create' || cmd.action === 'update') {
+    const parsed = definitionSchema.safeParse(cmd.definition)
+    if (!parsed.success) return
+    def = parsed.data
+  } else if ('scheduleId' in cmd && actor.workspaceId) {
+    const { rows: [row] } = await pool.query<{ definition: Definition }>(
+      'SELECT definition FROM user_schedules WHERE id=$1 AND workspace_id=$2::uuid',
+      [cmd.scheduleId, actor.workspaceId],
+    )
+    def = row?.definition ?? null
+  }
+  if (!def || def.task.kind !== 'dispatch_task') return
+  const repositories = [...new Set((def.events ?? []).flatMap(trigger => trigger.source === 'github' ? trigger.repositories : []))]
+  await automation.prepareRepositories(actor.ownerId, workspaceId, repositories, def.task)
+}
 
 export async function checkTriggerPermissions(
   automation: AutomationSeams,

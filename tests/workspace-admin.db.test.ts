@@ -612,6 +612,13 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     await assert.rejects(botAdmin.saveBotDefaults(admin, ws.id, { defaultModel: 'gpt-x' as never }))
     assert.deepEqual(await botAdmin.saveBotDefaults(admin, ws.id, { defaultModel: 'codex', defaultRepository: repo }), { defaultModel: 'codex', defaultRepository: repo })
     assert.deepEqual(await botAdmin.saveBotDefaults(admin, ws.id, { defaultRepository: null }), { defaultModel: 'codex', defaultRepository: null })
+    await pool.query(
+      `insert into workspace_repository_policies ("workspaceId",mode,"repositoryKeys",revision,"updatedBy") values ($1,'restricted',$2::jsonb,1,$3)`,
+      [ws.id, JSON.stringify(['v2/github.com/acme/only-allowed']), admin],
+    )
+    assert.deepEqual((await botAdmin.botDefaultOptions(ws.id)).repositories, [], 'restricted workspace policy filters installed bot default repositories')
+    await rejects(botAdmin.saveBotDefaults(admin, ws.id, { defaultRepository: repo }), 'botDefaultRepositoryUnavailable')
+    await pool.query('delete from workspace_repository_policies where "workspaceId"=$1', [ws.id])
     assert.deepEqual(await botAdmin.workspaceBotDefaults(other.id), { defaultModel: null, defaultRepository: null }, 'defaults are per workspace')
 
     const idle = await seedBot(pool, ws.id, admin, 'Idle')
