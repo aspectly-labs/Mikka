@@ -9,6 +9,7 @@ import { MACHINE_CHUNK_MS, machineLedgerLabel, machineListUsageMicroUsd, machine
 import { releaseGrant } from './sponsored-task'
 import type { TaskMachineGrant } from '../eve/cloudflare-task-connection'
 import { readCloudflareComputeMeter } from '../eve/cloudflare-task-bridge'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 const measurement = z.object({
   index: z.number().int().nonnegative(),
@@ -113,7 +114,10 @@ export async function reconcileCloudflareCompute(pool: Pick<Pool, 'query'>) {
   ) UPDATE hosted_usage u SET "machineComputeReviewAt"=clock_timestamp()+interval '30 seconds'
     FROM due WHERE u.id=due.id RETURNING u.id,u.state,u."machineCompute",u."holdMicroUsd"::int AS hold`)
   for (const receipt of rows) {
-    // boundary-fallback: external Cloudflare meter fetch failure for one hold defers to the 30s retry window without aborting batch reconciliation
-    await settleCloudflareReceipt(receipt, false).catch(() => undefined)
+    await bestEffortCleanup(
+      'cloud-computer.cloudflareBilling.settleReceipt',
+      () => settleCloudflareReceipt(receipt, false),
+      { receiptId: receipt.id },
+    )
   }
 }

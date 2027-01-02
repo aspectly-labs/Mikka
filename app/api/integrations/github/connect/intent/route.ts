@@ -3,6 +3,7 @@ import { createConnectIntent, loopbackStart, readConnectIntent } from '@/lib/git
 import { sameOriginMutationAllowed } from '@/lib/http-security'
 import { githubSessionRequired } from '../../repositories/request'
 import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeJson } from '@/lib/primitives/define-route'
+import { readJsonBodyResult } from '@/lib/primitives/http-body'
 
 /** The desktop app's Link GitHub: a one-time token naming the app's own account, for the browser it opens. */
 export const POST = defineRoute(
@@ -18,7 +19,10 @@ export const POST = defineRoute(
   async ({ request, session }) => {
     if (!sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true })) return routeJson({ error: 'originNotAllowed' }, 403)
     // A desktop app with a loopback return sends where to return and S256 of its own verifier; an older one sends nothing.
-    const body = await request.json().catch(() => null) as { loopback?: unknown } | null
+    const rawBody = await readJsonBodyResult(request)
+    const body = rawBody.ok && rawBody.value && typeof rawBody.value === 'object'
+      ? rawBody.value as { loopback?: unknown }
+      : null
     return routeJson(await createConnectIntent(pool, session.user.id, new Date(), loopbackStart(body?.loopback)))
   },
 )

@@ -10,6 +10,7 @@ import { maskFor, maskForRun, runSecretMasker } from '@/lib/secrets/runtime'
 import { runChanged } from '@/lib/live/panels'
 import { runListChanged } from '@/lib/live/lists'
 import { liveGoalDeviceClaim } from '@/lib/thread-goal-completion'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 
 /** States the daemon may report mid-run; the end comes through `/complete`. */
@@ -34,11 +35,13 @@ async function ownedRun(runId: string, caller: DeviceCaller): Promise<boolean> {
 
 async function settleEnvironmentPreparation(caller: DeviceCaller, runId: string, state: 'ready' | 'failed') {
   if (!caller.scopeDeviceId || !caller.scopeWorkspaceId) return
+  const workspaceId = caller.scopeWorkspaceId
   const { finishTaskEnvironmentPreparation } = await import('@/lib/project-resources/cloudflare-environment-snapshot')
-  await finishTaskEnvironmentPreparation(pool, { userId: caller.userId, workspaceId: caller.scopeWorkspaceId }, runId, caller.tokenId, state).catch(() => {
-    // boundary-fallback: auxiliary environment snapshot update in workspacePool must not fail run patch or live fan-out
-    return undefined
-  })
+  await bestEffortCleanup(
+    'runs.patch.finishEnvironmentPreparation',
+    () => finishTaskEnvironmentPreparation(pool, { userId: caller.userId, workspaceId }, runId, caller.tokenId, state),
+    { runId, state },
+  )
 }
 
 /** `PATCH /v1/runs/:runId`: the run's live state, session and worktree. */

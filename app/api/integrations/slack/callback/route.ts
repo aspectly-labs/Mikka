@@ -11,6 +11,7 @@ import { installPlatform, redeemSlackCode, SLACK_CALLBACK_PATH, SLACK_INSTALL_RE
 import { isSlackSettingsSection, SLACK_SETTINGS_RETURN_COOKIE } from '@/lib/slack/browser-return'
 import { acceptInstall, consumeInstall } from '@/lib/slack/installation-store'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 const slackStateSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 const slackCodeSchema = z
@@ -93,8 +94,9 @@ async function handle(request: Request) {
       back.searchParams.set('installation', 'connected')
       if (!returnsToSettings) back.searchParams.set('workspaceId', workspace)
     }
-  } catch {
-    /* The state is single-use. An installation conflict cannot overwrite a previous grant. */
+  } catch (error) {
+    // The state is single-use; an installation conflict cannot overwrite a previous grant.
+    console.warn('[integrations/slack] OAuth callback did not complete', safeErrorSummary(error))
   }
   return redirect()
 }

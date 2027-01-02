@@ -23,6 +23,7 @@ import { beginCloudflareEnvironmentBuild, failCloudflareEnvironmentBuild } from 
 import { MACHINE_CHUNK_MS, type MachineSize } from './machine-pricing'
 import { cancelQuietly, isTimestampLive, sha256Hex, validateHttpsWorkerOrigin, type SponsoredLifecycleState } from './machine-types'
 import { readEnv } from '@/lib/env/server'
+import { drainStream } from '@/lib/primitives/cleanup'
 import {
   applySponsoredDeadline,
   rebindSponsoredRepositoryAdmission,
@@ -35,9 +36,6 @@ import {
 
 const fixedWorker =
   'exec /usr/local/bin/node /opt/mikka/worker/packages/daemon/dist/cloud/cloud-worker.js --cloudflare-task'
-const drainStream = (stream: ReadableStream<Uint8Array>) =>
-  // boundary-fallback: Cloudflare task process stdout/stderr stream closes or aborts when worker exits
-  void stream.pipeTo(new WritableStream({ write() {} })).catch(() => {})
 
 type Handoff = {
   blueprint: BlueprintGrant
@@ -208,12 +206,12 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
       const signal = AbortSignal.timeout(60_000)
       const proc = await connection.spawn({ command: fixedWorker, workingDirectory: '/workspace', env: {}, stdin: true })
       if (!proc.stdin) throw unavailable()
-      drainStream(proc.stderr)
+      void drainStream(proc.stderr, 'cloud-computer.sponsored.stderr', { runId })
       const writer = proc.stdin.getWriter()
       await writer.write(new TextEncoder().encode(JSON.stringify({ runId, bootstrap: handoff.bootstrap })))
       await writer.close()
       await waitForSponsoredRegistration(proc.stdout, signal)
-      drainStream(proc.stdout)
+      void drainStream(proc.stdout, 'cloud-computer.sponsored.stdout', { runId })
       const registered = await pool.connect()
       try {
         const result = await finishThreadRegistration(registered, runId, handoff.leaseId, handoff.deviceId, handoff.tokenHash, handoff.registrationAt)
