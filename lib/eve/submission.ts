@@ -5,7 +5,10 @@ import type { MessageContent } from 'eve/channels'
 import type { Session } from 'eve/sessions'
 import { eveEventAuth, assertEveScope, type EveScope } from './scope'
 import { suggestionCardSchema } from '../suggestions/card'
+import { enterprisePrincipal } from '../enterprise/principal'
+import { tokenWorkspace } from '../tokens/principal'
 import { artifactQuoteSchema } from '../artifacts/quote'
+import { readArtifactContent } from '../artifacts/store-reads'
 import { browserNotesSchema } from '../browser/note'
 import { MESSAGE_MAX } from '../message-limits'
 import { userImageContent } from '../coordinator/user-attachments'
@@ -133,7 +136,7 @@ async function validateHostedSender(scope: EveScope, product: ProductContext) {
     throw new ActionFailureError('threadModelUnavailable')
 }
 
-export async function acceptEveMessage(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
+async function parseEveSubmission(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
   sessionId?: string, isGoalSession?: () => Promise<boolean>) {
   const parsed = eveProductContext.safeParse(context ?? {})
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
@@ -163,6 +166,13 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
     throw new ActionFailureError('validationGeneric')
   }
   if (product.retryLatest && !retry) throw new ActionFailureError('submissionConflict')
+  return { product, retry, input, planMode, taskCommand, isTask, objective }
+}
+
+export async function acceptEveMessage(scope: EveScope, message: MessageContent, context: unknown, request: Request, turnPolicy?: 'steer',
+  sessionId?: string, isGoalSession?: () => Promise<boolean>) {
+  const { product, retry, input, planMode, taskCommand, isTask, objective } =
+    await parseEveSubmission(scope, message, context, request, turnPolicy, sessionId, isGoalSession)
   const { text } = input
   const references = retry ? submissionReferences.parse(retry.payload) : product
   const { quote, notes, mentions } = references
@@ -177,6 +187,23 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   if (taskCommand && (!input.submissionId || retry?.payload.text !== text)) throw new SubmissionConflictError()
   await validateTaskSubmissionTargets(scope, product, isTask)
   const humanSessionId = await resolveHumanSessionId(request, scope.ownerId)
+  // Keep object storage outside the chat lock. A receipt can only authorize a replay.
+  const readReceipt = () => input.submissionId && personalSubmissionReceipt(db, scope.ownerId, scope.botId, input.submissionId)
+  const quoteReceipt = !retry && quote?.kind === 'text' && await readReceipt()
+  if (!retry && quote?.kind === 'text') {
+    const reader = {
+      id: scope.ownerId, [tokenWorkspace]: scope.workspaceId,
+      [enterprisePrincipal]: humanSessionId ? { kind: 'session' as const, sessionId: humanSessionId } : undefined,
+    }
+    if (quoteReceipt) {
+      await (await import('../task-workspace')).requireTaskWorkspace(reader, scope.workspaceId)
+    } else {
+      const source = await readArtifactContent(reader, quote.artifactId, quote.version, scope.botId)
+      if (!source || !quote.text.trim() || !source.content.replace(/\r\n?/g, '\n').includes(quote.text)) {
+        throw new ActionFailureError('referenceBroken')
+      }
+    }
+  }
   if ((taskCommand?.teamId || taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
   const expectedModelId = product.expectedModelId ?? (typeof retry?.payload.expectedModelId === 'string' ? retry.payload.expectedModelId : undefined)
   const threadRunSettings = retry?.original.payload.threadRunSettings
@@ -199,10 +226,12 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   async function recordMessage() {
     // Serialize receipt recovery and first reservation on the same Bot lock.
     // A replay never consults a later preference or reclaims a retry marker.
-    const prior = input.submissionId && await personalSubmissionReceipt(db, scope.ownerId, scope.botId, input.submissionId)
+    const prior = quoteReceipt || await readReceipt()
     if (prior) {
       if (scope.surface === 'web') options.expectedModelId ??= prior.expectedModelId
-      return record(db)
+      const replay = await record(db)
+      if (!replay.duplicate) throw new SubmissionConflictError()
+      return replay
     }
     if (scope.surface === 'web' && product.retryOf && !expectedModelId) {
       options.expectedModelId = null
