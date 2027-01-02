@@ -3330,7 +3330,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "46eac79125ad1a591420ed2cd373fd38e706f20f7d9a42ea68953e96877a409b"
+      "sourceHash": "bae9baa4bf6db4f3d8bdd5c31340d61a51f837fe483c4043010ff9e86395afff"
     },
     {
       "path": "/mikka/api/version",
