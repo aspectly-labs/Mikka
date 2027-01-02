@@ -1,23 +1,17 @@
 #!/usr/bin/env node
-// Ratcheted API route guard policy: every new route under app/api/**/route.ts must
+// Strict API route guard policy: every route under app/api/**/route.ts must
 // wrap its exported HTTP handlers in `defineRoute(spec, handler)` from
 // `@/lib/primitives/define-route` with explicit `auth`, `origin`, and `workspace`.
-// Legacy unguarded routes are pinned in `scripts/route-guard-baseline.json` so the
-// ceiling can only go down as routes migrate.
+// Permanently enforced at strict zero unguarded routes — no baseline file exists.
 //
-// Usage: node scripts/route-guard-policy.mjs                  check; exits 1 on violations
-//        node scripts/route-guard-policy.mjs --strict-ratchet also fail on stale lower baseline entries
-//        node scripts/route-guard-policy.mjs --write-baseline shrink baseline to remove migrated/deleted entries
-//        node scripts/route-guard-policy.mjs --base <ref>     also enforce diff-aware migration against <ref>
-//        node scripts/route-guard-policy.mjs --json           print scan + audit JSON
+// Usage: node scripts/route-guard-policy.mjs        check; exits 1 on violations
+//        node scripts/route-guard-policy.mjs --json print scan + audit JSON
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
-import { trustedPolicyBase } from './external-client-mock-policy.mjs'
 
-export const BASELINE_PATH = 'scripts/route-guard-baseline.json'
 export const DEFINE_ROUTE_MODULE = 'lib/primitives/define-route'
 export const HTTP_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'])
 export const VALID_AUTH = new Set([
@@ -344,359 +338,30 @@ export function scanApiRoutes(root = process.cwd()) {
   }
 }
 
-function validateBaselineSchema(baseline, label) {
+export function auditApiRoutes(scan) {
   const problems = []
-  if (!baseline || typeof baseline !== 'object') {
-    return [`${label}: must be a JSON object`]
-  }
-  if (baseline.version !== 1) {
-    problems.push(`${label}: expected version 1`)
-  }
-  if (!Number.isInteger(baseline.maxUnguardedRoutes) || baseline.maxUnguardedRoutes < 0) {
-    problems.push(`${label}: maxUnguardedRoutes must be a non-negative integer`)
-  }
-  if (!Array.isArray(baseline.legacyRoutes)) {
-    problems.push(`${label}: legacyRoutes must be an array`)
-    return problems
-  }
-  const seen = new Set()
-  for (let i = 0; i < baseline.legacyRoutes.length; i++) {
-    const entry = baseline.legacyRoutes[i]
-    if (typeof entry !== 'string' || !/^app\/api\/(?:.+\/)?route\.ts$/.test(entry)) {
-      problems.push(`${label}: invalid legacyRoutes entry ${JSON.stringify(entry)}`)
-      continue
-    }
-    if (seen.has(entry)) problems.push(`${label}: duplicate legacyRoutes entry ${entry}`)
-    seen.add(entry)
-    if (i > 0 && baseline.legacyRoutes[i - 1] > entry) {
-      problems.push(`${label}: legacyRoutes must be sorted (${baseline.legacyRoutes[i - 1]} > ${entry})`)
-    }
-  }
-  if (
-    Number.isInteger(baseline.maxUnguardedRoutes)
-    && baseline.maxUnguardedRoutes !== baseline.legacyRoutes.length
-  ) {
-    problems.push(
-      `${label}: maxUnguardedRoutes (${baseline.maxUnguardedRoutes}) must equal legacyRoutes.length (${baseline.legacyRoutes.length})`,
-    )
-  }
-  if (baseline.exemptRoutes !== undefined) {
-    if (!baseline.exemptRoutes || typeof baseline.exemptRoutes !== 'object' || Array.isArray(baseline.exemptRoutes)) {
-      problems.push(`${label}: exemptRoutes must be an object mapping legacy route paths to { reason }`)
-    } else {
-      for (const [file, entry] of Object.entries(baseline.exemptRoutes)) {
-        if (!seen.has(file)) {
-          problems.push(`${label}: exemptRoutes entry ${file} must also be an existing legacyRoutes entry`)
-        }
-        const reason = typeof entry === 'object' && entry !== null ? entry.reason : ''
-        if (typeof reason !== 'string' || reason.trim().length < 20) {
-          problems.push(`${label}: exemptRoutes entry ${file} requires a reason of at least 20 characters`)
-        }
-      }
-    }
-  }
-  return problems
-}
-
-export function findStaleBaselineEntries(scan, baseline) {
-  const byFile = new Map(scan.results.map(entry => [entry.file, entry]))
-  const stale = []
-  for (const file of baseline.legacyRoutes) {
-    const entry = byFile.get(file)
-    if (!entry) {
-      stale.push(
-        `${BASELINE_PATH}: stale entry ${file} no longer exists; remove it and lower maxUnguardedRoutes`,
-      )
-    } else if (entry.status === 'guarded') {
-      stale.push(
-        `${BASELINE_PATH}: stale entry ${file} is now guarded with defineRoute; remove it and lower maxUnguardedRoutes`,
-      )
-    }
-  }
-  return stale
-}
-
-export function buildShrunkRouteGuardBaseline(scan, baseline) {
-  const errors = validateBaselineSchema(baseline, BASELINE_PATH)
-  if (errors.length) return { baseline: null, errors }
-
-  const legacySet = new Set(baseline.legacyRoutes)
-  for (const entry of scan.invalid) {
-    errors.push(...entry.specErrors)
-  }
-  for (const entry of scan.unguarded) {
-    if (!legacySet.has(entry.file)) {
-      const methods = entry.unguardedMethods.length ? entry.unguardedMethods.join(', ') : 'no HTTP methods'
-      errors.push(
-        `${entry.file}: unguarded API route (${methods}) is not in ${BASELINE_PATH}; wrap exported handlers in defineRoute(...) from @/lib/primitives/define-route`,
-      )
-    }
-  }
-  if (errors.length) return { baseline: null, errors }
-
-  const byFile = new Map(scan.results.map(entry => [entry.file, entry]))
-  const nextLegacyRoutes = baseline.legacyRoutes
-    .filter(file => byFile.get(file)?.status === 'unguarded')
-    .sort()
-  const nextLegacySet = new Set(nextLegacyRoutes)
-  const nextBaseline = {
-    version: 1,
-    maxUnguardedRoutes: nextLegacyRoutes.length,
-  }
-  if (baseline.exemptRoutes) {
-    const keptExempt = Object.fromEntries(
-      Object.entries(baseline.exemptRoutes)
-        .filter(([file]) => nextLegacySet.has(file))
-        .sort(([a], [b]) => a.localeCompare(b)),
-    )
-    if (Object.keys(keptExempt).length > 0) {
-      nextBaseline.exemptRoutes = keptExempt
-    }
-  }
-  nextBaseline.legacyRoutes = nextLegacyRoutes
-  return { baseline: nextBaseline, errors: [] }
-}
-
-export function auditApiRoutes(scan, baseline, previous = baseline, options = {}) {
-  const problems = validateBaselineSchema(baseline, BASELINE_PATH)
-  if (problems.length) return problems
-
-  // Ratchet against trusted base: baseline ceiling and legacy list may only shrink.
-  if (previous && previous !== baseline) {
-    const prevSet = new Set(previous.legacyRoutes ?? [])
-    if (
-      Number.isInteger(previous.maxUnguardedRoutes)
-      && baseline.maxUnguardedRoutes > previous.maxUnguardedRoutes
-    ) {
-      problems.push(
-        `${BASELINE_PATH}: maxUnguardedRoutes increased from ${previous.maxUnguardedRoutes} to ${baseline.maxUnguardedRoutes}; the route-guard baseline may only shrink`,
-      )
-    }
-    for (const file of baseline.legacyRoutes) {
-      if (!prevSet.has(file)) {
-        problems.push(
-          `${BASELINE_PATH}: cannot add ${file} to legacyRoutes; new API routes must use defineRoute(...) from @/lib/primitives/define-route`,
-        )
-      }
-    }
-  }
-
-  const legacySet = new Set(baseline.legacyRoutes)
-  const exemptSet = new Set(Object.keys(baseline.exemptRoutes ?? {}))
-  const byFile = new Map(scan.results.map(entry => [entry.file, entry]))
-
   for (const entry of scan.invalid) {
     problems.push(...entry.specErrors)
   }
-
   for (const entry of scan.unguarded) {
-    if (!legacySet.has(entry.file)) {
-      const methods = entry.unguardedMethods.length ? entry.unguardedMethods.join(', ') : 'no HTTP methods'
-      problems.push(
-        `${entry.file}: unguarded API route (${methods}) is not in ${BASELINE_PATH}; wrap exported handlers in defineRoute(...) from @/lib/primitives/define-route`,
-      )
-    }
-  }
-
-  // Diff-aware Boy Scout rule: modifying any existing legacy unguarded route requires
-  // migrating it onto `defineRoute(...)` (unless explicitly exempted with a documented reason).
-  const modifiedRoutes = options.modifiedRoutes ?? []
-  for (const file of modifiedRoutes) {
-    const entry = byFile.get(file)
-    if (!entry || entry.status !== 'unguarded') continue
-    if (!legacySet.has(file) || exemptSet.has(file)) continue
     const methods = entry.unguardedMethods.length ? entry.unguardedMethods.join(', ') : 'no HTTP methods'
     problems.push(
-      `${file}: modified legacy unguarded API route (${methods}) must be migrated to defineRoute(...) from @/lib/primitives/define-route (or documented under exemptRoutes in ${BASELINE_PATH})`,
+      `${entry.file}: unguarded API route (${methods}); wrap exported handlers in defineRoute(...) from @/lib/primitives/define-route`,
     )
   }
-
-  const totalNonGuarded = scan.unguarded.length + scan.invalid.length
-  if (totalNonGuarded > baseline.maxUnguardedRoutes) {
-    problems.push(
-      `unguarded API route count (${totalNonGuarded}) exceeds ratchet ceiling maxUnguardedRoutes (${baseline.maxUnguardedRoutes})`,
-    )
-  }
-
-  // Only fail on stale lower baseline entries when --strict-ratchet is requested.
-  // Default CI allows unratcheted reductions so parallel migrating PRs do not
-  // all edit scripts/route-guard-baseline.json and serialize Mergify batches.
-  if (options.strictRatchet) {
-    problems.push(...findStaleBaselineEntries(scan, baseline))
-  }
-
   return problems
 }
 
-export function modifiedApiRoutes(root = process.cwd(), base) {
-  if (!base) return []
-  const git = (...args) =>
-    execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
-  let diffBase = base
-  try {
-    const common = git('merge-base', 'HEAD', base).trim()
-    if (common) diffBase = common
-  } catch {}
-  const changed = new Set()
-  try {
-    for (const file of git('diff', '--name-only', '--diff-filter=ACMR', '-z', diffBase, '--', 'app/api').split('\0')) {
-      if (file) changed.add(file)
-    }
-  } catch {}
-  try {
-    for (const file of git('ls-files', '--others', '--exclude-standard', '-z', '--', 'app/api').split('\0')) {
-      if (file) changed.add(file)
-    }
-  } catch {}
-  return [...changed]
-    .filter(file => /^app\/api\/(?:.+\/)?route\.ts$/.test(file) && existsSync(resolve(root, file)))
-    .sort()
-}
-
-export function resolveRatchetBase(root = process.cwd(), env = process.env, explicitBase = '') {
-  const git = (...args) =>
-    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
-  const hasCommit = ref => {
-    try {
-      git('rev-parse', '--verify', `${ref}^{commit}`)
-      return true
-    } catch {
-      return false
-    }
-  }
-  if (explicitBase) {
-    if (!hasCommit(explicitBase)) {
-      return { base: '', missingRequiredBase: true, reason: `cannot resolve --base ref "${explicitBase}"` }
-    }
-    const resolved = git('rev-parse', '--verify', `${explicitBase}^{commit}`)
-    // Use the common ancestor with HEAD so diverged target branches that migrated unrelated
-    // legacy routes do not trigger false baseline-addition errors on local `--base` checks.
-    let common = resolved
-    try {
-      const mergeBase = git('merge-base', 'HEAD', resolved)
-      if (mergeBase) common = mergeBase
-    } catch {}
-    return { base: common, missingRequiredBase: false }
-  }
-  const eventName = env.GITHUB_EVENT_NAME ?? ''
-  let eventBase = ''
-  if (env.GITHUB_EVENT_PATH) {
-    try {
-      const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'))
-      if (eventName === 'pull_request') eventBase = event.pull_request?.base?.sha ?? ''
-      else if (eventName === 'merge_group') eventBase = event.merge_group?.base_sha ?? ''
-      else if (eventName === 'push' && event.before && !/^0+$/.test(event.before)) eventBase = event.before
-    } catch {}
-  }
-
-  const requiresEventBase = eventName === 'pull_request' || eventName === 'merge_group'
-  if (eventBase) {
-    if (!hasCommit(eventBase)) {
-      try {
-        execFileSync('git', ['fetch', '--no-tags', '--depth=1', 'origin', eventBase], {
-          cwd: root,
-          stdio: 'ignore',
-        })
-      } catch {}
-    }
-    if (hasCommit(eventBase)) return { base: eventBase, missingRequiredBase: false }
-  }
-
-  const fallback = trustedPolicyBase(root)
-  if (fallback && hasCommit(fallback)) return { base: fallback, missingRequiredBase: false }
-  return {
-    base: '',
-    missingRequiredBase: requiresEventBase,
-    reason: requiresEventBase
-      ? `cannot resolve trusted base commit for ${eventName} event; failing closed so the route-guard ratchet cannot be bypassed`
-      : '',
-  }
-}
-
-export function parseBaseArg(argv) {
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--base') return argv[i + 1] ?? ''
-    if (argv[i].startsWith('--base=')) return argv[i].slice('--base='.length)
-  }
-  return ''
-}
-
-export function runRouteGuardPolicy(root = process.cwd(), env = process.env, options = {}) {
-  const baseline = JSON.parse(readFileSync(resolve(root, BASELINE_PATH), 'utf8'))
+export function runRouteGuardPolicy(root = process.cwd()) {
   const scan = scanApiRoutes(root)
-  const explicitBase = options.baseRef ?? ''
-  const strictRatchet = Boolean(options.strictRatchet)
-  const { base, missingRequiredBase, reason } = resolveRatchetBase(root, env, explicitBase)
-  if (missingRequiredBase) {
-    return {
-      scan,
-      baseline,
-      modified: [],
-      staleEntries: [],
-      problems: [`${BASELINE_PATH}: ${reason}`],
-    }
-  }
-  const existsInBase = base
-    && execFileSync('git', ['ls-tree', '--name-only', base, '--', BASELINE_PATH], {
-      cwd: root,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim()
-  const previous = existsInBase
-    ? JSON.parse(
-        execFileSync('git', ['show', `${base}:${BASELINE_PATH}`], {
-          cwd: root,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        }),
-      )
-    : baseline
-  const modified = base ? modifiedApiRoutes(root, base) : []
-  const problems = auditApiRoutes(scan, baseline, previous, { modifiedRoutes: modified, strictRatchet })
-  const staleEntries = validateBaselineSchema(baseline, BASELINE_PATH).length === 0
-    ? findStaleBaselineEntries(scan, baseline)
-    : []
-  return { scan, baseline, modified, staleEntries, problems }
+  return { scan, problems: auditApiRoutes(scan) }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const argv = process.argv.slice(2)
-  const baseRef = parseBaseArg(argv)
-  const strictRatchet = argv.includes('--strict-ratchet')
-
-  if (argv.includes('--write-baseline')) {
-    const baselineFile = resolve(process.cwd(), BASELINE_PATH)
-    if (!existsSync(baselineFile)) {
-      process.stderr.write(`[route-guard-policy] missing baseline at ${BASELINE_PATH}\n`)
-      process.exit(1)
-    }
-    const baseline = JSON.parse(readFileSync(baselineFile, 'utf8'))
-    const scan = scanApiRoutes()
-    const { baseline: nextBaseline, errors } = buildShrunkRouteGuardBaseline(scan, baseline)
-    if (errors.length) {
-      process.stderr.write(
-        `[route-guard-policy] refusing --write-baseline due to ${errors.length} problem(s):\n${errors.map(error => `- ${error}`).join('\n')}\n`,
-      )
-      process.exit(1)
-    }
-    writeFileSync(baselineFile, `${JSON.stringify(nextBaseline, null, 2)}\n`, 'utf8')
-    process.stdout.write(
-      `[route-guard-policy] wrote ${BASELINE_PATH}: ${nextBaseline.legacyRoutes.length} legacy unguarded (${scan.guarded.length} guarded)\n`,
-    )
-    process.exit(0)
-  }
+  const { scan, problems } = runRouteGuardPolicy(process.cwd())
 
   if (argv.includes('--json')) {
-    const scan = scanApiRoutes()
-    const baseline = existsSync(resolve(process.cwd(), BASELINE_PATH))
-      ? JSON.parse(readFileSync(resolve(process.cwd(), BASELINE_PATH), 'utf8'))
-      : null
-    const { base } = resolveRatchetBase(process.cwd(), process.env, baseRef)
-    const modified = base ? modifiedApiRoutes(process.cwd(), base) : []
-    const problems = baseline ? auditApiRoutes(scan, baseline, baseline, { modifiedRoutes: modified, strictRatchet }) : []
-    const staleEntries = baseline && validateBaselineSchema(baseline, BASELINE_PATH).length === 0
-      ? findStaleBaselineEntries(scan, baseline)
-      : []
     process.stdout.write(
       JSON.stringify(
         {
@@ -704,31 +369,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           guarded: scan.guarded.map(entry => ({ file: entry.file, methods: entry.methods })),
           unguarded: scan.unguarded.map(entry => ({ file: entry.file, methods: entry.unguardedMethods })),
           invalid: scan.invalid.map(entry => ({ file: entry.file, errors: entry.specErrors })),
-          modified,
-          maxUnguardedRoutes: scan.unguarded.length,
-          staleEntries,
           problems,
         },
         null,
         2,
       ) + '\n',
     )
-    process.exit(0)
+    process.exit(problems.length ? 1 : 0)
   }
 
-  const { scan, baseline, modified, staleEntries = [], problems } = runRouteGuardPolicy(process.cwd(), process.env, {
-    baseRef,
-    strictRatchet,
-  })
   if (problems.length) {
     process.stderr.write(
       `[route-guard-policy] ${problems.length} problem(s):\n${problems.map(problem => `- ${problem}`).join('\n')}\n`,
     )
     process.exit(1)
   }
-  const diffNote = modified.length ? `, ${modified.length} modified route(s) verified guarded` : ''
-  const ratchetableNote = staleEntries.length > 0 ? `, ${staleEntries.length} ratchetable via --write-baseline` : ''
-  process.stdout.write(
-    `[route-guard-policy] ok: ${scan.guarded.length} guarded, ${scan.unguarded.length} legacy unguarded (ceiling ${baseline.maxUnguardedRoutes}${diffNote}${ratchetableNote})\n`,
-  )
+  process.stdout.write(`[route-guard-policy] ok: ${scan.guarded.length} guarded, 0 unguarded\n`)
 }
