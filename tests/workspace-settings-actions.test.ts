@@ -84,7 +84,10 @@ before(async () => {
       },
     }),
     // The workspace's Environments a new Bot binds (lib/bot-environment.ts): the default first, then the one listing acme/app.
-    execute: async () => ({ rows: [{ id: 'env-default', name: 'Default', repositoryKeys: ['v2/github.com/acme/other'] }, { id: 'env-app', name: 'App', repositoryKeys: ['v2/github.com/acme/app'] }] }),
+    execute: async () => ({ rows: [
+      { id: 'env-default', name: 'Default', configuration: { repositoryKeys: ['v2/github.com/acme/other'] }, repositories: [] },
+      { id: 'env-app', name: 'App', configuration: { repositoryKeys: ['v2/github.com/acme/app'] }, repositories: [] },
+    ] }),
     select: (fields: Record<string, unknown>) => {
       assert.deepEqual(Object.keys(fields), ['workspaceId'])
       assert.equal(fields.workspaceId, teams.workspaceId)
