@@ -1,4 +1,5 @@
 import { boundedBytes } from '@mikka/protocol/bounded-json'
+import { drainResponseBody } from './primitives/cleanup'
 
 /** Total wire budget of a device report (deviceReportSchema): harnesses,
  * quotas and command receipts, with room to spare. */
@@ -22,7 +23,7 @@ export function withDeviceReportBody<Args extends unknown[]>(handler: (request: 
 export async function readDeviceReportBody(request: Request): Promise<ReportBody> {
   const declared = request.headers.get('content-length')
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > DEVICE_REPORT_MAX_BODY_BYTES) {
-    void request.body?.cancel().catch(() => undefined)
+    void drainResponseBody(request, 'device-report.body.cancel')
     return { ok: false, status: 413 }
   }
   if (!request.body) return { ok: true, value: null }

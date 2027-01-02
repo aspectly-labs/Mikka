@@ -5,6 +5,7 @@ import { waitUntil } from '@vercel/functions'
 import { context } from '@opentelemetry/api'
 import { runJob, type JobKind } from '@/lib/tracing/jobs'
 import { withBackgroundDeviceAuthority } from '@/lib/db/device-scope'
+import { bestEffortCleanup } from './primitives/cleanup'
 
 // Work that outlives its request, labelled as its own job for tracing and the
 // db_sample log (docs/operations/tracing.md, "Background work").
@@ -47,9 +48,7 @@ export function afterJob(label: JobLabel, task: () => unknown, { orRun = false, 
   const run = retainContext ? AsyncLocalStorage.bind(job) : job
   try { schedule(run) } catch (error) {
     if (!orRun) throw error
-    let pending: unknown
-    try { pending = run() } catch { return }
-    waitUntil(Promise.resolve(pending).catch(() => {}))
+    waitUntil(bestEffortCleanup(label, run))
   }
 }
 

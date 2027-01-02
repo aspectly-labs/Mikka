@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { channel } from 'node:diagnostics_channel'
 import { SpanStatusCode, trace } from '@opentelemetry/api'
 import { stepIdentity } from '@/lib/model-call-timing'
 import { withRunSpan } from './tracing/context'
+import { safeErrorSummary } from './primitives/cleanup'
 
 /**
  * How long each part of one dispatch_run took, as one log line (`dispatch_timing`):
@@ -35,7 +37,9 @@ function markRefusal(code: string) {
     const span = trace.getActiveSpan()
     span?.setAttributes({ 'error.type': 'DispatchRefusal', 'mikka.error.code': code })
     span?.setStatus({ code: SpanStatusCode.ERROR })
-  } catch { /* telemetry never changes a returned refusal */ }
+  } catch (error) {
+    channel('mikka:diagnostics:error').publish({ source: 'dispatch-timing.refusal', ...safeErrorSummary(error) })
+  }
 }
 
 /** A closed repository Resolution refusal, recorded before its phase ends. */
@@ -83,6 +87,8 @@ export async function withDispatchTiming<T>(run: () => Promise<T>, now: () => nu
     try {
       const step = await identity()
       log({ msg: 'dispatch_timing', boundary: 'dispatch_run_entry', workflowRunId: step.workflowRunId ?? null, stepId: step.stepId ?? null, attempt: step.attempt ?? null, startedAt: started, endedAt, totalMs, phases: recording.phases, github: recording.github, failed })
-    } catch { /* timing never fails the dispatch */ }
+    } catch (error) {
+      channel('mikka:diagnostics:error').publish({ source: 'dispatch-timing.log', ...safeErrorSummary(error) })
+    }
   }
 }

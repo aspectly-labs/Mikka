@@ -1,3 +1,5 @@
+import { parseJsonResult } from './primitives/json'
+
 /** Markdown's own punctuation, moved out of the way of the syntax passes and back afterwards (escapes, code, addresses). */
 const shield = (text: string) => text.replace(/[!-/:-@[-`{-~]/g, char => String.fromCharCode(0xE000 + char.charCodeAt(0)))
 const unshield = (text: string) => text.replace(/[\uE021-\uE07E]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xE000))
@@ -43,10 +45,10 @@ export function markdownLine(text: string): string {
 export function sessionPreview(completion: string | null | undefined, prompt: string | null | undefined): string {
   const reply = completion?.trim() ?? ''
   for (const match of reply.matchAll(/"((?:[^"\\\n]|\\.){4,})"/g)) {
-    try {
-      const text = (JSON.parse(`"${match[1]}"`) as string).replace(/\s+/g, ' ').trim()
-      if (/[\p{L}\p{N}]/u.test(text) && !/^[\w-]+$/.test(text)) return text.slice(0, 120)
-    } catch { /* not a JSON string literal */ }
+    const parsed = parseJsonResult(`"${match[1]}"`)
+    if (!parsed.ok || typeof parsed.value !== 'string') continue
+    const text = parsed.value.replace(/\s+/g, ' ').trim()
+    if (/[\p{L}\p{N}]/u.test(text) && !/^[\w-]+$/.test(text)) return text.slice(0, 120)
   }
   if (reply && !/^\w+\s*=/.test(reply)) return reply.replace(/[#*`>_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120)
   return (prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)

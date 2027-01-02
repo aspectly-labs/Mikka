@@ -9,6 +9,7 @@ import { BUDGET_WINDOW_MS, budgetState, type BudgetKind } from './budget'
 import { mergeEvidence, notice, stateAfterNotice, type BudgetView, type HandoffPayload, type ItemEvidence } from './handoff'
 import { interruptInput, interruptQuestions, nextHandoffInput, nextHandoffQuestions, readInterrupt, readNextHandoff, readSettle, settleInput, settleQuestions, UNDECIDED_RETRY_MS, type MatterBrief, type NotifyHistory } from './interrupt'
 import type { DecisionAnswer, DecisionQuestion } from '@/lib/coordinator/decision'
+import { safeErrorSummary } from '../primitives/cleanup'
 import type { MatterContext } from './judgment'
 import type { Score } from './score'
 
@@ -171,7 +172,10 @@ type Answers = ReadonlyMap<string, Exclude<DecisionAnswer, { type: 'refusal' }>>
 export type AttentionDecide = (userId: string, purpose: string, input: string, questions: DecisionQuestion[]) => Promise<Answers | null>
 export const decisionsCall: AttentionDecide = async (userId, purpose, input, questions) => {
   const [{ decide }, { hostedBillingScope }, { executionWorkspace }] = await Promise.all([import('@/lib/coordinator/decide'), import('@/lib/abuse/context'), import('@/lib/execution-settings')])
-  try { return await hostedBillingScope.run({ workspaceId: await executionWorkspace(userId, null), ownerId: userId }, () => decide(purpose, input, questions)) } catch { return null }
+  try { return await hostedBillingScope.run({ workspaceId: await executionWorkspace(userId, null), ownerId: userId }, () => decide(purpose, input, questions)) } catch (error) {
+    console.warn('[attention] decisions call failed', { purpose, ...safeErrorSummary(error) })
+    return null
+  }
 }
 
 function brief(matter: MatterSummary, now: Date): MatterBrief {

@@ -3,15 +3,19 @@ import { z } from 'zod'
 
 export const samlSpSigningInput = z.object({
   cert: z.string().max(12000), privateKey: z.string().min(1).max(20000), passphrase: z.string().max(4096).optional(),
-}).strict().refine(value => {
+}).strict().superRefine((value, ctx) => {
+  const message = 'A current RSA certificate and its matching private key are required'
   try {
     const certificate = new X509Certificate(value.cert)
     const key = createPrivateKey({ key: value.privateKey, ...(value.passphrase ? { passphrase: value.passphrase } : {}) })
-    return key.asymmetricKeyType === 'rsa' && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048
+    const valid = key.asymmetricKeyType === 'rsa' && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048
       && Date.parse(certificate.validFrom) <= Date.now() && Date.parse(certificate.validTo) > Date.now()
       && createPublicKey(key).export({ type: 'spki', format: 'der' }).equals(certificate.publicKey.export({ type: 'spki', format: 'der' }))
-  } catch { return false }
-}, { message: 'A current RSA certificate and its matching private key are required' })
+    if (!valid) ctx.addIssue({ code: 'custom', message })
+  } catch {
+    ctx.addIssue({ code: 'custom', message })
+  }
+})
 
 const xml = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!)
 

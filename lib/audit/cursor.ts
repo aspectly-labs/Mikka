@@ -1,6 +1,7 @@
 // 审计日志 paging: (createdAt DESC, id DESC). The cursor carries createdAt as
 // integer microseconds (Postgres's precision) so ties are never skipped.
 import { z } from 'zod'
+import { parseJsonResult } from '../primitives/json'
 import { AUDIT_CATEGORIES } from './categories'
 
 const AUDIT_FILTERS = ['all', 'security'] as const
@@ -20,10 +21,10 @@ export function encodeAuditCursor(position: AuditPosition): string {
 /** Null for anything this server did not produce. */
 export function decodeAuditCursor(cursor: string): AuditPosition | null {
   if (cursor.length > 200 || !/^[A-Za-z0-9_-]+$/.test(cursor)) return null
-  try {
-    const parsed = positionSchema.safeParse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')))
-    return parsed.success ? parsed.data : null
-  } catch { return null }
+  const decoded = parseJsonResult(Buffer.from(cursor, 'base64url').toString('utf8'))
+  if (!decoded.ok) return null
+  const parsed = positionSchema.safeParse(decoded.value)
+  return parsed.success ? parsed.data : null
 }
 
 const instant = z.iso.datetime({ offset: true })

@@ -12,6 +12,7 @@ import { readArtifactContent } from '../artifacts/store-reads'
 import { browserNotesSchema } from '../browser/note'
 import { MESSAGE_MAX } from '../message-limits'
 import { userImageContent } from '../coordinator/user-attachments'
+import { readJsonBodyResult } from '../primitives/http-body'
 import { dispatchTaskIntent } from '../task-create-command'
 import { taskDestinationSchema } from '../task-destination'
 import { storedRunSettings } from '../task-run-settings'
@@ -319,8 +320,8 @@ export async function markEventAccepted(scope: EveScope, eventId: string, planRe
 export async function commitEveIngress(request: Request, sessionId?: string, response?: Response) {
   const accepted = ingress.get(request)
   if (!accepted) return
-  const receipt = accepted.planMode && response?.status === 202
-    ? planDeliveryReceipt.safeParse(await response.clone().json().catch(() => null)) : null
+  const body = accepted.planMode && response?.status === 202 ? await readJsonBodyResult(response.clone()) : null
+  const receipt = body?.ok ? planDeliveryReceipt.safeParse(body.value) : null
   const planReceipt = receipt?.success && receipt.data.sessionId === sessionId ? receipt.data : undefined
   if (!await markEventAccepted(accepted.scope, accepted.eventId, planReceipt) || !sessionId) return
   const session = (await import('./server-client')).eveClient(accepted.scope).sessions.attach(sessionId)

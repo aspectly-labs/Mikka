@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { bestEffortCleanup } from './primitives/cleanup'
 
 export type UniversalAuthRejection = {
   reason: 'invalid_credentials' | 'client_secret_expired' | 'client_secret_usage_limit' | 'temporarily_locked' | 'ip_denied' | 'unknown'
@@ -57,7 +58,7 @@ export async function classifyUniversalAuthRejection(response: Response, sensiti
   } finally {
     if (timer !== undefined) clearTimeout(timer)
     // A hostile stream must not delay the failure or escape as an unhandled rejection.
-    void reader.cancel().catch(() => {})
+    void bestEffortCleanup('infisical-auth-diagnostics.reader.cancel', () => reader.cancel())
     reader.releaseLock()
   }
 }
