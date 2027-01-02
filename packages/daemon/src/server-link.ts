@@ -19,6 +19,7 @@ import {
   type DeviceRepo,
   type RunAssignment,
   type RunCompletion,
+  type RunCommandsAck,
   type RunCommandsResponse,
   type RunPatch,
   type RunCheckpoint,
@@ -104,6 +105,7 @@ export interface ServerLink {
   validateSkillReceipt?(runId:string,receiptId:string):Promise<SkillReceiptRevalidation>
   /** Private hosted-run channel; these methods never return provider tokens. */
   nativeContext?(deviceId:string,runId:string,signal?:AbortSignal,requireModelCatalogue?:boolean):Promise<NativeBrokerContext>
+  threadCheckoutLease?(deviceId: string, attemptId: string, key: string, signal: AbortSignal): Promise<{ token: string; expiresAt: string | null }>
   /** Natural-expiry renewal only; initial GitHub credentials arrive with the claim. */
   githubLease?(deviceId:string,runId:string,signal?:AbortSignal,startupRepository?:string):Promise<{ token: string; expiresAt: string | null }>
   /**
@@ -141,7 +143,7 @@ export interface ServerLink {
   /** Opens the session socket for a ticket; the daemon uses the global WebSocket without it. */
   openDeviceGateway?(url: string, protocol: string): DeviceGatewaySocket
   /** Marks messages as handed to their agents. */
-  ackCommands(deviceId: string, delivered: string[], refusedSteers?: string[]): Promise<void>
+  ackCommands(deviceId: string, delivered: string[], refusedSteers?: string[], threadCheckout?: RunCommandsAck['threadCheckout'], signal?: AbortSignal): Promise<void>
 }
 
 export interface FetchCommandsOptions {

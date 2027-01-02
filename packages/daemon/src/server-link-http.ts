@@ -56,6 +56,7 @@ import {
   runEventsAccepted,
   type DeviceReport,
   type DeviceReportResult,
+  type RunCommandsAck,
   type RunCheckpoint,
   type RunCompletion,
   type RunPatch,
@@ -477,9 +478,17 @@ export class HttpServerLink implements ServerLink {
     return this.call('POST', `${devicePaths.claim(checkId(deviceId),checkId(runId)).replace(/\/claim$/, '')}/subscription`, {body:{action:'context',...(requireModelCatalogue ? {requireModelCatalogue:true} : {})},schema:nativeBrokerContextSchema,signal})
   }
 
+  async threadCheckoutLease(deviceId: string, attemptId: string, key: string, signal: AbortSignal) {
+    return this.githubToken(deviceId, new URLSearchParams({ checkoutAttempt: checkId(attemptId), startupRepository: key }), signal)
+  }
+
   async githubLease(deviceId: string, runId: string, signal?: AbortSignal, startupRepository?: string) {
     const query = new URLSearchParams({runId: checkId(runId)})
     if (startupRepository) query.set('startupRepository',startupRepository)
+    return this.githubToken(deviceId, query, signal)
+  }
+
+  private githubToken(deviceId: string, query: URLSearchParams, signal?: AbortSignal) {
     return this.call('POST', `/v1/devices/${seg(deviceId)}/github-token?${query}`, {
       schema: runGitHubCredentialSchema, signal,
     })
@@ -606,10 +615,11 @@ export class HttpServerLink implements ServerLink {
     }
   }
 
-  async ackCommands(deviceId: string, delivered: string[], refusedSteers: string[] = []) {
-    if (!delivered.length && !refusedSteers.length) return
+  async ackCommands(deviceId: string, delivered: string[], refusedSteers: string[] = [],
+    threadCheckout?: RunCommandsAck['threadCheckout'], signal?: AbortSignal) {
+    if (!delivered.length && !refusedSteers.length && !threadCheckout) return
     await this.call("POST", devicePaths.commandsAck(checkId(deviceId)), {
-      body: { delivered, ...(refusedSteers.length ? { refusedSteers } : {}) },
+      body: { delivered, ...(refusedSteers.length ? { refusedSteers } : {}), threadCheckout }, signal,
     })
   }
 
