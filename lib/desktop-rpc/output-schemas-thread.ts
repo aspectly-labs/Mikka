@@ -56,7 +56,7 @@ export const workerReplyOutput = z.union([
 ])
 
 const alreadyTrimmed = (value: string) => !/^\s/.test(value) && !/\s$/.test(value)
-const availableCommandOutput = object({
+export const availableCommandOutput = object({
   name: z.string().min(1).max(160).refine(alreadyTrimmed),
   description: z.string().max(500),
   input: object({ hint: z.string().max(200) }).optional(),
@@ -157,7 +157,7 @@ export const threadChangesOutput = z.union([
 ])
 
 const artifactKind = z.enum(['markdown', 'html'])
-const artifactSummary = object({
+export const artifactSummary = object({
   id: uuid,
   kind: artifactKind,
   title: z.string().max(200),
