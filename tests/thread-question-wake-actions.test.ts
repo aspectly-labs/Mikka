@@ -198,6 +198,18 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
     GENERATION, undefined, undefined, undefined, undefined, undefined, { id: GENERATION, objective, ...goal }]))
 })
 
+test('queue moves require a neighboring version and keep existing queue actions valid', () => {
+  const schema = desktopActionSchemas['agents.changeQueuedThreadReply']
+  const target = { expectedOwnerId: OWNER, expectedWorkspaceId: WORKSPACE, runId: CHILD, issueId: null, messageId: ORIGIN }
+  for (const action of ['moveUp', 'moveDown']) {
+    assert.equal(schema.safeParse([{ ...target, action, neighborToken: GENERATION }]).success, true)
+    assert.equal(schema.safeParse([{ ...target, action }]).success, false)
+    assert.equal(schema.safeParse([{ ...target, action, neighborToken: 'stale' }]).success, false)
+  }
+  for (const action of ['cancel', 'sendNow', 'edit'])
+    assert.equal(schema.safeParse([{ ...target, action, ...(action === 'edit' ? { text: 'Change' } : {}) }]).success, true)
+})
+
 test('retired reply endpoints and manual wake controls are unavailable on the shared RPC', () => {
   for (const action of ['agents.sendIssueThreadReply', 'agents.createThreadReplyVersion', 'agents.getThreadReplyVersions', 'agents.getReferencePreview'])
     assert.equal(Object.hasOwn(desktopActionSchemas, action), false)

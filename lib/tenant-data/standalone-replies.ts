@@ -117,21 +117,31 @@ export async function readQueuedControl(query: Pick<Pool, 'query'>, userId: stri
   return row?.control && typeof row.control === 'object' ? (row.control as ThreadMessageControl) : undefined
 }
 
-export const pendingReplyRows = `SELECT id,text,status,"failureCode","requestId","canSendNow" FROM (
+export const replySlot = 'coalesce(q."slotAt",q."createdAt"),coalesce(q."slotId",q.id)'
+
+// Include hidden events in the window so they separate, but never expose, movable pairs.
+export const pendingReplyRows = `WITH pending(id,text,status,"failureCode","requestId","canSendNow",at_slot,id_slot,hidden,revision) AS (
        SELECT q.id,q.text,q.status,q."failureCode",q."requestId",
          coalesce(${jsonbTextSql(`ce.payload->'threadQueuedControl'`, 'kind')} <> 'compact', true) AS "canSendNow",
-         q."createdAt"
+         ${replySlot},q."systemEvent" IS NOT NULL,
+         CASE WHEN q.status='queued' AND q."systemEvent" IS NULL THEN coalesce(q."slotRevision",q.id) END
        FROM thread_queued_messages q
        LEFT JOIN coordinator_events ce ON ce."userId"=q."userId" AND ce."dedupeKey"=('thread-queue-control:' || q.id::text)
-       WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3 AND q.status IN ('queued','delivering','failed') AND q."systemEvent" IS NULL
+       WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3 AND q.status IN ('queued','delivering','failed')
          AND NOT EXISTS (SELECT 1 FROM factory_thread_turns f WHERE f.owner_id=q."userId"
            AND f.workspace_id=q."workspaceId" AND f.request_id=q.id)
        UNION ALL
        SELECT m.id,e.payload->>'text',CASE WHEN m.failure IS NOT NULL OR r.status NOT IN ('running','preparing','waiting_input','finishing') THEN 'failed' ELSE 'delivering' END,
          CASE WHEN m.failure IS NOT NULL OR r.status NOT IN ('running','preparing','waiting_input','finishing') THEN 'threadDeliveryUnavailable' END,
-         ${jsonbSafeUuidSql(`e.payload->'threadSubmission'`, 'requestId')},false AS "canSendNow",m."createdAt"
+         ${jsonbSafeUuidSql(`e.payload->'threadSubmission'`, 'requestId')},false AS "canSendNow",m."createdAt",m.id,false,NULL::uuid
        FROM coordinator_events e JOIN run_messages m ON m.id=e.id AND m."userId"=e."userId"
        JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."userId" AND r."workspaceId"=$2
        WHERE e."userId"=$1 AND e.payload#>>'{threadSubmission,rootRunId}'=$3::uuid::text
          AND e.payload#>>'{threadSubmission,delivery}'='steer' AND m."deliveredAt" IS NULL
-     ) pending ORDER BY "createdAt",id`
+     ), ordered AS (
+       SELECT *, CASE WHEN revision IS NOT NULL THEN lag(revision) OVER slots END AS "moveUpToken",
+                 CASE WHEN revision IS NOT NULL THEN lead(revision) OVER slots END AS "moveDownToken"
+       FROM pending WINDOW slots AS (ORDER BY at_slot,id_slot)
+     )
+     SELECT id,text,status,"failureCode","requestId","canSendNow","moveUpToken","moveDownToken"
+     FROM ordered WHERE NOT hidden ORDER BY at_slot,id_slot`

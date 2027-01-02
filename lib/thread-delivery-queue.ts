@@ -16,7 +16,7 @@ import { standaloneRunBound } from './tenant-data/thread-bindings'
 import { deferStandaloneReplies, factoryReplyTarget, pendingReplyRows, possibleDelivery, queueControlKey, queueSupported, readQueuedControl, replyCapabilities } from './tenant-data/standalone-replies'
 import { StandaloneMachineBusy } from './threads/standalone-input'
 import { validateThreadAttachments } from './thread-continue-runs'
-import { claimQueuedReply, type QueueRow } from './threads/queued-reply'
+import { claimQueuedReply, moveQueuedReply, type QueueRow } from './threads/queued-reply'
 
 const isActive = (status?: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
 
@@ -278,6 +278,17 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
     } finally {
       client.release()
     }
+  })
+}
+
+export async function moveQueuedThreadReply(pool: Pool, userId: string, runId: string, messageId: string,
+  action: 'moveUp' | 'moveDown', neighborToken: string) {
+  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
+    const chain = await readRunChain(pool, userId, runId)
+    if (!chain) throw new ActionFailureError('runNotFound')
+    const result = await moveQueuedReply(pool, userId, chain, messageId, action, neighborToken)
+    if (result === 'moved') await runChanged(pool, chain.latestRunId)
+    return result
   })
 }
 
