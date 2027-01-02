@@ -158,8 +158,8 @@ export async function verifyWorkspaceGovernance({ accounts, pool, progress, sign
   const factoryA = await routeFactory(accounts.owner, taskA, a.workspaceId)
   assert.deepEqual(await rpc(accounts.peer, 'bots.listBots'), [], 'a non-admin member must not auto-seed a workspace Environment')
   const peerEnvironments = await rpc(accounts.peer, 'bots.listBotEnvironments', a.workspaceId)
-  assert.equal(peerEnvironments?.ok, true, 'member can list shared Environments in their workspace')
-  const sharedEnvironmentId = peerEnvironments.data?.environments?.[0]?.id
+  assert.equal(peerEnvironments?.error, undefined, 'member can list shared Environments in their workspace')
+  const sharedEnvironmentId = peerEnvironments?.environments?.[0]?.id
   assert.ok(sharedEnvironmentId, 'workspace admin seeded a shared Environment for members')
   const peerBot = await rpc(accounts.peer, 'bots.createBot', {
     name: `Governance Peer ${runId.slice(0, 8)}`, shape: 'cercle', environmentId: sharedEnvironmentId,
