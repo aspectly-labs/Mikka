@@ -224,6 +224,44 @@ export async function readRepositoryTree(userId: string, fullName: string, ref: 
   return { repository: repository.fullName, commitSha: commit.sha, treeSha: sha, entries }
 }
 
+const REPO_SNIPPET_MAX_SOURCE_BYTES = 1024 * 1024
+
+type RepositoryFileSnippet =
+  | { kind: 'text'; repository: string; content: string; truncated: boolean }
+  | { kind: 'unavailable'; reason: 'binary' | 'too_large' | 'not_file' }
+
+function sliceUtf8Bytes(bytes: Buffer, maxBytes: number): { content: string; truncated: boolean } {
+  if (bytes.byteLength <= maxBytes) return { content: bytes.toString('utf8'), truncated: false }
+  let end = Math.max(0, maxBytes)
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--
+  return { content: bytes.subarray(0, end).toString('utf8'), truncated: true }
+}
+
+/** Read a bounded UTF-8 text snippet for one visible file in an admitted repository. */
+export async function readRepositoryFileSnippet(
+  userId: string,
+  fullName: string,
+  filePath: string,
+  ref: string,
+  maxBytes: number,
+  budget: RequestBudget,
+): Promise<RepositoryFileSnippet> {
+  const { visibleWorkspacePath } = await import('@mikka/protocol/coding-workspace')
+  if (!filePath || !visibleWorkspacePath(filePath)) throw new GitHubAccessError('githubRepositoryForbidden', 403)
+  const { token, repository } = await githubRepositoryReadCredential(userId, 'v2/github.com/' + fullName.toLowerCase(), budget)
+  const encodedPath = filePath.split('/').map(encodeURIComponent).join('/')
+  const { data } = await githubGet(token, `/repositories/${repository.id}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`, budget)
+  if (data.type !== 'file') return { kind: 'unavailable', reason: 'not_file' }
+  if (typeof data.size !== 'number' || data.size > REPO_SNIPPET_MAX_SOURCE_BYTES || data.encoding !== 'base64' || typeof data.content !== 'string') {
+    return { kind: 'unavailable', reason: 'too_large' }
+  }
+  const bytes = Buffer.from(data.content.replace(/\s+/g, ''), 'base64')
+  if (bytes.byteLength > REPO_SNIPPET_MAX_SOURCE_BYTES) return { kind: 'unavailable', reason: 'too_large' }
+  if (bytes.includes(0)) return { kind: 'unavailable', reason: 'binary' }
+  const { content, truncated } = sliceUtf8Bytes(bytes, maxBytes)
+  return { kind: 'text', repository: repository.fullName, content, truncated }
+}
+
 /**
  * A pull request's changed files, read as the diff the review page draws (`lib/thread-changes.ts`).
  * Same admitted repository as the PR directory: the number is resolved inside the repository's

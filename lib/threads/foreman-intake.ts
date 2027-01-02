@@ -37,6 +37,7 @@ import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import { assertHostedStart, deviceModelForTurn, type ForemanHost } from './device-models'
 import { frozenForemanModel } from './foreman-model'
+import { pinnedThreadRepositories, validateReferencedFiles } from './repo-file-mentions'
 import { enqueueThreadCheckout, resolveCheckoutDevice } from './thread-checkout'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 
@@ -147,6 +148,9 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
         Boolean(settings.delivery || settings.needsSpec))
       if (scope) Object.assign(settings, scope)
     }
+    if (!target.threadId && !target.surface) {
+      validateReferencedFiles(settings.referencedFiles, pinnedThreadRepositories(settings))
+    }
     const {runtime,deviceId}=selection
     if (!deviceId && !target.threadId) await assertHostedStart(client, req.owner, target.botId, req.expectedUnavailableDeviceId)
     let deviceTokenId: string | null = null
@@ -181,6 +185,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       const current = await latest(client, req.owner, threadId, target.expectedLatestRunId, 'revalidate')
       if (current.attemptId !== target.expectedTurnId || current.botId !== binding.botId || current.environmentId !== binding.environmentId)
         throw new ActionFailureError('threadReplaced')
+      validateReferencedFiles(settings.referencedFiles, pinnedThreadRepositories(current.settings))
       if (current.outcome === 'question') expectedQuestionId = current.attemptId
       const pinnedDevice = current.host?.kind === 'hosted' ? undefined : current.host?.deviceId
       if ((current.attemptId || deviceId) && pinnedDevice !== deviceId) throw new ActionFailureError('threadReplaced')
@@ -268,7 +273,7 @@ export async function startFactoryThreadWithAttempt(
 ) {
   const parsed = factoryThreadStart.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
-  const { message, botId, environmentId, delivery, needsSpec, repositoryKey, foremanModel } = parsed.data
+  const { message, botId, environmentId, delivery, needsSpec, repositoryKey, foremanModel, referencedFiles } = parsed.data
   const source = options?.reference
   const parsedBranchContext = options?.branchContext !== undefined ? foremanBranchContext.safeParse(options.branchContext) : undefined
   const parsedMachine = options?.machine !== undefined ? foremanSettings.shape.machine.safeParse(options.machine) : undefined
@@ -295,6 +300,7 @@ export async function startFactoryThreadWithAttempt(
   const reference = source && { threadId: source.threadId, quote: source.quote }
   const settings: ForemanSettings = {
     delivery, needsSpec, repositoryKey, foremanModel, reference,
+    ...(referencedFiles ? { referencedFiles } : {}),
     ...(branchContext ? { branchContext } : {}),
     ...(machine ? { machine } : {}),
     ...(model ? { model } : {}),
@@ -353,6 +359,7 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
   const settings = foremanSettings.parse(prior.settings)
   delete settings.workerModel
   delete settings.branchContext
+  delete settings.referencedFiles
   carryAutomationPolicy(settings)
   delete settings.machine
   delete settings.model
@@ -380,7 +387,7 @@ async function assertWorkerOffer(owner:Owner, threadId:string, runId:string, cho
 export async function replyFactoryThread(owner: Owner, input: unknown) {
   const parsed = foremanReply.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
-  const { threadId, expectedTurnId, expectedLatestRunId, text, foremanModel } = parsed.data
+  const { threadId, expectedTurnId, expectedLatestRunId, text, foremanModel, referencedFiles } = parsed.data
   const req = request(owner, parsed.data, text)
   const { existing, previous } = await replySource(req,threadId,expectedLatestRunId)
   if (existing) return threadReceipt(await deliver(existing))
@@ -388,6 +395,11 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   const settings = foremanSettings.parse(previous.settings)
   delete settings.reference
   delete settings.branchContext
+  delete settings.referencedFiles
+  if (referencedFiles) {
+    validateReferencedFiles(referencedFiles, pinnedThreadRepositories(settings))
+    settings.referencedFiles = referencedFiles
+  }
   carryAutomationPolicy(settings)
   if (previous.outcome !== 'question') {
     delete settings.machine

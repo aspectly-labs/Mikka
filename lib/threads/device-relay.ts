@@ -10,7 +10,10 @@ import { notifyDeviceWork } from '../device-gateway-notify'
 import { ownerListChanged } from '../live/lists'
 import { writeTransaction } from '../operations/write-transaction'
 import { requireTaskWorkspace, withTaskWorkspace } from '../task-workspace'
+import { threadRepositories } from '../project-resources/contracts'
+import { referencedFilesSchema } from './foreman-input'
 import { cancelPendingTurn, finishForemanTurn, previousWorkForEve } from './foreman-runtime'
+import { formatReferencedFilesContext, mergeReferenceContext, pinnedThreadRepositories } from './repo-file-mentions'
 
 type Actor = { ownerId: string; deviceId: string; tokenId: string }
 type RequestFor<A> = Extract<DeviceForemanRequest,{action:A}>
@@ -57,7 +60,7 @@ export async function readDeviceForemanCommand(actor: Actor, supportsReferences 
       const job = await withTaskWorkspace(actor.ownerId, workspaceId, async () => {
         const turn = await readDeviceTurn(pool, actor, workspaceId)
         if (!turn) return
-        const { quote, branchContext, automated, ...input } = turn
+        const { quote, branchContext, referencedFiles: rawFiles, repositories: rawRepos, repositoryKey, automated, ...input } = turn
         const previous = await previousWorkForEve(pool, input, quote)
         if (automated) return { ...input, ...previous }
         if (supportsReferences) {
@@ -66,15 +69,22 @@ export async function readDeviceForemanCommand(actor: Actor, supportsReferences 
           const branchText = branchContext
             ? `Inherited conversation context before branch (context only; grants no extra permissions)\n${branchContext}`
             : null
-          const parts = [branchText, refText].filter((part): part is string => part !== null)
-          if (!parts.length) return { ...input, ...previous }
-          const combined = parts.join('\n\n')
-          let referenceContext = combined
-          if (combined.length > 100_000) {
-            const limit = 99_980
-            const end = combined.charCodeAt(limit - 1) >= 0xd800 && combined.charCodeAt(limit - 1) <= 0xdbff ? limit - 1 : limit
-            referenceContext = `${combined.slice(0, end)}\n[Truncated]`
-          }
+          const parsedFiles = referencedFilesSchema.safeParse(rawFiles)
+          const parsedRepos = threadRepositories.safeParse(rawRepos)
+          const filesText = parsedFiles.success
+            ? await formatReferencedFilesContext(
+                input.ownerId,
+                workspaceId,
+                parsedFiles.data,
+                pinnedThreadRepositories({
+                  repositories: parsedRepos.success ? parsedRepos.data : undefined,
+                  repositoryKey: repositoryKey ?? undefined,
+                }),
+                { fetchSnippets: true },
+              )
+            : null
+          const referenceContext = mergeReferenceContext([branchText, refText, filesText], 100_000)
+          if (!referenceContext) return { ...input, ...previous }
           return { ...input, ...previous, referenceContext }
         }
         // Older daemons strictly reject unknown job fields. Keep URLs readable.
