@@ -617,14 +617,15 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
           cleanup: { status: 'passed', errors: [], history: 'no_case_created' } })
         continue
       }
-      let caseReport, fixture, profileReceipt, setupPhase = 'none'
+      let caseReport, fixture, environmentId, profileReceipt, setupPhase = 'none'
       try {
         await pin()
         // A separate unique Bot per leg also isolates each canonical deliverable
         // workspace. No pre-existing Bot or workspace model preference changes.
         setupPhase = 'bot_create'
         phase = 'bot_create'
-        fixture = await acceptanceBot(client, undefined, randomUUID(), { issue: 1593,
+        fixture = await acceptanceBot(client, undefined, randomUUID(), { issue: 1593, workspaceId: scope.workspaceId,
+          rememberEnvironment: id => { environmentId = id },
           rememberCreated: botId => { bots.add(botId); fixture = { botId, created: true, retention: 'retained_no_delete_api', validation: 'unconfirmed' } } })
         const caseScope = { ...scope, botId: fixture.botId }
         setupPhase = 'new_bot_model_choice'
@@ -678,6 +679,7 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
           cleanup: { status: unknown ? 'failed' : 'passed', scope: 'setup_only_no_confirmed_task_dispatch',
             errors: unknown ? [{ step: setupPhase, code: profileCleanupError ?? 'lifecycle_cleanup_receipt_missing' }] : [] } }
       }
+      if (environmentId) caseReport.environmentId = environmentId
       if (fixture) caseReport.bot = { id: fixture.botId, retention: fixture.retention, ...(fixture.validation ? { validation: fixture.validation } : {}) }
       if (profileReceipt) caseReport.profileId = profileReceipt.id
       report.cases.push(caseReport)

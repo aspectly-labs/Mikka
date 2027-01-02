@@ -1,4 +1,5 @@
 import 'server-only'
+import { ActionFailureError } from '@/lib/action-error'
 import { sql } from 'drizzle-orm'
 import { coordinatorEnabled, wakeCoordinator } from '@/lib/coordinator/wake'
 import { pool, withDatabaseClient } from '@/lib/db'
@@ -43,10 +44,19 @@ export const automationSeams:AutomationSeams={
     const {issueMutationsEnabled}=await import('@/lib/coordinator/issue-tools-enabled')
     if(!issueMutationsEnabled())throw new ScheduleError('issueToolsDisabled',503)
     const botId=await dispatchBot(ownerId,workspaceId,task)
-    const bot=(await tx.query<{repository:string|null;environmentId:string|null}>('SELECT repository,"environmentId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL FOR SHARE',[botId,ownerId,workspaceId])).rows[0]
+    const [{ drizzle }, { and, eq, isNull }, { bots }] = await Promise.all([
+      import('drizzle-orm/node-postgres'), import('drizzle-orm'), import('@/lib/db/schema'),
+    ])
+    const [bot] = await drizzle(tx).select({ environmentId: bots.environmentId })
+      .from(bots)
+      .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
+      .for('share')
     if(!bot)throw new ScheduleError('scheduleBotUnavailable',403)
     if(environmentId && bot.environmentId!==environmentId)throw new ScheduleError('scheduleEnvironmentUnavailable',403)
-    const repository=await (await import('@/lib/bot-environment')).botRepository({workspaceId,environmentId:bot.environmentId,repository:bot.repository})
+    const repository=await (await import('@/lib/bot-environment')).botRepository({workspaceId,environmentId:bot.environmentId}).catch((error: unknown) => {
+      if (error instanceof ActionFailureError && error.code === 'botEnvironmentUnavailable') throw new ScheduleError('scheduleEnvironmentUnavailable', 403, { cause: error })
+      throw error
+    })
     if(repository){
       const {repositoryAvailable}=await import('@/lib/workspace-admin/bots')
       if(!await repositoryAvailable(workspaceId,repository))throw new ScheduleError('scheduleRepositoryUnavailable',403)
@@ -70,12 +80,12 @@ export const automationSeams:AutomationSeams={
           import('@/lib/db'), import('drizzle-orm'), import('@/lib/db/schema'), import('@/lib/bot-environment'),
           import('@/lib/project-resources/contracts'),
         ])
-        const [botRow] = await db.select({ repository: bots.repository, environmentId: bots.environmentId })
+        const [botRow] = await db.select({ environmentId: bots.environmentId })
           .from(bots)
           .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
           .limit(1)
         const resolvedRepo = repositoryKey ?? (botRow
-          ? await botRepository({ workspaceId, environmentId: environmentId ?? botRow.environmentId, repository: botRow.repository })
+          ? await botRepository({ workspaceId, environmentId: environmentId ?? botRow.environmentId })
           : null)
         resolvedRepoKey = resolvedRepo ? projectRepositoryKey.safeParse(resolvedRepo).data : undefined
         factoryExecution = buildFactoryExecutionEnvelope({

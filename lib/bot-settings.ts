@@ -41,11 +41,3 @@ export function slackBotAlias(text: string | null | undefined): string | null {
   const match = /(?:^|\s)bot=([A-Za-z0-9][A-Za-z0-9_-]{0,31})(?=\s|$|[.,!?;:])/.exec(text ?? '')
   return match ? match[1].toLowerCase() : null
 }
-
-/** The legacy `bots.repository` value as an Environment repository key (lib/project-resources/contracts.ts). */
-export function legacyRepositoryKey(repository: string | null | undefined): string | null {
-  const value = repository?.trim().toLowerCase().replace(/\.git$/, '')
-  if (!value) return null
-  const key = value.startsWith('v2/') ? value : /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/.test(value) ? `v2/github.com/${value}` : null
-  return key && /^v2\/[a-z0-9.-]+\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(key) && key.split('/').every(part => part !== '.' && part !== '..') ? key : null
-}

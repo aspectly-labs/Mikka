@@ -287,7 +287,7 @@ test('errors project provider 402 without raw error details', () => {
   assert.deepEqual(publicFailure(new Error('private-password')), { status: 'failed', code: 'acceptance_failed' })
 })
 
-const refs = { saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
+const refs = { saveEnvironment: 'project-resources.saveEnvironment', saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
   moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
   getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
   syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
@@ -492,6 +492,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
           live: { ownerId: OWNER, workspaceId: WS } })
       }
       if (name === 'listProjects') return rpc(projects)
+      if (name === 'saveEnvironment') return rpc({ id: id(910) })
       if (name === 'saveProject') {
         const project = { ...value, id: ids(), userId: OWNER, issueIds: [], revision: 1 }; projects.push(project); return rpc({ project })
       }
@@ -570,6 +571,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
     ] })
     if (path === '/api/bots' && method === 'GET') return Response.json([{ id: BOT, name: 'Smoke Bot', ownerId: OWNER, workspaceId: WS }, ...bots])
     if (path === '/api/bots' && method === 'POST') {
+      assert.equal(body.environmentId, id(910))
       const item = CASES.find(item => body.name.endsWith(item.id)), issue = issues.at(-1), project = projects.at(-1)
       const bot = { ...body, id: ids(), ownerId: OWNER, workspaceId: WS, item, issueId: issue.id, projectId: project.id,
         taskId: ids(), runId: ids(), threadId: ids(), reviewId: ids(), candidateId: ids(), artifactId: ids(),

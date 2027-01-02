@@ -176,13 +176,13 @@ function createCoordinatorRegistry(userId: string, botId: string, scope?: Native
         execute: (input, options) => { const target = targetBot(input.botId); return target ? steps.startWebSubagent(userId, { ...input, botId: target }, options.toolCallId, scope) : { error: 'botMismatch' } },
       }),
       list_computer_workspaces: tool({
-        description: 'List workspaces the person belongs to, so a requested new Bot is created in the right workspace.',
+        description: 'List the person’s workspaces and their live shared Environments for Bot creation.',
         inputSchema: z.object({}),
         execute: () => steps.listComputerWorkspaces(userId, scope),
       }),
       create_computer_bot: tool({
-        description: 'Create a Bot only when the person asks to create one. It goes in the workspace of this chat unless the person names another one from list_computer_workspaces.',
-        inputSchema: z.object({ workspaceId: id, name: z.string().trim().min(1).max(120) }),
+        description: 'Create a Bot only when the person asks to create one. Use the Environment explicitly chosen by the person in list_computer_workspaces. Ask which Environment to use if unspecified.',
+        inputSchema: z.object({ workspaceId: id, environmentId: id, name: z.string().trim().min(1).max(60) }),
         execute: (input, options) => steps.createComputerBot(userId, input, options.toolCallId, scope),
       }),
       list_computer_bots: tool({
