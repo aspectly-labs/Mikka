@@ -7,9 +7,14 @@ import { createRunGitHubTokenExchange } from './run-token-exchange'
 const device = '10000000-0000-4000-8000-000000000001'
 const workspace = '10000000-0000-4000-8000-000000000002'
 const runId = '10000000-0000-4000-8000-000000000003'
-let caller: { userId: string; tokenId: string; scopeDeviceId?: string; scopeWorkspaceId?: string } | null
+const attemptId = '10000000-0000-4000-8000-000000000004'
+let caller: { userId: string; tokenId: string; scopeDeviceId?: string; scopeWorkspaceId?: string; removingDeviceId?: string } | null
 let machineOwner: string | null
 let runAvailable = true
+let localAuthResult: { ok: true; device: { id: string; enabled: boolean }; actsAsLocal: boolean } | { ok: false; reason: 'unknown_device' | 'not_local_device' | 'device_disabled' } = {
+  ok: true, device: { id: device, enabled: true }, actsAsLocal: true,
+}
+let checkoutAllowed = true
 const queries: unknown[][] = []
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../db/index.ts', { pool: { query: async (sql: string, params: unknown[]) => {
@@ -34,12 +39,34 @@ stub('../project-resources/run-lease.ts', { withRunProjectResources: async (_poo
   if (!environmentAvailable) throw new Error('projectEnvironmentUnavailable')
   return issue()
 } })
-stub('../device-link.ts', { authenticateDevice: async () => caller, tokenActsAsDevice: async () => true })
+stub('../threads/thread-checkout.ts', {
+  authorizeThreadCheckoutRepository: async () => checkoutAllowed,
+})
+stub('../device-link.ts', {
+  authenticateDevice: async () => caller,
+  callerMatchesDeviceScope: (actor: { scopeDeviceId?: string; removingDeviceId?: string }, deviceId: string) =>
+    !actor.removingDeviceId && (!actor.scopeDeviceId || actor.scopeDeviceId === deviceId),
+  authorizeLocalDevice: async () => localAuthResult,
+})
 
 let authorize: typeof import('./desktop-token-authority')['authorizeDesktopGitHubToken']
 let authorizeRun: typeof import('./desktop-token-authority')['authorizeDeviceRunGitHubToken']
-before(async () => { ({ authorizeDesktopGitHubToken: authorize, authorizeDeviceRunGitHubToken: authorizeRun } = await import('./desktop-token-authority')) })
-beforeEach(() => { caller = { userId: 'owner', tokenId: 't', scopeDeviceId: device, scopeWorkspaceId: workspace }; machineOwner = 'owner'; runAvailable = true; queries.length = 0 })
+let authorizeCheckout: typeof import('./desktop-token-authority')['authorizeThreadCheckoutRepositoryToken']
+before(async () => {
+  ({
+    authorizeDesktopGitHubToken: authorize,
+    authorizeDeviceRunGitHubToken: authorizeRun,
+    authorizeThreadCheckoutRepositoryToken: authorizeCheckout,
+  } = await import('./desktop-token-authority'))
+})
+beforeEach(() => {
+  caller = { userId: 'owner', tokenId: 't', scopeDeviceId: device, scopeWorkspaceId: workspace }
+  machineOwner = 'owner'
+  runAvailable = true
+  localAuthResult = { ok: true, device: { id: device, enabled: true }, actsAsLocal: true }
+  checkoutAllowed = true
+  queries.length = 0
+})
 const request = () => new Request(`https://mikka.test/v1/devices/${device}/github-token`, { method: 'POST' })
 
 test('the desktop gets only its owner\'s own GitHub credential', async () => {
@@ -52,11 +79,12 @@ test('the desktop gets only its owner\'s own GitHub credential', async () => {
   assert.deepEqual(queries[0], [device, workspace, 'owner'])
 })
 
-test('another device, an unscoped device token, a machine of someone else or no running desktop gets nothing', async () => {
+test('another device, an unscoped device token, a removing token, a machine of someone else or no running desktop gets nothing', async () => {
   const refusals: (() => void)[] = [
     () => { caller = null },
     () => { caller = { userId: 'owner', tokenId: 't' } },
     () => { caller = { ...caller!, scopeDeviceId: '10000000-0000-4000-8000-000000000009' } },
+    () => { caller = { ...caller!, removingDeviceId: device } },
     () => { machineOwner = 'someone-else' },
     () => { machineOwner = null },
   ]
@@ -83,8 +111,10 @@ test('natural-expiry refresh identifies the owner from the exact live device run
   assert.equal(await authorizeRun(request(), device, runId), null)
 })
 
-test('a mismatched device token or invalid run identifier cannot refresh any credential', async () => {
+test('a mismatched device token, removing token, or invalid run identifier cannot refresh any credential', async () => {
   caller = { userId: 'owner', tokenId: 't', scopeDeviceId: workspace, scopeWorkspaceId: workspace }
+  assert.equal(await authorizeRun(request(), device, runId), null)
+  caller = { userId: 'owner', tokenId: 't', removingDeviceId: device }
   assert.equal(await authorizeRun(request(), device, runId), null)
   caller = { userId: 'owner', tokenId: 't', scopeDeviceId: device, scopeWorkspaceId: workspace }
   assert.equal(await authorizeRun(request(), device, 'invalid'), null)
@@ -106,4 +136,22 @@ test('startup credentials require the frozen extra repository, a live run and cu
   finally { environmentAvailable = true }
   runAvailable = false
   assert.equal(await authorize(key), null)
+})
+
+test('thread checkout token requires unified local device authority and pending checkout approval', async () => {
+  const key = 'v2/github.com/org/docs'
+  caller = { userId: 'owner', tokenId: 't' }
+  assert.deepEqual(await authorizeCheckout(request(), device, attemptId, key), { runId: attemptId, userId: 'owner', remoteKey: key })
+  for (const reason of ['unknown_device', 'not_local_device', 'device_disabled'] as const) {
+    localAuthResult = { ok: false, reason }
+    assert.equal(await authorizeCheckout(request(), device, attemptId, key), null)
+  }
+  localAuthResult = { ok: true, device: { id: device, enabled: true }, actsAsLocal: true }
+  checkoutAllowed = false
+  assert.equal(await authorizeCheckout(request(), device, attemptId, key), null)
+  checkoutAllowed = true
+  assert.equal(await authorizeCheckout(request(), 'invalid', attemptId, key), null)
+  assert.equal(await authorizeCheckout(request(), device, 'invalid', key), null)
+  caller = null
+  assert.equal(await authorizeCheckout(request(), device, attemptId, key), null)
 })

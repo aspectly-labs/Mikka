@@ -118,8 +118,20 @@ export async function authenticateDevice(request: Request): Promise<DeviceCaller
   return { userId: row.userId, tokenId: row.id, ...(row.boundDeviceId && row.boundWorkspaceId ? { scopeDeviceId: row.boundDeviceId, scopeWorkspaceId: row.boundWorkspaceId } : {}), ...(removingDeviceId ? { removingDeviceId } : {}) }
 }
 
+export type OwnedDevice = { id: string; enabled: boolean }
+
+type LocalDeviceAuthorityResult =
+  | { ok: true; device: OwnedDevice; actsAsLocal: boolean }
+  | { ok: false; reason: 'unknown_device' | 'not_local_device' | 'device_disabled' }
+
+type AuthorizeLocalDeviceOptions = {
+  requireEnabled?: boolean
+  requireLocalIdentity?: boolean
+}
+
 /** Whether the caller owns this (not removed) device, reading only what a daemon poll needs. */
-export async function ownsDevice(deviceId: string, userId: string): Promise<{ id: string; enabled: boolean } | null> {
+async function ownsDevice(deviceId: string, userId: string): Promise<OwnedDevice | null> {
+  if (!z.uuid().safeParse(deviceId).success) return null
   const [row] = await db
     .select({ id: devices.id, enabled: devices.enabled })
     .from(devices)
@@ -178,11 +190,46 @@ export async function linkDeviceToken(caller: Pick<DeviceCaller, 'userId' | 'tok
  * device goes only to that device (`linkDeviceToken` records the pair on register,
  * heartbeat and report).
  */
-export async function tokenActsAsDevice(caller: Pick<DeviceCaller, 'userId' | 'tokenId'>, deviceId: string): Promise<boolean> {
+async function tokenActsAsDevice(caller: Pick<DeviceCaller, 'userId' | 'tokenId'>, deviceId: string): Promise<boolean> {
   if (!z.uuid().safeParse(deviceId).success) return false
   const { rowCount } = await pool.query('SELECT 1 FROM device_token_devices WHERE "tokenId"=$1 AND "deviceId"=$2 AND "userId"=$3',
     [caller.tokenId, deviceId, caller.userId])
   return Boolean(rowCount)
+}
+
+/** Whether `caller` may act on `deviceId`: never a removing-device token, and cloud tokens only for their bound device. */
+export function callerMatchesDeviceScope(caller: DeviceCaller, deviceId: string): boolean {
+  if (caller.removingDeviceId) return false
+  return !caller.scopeDeviceId || caller.scopeDeviceId === deviceId
+}
+
+/** Single-source local-device identity check: paired credential, never cloud-scoped or removing. */
+export async function actsAsLocalDevice(caller: DeviceCaller, deviceId: string): Promise<boolean> {
+  if (caller.scopeDeviceId || caller.removingDeviceId) return false
+  return tokenActsAsDevice(caller, deviceId)
+}
+
+/** Owned-device check that queries DB first so `withDeviceRoute`'s authority fence rejects revoked tokens (401). */
+export async function requireOwnedDevice(caller: DeviceCaller, deviceId: string): Promise<OwnedDevice | null> {
+  const device = await ownsDevice(deviceId, caller.userId)
+  if (!device) return null
+  if (caller.scopeDeviceId && caller.scopeDeviceId !== deviceId) return null
+  return device
+}
+
+/** Single-source local-device authority check; executes `requireOwnedDevice` first to preserve DB fence ordering. */
+export async function authorizeLocalDevice(
+  caller: DeviceCaller,
+  deviceId: string,
+  options: AuthorizeLocalDeviceOptions = {},
+): Promise<LocalDeviceAuthorityResult> {
+  const { requireEnabled = true, requireLocalIdentity = true } = options
+  const device = await requireOwnedDevice(caller, deviceId)
+  if (!device) return { ok: false, reason: 'unknown_device' }
+  const actsAsLocal = await actsAsLocalDevice(caller, deviceId)
+  if (requireLocalIdentity && !actsAsLocal) return { ok: false, reason: 'not_local_device' }
+  if (requireEnabled && !device.enabled) return { ok: false, reason: 'device_disabled' }
+  return { ok: true, device, actsAsLocal }
 }
 
 /**
