@@ -373,8 +373,24 @@ test('dispatch_task automations run as their creator through their Factory', { s
     assert.equal(done.status, 'succeeded', done.error ?? done.status)
     assert.ok(done.result?.threadId)
     assert.equal((await fixture.query(`SELECT 1 FROM coordinator_events WHERE "dedupeKey"=$1`, [`schedule_result:${run!.id}`])).rowCount, 0)
-    // Legacy daemons that do not advertise automation capability must fail closed.
+    // Omitted, boolean, and automation:false capabilities all fail closed on automation turns.
+    assert.equal(await readDeviceForemanCommand(device), null)
+    assert.equal(await readDeviceForemanCommand(device, true), null)
     assert.equal(await readDeviceForemanCommand(device, { references: true, automation: false }), null)
+    // A queued automation turn must never starve interactive turns in the same workspace for legacy daemons.
+    const { startFactoryThread } = await import('../threads/foreman-intake')
+    const interactive = await startFactoryThread(
+      { ownerId: owner, workspaceId: workspace.id },
+      { expectedOwnerId: owner, expectedWorkspaceId: workspace.id, requestId: randomUUID(), botId: builder, message: 'Interactive turn behind automation' },
+    )
+    const legacyInteractive = await readDeviceForemanCommand(device, { references: true, automation: false })
+    assert.ok(legacyInteractive)
+    assert.equal(legacyInteractive.threadId, interactive.threadId)
+    assert.equal(legacyInteractive.message, 'Interactive turn behind automation')
+    assert.deepEqual(
+      await relayForeman(device, { action: 'finish', attemptId: legacyInteractive.attemptId, result: { kind: 'answer', text: 'Handled interactive turn.' } }),
+      { accepted: true },
+    )
     const job = await readDeviceForemanCommand(device, { references: true, automation: true })
     assert.ok(job)
     assert.equal(job.threadId, done.result!.threadId)
@@ -1321,6 +1337,63 @@ test('dispatch_task automations run as their creator through their Factory', { s
       [readJob.attemptId],
     )
     assert.deepEqual(answered, { outcome: 'answer', response: '2 open tasks.' })
+  })
+
+  await t.test('mixed local and hosted Bots route agent_read according to each Bot model preference', async () => {
+    const { ownerId, workspaceId, botId: localBotId, fire } = await localFactory('mixed-routing')
+    const hostedBotId = await seedBoundBot(fixture, workspaceId, ownerId, { name: 'Hosted reader' })
+    const { localRunFixture } = await import('../../tests/support/local-run-fixture')
+    const { addKey } = await localRunFixture(fixture, [ownerId], 'mixed-hosted-key')
+    const key = await addKey(ownerId, 'anthropic', ['test-model'])
+    await fixture.query(
+      `INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,$4,'test-model')`,
+      [ownerId, workspaceId, hostedBotId, key.id],
+    )
+    const { schedule: hostedSchedule } = await page<{ schedule: Schedule }>(ownerId, hostedBotId, {
+      action: 'create',
+      requestId: randomUUID(),
+      definition: { ...definition(hostedBotId), task: { kind: 'agent_read', prompt: 'Hosted daily read', allowedActions: ['list_issues'] } },
+    })
+    const { occurrence: pendingHosted } = await runNow(hostedSchedule, randomUUID(), ownerId, hostedBotId)
+    await tick()
+    const hostedOcc = await occurrence(pendingHosted.id)
+    assert.equal(hostedOcc.status, 'running')
+    assert.equal(
+      (await fixture.query(`SELECT 1 FROM coordinator_events WHERE "dedupeKey"=$1 AND "botId"=$2`, [`schedule_due:${pendingHosted.id}:1`, hostedBotId])).rowCount,
+      1,
+      'explicit hosted Bot must route agent_read through hosted Coordinator inbox even when a local device is paired',
+    )
+    assert.equal((await admitted(pendingHosted.id)).length, 0)
+    const { rows: [hostedLease] } = await fixture.query<{ lease_token: string }>(
+      'SELECT lease_token FROM schedule_occurrences WHERE id=$1', [pendingHosted.id],
+    )
+    await runtime.schedules().completeRead(ownerId, hostedBotId, {
+      occurrenceId: pendingHosted.id,
+      leaseToken: hostedLease!.lease_token,
+      allowedActions: ['list_issues'],
+      prompt: 'Hosted daily read',
+    }, 'Hosted read summary')
+    assert.equal(
+      (await fixture.query(`SELECT 1 FROM coordinator_events WHERE "dedupeKey"=$1 AND "botId"=$2`, [`schedule_result:${pendingHosted.id}`, hostedBotId])).rowCount,
+      1,
+      'explicit hosted Bot must publish schedule_result wakeup to hosted Coordinator',
+    )
+
+    const { schedule: localSchedule } = await page<{ schedule: Schedule }>(ownerId, localBotId, {
+      action: 'create',
+      requestId: randomUUID(),
+      definition: { ...definition(localBotId), task: { kind: 'agent_read', prompt: 'Local daily read', allowedActions: ['list_issues'] } },
+    })
+    const localOcc = await fire(localSchedule)
+    assert.equal(localOcc.status, 'succeeded', localOcc.error ?? localOcc.status)
+    assert.ok(localOcc.result?.threadId)
+    assert.equal(
+      (await fixture.query(`SELECT 1 FROM coordinator_events WHERE "dedupeKey" IN ($1, $2)`, [
+        `schedule_due:${localOcc.id}:1`,
+        `schedule_result:${localOcc.id}`,
+      ])).rowCount,
+      0,
+    )
   })
 
   await t.test('an unavailable saved device fails delivery without waking a hosted Bot', async () => {

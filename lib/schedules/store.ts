@@ -229,8 +229,9 @@ export class ScheduleStore {
       FROM ${coordinatorMessages} WHERE "userId"=${row.owner_id} AND "botId"=${row.bot_id}::uuid ON CONFLICT(id) DO NOTHING`)
     if (inserted.rowCount) await botChatChanged(tx, row.owner_id, row.bot_id)
     if (inserted.rowCount) await coordinatorSessionChanged(tx, row.owner_id, row.bot_id)
-    const localForeman = (o.definition.task.kind === 'dispatch_task' || o.definition.task.kind === 'agent_read')
-      && Boolean(await this.automation.usesForemanRead?.(tx, row.owner_id, row.bot_id))
+    const localForeman = Boolean(row.workspace_id)
+      && (o.definition.task.kind === 'dispatch_task' || o.definition.task.kind === 'agent_read')
+      && Boolean(await this.automation.usesForemanRead?.(tx, row.owner_id, row.workspace_id!, row.bot_id))
     // A private instruction is already in its Factory. A second hosted
     // triage can spend the creator's credits on the runner's local work.
     if (!localForeman && (o.definition.task.kind !== 'dispatch_task' || o.trigger)) {
@@ -281,7 +282,7 @@ export class ScheduleStore {
         // The task is created and handed over after this commit, outside the schedule's locks; the lease fences it.
         if (!skipReason && task.kind === 'dispatch_task') return { dispatch: o, runner }
         if (!skipReason && task.kind === 'agent_read') {
-          if (row.workspace_id && this.automation.dispatchRead && await this.automation.usesForemanRead?.(tx, row.owner_id, row.bot_id)) return { dispatch: o, runner }
+          if (row.workspace_id && this.automation.dispatchRead && await this.automation.usesForemanRead?.(tx, row.owner_id, row.workspace_id, row.bot_id)) return { dispatch: o, runner }
           const eventId = randomUUID()
           await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$4,$5,'attention')`, [eventId, row.owner_id, row.bot_id, `schedule_due:${o.id}:${o.attempts}`, { source: 'schedule_due', scheduleId: row.id, title: o.definition.title, occurrenceId: o.id }])
           await botChatChanged(tx, row.owner_id, row.bot_id)

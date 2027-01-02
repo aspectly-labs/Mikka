@@ -102,9 +102,9 @@ export const automationSeams:AutomationSeams={
       )
     }))
   },
-  async usesForemanRead(tx, ownerId, botId) {
-    const { hasDeviceForeman } = await import('../threads/device-models')
-    return hasDeviceForeman(ownerId, botId, tx)
+  async usesForemanRead(tx, ownerId, workspaceId, botId) {
+    const { botUsesDeviceForeman } = await import('../threads/device-models')
+    return botUsesDeviceForeman(tx, { ownerId, workspaceId }, botId)
   },
   async dispatchRead(input) {
     const { withWorkspaceFactorJob } = await import('@/lib/enterprise/workspace-factor-job')

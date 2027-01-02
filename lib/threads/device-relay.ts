@@ -61,11 +61,11 @@ export async function readDeviceForemanCommand(
   capabilities: DeviceForemanCapabilities = false,
 ): Promise<DeviceForemanCommand | null> {
   const supportsReferences = typeof capabilities === 'boolean' ? capabilities : Boolean(capabilities.references)
-  const supportsAutomation = typeof capabilities === 'boolean' ? true : Boolean(capabilities.automation)
-  for (const { workspaceId } of await pendingDeviceWorkspaces(pool, actor)) {
+  const supportsAutomation = typeof capabilities === 'boolean' ? false : Boolean(capabilities.automation)
+  for (const { workspaceId } of await pendingDeviceWorkspaces(pool, actor, supportsAutomation)) {
     try {
       const candidate = await withTaskWorkspace(actor.ownerId, workspaceId, async () => {
-        const turn = await readDeviceTurn(pool, actor, workspaceId)
+        const turn = await readDeviceTurn(pool, actor, workspaceId, supportsAutomation)
         if (!turn) return null
         const { quote, branchContext, referencedFiles: rawFiles, repositories: rawRepos, repositoryKey, automation, ...input } = turn
         const previous = await previousWorkForEve(pool, input, quote)

@@ -252,11 +252,10 @@ export class DeviceForeman {
             return
           }
         }
-      } catch (error) {
+      } catch {
         // Streaming is best-effort live preview; stop relaying for this attempt without stalling finishAttempt.
         closed = true
         queue.length = 0
-        if (error instanceof Error && !streamSignal.aborted) return
       } finally {
         active = null
         if (!closed && !streamSignal.aborted && queue.length > 0) active = pump()

@@ -122,18 +122,18 @@ export async function bindForemanSession(input: ThreadForemanInput, sessionId: s
 
 type Authority = { deviceId: string; tokenId: string } | 'stop'
 
-async function hasLiveDeviceForeman(
+/** Acquire device and device_foremen locks in the same total order as foreman-intake before locking thread/turn rows. */
+async function lockLiveDeviceForeman(
   client: Pick<PoolClient, 'query'>,
   ownerId: string,
-  model: string | null | undefined,
   device: Exclude<Authority, 'stop'>,
-) {
-  const { rowCount } = await client.query(`SELECT 1 FROM devices d
+): Promise<string[] | null> {
+  const { rows: [live] } = await client.query<{ models: string[] }>(`SELECT f.models FROM devices d
     JOIN device_foremen f ON f.device_id=d.id AND f.owner_id=d."ownerId"
     WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='local' AND d."removedAt" IS NULL
-      AND $3=ANY(f.models) AND f.token_id=$4 AND ${foremanAvailable}
-      FOR SHARE OF d,f`, [device.deviceId, ownerId, model, device.tokenId])
-  return Boolean(rowCount)
+      AND f.token_id=$3 AND ${foremanAvailable}
+    FOR SHARE OF d,f`, [device.deviceId, ownerId, device.tokenId])
+  return live?.models ?? null
 }
 
 /** Persist bounded incremental streaming chunks on the active Foreman attempt and push live thread invalidation. */
@@ -146,25 +146,20 @@ export async function recordForemanStream(
   if ((!sessionId && !device) || !chunks.length) return false
   await requireTaskWorkspace(input.ownerId, input.workspaceId)
   // Load vault fingerprints outside row locks so no nested pool connection is held inside the transaction.
-  const [masked, fingerprints] = [
-    maskDeep(chunks, credentialMasker) as ForemanStreamChunk[],
-    await credentialChatFingerprints(input.ownerId),
-  ]
+  const fingerprints = await credentialChatFingerprints(input.ownerId)
   return writeTransaction(pool, async client => {
-    if (device) {
-      // Match settle()'s lock order: take the device lock before the turn/attempt locks.
-      await client.query('SELECT id FROM devices WHERE id=$1 AND "ownerId"=$2 FOR SHARE', [device.deviceId, input.ownerId])
-    }
+    const liveModels = device ? await lockLiveDeviceForeman(client, input.ownerId, device) : null
+    if (device && !liveModels) return false
     const row = await turn(client, input, true)
     if (row.outcome || row.stop_requested_at || row.session_id !== sessionId) return false
     if ((device?.deviceId ?? null) !== row.execution_device_id) return false
-    if (device && (device.tokenId !== row.execution_token_id || !await hasLiveDeviceForeman(client, input.ownerId, row.runtime.model, device))) {
+    if (device && (device.tokenId !== row.execution_token_id || !row.runtime.model || !liveModels!.includes(row.runtime.model))) {
       return false
     }
     const { rows: [attempt] } = await client.query<{ stream: unknown }>(
       `SELECT output->'foremanStream' AS stream FROM factory_attempts WHERE id=$1`, [input.attemptId])
-    const next = reduceForemanStream(attempt?.stream, masked)
-    // Check accumulated state (not just the single batch) so secrets split across flush boundaries cannot persist.
+    // Mask and check the accumulated stream state (not just the single batch) so tokens split across chunk boundaries cannot persist.
+    const next = maskDeep(reduceForemanStream(attempt?.stream, chunks), credentialMasker)
     assertNoSecret(input.ownerId, next, fingerprints)
     await client.query(
       `UPDATE factory_attempts SET output=output || jsonb_build_object('foremanStream', $2::jsonb) WHERE id=$1`,
@@ -211,17 +206,16 @@ async function prepareChildThreadSettings(input: ThreadForemanInput, row: Turn):
 
 async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: string | null,
   result: ThreadForemanResult, authority?: Authority, failureCode?: string) {
-  if (authority && authority !== 'stop') {
-    // Configuration and completion take the device lock first.
-    await client.query('SELECT id FROM devices WHERE id=$1 AND "ownerId"=$2 FOR SHARE', [authority.deviceId,input.ownerId])
-  }
+  const liveModels = authority && authority !== 'stop'
+    ? await lockLiveDeviceForeman(client, input.ownerId, authority)
+    : null
   const row = await turn(client, input, true)
   if (row.session_id !== sessionId) throw new ActionFailureError('threadReplaced')
   if (authority !== 'stop') {
     if ((authority?.deviceId ?? null) !== row.execution_device_id ||
         (authority && authority.tokenId !== row.execution_token_id))
       throw new ActionFailureError('threadReplaced')
-    if (authority && !row.outcome && !await hasLiveDeviceForeman(client, input.ownerId, row.runtime.model, authority)) {
+    if (authority && !row.outcome && (!row.runtime.model || !liveModels?.includes(row.runtime.model))) {
       throw new ActionFailureError('threadReplaced')
     }
   }

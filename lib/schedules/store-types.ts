@@ -40,7 +40,7 @@ type RunWhenInput = { ownerId: string; workspaceId: string; condition: string; e
 export type AutomationSeams = {
   check?: (tx: PoolClient, ownerId: string, workspaceId: string, task: DispatchTask, environmentId?: string) => Promise<void>
   dispatch?: (input: DispatchInput) => Promise<DispatchResult>
-  usesForemanRead?: (tx: PoolClient, ownerId: string, botId: string) => Promise<boolean>
+  usesForemanRead?: (tx: PoolClient, ownerId: string, workspaceId: string, botId: string) => Promise<boolean>
   dispatchRead?: (input: DispatchReadInput) => Promise<DispatchResult>
   changed?: (tx: PoolClient, workspaceId: string) => Promise<void>
   /** The Linear team IDs the person's own Linear connection can see, or null without one. */
