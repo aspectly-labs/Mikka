@@ -3784,7 +3784,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "56c30b3b798000be93fa445699f934bd3dfa75bedf9f9aaf28d21316d1944371"
+      "sourceHash": "f17b6f52b55b52ba617d4b6c10b176fad5a75777b8ab18aeb61e77bfb76d61c3"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/commands/ack",
@@ -3811,7 +3811,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "1a67dfee4bd335e3e6ea8a47246f3ac6fda9c1f6f1836cee66e34d11a1bd56c9"
+      "sourceHash": "a53ac557a40665ea45e5d2e160b926b792e419393d857f558fcc7bc29b6f8062"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/fs/requests",

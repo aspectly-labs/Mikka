@@ -23,10 +23,19 @@ export const turnRequest = defineState<{
 }>('mikka.request', () => ({ scheduledRead: null }))
 
 export async function modelForSession(ctx: DynamicModelContext) {
+  const foreman = threadForeman(ctx.session.auth.current)
+  const foremanStream = foreman
+    ? {
+        onStream: async (chunks: import('./foreman/contract').ForemanStreamChunk[]) => {
+          const { foremanHost } = await import('./foreman/host')
+          await foremanHost.pushForemanStream?.(foreman, ctx.session.id, chunks)
+        },
+      }
+    : undefined
   if (deviceForeman()) {
-    if (!threadForeman(ctx.session.auth.current) || ctx.session.parent) throw new Error('threadDeliveryUnavailable')
+    if (!foreman || ctx.session.parent) throw new Error('threadDeliveryUnavailable')
     const { deviceForemanModel } = await import('./foreman/device-model')
-    return deviceForemanModel(turnModel.get())
+    return deviceForemanModel(turnModel.get(), foremanStream)
   }
   // Eve evaluates authored definitions while compiling. Turn state must be
   // available then; loading model/workflow implementations belongs to a turn.
@@ -35,7 +44,6 @@ export async function modelForSession(ctx: DynamicModelContext) {
   if (command) return subscriptionCommandModel(command)
   const evaluation=await evaluationForSession(ctx)
   if(evaluation)return evaluationModel(evaluation)
-  const foreman = threadForeman(ctx.session.auth.current)
   const scope = foreman ? { ...foreman, surface: 'factory' as const } : scopeFromAuth(ctx.session.auth.current)
   const runtime = turnModel.get()
   if (!runtime || runtime.harness !== 'ai_sdk' || !runtime.model) throw new Error('subscription_model_unavailable')
@@ -48,14 +56,6 @@ export async function modelForSession(ctx: DynamicModelContext) {
     await assertEveGoalCanExecute(scope, { sessionId: ctx.session.id, turnId: ctx.turn.id })
   }
   const tier = ctx.session.parent || turnRequest.get().scheduledRead ? 'standard' : runtime.serviceTier
-  const foremanStream = foreman
-    ? {
-        onStream: async (chunks: import('./foreman/contract').ForemanStreamChunk[]) => {
-          const { foremanHost } = await import('./foreman/host')
-          await foremanHost.pushForemanStream?.(foreman, ctx.session.id, chunks)
-        },
-      }
-    : undefined
   if (!runtime.modelSelection) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).

@@ -73,9 +73,6 @@ export const automationSeams:AutomationSeams={
       let resolvedRepoKey: string | undefined = repositoryKey
       if (event) {
         if (!source || single || thread) throw new ScheduleError('scheduleDispatchUnavailable', 403)
-        // Device Foreman protocol does not yet carry untrusted external trigger evidence or read-only sealing.
-        const { hasDeviceForeman } = await import('../threads/device-models')
-        if (await hasDeviceForeman(ownerId, botId)) throw new ScheduleError('scheduleDeviceUnavailable', 403)
         const [{ db }, { and, eq, isNull }, { bots }, { botRepository }, { projectRepositoryKey }] = await Promise.all([
           import('@/lib/db'), import('drizzle-orm'), import('@/lib/db/schema'), import('@/lib/bot-environment'),
           import('@/lib/project-resources/contracts'),
@@ -104,6 +101,15 @@ export const automationSeams:AutomationSeams={
         afterCommit,
       )
     }))
+  },
+  async usesForemanRead(tx, ownerId, botId) {
+    const { hasDeviceForeman } = await import('../threads/device-models')
+    return hasDeviceForeman(ownerId, botId, tx)
+  },
+  async dispatchRead(input) {
+    const { withWorkspaceFactorJob } = await import('@/lib/enterprise/workspace-factor-job')
+    const { submitScheduledRead } = await import('./standing-task')
+    return withWorkspaceFactorJob(input.ownerId, input.workspaceId, () => submitScheduledRead(input))
   },
   async changed(tx,workspaceId){await (await import('@/lib/live/lists')).scheduleListChanged(tx,workspaceId)},
   /** 代码审查 owns the schedule it created; Settings is the one place it is turned off. */
@@ -184,13 +190,7 @@ export function schedules(){return new ScheduleStore(pool,guard,async(tx,owner,i
   const row=await withDatabaseClient(tx,()=>issueForUser(owner,id))
   if(!row)return null
   return {id:row.id,title:row.title,status:row.status}
-},async(tx,owner,value)=>withDatabaseClient(tx,()=>assertCredentialSafeChat(owner,value)),async(ownerId,botId)=>{
-  // A scoped read needs Eve's read-only tool catalogue. A local Foreman
-  // cannot accept this grant and must never be replaced by a hosted Bot.
-  if(botId && await (await import('../threads/device-models')).hasDeviceForeman(ownerId,botId))
-    throw new ScheduleError('scheduleDeviceUnavailable',403)
-  return coordinatorEnabled(ownerId,botId)
-},undefined,automationSeams)}
+},async(tx,owner,value)=>withDatabaseClient(tx,()=>assertCredentialSafeChat(owner,value)),(ownerId,botId)=>coordinatorEnabled(ownerId,botId),undefined,automationSeams)}
 
 export async function scheduleActor(ownerId:string,botId:string|null,sourceEventId?:string,direct?:true):Promise<Actor>{
   const row=botId?(await pool.query<{workspaceId:string}>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2',[botId,ownerId])).rows[0]:null

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { visibleWorkspacePath, workspacePath } from '@mikka/protocol/coding-workspace-common'
+import { foremanAutomationSourceSchema } from '@mikka/protocol/eve-foreman'
 import { factoryExecutionEnvelopeSchema } from '../factory/execution-envelope'
 import { threadModelChoice } from '../thread-model-choice'
 import { MODEL_ROUTING_EFFORTS } from '../model-routing'
@@ -25,7 +26,7 @@ export const foremanModel = z.strictObject({
 export const foremanAutomation = z.strictObject({
   scheduleId: z.uuid(),
   occurrenceId: z.uuid(),
-  source: z.enum(['github', 'linear', 'slack', 'composio', 'webhook']),
+  source: foremanAutomationSourceSchema,
   event: z.string().min(1).max(300_000).optional(),
   codeReview: z.literal(true).optional(),
   readOnly: z.boolean().optional(),

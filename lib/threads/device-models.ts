@@ -15,8 +15,8 @@ export async function registeredForemanModel(client: Pick<Pool,'query'>, ownerId
   return result.rows[0]?.model ?? null
 }
 
-export async function hasDeviceForeman(ownerId:string, botId:string) {
-  const {rowCount}=await pool.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM device_foremen f JOIN devices d ON d.id=f.device_id
+export async function hasDeviceForeman(ownerId:string, botId:string, client: Pick<Pool,'query'> = pool) {
+  const {rowCount}=await client.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM device_foremen f JOIN devices d ON d.id=f.device_id
       AND d."ownerId"=f.owner_id AND d.kind='local' AND d."removedAt" IS NULL WHERE f.owner_id=$1)
     OR EXISTS (SELECT 1 FROM bot_device_models WHERE owner_id=$1 AND bot_id=$2)`, [ownerId,botId])
   return Boolean(rowCount)

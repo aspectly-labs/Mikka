@@ -1,4 +1,5 @@
 import 'server-only'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
 import type { DeviceForemanCommand, DeviceForemanRequest } from '@mikka/protocol/device'
 import type { ThreadForemanInput } from '@mikka/protocol/eve-foreman'
 import { ActionFailureError } from '../action-error'
@@ -11,12 +12,13 @@ import { ownerListChanged } from '../live/lists'
 import { writeTransaction } from '../operations/write-transaction'
 import { requireTaskWorkspace, withTaskWorkspace } from '../task-workspace'
 import { threadRepositories } from '../project-resources/contracts'
-import { referencedFilesSchema } from './foreman-input'
-import { cancelPendingTurn, finishForemanTurn, previousWorkForEve } from './foreman-runtime'
+import { foremanAutomation, referencedFilesSchema } from './foreman-input'
+import { cancelPendingTurn, finishForemanTurn, previousWorkForEve, recordForemanStream } from './foreman-runtime'
 import { mergeReferenceContext, pinnedThreadRepositories } from './repo-file-mentions-query'
 
 type Actor = { ownerId: string; deviceId: string; tokenId: string }
 type RequestFor<A> = Extract<DeviceForemanRequest,{action:A}>
+type DeviceForemanCapabilities = boolean | { references?: boolean; automation?: boolean }
 
 // The authorising server is the only queue. The device supplies capability
 // names, never a URL, an account id or a destination for another device.
@@ -54,19 +56,37 @@ async function configure({ ownerId,deviceId,tokenId }:Actor, { model,models }:Re
 }
 
 /** A command read is a snapshot. It never claims a job or extends a lease. */
-export async function readDeviceForemanCommand(actor: Actor, supportsReferences = false): Promise<DeviceForemanCommand | null> {
+export async function readDeviceForemanCommand(
+  actor: Actor,
+  capabilities: DeviceForemanCapabilities = false,
+): Promise<DeviceForemanCommand | null> {
+  const supportsReferences = typeof capabilities === 'boolean' ? capabilities : Boolean(capabilities.references)
+  const supportsAutomation = typeof capabilities === 'boolean' ? true : Boolean(capabilities.automation)
   for (const { workspaceId } of await pendingDeviceWorkspaces(pool, actor)) {
     try {
       const candidate = await withTaskWorkspace(actor.ownerId, workspaceId, async () => {
         const turn = await readDeviceTurn(pool, actor, workspaceId)
         if (!turn) return null
-        const { quote, branchContext, referencedFiles: rawFiles, repositories: rawRepos, repositoryKey, automated, ...input } = turn
+        const { quote, branchContext, referencedFiles: rawFiles, repositories: rawRepos, repositoryKey, automation, ...input } = turn
         const previous = await previousWorkForEve(pool, input, quote)
-        return { input, previous, branchContext, rawFiles, rawRepos, repositoryKey, automated }
+        return { input, previous, branchContext, rawFiles, rawRepos, repositoryKey, automation }
       })
       if (!candidate) continue
-      const { input, previous, branchContext, rawFiles, rawRepos, repositoryKey, automated } = candidate
-      if (automated) return { ...input, ...previous }
+      const { input, previous, branchContext, rawFiles, rawRepos, repositoryKey, automation } = candidate
+      if (automation != null) {
+        // Older daemons cannot enforce sealed read-only/untrusted external triggers; fail closed without delivery.
+        if (!supportsAutomation) continue
+        const parsed = foremanAutomation.parse(automation)
+        const sealedReadOnly = Boolean(parsed.readOnly || parsed.codeReview || parsed.factoryExecution.readOnly)
+        return {
+          ...input,
+          ...previous,
+          ...(parsed.event ? { event: parsed.event, eventSource: parsed.source } : {}),
+          ...(parsed.codeReview ? { codeReview: true as const } : {}),
+          ...(sealedReadOnly ? { readOnly: true as const } : {}),
+          factoryExecution: parsed.factoryExecution,
+        }
+      }
       if (supportsReferences) {
         const [block] = await ownerReferences(input.ownerId, workspaceId, input.message)
         const refText = block ? (block.text.length <= 100_000 ? block.text : 'References unavailable') : null
@@ -115,10 +135,14 @@ export async function relayForeman(actor: Actor, request: DeviceForemanRequest) 
   if (!row) return { accepted: false }
   try {
     await requireTaskWorkspace(ownerId, row.workspaceId)
+    if (request.action === 'stream') {
+      const accepted = await recordForemanStream({ ...row, ownerId, attemptId }, null, request.chunks, { deviceId, tokenId })
+      return { accepted }
+    }
     await finishForemanTurn({ ...row, ownerId, attemptId }, null, request.result, { deviceId, tokenId })
     return { accepted: true }
   } catch (error) {
-    if (error instanceof ActionFailureError) return { accepted: false }
+    if (error instanceof ActionFailureError || error instanceof CredentialError) return { accepted: false }
     throw error
   }
 }

@@ -15,7 +15,7 @@ export const POST = withRequestLog('/v1/devices/[deviceId]/foreman', withLocalDe
   if (!parsed.success) return json({ error: 'Invalid request.' }, 400)
   const action = parsed.data
   if (!device.enabled) {
-    if (action.action === 'finish') return json({ accepted: false })
+    if (action.action === 'finish' || action.action === 'stream') return json({ accepted: false })
     if (action.model !== null) return json({ error: 'Device disabled.' }, 409)
   }
   try {

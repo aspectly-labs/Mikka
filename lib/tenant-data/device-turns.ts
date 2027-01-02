@@ -13,7 +13,7 @@ export type DeviceRow = {
   picked: string | null; preferred: string | null
 }
 type Job = ThreadForemanInput & {
-  automated: boolean
+  automation: unknown
   quote: string | null
   branchContext: string | null
   referencedFiles: unknown
@@ -91,7 +91,7 @@ export async function pendingDeviceWorkspaces(client: Query, actor: DeviceActor)
 export async function readDeviceTurn(client: Query, actor: DeviceActor, workspaceId: string) {
   const { rows: [job] } = await client.query<Job>(...pgStatement(sql`
     SELECT f.attempt_id AS "attemptId", f.thread_id AS "threadId", f.workspace_id AS "workspaceId",
-      f.owner_id AS "ownerId", f.bot_id AS "botId", f.message, f.settings ? 'automation' AS automated,
+      f.owner_id AS "ownerId", f.bot_id AS "botId", f.message, f.settings->'automation' AS automation,
       f.settings#>>'{reference,quote}' AS quote, f.settings#>>'{branchContext,transcript}' AS "branchContext",
       f.settings->'referencedFiles' AS "referencedFiles", f.settings->'repositories' AS repositories,
       f.settings->>'repositoryKey' AS "repositoryKey", f.runtime->>'model' AS model

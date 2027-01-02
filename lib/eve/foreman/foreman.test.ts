@@ -292,3 +292,51 @@ test('the signed host bridge rejects public surfaces and extra execution authori
   await foremanHost.finishForemanTurn(input, 'bound', { kind: 'execution', text: 'Build it' })
   assert.deepEqual(calls, [{ kind: 'read', sessionId: 'bound' }, { kind: 'bind', sessionId: 'bound' }, finish])
 })
+
+test('device Foreman mode forwards stream chunks through the unified IPC bridge instead of dropping them', async t => {
+  t.mock.property(process, 'env', { ...process.env, MIKKA_DEVICE_FOREMAN: '1' })
+  const sent: unknown[] = []
+  const listeners: ((raw: unknown) => void)[] = []
+  const originalSend = process.send
+  const originalConnected = process.connected
+  const originalOn = process.on.bind(process)
+  const originalOff = process.off.bind(process)
+  Object.defineProperty(process, 'connected', { configurable: true, value: true })
+  Object.defineProperty(process, 'send', {
+    configurable: true,
+    value: (payload: unknown, cb?: (error: Error | null) => void) => {
+      sent.push(payload)
+      const { id } = payload as { id: string }
+      queueMicrotask(() => {
+        for (const fn of listeners.slice()) fn({ id, ok: true })
+      })
+      cb?.(null)
+      return true
+    },
+  })
+  t.mock.method(process, 'on', ((event: string, fn: (...args: unknown[]) => void) => {
+    if (event === 'message') {
+      listeners.push(fn as (raw: unknown) => void)
+      return process
+    }
+    return originalOn(event, fn)
+  }) as typeof process.on)
+  t.mock.method(process, 'off', ((event: string, fn: (...args: unknown[]) => void) => {
+    if (event === 'message') {
+      const idx = listeners.indexOf(fn as (raw: unknown) => void)
+      if (idx >= 0) listeners.splice(idx, 1)
+      return process
+    }
+    return originalOff(event, fn)
+  }) as typeof process.off)
+  try {
+    const chunks = [{ type: 'text-delta' as const, delta: 'Hello ' }, { type: 'text-end' as const }]
+    await foremanHost.pushForemanStream?.(input, 'bound', chunks)
+    assert.equal(sent.length, 1)
+    assert.deepEqual((sent[0] as { input: unknown; action: unknown }).input, input)
+    assert.deepEqual((sent[0] as { action: unknown }).action, { kind: 'stream', sessionId: 'bound', chunks })
+  } finally {
+    Object.defineProperty(process, 'send', { configurable: true, value: originalSend })
+    Object.defineProperty(process, 'connected', { configurable: true, value: originalConnected })
+  }
+})
