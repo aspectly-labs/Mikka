@@ -236,7 +236,7 @@ async function productionAdapters():Promise<GroupFactoryAdapters> {
       const [bot]=await db.select({id:bots.id,ownerId:bots.ownerId,environmentId:bots.environmentId})
         .from(bots)
         .where(and(eq(bots.id,scope.reporter.id),eq(bots.workspaceId,scope.workspaceId),isNull(bots.archivedAt)))
-      if (!bot) throw Error('group_task_not_authorized')
+      if (!bot?.ownerId) throw Error('group_task_not_authorized')
       // A shared Bot is the reporter. Execution stays on the requester's own
       // Coordinator/resources, never impersonating the reporter's owner.
       const botId=bot.ownerId===scope.userId ? bot.id : await (await import('./coordinator-bot')).chatBotId(scope.userId,null,scope.workspaceId)
