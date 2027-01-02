@@ -7,28 +7,15 @@ import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
-import { Pool, type PoolClient } from "pg";
-import { orderMigrations } from "../../scripts/migration-order.mjs";
-import { E2E_DB_RULE, isE2eTarget } from "../../tests/helpers/e2e-target.mjs";
-import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
+import type { PoolClient } from "pg";
+import { dropTestDatabase, openIsolatedTestDatabase, requireDisposableDatabaseUrl } from "../../tests/support/drop-test-database";
 
-const url = process.env.E2E_DATABASE_URL;
-if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE);
-else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
+const url = requireDisposableDatabaseUrl();
 
 test("cancel and thread end reach a terminal run, then afterRunEnded finalizes the Factory task", { skip: !url }, async (t) => {
-  const admin = new Pool({ connectionString: url, max: 1 });
-  const database = `fac_runend_${randomUUID().replaceAll("-", "")}_e2e`;
-  await createTestDatabase(admin, database, 'template0');
-  const target = new URL(url!);
-  target.pathname = `/${database}`;
-  const pool = new Pool({ connectionString: target.toString(), max: 4 });
+  const { admin, database, target, pool } = await openIsolatedTestDatabase(url!, "fac_runend", { max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
   try {
-    const dir = new URL("../../drizzle/", import.meta.url);
-    for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
-      await pool.query(await readFile(new URL(f, dir), "utf8"));
     // The application pool binds at import: point it at this database first.
     t.mock.property(process, "env", {
       ...process.env, MIKKA_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(),

@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
-import { Pool } from 'pg'
-import { disposableDatabase } from './helpers/e2e-target.mjs'
-import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
-import { orderMigrations } from '../scripts/migration-order.mjs'
+import { dropTestDatabase, openIsolatedTestDatabase, readOrderedMigrations, requireDisposableDatabaseUrl } from './support/drop-test-database'
 
 // Production promote 46566324966: the Coordinator chat ACL backfill failed with
 // 55000 account_deletion_pending on a chat whose owner's account deletion is in
@@ -13,23 +9,14 @@ import { orderMigrations } from '../scripts/migration-order.mjs'
 // before the backfill, so the runner applies it first.
 const FIX = '20261130173033_resource_acl_guard_existing_policy.sql'
 const BACKFILL = '20261130173034_coordinator_chat_acl_registration.sql'
-const url = process.env.E2E_DATABASE_URL
-if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
-if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
+const url = requireDisposableDatabaseUrl('REQUIRE_DB=1 needs PostgreSQL')
 
 test('the Coordinator chat backfill passes an owner under account deletion whose chat policy exists, and the deletion guard still refuses new or widened authority', { skip: !url }, async () => {
-  const admin = new Pool({ connectionString: url, max: 1 })
-  const name = `chat_acl_guard_${randomUUID().replaceAll('-', '')}_e2e`
-  let pool: Pool | undefined
+  const { admin, database: name, pool } = await openIsolatedTestDatabase(url!, 'chat_acl_guard', { max: 1, migrate: false })
   try {
-    await createTestDatabase(admin, name, 'template0')
-    const target = new URL(url!); target.pathname = `/${name}`
-    pool = new Pool({ connectionString: target.toString(), max: 1 })
-    const directory = new URL('../drizzle/', import.meta.url)
-    const files = orderMigrations((await readdir(directory)).filter(file => file.endsWith('.sql')))
+    const { files, readSql: sql } = await readOrderedMigrations()
     const fixAt = files.indexOf(FIX)
     assert.ok(fixAt >= 0 && files[fixAt + 1] === BACKFILL, 'the runner applies the fix immediately before the backfill')
-    const sql = (file: string) => readFile(new URL(file, directory), 'utf8')
     for (const file of files.slice(0, fixAt)) await pool.query(await sql(file))
     const inTransaction = async (text: string) => {
       const client = await pool!.connect()

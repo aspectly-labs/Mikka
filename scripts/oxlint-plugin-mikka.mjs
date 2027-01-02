@@ -1084,21 +1084,32 @@ function getStaticNumberValue(node) {
   return null
 }
 
+function stripLeadingStars(value) {
+  let index = 0
+  while (index < value.length && value[index] === '*') index++
+  return value.slice(index)
+}
+
 function hasJustificationComment(context, node) {
   const text = context.sourceCode?.text
   const line = node?.loc?.start?.line
   if (typeof text !== 'string' || typeof line !== 'number' || line < 1) return false
   const lines = text.split(/\r?\n/)
   const current = lines[line - 1] ?? ''
-  const inlineLine = /\/\/(.*)$/.exec(current)
-  if (inlineLine && inlineLine[1].trim().length >= 2) return true
-  const inlineBlock = /\/\*([\s\S]*?)(?:\*\/|$)/.exec(current)
-  if (inlineBlock && inlineBlock[1].replace(/^\*+/, '').trim().length >= 2) return true
+  const lineCommentAt = current.indexOf('//')
+  if (lineCommentAt >= 0 && current.slice(lineCommentAt + 2).trim().length >= 2) return true
+  const blockStart = current.indexOf('/*')
+  if (blockStart >= 0) {
+    const blockEnd = current.indexOf('*/', blockStart + 2)
+    const raw = blockEnd >= 0 ? current.slice(blockStart + 2, blockEnd) : current.slice(blockStart + 2)
+    if (stripLeadingStars(raw).trim().length >= 2) return true
+  }
   if (line >= 2) {
     const prev = (lines[line - 2] ?? '').trim()
-    if (/^(?:\/\/|\/\*|\*)/.test(prev)) {
-      const body = prev.replace(/^(?:\/\/|\/\*|\*+)\s*/, '').replace(/\*\/$/, '').trim()
-      if (body.length >= 2) return true
+    if (prev.startsWith('//') || prev.startsWith('/*') || prev.startsWith('*')) {
+      const stripped = prev.startsWith('//') ? prev.slice(2) : prev.startsWith('/*') ? prev.slice(2) : prev.slice(1)
+      const withoutEnd = stripped.endsWith('*/') ? stripped.slice(0, -2) : stripped
+      if (stripLeadingStars(withoutEnd).trim().length >= 2) return true
     }
   }
   return false

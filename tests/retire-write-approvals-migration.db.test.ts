@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
-import { Pool } from 'pg'
-import { disposableDatabase } from './helpers/e2e-target.mjs'
-import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
-import { orderMigrations } from '../scripts/migration-order.mjs'
+import { dropTestDatabase, openIsolatedTestDatabase, readOrderedMigrations, requireDisposableDatabaseUrl } from './support/drop-test-database'
 
 // ADR 2026-11-27-1615: the migration that retires write approvals runs on a
 // fully migrated database, including a workspace whose account deletion is in
@@ -14,26 +10,18 @@ const MIGRATION = '20261127162323_retire_write_approvals.sql'
 // Run after it, each in its own transaction: the readback-attempt column, then the scrub of
 // retired browser actions' mutations (kept apart so the column's ACCESS EXCLUSIVE lock never spans a scan).
 const FOLLOW_UPS = ['20261127173451_pending_actions_readback_attempt.sql', '20261127175244_retired_browser_mutation_scrub.sql']
-const url = process.env.E2E_DATABASE_URL
-if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
-if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
+const url = requireDisposableDatabaseUrl('REQUIRE_DB=1 needs PostgreSQL')
 
 test('retiring write approvals closes waiting proposals, rewrites ask to allow, skips guarded workspaces, strips retired browser actions\' mutations and reruns as a no-op', { skip: !url }, async () => {
-  const admin = new Pool({ connectionString: url, max: 1 })
-  const name = `retire_writes_${randomUUID().replaceAll('-', '')}_e2e`
-  let pool: Pool | undefined
+  const { admin, database: name, pool } = await openIsolatedTestDatabase(url!, 'retire_writes', { max: 1, migrate: false })
   try {
-    await createTestDatabase(admin, name, 'template0')
-    const target = new URL(url!); target.pathname = `/${name}`
-    pool = new Pool({ connectionString: target.toString(), max: 1 })
-    const directory = new URL('../drizzle/', import.meta.url)
-    const files = orderMigrations((await readdir(directory)).filter(file => file.endsWith('.sql')))
+    const { files, readSql } = await readOrderedMigrations()
     const ordered = [MIGRATION, ...FOLLOW_UPS]
     assert.ok(ordered.every(file => files.includes(file)))
     const positions = ordered.map(file => files.indexOf(file))
     assert.deepEqual(positions, [...positions].sort((a, b) => a - b), 'the runner applies them in this order')
-    for (const file of files.filter(file => !ordered.includes(file))) await pool.query(await readFile(new URL(file, directory), 'utf8'))
-    const migrations = await Promise.all(ordered.map(file => readFile(new URL(file, directory), 'utf8')))
+    for (const file of files.filter(file => !ordered.includes(file))) await pool.query(await readSql(file))
+    const migrations = await Promise.all(ordered.map(readSql))
     const run = async () => {
       for (const migration of migrations) {
         const client = await pool!.connect()

@@ -1,50 +1,25 @@
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { createServer, type Server } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import pg from 'pg'
-import { serve } from 'srvx/node'
-import { createApiHandler } from '../apps/api/src/application'
-import { createWebTransport } from '../lib/web-connection/transport'
 import { OFFICIAL_WEB_URL } from '../lib/web-connection/policy'
 import { WORKSPACE_SELECTION_HEADER } from '../lib/workspace-selection'
 import { withBasePath } from '../lib/base-path'
 import { decode, encode } from '../lib/desktop-rpc/wire'
-import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
+import { signInFixtureUser, startWorkspaceSelectionServer, workspaceSelectionDatabases } from './support/workspace-selection-http'
 
-const appUrl = process.env.MIKKA_DATABASE_URL ?? process.env.E2E_DATABASE_URL
-const workspaceUrl = process.env.DATABASE_URL ?? appUrl
-const enabled = Boolean(appUrl && workspaceUrl && disposableDatabase(process.env, appUrl, workspaceUrl))
-if (process.env.REQUIRE_DB === '1' && !enabled) throw new Error('Web Workspace HTTP tests require loopback *_e2e application and Workspace databases')
+const { appUrl, workspaceUrl, enabled } = workspaceSelectionDatabases('Web Workspace HTTP tests require loopback *_e2e application and Workspace databases')
 const officialOrigin = new URL(OFFICIAL_WEB_URL).origin
 type Session = { token: string; cookie: string; userId: string }
 type CreatedIssue = { issue?: { id: string; workspaceId: string }; error?: string }
 type PayloadBarrier = { issueId: string; reached(): void; resume: Promise<void>; armed: boolean }
 
 test('remote Web Workspace selection survives bearer-only HTTP and never broadens a tenant or PAT', { skip: !enabled }, async t => {
-  const oldEnvironment = { BETTER_AUTH_URL: process.env.BETTER_AUTH_URL, NODE_ENV: process.env.NODE_ENV,
-    MIKKA_DATABASE_URL: process.env.MIKKA_DATABASE_URL, DATABASE_URL: process.env.DATABASE_URL }
   // This is the ordinary development HTTP ingress, with real Better Auth and
   // PostgreSQL. Its only configured databases have passed the target guard.
-  Object.assign(process.env, { NODE_ENV: 'development' })
-  process.env.MIKKA_DATABASE_URL = appUrl
-  process.env.DATABASE_URL = workspaceUrl
-  let application: ReturnType<typeof createApiHandler> | undefined
-  const runtime = serve({ manual: true, gracefulShutdown: false, silent: true, trustProxy: false,
-    fetch: request => { assert.ok(application); return application.fetch(request) },
-  })
-  // Fixture imports can outlive idle sockets; this suite closes every connection in finally.
-  const server: Server = createServer({ keepAliveTimeout: 0 }, runtime.node!.handler)
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
-  const address = server.address(); assert.ok(address && typeof address !== 'string')
-  const origin = `http://127.0.0.1:${address.port}`
-  process.env.BETTER_AUTH_URL = origin
-  // These are the same aliases as the API build, not session/permission mocks.
-  const framework = [
-    mock.module('@/lib/server-runtime/headers', { namedExports: await import('../lib/server-runtime/headers') }),
-    mock.module('@/lib/intl/i18n-server', { namedExports: await import('../lib/intl/i18n-server') }),
-  ]
+  const harness = await startWorkspaceSelectionServer({ appUrl, workspaceUrl, keepAliveTimeout: 0 })
+  const { origin } = harness
   let payloadBarrier: PayloadBarrier | undefined
   const query = pg.Client.prototype.query
   const queryProbe = mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
@@ -67,28 +42,17 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
   const { auth } = await import('../lib/auth')
   const users: string[] = [], tenants: string[] = []
   try {
-    const { routes } = await import('../apps/api/generated/routes')
-    const paths = new Set(['/api/auth/[...all]', '/api/desktop/rpc', '/api/workspace', '/api/workspace/switcher',
-      '/api/issues/search', '/api/factory/tasks', '/api/factory/tasks/[taskId]'])
-    const selected = routes.filter(route => paths.has(route.template)).map(route => ({ ...route, path: withBasePath(route.template) }))
-    assert.equal(selected.length, paths.size, 'the test loads the real generated route modules')
-    application = createApiHandler(selected, undefined, createWebTransport({
-      authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-    }))
+    await harness.mountRoutes(
+      ['/api/auth/[...all]', '/api/desktop/rpc', '/api/workspace', '/api/workspace/switcher',
+        '/api/issues/search', '/api/factory/tasks', '/api/factory/tasks/[taskId]'],
+      headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
+    )
     async function login(label: string): Promise<Session> {
-      const userId = `web-workspace-${label}-${randomUUID()}`, email = `${userId}@example.invalid`, password = randomBytes(32).toString('base64url')
+      const userId = `web-workspace-${label}-${randomUUID()}`
       users.push(userId)
-      await pool.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$2,true,now(),now())', [userId, email])
-      const context = await auth.$context
-      await context.internalAdapter.createAccount({ userId, accountId: userId, providerId: 'credential', password: await context.password.hash(password) })
-      const response = await fetch(`${origin}${withBasePath('/api/auth/sign-in/email')}`, { method: 'POST',
-        headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) })
-      assert.equal(response.status, 200, 'real HTTP email login succeeds')
-      const body = await response.json() as { token?: string; user?: { id: string } }
-      assert.equal(body.user?.id, userId); assert.ok(body.token)
-      const cookie = response.headers.getSetCookie().map(value => value.split(';', 1)[0]).join('; ')
-      assert.ok(cookie, 'source login has its own real cookie')
-      return { token: body.token, cookie, userId }
+      const session = await signInFixtureUser(origin, pool, auth, userId)
+      assert.ok(session.cookie, 'source login has its own real cookie')
+      return session
     }
     const owner = await login('owner'), outsider = await login('outsider')
     const personal = await seedFixtureWorkspace(workspacePool, owner.userId)
@@ -327,13 +291,14 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
       assert.deepEqual(await snapshot(), before)
     })
   } finally {
-    server.closeAllConnections()
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-    await runtime.close()
-    await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [users])
-    await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [tenants])
-    await Promise.all([pool.end(), workspacePool.end()])
-    queryProbe.mock.restore(); for (const module of framework) module.restore()
-    for (const [key, value] of Object.entries(oldEnvironment)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
+    await harness.close({
+      pool,
+      workspacePool,
+      async cleanupRows() {
+        await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [users])
+        await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [tenants])
+      },
+      afterPools: () => { queryProbe.mock.restore() },
+    })
   }
 })

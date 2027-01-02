@@ -725,6 +725,9 @@ const shellQuote = value => `'${value.replaceAll("'", `'\\''`)}'`
 // A single command runs directly. A plain `&&` chain of node commands runs in
 // sh with the preload on its force-exit steps. Anything else (quotes, pipes,
 // other programs) stays on pnpm unchanged.
+const stepHasTimeout = step => nodeOptions(step)?.some(option => /^--test-timeout(?:=|$)/.test(option)) ?? false
+const stepIsTest = step => nodeOptions(step)?.includes('--test') ?? false
+
 export function launch(script, command, { execPath = process.execPath, preload = blockingStdio } = {}) {
   if (typeof command !== 'string' || /['"\\|;$`<>(){}*?~#\n]/.test(command) || !scriptSteps(command).some(forceExitStep)) return ['pnpm', ['-s', script]]
   if (command.startsWith('node ') && !command.includes('&')) {
@@ -734,7 +737,9 @@ export function launch(script, command, { execPath = process.execPath, preload =
   if (command.replaceAll('&&', '').includes('&') || !steps.every(step => NODE_STEP.test(step))) return ['pnpm', ['-s', script]]
   const chain = steps.map(step => {
     const [, assignments, rest] = step.match(NODE_STEP)
-    return `${assignments}${shellQuote(execPath)}${forceExitStep(step) ? ` --require ${shellQuote(preload)}` : ''}${rest}`
+    const preloadFlag = forceExitStep(step) ? ` --require ${shellQuote(preload)}` : ''
+    const timeoutFlag = stepIsTest(step) && !stepHasTimeout(step) ? ` --test-timeout=${DEFAULT_DB_TEST_TIMEOUT_MS}` : ''
+    return `${assignments}${shellQuote(execPath)}${preloadFlag}${timeoutFlag}${rest}`
   })
   return ['/bin/sh', ['-c', chain.join(' && ')]]
 }

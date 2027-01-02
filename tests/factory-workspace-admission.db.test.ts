@@ -1,63 +1,25 @@
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
-import { Pool } from 'pg'
+import type { Pool } from 'pg'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { factoryBinding } from '../lib/factory/contract'
 import { factoryEventId } from '../lib/factory/event-id'
 import { enterprisePrincipal } from '../lib/enterprise/principal'
 import { tokenWorkspace } from '../lib/tokens/principal'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
-import { orderMigrations } from '../scripts/migration-order.mjs'
-import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
+import { openSplitPoolTestDatabase, pgErrorCode as code } from './support/drop-test-database'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 
 const target = process.env.E2E_DATABASE_URL
 const allowed = !!target && disposableDatabase(process.env, target)
 if (process.env.REQUIRE_DB === '1' && !allowed) throw new Error('Factory admission tests require isolated loopback *_e2e targets')
-const code = (error: unknown): string | undefined => error && typeof error === 'object'
-  ? 'code' in error && typeof error.code === 'string' ? error.code : 'cause' in error ? code(error.cause) : undefined : undefined
 
 test('human Factory admission holds Workspace before APP and reuses Profile membership with both pools at one', { skip: !allowed }, async t => {
-  const admin = new Pool({ connectionString: target, max: 1 })
-  const database = 'factory_workspace_' + randomUUID().replaceAll('-', '') + '_e2e'
-  await createTestDatabase(admin, database, 'template0')
-  const isolated = new URL(target!); isolated.pathname = '/' + database
-  const url = isolated.toString()
-  const controls = new Pool({ connectionString: url, max: 1 })
-  const app = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 3000, options: '-c statement_timeout=10000 -c lock_timeout=3000' })
-  const workspace = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 3000, options: '-c statement_timeout=10000 -c lock_timeout=3000' })
-  const globals = globalThis as unknown as { mikkaPool?: Pool; workspacePool?: Pool }
-  const oldPools = { app: globals.mikkaPool, workspace: globals.workspacePool }
-  const environment = { E2E_DATABASE_URL: process.env.E2E_DATABASE_URL, MIKKA_DATABASE_URL: process.env.MIKKA_DATABASE_URL,
-    DATABASE_URL: process.env.DATABASE_URL, BETTER_AUTH_URL: process.env.BETTER_AUTH_URL, BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
-    MIKKA_EDITION: process.env.MIKKA_EDITION, MIKKA_BYOS_ENABLED: process.env.MIKKA_BYOS_ENABLED,
-    MIKKA_PUBLIC_POSTHOG_KEY: process.env.MIKKA_PUBLIC_POSTHOG_KEY, NEXT_PUBLIC_POSTHOG_KEY: process.env.NEXT_PUBLIC_POSTHOG_KEY, WORKSPACE_SECRETS_KEY: process.env.WORKSPACE_SECRETS_KEY }
-  const origin = 'http://localhost:3100'
-  Object.assign(process.env, { E2E_DATABASE_URL: url, MIKKA_DATABASE_URL: url, DATABASE_URL: url, MIKKA_EDITION: 'cloud',
-    MIKKA_BYOS_ENABLED: '1', MIKKA_PUBLIC_POSTHOG_KEY: '', NEXT_PUBLIC_POSTHOG_KEY: '', BETTER_AUTH_URL: origin,
-    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
-  globals.mikkaPool = app; globals.workspacePool = workspace
-  let github: ReturnType<typeof githubAppStub> | undefined
-  let flushWakes: (() => Promise<void>) | undefined
-  let clearSwitches: (() => void) | undefined
-  t.after(async () => {
-    await flushWakes?.()
-    github?.restore(); mock.restoreAll(); clearSwitches?.()
-    globals.mikkaPool = oldPools.app; globals.workspacePool = oldPools.workspace
-    await dropTestDatabase(admin, database, app, workspace, controls)
-    await admin.end()
-    for (const [key, value] of Object.entries(environment)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
+  const { origin, controls, app, workspace, onCleanup } = await openSplitPoolTestDatabase(t, target!, 'factory_workspace', {
+    controlsMax: 1,
+    lockTimeoutMs: 3000,
   })
-  assert.equal(Math.floor(Number((await controls.query('SHOW server_version_num')).rows[0].server_version_num) / 10000), 17)
-  const directory = new URL('../drizzle/', import.meta.url)
-  for (const name of orderMigrations((await readdir(directory)).filter(name => name.endsWith('.sql')))) {
-    await controls.query(await readFile(new URL(name, directory), 'utf8'))
-  }
   const context = await import('../apps/api/src/context')
   const framework = await import('@/lib/server-runtime/headers')
   mock.module('@/lib/server-runtime/headers', { namedExports: { ...framework,
@@ -73,12 +35,17 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
   // Native authentication, SQL, queue admission, Profile and COMMIT are real.
   let unexpectedNetwork = 0
   mock.method(globalThis, 'fetch', async () => { unexpectedNetwork++; throw new Error('Unexpected external provider call in Factory admission test') })
-  github = githubAppStub()
+  const github = githubAppStub()
   const { isolateCoordinatorWakes } = await import('./support/coordinator-wake')
-  const wakes = await isolateCoordinatorWakes(t); flushWakes = wakes.flush
+  const wakes = await isolateCoordinatorWakes(t)
   const { overrideDeploymentSwitch } = await import('../lib/deployment-switches')
-  for (const name of ['factoryRouting', 'factoryLifecycle', 'issueTools', 'byos'] as const) overrideDeploymentSwitch(name, true)
-  clearSwitches = () => { for (const name of ['factoryRouting', 'factoryLifecycle', 'issueTools', 'byos'] as const) overrideDeploymentSwitch(name, undefined) }
+  const switches = ['factoryRouting', 'factoryLifecycle', 'issueTools', 'byos'] as const
+  for (const name of switches) overrideDeploymentSwitch(name, true)
+  onCleanup(async () => {
+    await wakes.flush()
+    github.restore(); mock.restoreAll()
+    for (const name of switches) overrideDeploymentSwitch(name, undefined)
+  })
 
   const owner = 'factory-lease-' + randomUUID(), stranger = 'factory-stranger-' + randomUUID()
   const personal = randomUUID(), alpha = randomUUID(), beta = randomUUID()

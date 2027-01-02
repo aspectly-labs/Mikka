@@ -1,34 +1,18 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import type { ApiSession } from '../api-auth'
 import { tokenWorkspace } from '../tokens/principal'
 import { dbUrl, seedUser, seedWorkspace, seedBot, seedAgent, seedTeam } from '../../tests/support/workspace-admin-db'
-import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
-import { orderMigrations } from '../../scripts/migration-order.mjs'
+import { openIsolatedDatabaseWithEnv } from '../../tests/support/drop-test-database'
 
 test('task review: current owner, session, tenant and immutable physical checkout', { skip: !dbUrl }, async t => {
   assert.ok(dbUrl)
-  const admin = new Pool({ connectionString: dbUrl, max: 1 })
-  const database = `review_authority_${randomUUID().replaceAll('-', '')}_e2e`
-  await createTestDatabase(admin, database, 'template0')
-  const url = new URL(dbUrl); url.pathname = `/${database}`
-  const pool = new Pool({ connectionString: url.toString(), max: 8 })
-  const saved = { E2E_DATABASE_URL: process.env.E2E_DATABASE_URL, MIKKA_DATABASE_URL: process.env.MIKKA_DATABASE_URL, DATABASE_URL: process.env.DATABASE_URL }
-  let appPool: Pool | undefined, workspacePool: Pool | undefined
-  t.after(async () => {
-    await dropTestDatabase(admin, database, pool, appPool, workspacePool)
-    assert.equal((await admin.query('SELECT 1 FROM pg_database WHERE datname=$1', [database])).rowCount, 0)
-    await admin.end()
-    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value
-  })
-  const migrations = new URL('../../drizzle/', import.meta.url)
-  for (const file of orderMigrations((await readdir(migrations)).filter(file => file.endsWith('.sql')))) await pool.query(await readFile(new URL(file, migrations), 'utf8'))
-  Object.assign(process.env, { E2E_DATABASE_URL: url.toString(), MIKKA_DATABASE_URL: url.toString(), DATABASE_URL: url.toString() })
+  const { pool, trackPools } = await openIsolatedDatabaseWithEnv(t, dbUrl, 'review_authority', { max: 8 })
   const { resolveTaskReviewAuthority: resolve, ReviewAuthorityError } = await import('./review-authority')
-  appPool = (await import('../db')).pool; workspacePool = (await import('../workspace-db')).workspacePool
+  const workspacePool = (await import('../workspace-db')).workspacePool
+  trackPools((await import('../db')).pool, workspacePool)
   // No provider, model or gateway participates in a control-plane scope read.
   let external = 0
   t.mock.method(globalThis, 'fetch', async () => { external++; throw new Error('Unexpected external request') })

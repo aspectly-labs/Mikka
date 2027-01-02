@@ -590,12 +590,14 @@ test('launch keeps unsafe or non-node commands on pnpm and runs plain node chain
   assert.deepEqual(run('node --test-force-exit --import tsx --test a.test.mjs'), [execPath, ['--require', preload, '--test-force-exit', '--import', 'tsx', '--test', 'a.test.mjs']])
   assert.deepEqual(run('node --test-force-exit=true --test a.test.mjs'), [execPath, ['--require', preload, '--test-force-exit=true', '--test', 'a.test.mjs']])
   // A chain, or a command with assignments, runs through sh: assignments kept,
-  // node shell-quoted, the preload only on force-exit steps.
+  // node shell-quoted, preload only on force-exit steps, and default timeout on test steps.
   const node = String.raw`'/opt/node dir/it'\''s/node'`, require = ` --require '/repo dir/blocking-stdio.cjs'`
+  const timeout = ` --test-timeout=${DEFAULT_DB_TEST_TIMEOUT_MS}`
   assert.deepEqual(run('A=1 B=two node --test-force-exit --test a.test.mjs && node --test b.test.mjs && C=3 node --test-force-exit=true --test-concurrency=1 --test c.test.mjs'),
-    ['/bin/sh', ['-c', `A=1 B=two ${node}${require} --test-force-exit --test a.test.mjs && ${node} --test b.test.mjs && C=3 ${node}${require} --test-force-exit=true --test-concurrency=1 --test c.test.mjs`]])
-  assert.deepEqual(run('node --test b.test.mjs && node --test-force-exit --test a.test.mjs'), ['/bin/sh', ['-c', `${node} --test b.test.mjs && ${node}${require} --test-force-exit --test a.test.mjs`]])
-  assert.deepEqual(run('NODE_ENV=test node --test-force-exit --test a.test.mjs'), ['/bin/sh', ['-c', `NODE_ENV=test ${node}${require} --test-force-exit --test a.test.mjs`]])
+    ['/bin/sh', ['-c', `A=1 B=two ${node}${require}${timeout} --test-force-exit --test a.test.mjs && ${node}${timeout} --test b.test.mjs && C=3 ${node}${require}${timeout} --test-force-exit=true --test-concurrency=1 --test c.test.mjs`]])
+  assert.deepEqual(run('node --test b.test.mjs && node --test-force-exit --test a.test.mjs'), ['/bin/sh', ['-c', `${node}${timeout} --test b.test.mjs && ${node}${require}${timeout} --test-force-exit --test a.test.mjs`]])
+  assert.deepEqual(run('NODE_ENV=test node --test-force-exit --test a.test.mjs'), ['/bin/sh', ['-c', `NODE_ENV=test ${node}${require}${timeout} --test-force-exit --test a.test.mjs`]])
+  assert.deepEqual(run('node --test-timeout=45000 --test b.test.mjs && node --test-force-exit --test a.test.mjs'), ['/bin/sh', ['-c', `${node} --test-timeout=45000 --test b.test.mjs && ${node}${require}${timeout} --test-force-exit --test a.test.mjs`]])
 })
 
 test('a chain launched through sh runs when node and the preload sit under paths with spaces', t => {

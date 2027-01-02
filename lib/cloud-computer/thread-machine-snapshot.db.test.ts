@@ -1,5 +1,6 @@
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { templateModelsFixture } from '../../tests/support/template-models'
+import { uploadedBootstrap, type UploadedFile } from '../../tests/support/thread-machine-fake'
 import { REGISTRATION_COMPLETE } from '../computer/registration-command'
 // Thread-level filesystem snapshots: one image per task machine, only after a
 // native safe point; restore only for the same queued task, owner, workspace,
@@ -8,33 +9,13 @@ import { REGISTRATION_COMPLETE } from '../computer/registration-command'
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
-import { Pool } from "pg";
-import { orderMigrations } from "../../scripts/migration-order.mjs";
-import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
+import type { Pool } from "pg";
+import { dropTestDatabase, openIsolatedTestDatabase, requireDisposableDatabaseUrl } from "../../tests/support/drop-test-database";
 
-type UploadedFile = { path: string; data: string };
-function uploadedFiles(path: string | UploadedFile[], body?: unknown): UploadedFile[] {
-  return typeof path === 'string' ? [{ path, data: typeof body === 'string' ? body : '' }] : path;
-}
-function uploadedBootstrap(path: string | UploadedFile[], body?: unknown): { deviceId: string; credential: string } | undefined {
-  const file = uploadedFiles(path, body).find(item => /^\/run\/mikka-viewer\/thread-[\w-]+\.json$/.test(item.path));
-  return file ? JSON.parse(file.data) : undefined;
-}
-
-const url = process.env.E2E_DATABASE_URL;
-if (url) {
-  const u = new URL(url);
-  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(u.hostname), "loopback only");
-  assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
-} else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
+const url = requireDisposableDatabaseUrl();
 
 test("thread filesystem snapshots and worker claims stay with the assigned task machine", { skip: !url }, async (t) => {
-  const admin = new Pool({ connectionString: url, max: 1 });
-  const database = `thr_snap_${randomUUID().replaceAll("-", "")}_e2e`;
-  await createTestDatabase(admin, database, 'template0');
-  const target = new URL(url!);
-  target.pathname = `/${database}`;
+  const { admin, database, target, pool } = await openIsolatedTestDatabase(url!, "thr_snap", { max: 4 });
   const savedEnv: [string, string | undefined][] = [
     ['MIKKA_DATABASE_URL', process.env.MIKKA_DATABASE_URL], ['DATABASE_URL', process.env.DATABASE_URL],
     ['E2B_CODEX_TEMPLATE', process.env.E2B_CODEX_TEMPLATE], ['MIKKA_THREAD_SNAPSHOTS', process.env.MIKKA_THREAD_SNAPSHOTS],
@@ -42,12 +23,8 @@ test("thread filesystem snapshots and worker claims stay with the assigned task 
     ['MIKKA_CLOUD_WORKER_URL', process.env.MIKKA_CLOUD_WORKER_URL], ['MIKKA_CLOUD_WORKER_SHA', process.env.MIKKA_CLOUD_WORKER_SHA],
   ];
   const templates = templateModelsFixture();
-  const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: Pool | undefined;
   try {
-    const dir = new URL("../../drizzle/", import.meta.url);
-    for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
-      await pool.query(await readFile(new URL(f, dir), "utf8"));
     process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
     process.env.MIKKA_THREAD_SNAPSHOTS = '1';
     process.env.E2B_API_KEY = 'synthetic-only';

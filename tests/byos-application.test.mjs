@@ -33,7 +33,7 @@ const chatOnly = process.env.MIKKA_BYOS_CHAT_ONLY === '1'
 const scenario = chatOnly
   ? 'scripted subscription chat crosses LiteLLM and private CPA with unique usage and owner isolation'
   : 'new OAuth consent, owner-bound streaming/tool use and native launches reuse one durable connection'
-test(scenario,  async t => {
+test(scenario, async t => {
   assert.equal(process.platform, 'linux')
   const databaseUrl = process.env.MIKKA_BYOS_TEST_DATABASE_URL
   assert.ok(databaseUrl && new URL(databaseUrl).hostname === '127.0.0.1' && new URL(databaseUrl).pathname.endsWith('_e2e'))

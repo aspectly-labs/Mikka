@@ -1,65 +1,36 @@
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
 import test, { mock } from 'node:test'
 import { setTimeout as pause } from 'node:timers/promises'
-import { Pool } from 'pg'
+import type { Pool } from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
-import { orderMigrations } from '../scripts/migration-order.mjs'
-import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
+import { openSplitPoolTestDatabase, pgErrorCode as code } from './support/drop-test-database'
 
 const target = process.env.E2E_DATABASE_URL
 const allowed = !!target && disposableDatabase(process.env, target)
 if (process.env.REQUIRE_DB === '1' && !allowed) throw new Error('Factory background tests require isolated loopback *_e2e targets')
-const code = (error: unknown): string | undefined => error && typeof error === 'object'
-  ? 'code' in error && typeof error.code === 'string' ? error.code : 'cause' in error ? code(error.cause) : undefined : undefined
 
 test('background Factory transactions use persisted tenants before the APP pool and preserve native device authority', { skip: !allowed }, async t => {
-  const admin = new Pool({ connectionString: target, max: 1 })
-  const database = 'factory_background_' + randomUUID().replaceAll('-', '') + '_e2e'
-  await createTestDatabase(admin, database, 'template0')
-  const isolated = new URL(target!); isolated.pathname = '/' + database
-  const url = isolated.toString()
   // Independent control transactions orchestrate two real blocking writers and
   // inspect pg_stat_activity. Both application pools remain exactly one.
-  const controls = new Pool({ connectionString: url, max: 3, application_name: 'factory_background_control' })
-  const app = new Pool({ connectionString: url, max: 1, application_name: 'factory_background_app',
-    connectionTimeoutMillis: 3000, options: '-c statement_timeout=10000 -c lock_timeout=5000' })
-  const workspace = new Pool({ connectionString: url, max: 1, application_name: 'factory_background_workspace',
-    connectionTimeoutMillis: 3000, options: '-c statement_timeout=10000 -c lock_timeout=5000' })
-  const globals = globalThis as unknown as { mikkaPool?: Pool; workspacePool?: Pool }
-  const oldPools = { app: globals.mikkaPool, workspace: globals.workspacePool }
-  const envNames = ['E2E_DATABASE_URL', 'MIKKA_DATABASE_URL', 'DATABASE_URL', 'ORVILO_DATABASE_URL', 'VERCEL_ENV', 'MIKKA_EDITION',
-    'MIKKA_BYOS_ENABLED', 'BETTER_AUTH_URL', 'BETTER_AUTH_SECRET', 'WORKSPACE_SECRETS_KEY', 'MIKKA_PUBLIC_POSTHOG_KEY', 'NEXT_PUBLIC_POSTHOG_KEY'] as const
-  const prior = Object.fromEntries(envNames.map(key => [key, process.env[key]]))
-  Object.assign(process.env, { E2E_DATABASE_URL: url, MIKKA_DATABASE_URL: url, DATABASE_URL: url, ORVILO_DATABASE_URL: url,
-    MIKKA_EDITION: 'cloud', MIKKA_BYOS_ENABLED: '1', BETTER_AUTH_URL: 'http://localhost:3100', MIKKA_PUBLIC_POSTHOG_KEY: '', NEXT_PUBLIC_POSTHOG_KEY: '',
-    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
-  delete process.env.VERCEL_ENV
-  globals.mikkaPool = app; globals.workspacePool = workspace
-  let flushWakes: (() => Promise<void>) | undefined
-  let clearSwitches: (() => void) | undefined
-  t.after(async () => {
-    await flushWakes?.()
-    clearSwitches?.(); mock.restoreAll()
-    globals.mikkaPool = oldPools.app; globals.workspacePool = oldPools.workspace
-    await dropTestDatabase(admin, database, app, workspace, controls)
-    await admin.end()
-    for (const [key, value] of Object.entries(prior)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
+  const { controls, app, workspace, onCleanup } = await openSplitPoolTestDatabase(t, target!, 'factory_background', {
+    controlsMax: 3,
+    lockTimeoutMs: 5000,
+    applicationPrefix: 'factory_background',
+    extraEnv: url => ({ ORVILO_DATABASE_URL: url }),
+    deleteEnv: ['VERCEL_ENV'],
   })
-  assert.equal(Math.floor(Number((await controls.query('SHOW server_version_num')).rows[0].server_version_num) / 10000), 17)
-  const directory = new URL('../drizzle/', import.meta.url)
-  for (const name of orderMigrations((await readdir(directory)).filter(name => name.endsWith('.sql'))))
-    await controls.query(await readFile(new URL(name, directory), 'utf8'))
   const { isolateCoordinatorWakes } = await import('./support/coordinator-wake')
-  const wakes = await isolateCoordinatorWakes(t); flushWakes = wakes.flush
+  const wakes = await isolateCoordinatorWakes(t)
   const { overrideDeploymentSwitch } = await import('../lib/deployment-switches')
-  for (const name of ['factoryRouting', 'factoryLifecycle', 'issueTools', 'byos'] as const) overrideDeploymentSwitch(name, true)
-  clearSwitches = () => { for (const name of ['factoryRouting', 'factoryLifecycle', 'issueTools', 'byos'] as const) overrideDeploymentSwitch(name, undefined) }
+  const switches = ['factoryRouting', 'factoryLifecycle', 'issueTools', 'byos'] as const
+  for (const name of switches) overrideDeploymentSwitch(name, true)
+  onCleanup(async () => {
+    await wakes.flush()
+    for (const name of switches) overrideDeploymentSwitch(name, undefined)
+    mock.restoreAll()
+  })
   const { seedUser, seedWorkspace, seedBot, seedAgent } = await import('./support/workspace-admin-db')
   const owner = await seedUser(controls, 'factory-background'), stranger = await seedUser(controls, 'factory-stranger')
   const alpha = (await seedWorkspace(controls, owner, [{ userId: owner, role: 'admin' }, { userId: stranger, role: 'member' }])).id

@@ -1,61 +1,26 @@
 import assert from 'node:assert/strict'
-import { wireKeys } from '../../tests/support/wire-keys'
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
-import test, { mock } from 'node:test'
-import { Pool } from 'pg'
-import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
-import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
-import { orderMigrations } from '../../scripts/migration-order.mjs'
-import { observePoolCommits } from '../db/commit-effects'
-import type { LiveInvalidation } from '@mikka/protocol/live'
-import { liveChannelId, type LiveScope } from './scope'
+import test from 'node:test'
+import { requireDisposableDatabaseUrl } from '../../tests/support/drop-test-database'
+import { openLiveInvalidationFixture } from '../../tests/support/live-runtime'
 
-const url = process.env.E2E_DATABASE_URL
-if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
-if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
+const url = requireDisposableDatabaseUrl('REQUIRE_DB=1 needs PostgreSQL')
 
 test('the hosted billing key reaches the workspace and the card owner, after the real Stripe writers commit', { skip: !url }, async t => {
-  const pending: (() => Promise<void>)[] = []
-  const sent: { scope: LiveScope; events: LiveInvalidation[] }[] = []
-  const next = await import('@/lib/server-runtime/server')
-  mock.module('@/lib/server-runtime/server', { namedExports: { ...next, after: (work: () => Promise<void>) => { pending.push(work) } } })
-  const channelScopes = new Map<string, LiveScope>(), unexpected: string[] = []
-  const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
-  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud' })
-  process.env.DEVICE_GATEWAY_URL = 'https://gateway.example.invalid'
-  process.env.DEVICE_GATEWAY_PUSH_SECRET = 'isolated-billing-secret'
-  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, options?: RequestInit) => {
-    const target = new URL(String(input))
-    assert.equal(target.hostname, 'gateway.example.invalid', 'no provider or production request is allowed')
-    const scope = channelScopes.get(target.pathname)
-    if (!scope) unexpected.push(target.pathname)
-    const events: LiveInvalidation[] = wireKeys(JSON.parse(String(options?.body)), 'a key carries a kind and an id only')
-    const billing = events.filter(event => event.kind === 'hosted_billing')
-    if (billing.length) sent.push({ scope: scope ?? { ownerId: 'unexpected', workspaceId: target.pathname }, events: billing })
-    return new Response(null, { status: 204 })
+  const fixture = await openLiveInvalidationFixture(t, {
+    url: url!,
+    prefix: 'billing_live',
+    eventKind: 'hosted_billing',
+    secret: 'isolated-billing-secret',
   })
-  const admin = new Pool({ connectionString: url, max: 1 })
-  const name = `billing_live_${randomUUID().replaceAll('-', '')}_e2e`
-  await createTestDatabase(admin, name, 'template0')
-  const target = new URL(url!); target.pathname = `/${name}`
-  const database = new Pool({ connectionString: target.toString(), max: 6 })
-  observePoolCommits(database)
-  const globalDb = globalThis as unknown as { workspacePool?: Pool }
-  const previousWorkspace = globalDb.workspacePool
-  globalDb.workspacePool = database
-  const { createRequestDatabaseScope } = await import('../db/request-scope')
-  const scope = createRequestDatabaseScope(target.toString())
+  const { database, scope, sent, unexpected, drain, registerChannel } = fixture
   const home = randomUUID(), team = randomUUID(), peerHome = randomUUID()
   const label = (id: string) => id === home ? 'home' : id === team ? 'team' : id === peerHome ? 'peerHome' : id
-  const drain = async () => { while (pending.length) await Promise.all(pending.splice(0).map(work => work())) }
   const deliveries = async () => { await drain(); return sent.splice(0).map(value => `${value.scope.ownerId}@${label(value.scope.workspaceId)}:${value.events.map(event => `${event.kind}:${label(event.id)}`).join(',')}`).sort() }
   try {
-    const dir = new URL('../../drizzle/', import.meta.url)
-    for (const file of orderMigrations((await readdir(dir)).filter(file => file.endsWith('.sql')))) await database.query(await readFile(new URL(file, dir), 'utf8'))
     for (const userId of ['owner', 'peer']) {
       await database.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$1,$1||'@billing.example.invalid',true,now(),now())`, [userId])
-      for (const workspaceId of [home, team, peerHome]) { const value = { ownerId: userId, workspaceId }; channelScopes.set(`/v1/live/${liveChannelId(value)}/push`, value) }
+      for (const workspaceId of [home, team, peerHome]) registerChannel({ ownerId: userId, workspaceId })
     }
     for (const [id, owner, kind] of [[home, 'owner', 'personal'], [team, 'owner', 'team'], [peerHome, 'peer', 'personal']]) {
       await database.query(`INSERT INTO mikka_workspaces(id,"userId",name,kind) VALUES ($1,$2,'Fixture',$3)`, [id, owner, kind])
@@ -118,12 +83,6 @@ test('the hosted billing key reaches the workspace and the card owner, after the
       assert.deepEqual(unexpected, [])
     })
   } finally {
-    await drain().catch(() => {})
-    if (previous.url === undefined) delete process.env.DEVICE_GATEWAY_URL; else process.env.DEVICE_GATEWAY_URL = previous.url
-    if (previous.secret === undefined) delete process.env.DEVICE_GATEWAY_PUSH_SECRET; else process.env.DEVICE_GATEWAY_PUSH_SECRET = previous.secret
-    globalDb.workspacePool = previousWorkspace
-    await scope.close(); await database.end()
-    await dropTestDatabase(admin, name); await admin.end()
-    mock.restoreAll()
+    await fixture.close()
   }
 })

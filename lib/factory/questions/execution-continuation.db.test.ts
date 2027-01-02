@@ -7,10 +7,8 @@ import { checkProfileUnderRunLock } from '../../../tests/helpers/claim-profile';
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
 import { Pool, type PoolClient } from 'pg'
-import { orderMigrations } from '../../../scripts/migration-order.mjs'
-import { createTestDatabase, dropTestDatabase } from '../../../tests/support/drop-test-database'
+import { dropTestDatabase, openIsolatedTestDatabase, requireDisposableDatabaseUrl } from '../../../tests/support/drop-test-database'
 import { createFactoryStore } from '../store'
 import { createFactoryDispatch, factoryBinding } from '../dispatch'
 import { factoryEventId } from '../event-id'
@@ -23,19 +21,10 @@ import { questionExecutionObservations, questionExecutionObservationPrompt, type
 import { freezeWorkerDefinition } from '../../agent-kit/worker'
 import { digest } from '../evidence'
 
-const url = process.env.E2E_DATABASE_URL
-if (url) {
-  const target = new URL(url)
-  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))
-  assert.match(target.pathname, /^\/[a-z0-9_]+_e2e$/)
-} else if (process.env.REQUIRE_DB === '1') assert.fail('REQUIRE_DB=1 needs an isolated E2E_DATABASE_URL')
+const url = requireDisposableDatabaseUrl('REQUIRE_DB=1 needs an isolated E2E_DATABASE_URL')
 
 test('real PG: question receipts preserve one execution without opening a repair-cap bypass', { skip: !url }, async t => {
-  const admin = new Pool({ connectionString: url, max: 1 })
-  const database = `question_cap_${randomUUID().replaceAll('-', '')}_e2e`
-  await createTestDatabase(admin, database, 'template0')
-  const target = new URL(url!); target.pathname = '/' + database
-  const pool = new Pool({ connectionString: target.toString(), max: 8 })
+  const { admin, database, target, pool } = await openIsolatedTestDatabase(url!, 'question_cap', { max: 8 })
   let closeWorkspaceDatabase: (() => Promise<void>) | undefined
   const originalE2BKey = process.env.E2B_API_KEY
   process.env.E2B_API_KEY = 'synthetic-question-e2b-key'
@@ -47,8 +36,6 @@ test('real PG: question receipts preserve one execution without opening a repair
   process.env.MIKKA_BYOS_ENABLED = '1'; process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
   try {
     closeWorkspaceDatabase = await bindFixtureWorkspaceDatabase(pool)
-    const dir = new URL('../../../drizzle/', import.meta.url)
-    for (const file of orderMigrations((await readdir(dir)).filter(file => file.endsWith('.sql')))) await pool.query(await readFile(new URL(file, dir), 'utf8'))
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','Owner','question-cap@example.invalid',true,now(),now()),('other','Other','question-cap-other@example.invalid',true,now(),now())`)
     const authorize = async (userId: string, issueId: string, tx: PoolClient) => (await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [issueId, userId])).rowCount === 1
     const transaction = async <T,>(work: (tx: PoolClient) => Promise<T>, rollback = false) => {

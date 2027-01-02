@@ -163,3 +163,15 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     },
   }
 }
+
+export type UploadedFile = { path: string; data: string }
+
+export function uploadedFiles(path: string | UploadedFile[], body?: unknown): UploadedFile[] {
+  return typeof path === 'string' ? [{ path, data: typeof body === 'string' ? body : '' }] : path
+}
+
+export function uploadedBootstrap(path: string | UploadedFile[], body?: unknown): { deviceId: string; credential: string } | undefined {
+  const file = uploadedFiles(path, body).find(item => /^\/run\/mikka-viewer\/thread-[\w-]+\.json$/.test(item.path))
+  return file ? JSON.parse(file.data) : undefined
+}
+
