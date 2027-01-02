@@ -10,20 +10,21 @@
 // set MIKKA_REQUIRE_OFFICIAL_UI=1), so the contract cannot pass by skipping.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod'
 import { HOLE, rendererModules, rendererRequests } from '@mikka/desktop/scripts/renderer-requests'
 import { CLIENT_FLAG_KEYS } from '../lib/feature-flags.ts'
 import { needsOfficialUi as skip, officialCheckout as overlay, repository } from './official-ui-tree.mjs'
+import { loadDesktopRpcContract, readRegistryActions, scanRendererRpcCalls, unmatchedRpcCalls } from './ui-rpc-contract.mjs'
 import ts from 'typescript'
 
 /**
  * `/api/…` paths the UI names that this server does not serve, each with the
  * reason. Everything else the UI names must be a route the server has.
  */
-const UNSERVED = {
-  '/api/agents': 'the Eve client\'s base path; its requests go below it (/api/agents/eve/v1/…)',
-}
+const UNSERVED = {}
 
 const UUID = '84c182d1-661c-461b-bca2-10410cb646d4'
 const ULID = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
@@ -35,6 +36,7 @@ const matchers = routes.map(route => ({
   pattern: new RegExp(`^${route.template.split('/').map(segment => (segment.startsWith('[[...') ? '(.*)' : segment.startsWith('[...') ? '(.+)' : segment.startsWith('[') ? '([^/]+)' : escape(segment))).join('/').replace('/(.*)', '(?:/(.*))?')}$`),
 }))
 const serving = path => matchers.find(matcher => matcher.pattern.test(path))?.route
+const catchAllBasePrefix = path => routes.some(route => route.template.startsWith(`${path}/[...`))
 
 /** The keys of an object literal `const <name> = {…}` in a route's source, one per line at two spaces. */
 function literalKeys(file, name) {
@@ -100,11 +102,14 @@ function modules(target) {
   return graphs.get(target)
 }
 
+let rpcContractPromise
+const rpcContract = () => (rpcContractPromise ??= loadDesktopRpcContract(repository))
+
 /** What the server does not serve of the requests the scan found. */
 function unserved(sites) {
   const missing = []
   for (const site of sites) {
-    if (!checkable(site.path) || (site.bare && UNSERVED[key(site.path)] !== undefined)) continue
+    if (!checkable(site.path) || (site.bare && (UNSERVED[key(site.path)] !== undefined || catchAllBasePrefix(site.path)))) continue
     const served = samples(site.path).map(sample => [sample, serving(sample)]).filter(([sample, route]) => route && dispatches(site.path, sample, route)).map(([, route]) => route)
     const where = `(${[...site.files].join(', ')})`
     if (!served.length) { missing.push(`${site.bare ? 'ANY' : [...site.methods].join('|')} ${described(site.path)}: no route ${where}`); continue }
@@ -122,6 +127,17 @@ for (const target of ['desktop', 'web']) {
   test(`every API route the ${target} UI requests exists on the server with its method`, { skip }, () => {
     assert.deepEqual(unserved(modules(target).sites.values()), [], 'the UI requests these, but the server does not serve them: fix the UI or the route, or record in UNSERVED why the server does not serve it')
   })
+
+  test(`every desktop RPC call in the ${target} UI invokes a registered action with an accepted argument count`, { skip }, async () => {
+    const contract = await rpcContract()
+    const calls = scanRendererRpcCalls(modules(target).graph)
+    assert.ok(calls.length > 0, `expected desktop RPC calls in ${target} renderer graph`)
+    assert.deepEqual(
+      unmatchedRpcCalls(calls, contract),
+      [],
+      'the UI invokes RPC actions or argument counts rejected by lib/desktop-rpc/schemas.ts / registry.ts',
+    )
+  })
 }
 
 test('a parameter-dispatched route serves only the values its handler names', () => {
@@ -129,8 +145,9 @@ test('a parameter-dispatched route serves only the values its handler names', ()
   const reads = DISPATCHED['/api/settings/[read]'].values
   for (const read of ['issue-states', 'activity', 'issue-prefix', 'audit']) assert.ok(reads.has(read), read)
   assert.equal(reads.has('personal'), false, 'personal is its own route, not a READS entry')
-  const site = (path, method = 'GET') => ({ path, methods: new Set([method]), files: new Set(['test']), bare: false })
-  assert.deepEqual(unserved([site('/api/settings/issue-states'), site('/api/settings/personal', 'PATCH'), site(`/api/settings/${HOLE}`)]), [])
+  const site = (path, method = 'GET', bare = false) => ({ path, methods: new Set([method]), files: new Set(['test']), bare })
+  assert.deepEqual(unserved([site('/api/settings/issue-states'), site('/api/settings/personal', 'PATCH'), site(`/api/settings/${HOLE}`), site('/api/agents', 'GET', true)]), [])
+  assert.deepEqual(unserved([site('/api/agents', 'GET', false)]), ['GET /api/agents: no route (test)'])
   assert.deepEqual(unserved([site('/api/settings/issue-statez')]), ['GET /api/settings/issue-statez: no route (test)'])
   assert.deepEqual(unserved([site('/api/settings/issue-states', 'POST')]), ['POST /api/settings/issue-states: the route has GET, HEAD (test)'])
 })
@@ -150,6 +167,142 @@ test('a SWR key is a GET the route must serve, not just a route that exists', ()
     ['/api/settings/issue-states', ['GET'], false], [writeOnly.template, ['GET'], false], ['/api/settings/activity', ['GET'], true],
   ])
   assert.deepEqual(unserved(sites.values()), [`GET ${writeOnly.template}: the route has ${writeOnly.methods.join(', ')} (fixture.tsx)`])
+})
+
+test('the desktop RPC contract rejects unknown actions, unregistered handlers, and invalid argument arities', async () => {
+  // Needs no UI checkout: validates both schema/registry parity and negative AST cases.
+  const contract = await rpcContract()
+  const missingHandlers = Object.keys(contract.schemas).filter(name => !contract.registryActions.has(name))
+  assert.deepEqual(missingHandlers, [], 'every desktopActionSchemas entry must have a handler in lib/desktop-rpc/registry.ts')
+
+  const fixtureGraph = source => {
+    const ast = ts.createSourceFile('fixture-client.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    return new Map([['fixture-client.ts', {
+      name: 'fixture-client.ts',
+      path: 'fixture-client.ts',
+      source,
+      ast,
+      imports: new Map([['./transport', 'packages/client/src/transport.ts']]),
+    }]])
+  }
+
+  // Valid calls across zero-arg, optional trailing args, union+pipe, conditional tuples, spread, and readBatch.
+  const validSource = [
+    "import { rpc, mutateRpc } from './transport'",
+    "export function ok(id: string, ws?: string, flag?: boolean, extra?: unknown[]) {",
+    "  rpc(s, 'desktop.session', [])",
+    "  rpc(s, 'usage.getUsage', [])",
+    "  rpc(s, 'usage.getUsage', ['2027-01'])",
+    "  rpc(s, 'usage.getUsage', ['2027-01', ws])",
+    "  rpc(s, 'agents.pollIssueThreads', [id])",
+    "  rpc(s, 'agents.pollIssueThreads', [id, true, {}])",
+    "  mutateRpc(s, 'artifacts.shareArtifact', flag ? [id, 'link'] : [id])",
+    "  rpc(s, 'agents.getThreadChanges', [...(extra ?? [])])",
+    "  rpc(s, 'desktop.readBatch', [[{ action: 'desktop.session', args: [] }, { action: 'usage.getUsage', args: ['2027-01'] }]])",
+    "}",
+  ].join('\n')
+  const validCalls = scanRendererRpcCalls(fixtureGraph(validSource))
+  assert.equal(validCalls.length, 11)
+  assert.deepEqual(unmatchedRpcCalls(validCalls, contract), [])
+
+  // Negative cases must fail closed: unknown action, missing registry handler, too few args, too many args, bad batch entry, unresolved action.
+  const invalidSource = [
+    "import { rpc as callRpc, mutateRpc } from './transport'",
+    "export function bad(id: string, dynamicName: string) {",
+    "  callRpc(s, 'agents.nonexistentAction', [id])",
+    "  callRpc(s, 'desktop.session', [id])",
+    "  callRpc(s, 'agents.getThreadChanges', [id])",
+    "  callRpc(s, 'usage.getUsage', ['2027-01', id, 'extra'])",
+    "  callRpc(s, 'agents.pollIssueThreads', [id, true])",
+    "  mutateRpc(s, dynamicName, [id])",
+    "  callRpc(s, 'desktop.readBatch', [[{ action: 'desktop.session', args: [id] }, { action: 'agents.unknownBatch', args: [] }]])",
+    "}",
+  ].join('\n')
+  const failures = unmatchedRpcCalls(scanRendererRpcCalls(fixtureGraph(invalidSource)), contract)
+  assert.equal(failures.length, 8, `expected 8 failures, got:\n${failures.join('\n')}`)
+  assert.ok(failures.some(msg => msg.includes("unknown RPC action 'agents.nonexistentAction'")))
+  assert.ok(failures.some(msg => msg.includes("'desktop.session' called with 1 arg(s); schema accepts 0")))
+  assert.ok(failures.some(msg => msg.includes("'agents.getThreadChanges' called with 1 arg(s); schema accepts 2")))
+  assert.ok(failures.some(msg => msg.includes("'usage.getUsage' called with 3 arg(s); schema accepts 0..2")))
+  assert.ok(failures.some(msg => msg.includes("'agents.pollIssueThreads' called with 2 arg(s); schema accepts 1 | 3")))
+  assert.ok(failures.some(msg => msg.includes('could not be resolved statically')))
+  assert.ok(failures.some(msg => msg.includes("unknown RPC action 'agents.unknownBatch'")))
+
+  // Missing handler in registry fails even when present in schemas.
+  const strippedRegistry = new Set(contract.registryActions)
+  strippedRegistry.delete('desktop.session')
+  const regFailures = unmatchedRpcCalls(
+    scanRendererRpcCalls(fixtureGraph("import { rpc } from './transport'\nrpc(s, 'desktop.session', [])")),
+    { schemas: contract.schemas, registryActions: strippedRegistry },
+  )
+  assert.equal(regFailures.length, 1)
+  assert.match(regFailures[0], /unregistered RPC action 'desktop\.session'/)
+
+  // Sibling-scope const bindings must never leak across functions, and parameter/let shadowing must stop upward lookup.
+  const siblingScopeSource = [
+    "import { rpc } from './transport'",
+    "function sibling() { const args = [1, 2, 3]; const action = 'desktop.session'; return [args, action] }",
+    "export function dynamicArgsCaller(args: unknown[]) { return rpc(s, 'desktop.session', args) }",
+    "export function dynamicActionCaller(action: string) { return rpc(s, action, []) }",
+    "export function shadowedLetCaller(dynamicAction: string) {",
+    "  const action = 'desktop.session'",
+    "  { let action = dynamicAction; return rpc(s, action, []) }",
+    "}",
+  ].join('\n')
+  const siblingFailures = unmatchedRpcCalls(scanRendererRpcCalls(fixtureGraph(siblingScopeSource)), contract)
+  assert.equal(siblingFailures.length, 2, `expected 2 unresolved-action failures without sibling args leak, got:\n${siblingFailures.join('\n')}`)
+  assert.ok(siblingFailures.every(msg => msg.includes('could not be resolved statically')))
+
+  // Shorthand `{ action, args }` entries inside desktop.readBatch must be extracted and validated.
+  const shorthandBatchSource = [
+    "import { rpc } from './transport'",
+    "export function badShorthand() {",
+    "  const action = 'agents.nonexistent'",
+    "  const args = [1]",
+    "  rpc(s, 'desktop.readBatch', [[{ action, args }]])",
+    "}",
+    "export function badShorthandArity() {",
+    "  const action = 'desktop.session'",
+    "  const args = [1]",
+    "  rpc(s, 'desktop.readBatch', [[{ action, args }]])",
+    "}",
+  ].join('\n')
+  const shorthandFailures = unmatchedRpcCalls(scanRendererRpcCalls(fixtureGraph(shorthandBatchSource)), contract)
+  assert.equal(shorthandFailures.length, 2, `expected 2 shorthand readBatch failures, got:\n${shorthandFailures.join('\n')}`)
+  assert.ok(shorthandFailures.some(msg => msg.includes("unknown RPC action 'agents.nonexistent'")))
+  assert.ok(shorthandFailures.some(msg => msg.includes("'desktop.session' called with 1 arg(s); schema accepts 0")))
+
+  // Readonly tuple schemas unwrap cleanly for arity checks.
+  const readonlyContract = {
+    schemas: { 'demo.ping': z.tuple([z.string()]).readonly() },
+    registryActions: new Set(['demo.ping']),
+  }
+  const readonlyCalls = scanRendererRpcCalls(fixtureGraph([
+    "import { rpc } from './transport'",
+    "rpc(s, 'demo.ping', ['ok'])",
+    "rpc(s, 'demo.ping', [])",
+    "rpc(s, 'demo.ping', ['a', 'b'])",
+  ].join('\n')))
+  const readonlyFailures = unmatchedRpcCalls(readonlyCalls, readonlyContract)
+  assert.equal(readonlyFailures.length, 2)
+  assert.ok(readonlyFailures.some(msg => msg.includes('called with 0 arg(s); schema accepts 1')))
+  assert.ok(readonlyFailures.some(msg => msg.includes('called with 2 arg(s); schema accepts 1')))
+
+  // Directory module imports (`@/app/actions/dir` -> `app/actions/dir/index.ts`) must not throw EISDIR.
+  const tempRoot = mkdtempSync(join(tmpdir(), 'ui-rpc-dir-import-'))
+  try {
+    mkdirSync(join(tempRoot, 'lib/desktop-rpc'), { recursive: true })
+    mkdirSync(join(tempRoot, 'app/actions/dir'), { recursive: true })
+    writeFileSync(join(tempRoot, 'app/actions/dir/index.ts'), 'export async function ping() { return true }\n')
+    writeFileSync(
+      join(tempRoot, 'lib/desktop-rpc/registry.ts'),
+      "import * as dir from '@/app/actions/dir'\nconst modules = { dir }\n",
+    )
+    const actions = readRegistryActions(tempRoot)
+    assert.ok(actions.has('dir.ping'), 'directory index.ts export should resolve without EISDIR')
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
 })
 
 test('the recorded literals are still in the UI', { skip }, () => {
