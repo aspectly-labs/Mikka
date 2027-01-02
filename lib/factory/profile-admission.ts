@@ -181,7 +181,7 @@ export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof
     let stage
     try { stage = profileStage(selection.definition) }
     catch (error) { throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid', cause: error }) }
-    if (grant.workerId !== selection.profileId || grant.stage !== stage)
+    if (grant.workerId !== selection.profileId || grant.stage !== stage || (stage === 'review' && selection.definition.conversationMode === 'persistent'))
       throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' })
   }
   if (!run.issueId) {

@@ -77,11 +77,11 @@ export async function checkReplayRouting(tx:PoolClient,scope:AgentProfileScope,i
 export function stageWorkerId(stage:string, profileId?:string|null) {
   const slot=flattenBlueprintStages(CORE_FACTORY_BLUEPRINT).find(entry=>entry.ownedInternalStages.includes(stage as FactoryStage))
   if(!slot?.stage.workerId || !['spec','execute','review'].includes(stage)) return null
-  return stage !== 'review' && profileId && profileId !== 'default' ? profileId : slot.stage.workerId
+  return profileId && profileId !== 'default' ? profileId : slot.stage.workerId
 }
 
-/** Planner and implementer assignments are independent. Review always
- * uses the Blueprint's own reviewer. */
+/** Planner, implementer and reviewer assignments are independent. Each
+ * stage uses its assigned custom Worker or falls back to the Blueprint built-in. */
 export async function workerChoice(db:Db, scope:AgentProfileScope, stage:string, profileId?:string|null):Promise<WorkerChoice|undefined> {
   const id=stageWorkerId(stage,profileId)
   if(!id)return

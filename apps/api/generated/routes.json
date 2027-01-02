@@ -227,7 +227,7 @@
         "GET",
         "PATCH"
       ],
-      "sourceHash": "3d6fb014ec8f676a6a12955ca49fa7925782d341591b9ce255ae68902c1bfa2b"
+      "sourceHash": "1b4cec2f730e62277c7f3583e80ba310aba61fbd4fb78a3735a7a54347009feb"
     },
     {
       "path": "/mikka/api/bots/[botId]/app-tools",

@@ -28,6 +28,7 @@ export const botSettingsSchema = z.object({
   defaultAgent: z.enum(BOT_DEFAULT_AGENTS).nullable().optional(),
   defaultProfileId: z.uuid().nullable().optional(),
   defaultPlannerId: z.uuid().nullable().optional(),
+  defaultReviewerId: z.uuid().nullable().optional(),
   runsOn: botRunsOnSchema.nullable().optional(),
   instructions: botInstructionsSchema.optional(),
 }).strict()

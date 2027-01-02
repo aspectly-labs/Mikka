@@ -67,3 +67,36 @@ test('Factory actions return an actionable conflict for setup failures without e
   const unrelated = new Error('workerSetupRequired')
   await assert.rejects(request(unrelated), error => error === unrelated)
 })
+
+test('a Bot with a custom defaultReviewerId checks that reviewer device instead of built-in reviewer', async () => {
+  const botId = randomUUID()
+  const customReviewerId = randomUUID()
+  const reviewDeviceId = randomUUID()
+  const producerDeviceId = randomUUID()
+  const mockDb = db((sql, values) => {
+    if (sql.includes('factory_attempts')) return [{ reviewed: false }]
+    if (sql.includes('defaultReviewerId')) {
+      assert.equal(values[0], botId)
+      return [{
+        alias: null, environmentId: null, crewTarget: null, defaultAgent: null,
+        defaultProfileId: null, defaultPlannerId: null, defaultReviewerId: customReviewerId,
+        runsOn: null, instructions: '', effort: null,
+      }]
+    }
+    if (sql.includes('factory_worker_routes')) {
+      assert.deepEqual(values, [task.userId, task.workspaceId, customReviewerId])
+      return [{
+        id: customReviewerId, version: 2, routing: {
+          place: 'device', deviceId: reviewDeviceId, agentId: randomUUID(),
+          harness: 'codex', model: 'fixture', source: { kind: 'api_key', keyId: randomUUID() },
+        },
+      }]
+    }
+    assert.match(sql, /device_repos/)
+    return [{ deviceId: producerDeviceId }]
+  })
+  await assert.rejects(
+    assertReviewDevice(mockDb, { ...task, botId }, repo, authority),
+    { code: 'executionReviewDeviceMismatch' },
+  )
+})

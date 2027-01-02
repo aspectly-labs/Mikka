@@ -69,6 +69,7 @@ test('projectOwnerBotRow preserves the first Bot’s stored Environment and visi
 })
 
 test('projectOwnedBotSettings preserves the saved Environment for every Bot', () => {
+  const reviewerId = '44444444-4444-4444-8444-444444444444'
   const coordinatorSettings = projectOwnedBotSettings({
     alias: 'coord',
     environmentId: ENV_A,
@@ -76,6 +77,7 @@ test('projectOwnedBotSettings preserves the saved Environment for every Bot', ()
     defaultAgent: 'codex',
     defaultProfileId: null,
     defaultPlannerId: null,
+    defaultReviewerId: reviewerId,
     runsOn: { kind: 'cloud' },
     instructions: 'Triage workspace questions',
     effort: 'medium',
@@ -83,6 +85,7 @@ test('projectOwnedBotSettings preserves the saved Environment for every Bot', ()
   })
   assert.equal(coordinatorSettings.environmentId, ENV_A)
   assert.equal(coordinatorSettings.alias, 'coord')
+  assert.equal(coordinatorSettings.defaultReviewerId, reviewerId)
   assert.equal(coordinatorSettings.instructions, 'Triage workspace questions')
   assert.equal('coordinator' in coordinatorSettings, false)
 
@@ -93,11 +96,13 @@ test('projectOwnedBotSettings preserves the saved Environment for every Bot', ()
     defaultAgent: 'claude_code',
     defaultProfileId: null,
     defaultPlannerId: null,
+    defaultReviewerId: null,
     runsOn: null,
     effort: 'high',
     coordinator: false,
   })
   assert.equal(standardSettings.environmentId, ENV_A)
+  assert.equal(standardSettings.defaultReviewerId, null)
   assert.equal(standardSettings.effort, 'high')
   assert.equal('instructions' in standardSettings, false)
   assert.equal('coordinator' in standardSettings, false)
@@ -209,6 +214,7 @@ test('production wiring: parseBotSettings, readOwnedBotSettings, use a single Bo
           defaultAgent: isCoordinator ? null : 'codex',
           defaultProfileId: null,
           defaultPlannerId: null,
+          defaultReviewerId: null,
           runsOn: null,
           instructions: isCoordinator ? '' : 'Own web',
           effort,

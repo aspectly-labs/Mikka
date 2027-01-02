@@ -82,12 +82,15 @@ test('fail-closed worker contract invariants reject persistent reviewers, unsupp
   checkCustomRejection({ routing: { harness: 'codex', place: 'cloud' } }, 'routing')
   checkCustomRejection({ routing: { harness: 'cursor', place: 'cloud', model: 'sonnet', source: { kind: 'api_key', keyId: '33333333-3333-4333-8333-333333333333' } } }, 'routing')
   checkCustomRejection({ routing: { harness: 'cursor', place: 'device', deviceId: '11111111-1111-4111-8111-111111111111', agentId: '22222222-2222-4222-8222-222222222222', model: 'sonnet', source: { kind: 'api_key', keyId: '33333333-3333-4333-8333-333333333333' } } }, 'routing')
-  for (const capabilityRole of ['reviewer', 'classifier', 'planner']) checkCustomRejection({ capabilityRole }, 'capabilityRole')
+  for (const capabilityRole of ['classifier', 'planner']) checkCustomRejection({ capabilityRole }, 'capabilityRole')
   checkCustomRejection({ capabilityRole: 'analyst', stageIds: ['implement'] }, 'stageIds')
   checkCustomRejection({ capabilityRole: 'implementer', stageIds: ['spec'] }, 'stageIds')
-  checkCustomRejection({ stageIds: ['review'] }, 'stageIds')
+  checkCustomRejection({ capabilityRole: 'implementer', stageIds: ['review'] }, 'stageIds')
+  checkCustomRejection({ capabilityRole: 'reviewer', stageIds: ['implement'] }, 'stageIds')
+  checkCustomRejection({ capabilityRole: 'reviewer', conversationMode: 'persistent' }, 'conversationMode')
+  checkCustomRejection({ stageIds: ['triage'] }, 'stageIds')
 
-  // Creation defaults to implementation. Custom workers may opt into persistent conversations and device local_cli Cursor.
+  // Creation defaults to implementation. Custom workers may opt into persistent conversations (except reviewers) and device local_cli Cursor.
   assert.equal(workerCreateInputSchema.parse({ name: 'New' }).capabilityRole, 'implementer')
   assert.equal(workerCreateInputSchema.parse({ name: 'Persistent', conversationMode: 'persistent' }).conversationMode, 'persistent')
   assert.equal(workerCreateInputSchema.safeParse({
@@ -96,7 +99,10 @@ test('fail-closed worker contract invariants reject persistent reviewers, unsupp
   }).success, true)
   assert.ok(workerCreateInputSchema.safeParse({ name: 'Plan', capabilityRole: 'analyst' }).success)
   assert.ok(workerCreateInputSchema.safeParse({ name: 'Plan', capabilityRole: 'analyst', stageIds: ['spec'] }).success)
+  assert.ok(workerCreateInputSchema.safeParse({ name: 'Security Reviewer', capabilityRole: 'reviewer' }).success)
+  assert.ok(workerCreateInputSchema.safeParse({ name: 'Security Reviewer', capabilityRole: 'reviewer', stageIds: ['review'], conversationMode: 'isolated' }).success)
   assert.ok(workerUpdateInputSchema.safeParse({ name: 'Revised', capabilityRole: 'analyst', stageIds: ['spec'] }).success)
+  assert.ok(workerUpdateInputSchema.safeParse({ name: 'Revised Reviewer', capabilityRole: 'reviewer', stageIds: ['review'] }).success)
   assert.ok(!('capabilityRole' in workerUpdateInputSchema.parse({ name: 'Revised' })))
   assert.ok(!('conversationMode' in workerUpdateInputSchema.parse({ name: 'Revised' })))
   assert.equal(workerCreateInputSchema.safeParse({ name: 'Content Only', instructions: 'Be strict.' }).success, true)
