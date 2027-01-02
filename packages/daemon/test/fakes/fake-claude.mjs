@@ -156,6 +156,7 @@ lines.on("line", async (line) => {
                 tool_name: call.toolName,
                 tool_input: call.input ?? {},
                 tool_use_id: toolUseId,
+                ...(call.mcpServer ? { mcp_server: call.mcpServer } : {}),
               },
             },
           })

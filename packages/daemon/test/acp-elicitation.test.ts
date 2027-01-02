@@ -264,10 +264,37 @@ describe("ACP elicitation pure schema translation & typed coercion", () => {
       answers: { tag: { answers: ["v1.2.3"] }, retries: { answers: ["not-int"] } },
     })).toBeNull()
   })
+
+  test("handles Object.prototype field names like toString and valueOf without throwing TypeError", () => {
+    const req = {
+      sessionId: "sess-1",
+      mode: "form",
+      message: "Prototype key safety",
+      requestedSchema: {
+        type: "object",
+        required: ["tag"],
+        properties: {
+          tag: { type: "string", title: "Tag" },
+          toString: { type: "string", title: "Format" },
+          valueOf: { type: "string", title: "Value" },
+        },
+      },
+    } satisfies CreateElicitationRequest
+    const plan = toAcpNativeQuestion(req, scope)
+    assert.ok(plan)
+    const coerced = coerceAcpElicitationContent(plan.fields, ["tag"], {
+      method: "item/tool/requestUserInput",
+      requestId: scope.requestId,
+      answers: { tag: { answers: ["ok"] }, valueOf: { answers: ["custom"] } },
+    })
+    expect(coerced).toEqual({ tag: "ok", valueOf: "custom" })
+    expect(Object.hasOwn(coerced!, "toString")).toBe(false)
+    expect(Object.hasOwn(coerced!, "valueOf")).toBe(true)
+  })
 })
 
 describe("ACP 1.9 createElicitation end-to-end NDJSON round-trip", () => {
-  test("advertises elicitation.form capability (without url) on normal runs and omits on factoryCheck", async () => {
+  test("advertises elicitation.form capability (without url) on normal runs and omits/declines on factoryCheck and kind=acceptance", async () => {
     const normal = await createCursorFixture({ runId: "cap-normal" })
     const s1 = await normal.adapter.start({
       ...normal.options,
@@ -297,6 +324,25 @@ describe("ACP 1.9 createElicitation end-to-end NDJSON round-trip", () => {
       terminal: false,
     })
     expect(checkCaps.clientCapabilities.elicitation).toBeUndefined()
+
+    const acceptance = await createCursorFixture({ runId: "cap-acceptance", kind: "acceptance" })
+    const s3 = await acceptance.adapter.start({
+      ...acceptance.options,
+      prompt: `ACP_CONTRACT ${JSON.stringify({
+        echoCapabilities: true,
+        elicitations: [
+          {
+            mode: "form",
+            message: "Interactive prompt during acceptance",
+            requestedSchema: { type: "object", properties: { answer: { type: "string" } } },
+          },
+        ],
+      })}`,
+    })
+    const { events: accEvents, text: accText } = await collectText(s3)
+    expect(accEvents.some(e => e.type === "input")).toBe(false)
+    expect(accText).toContain('"action":"decline"')
+    expect(accText).not.toContain('"elicitation"')
   })
 
   test("round-trips oneOf single-select and multi-field string/boolean/number/integer elicitations through queue.requestInput", async () => {
@@ -526,5 +572,47 @@ describe("ACP 1.9 createElicitation end-to-end NDJSON round-trip", () => {
       .flatMap(e => e.type === "chunk" && e.chunk.type === "text-delta" ? [e.chunk.delta] : [])
       .join("")
     expect(JSON.parse(revokeText)).toEqual([{ action: "cancel" }])
+  })
+
+  test("declines out-of-turn elicitation/create when no turn is active (active.turnAbort is undefined)", async () => {
+    let sawIdle = false
+    let allowIdle = true
+    const fixture = await createCursorFixture({
+      runId: "elicit-out-of-turn",
+      localTurns: {
+        bind: () => undefined,
+        idle: () => {
+          if (!allowIdle) return false
+          sawIdle = true
+          return true
+        },
+      } as unknown as StartOptions["localTurns"],
+    })
+    const session = await fixture.adapter.start({
+      ...fixture.options,
+      prompt: `ACP_CONTRACT ${JSON.stringify({
+        postTurnElicit: {
+          mode: "form",
+          message: "Out of turn question",
+          requestedSchema: { type: "object", properties: { answer: { type: "string" } } },
+        },
+      })}`,
+    })
+    const seenInputs: AgentEvent[] = []
+    const drain = (async () => {
+      for await (const event of session.events()) {
+        if (event.type === "input") seenInputs.push(event)
+      }
+    })()
+    const deadline = Date.now() + 5_000
+    while (!fixture.received(session.sessionId).includes("post_turn_elicit:") && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    expect(sawIdle).toBe(true)
+    expect(fixture.received(session.sessionId)).toContain('post_turn_elicit:{"action":"decline"}')
+    expect(seenInputs).toHaveLength(0)
+    allowIdle = false
+    await session.cancel()
+    await drain
   })
 })

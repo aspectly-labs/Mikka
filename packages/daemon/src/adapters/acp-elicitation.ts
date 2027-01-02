@@ -263,14 +263,14 @@ export function coerceAcpElicitationContent(
   const requiredSet = new Set(required)
   const content: Record<string, acp.ElicitationContentValue> = {}
   for (const field of fields) {
-    const entry = answer.answers[field.name]
+    const entry = Object.hasOwn(answer.answers, field.name) ? answer.answers[field.name] : undefined
     if (!entry || entry.answers.length === 0) {
       if (requiredSet.has(field.name)) return null
       continue
     }
     const coerced = coerceField(field, entry.answers)
     if (coerced === undefined) return null
-    content[field.name] = coerced
+    Object.defineProperty(content, field.name, { value: coerced, enumerable: true, writable: true, configurable: true })
   }
   for (const key of requiredSet) {
     if (!Object.hasOwn(content, key)) return null

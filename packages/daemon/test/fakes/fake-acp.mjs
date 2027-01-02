@@ -71,6 +71,7 @@ new acp.AgentSideConnection(
             updates = [],
             permissions = [],
             elicitations = [],
+            postTurnElicit,
             foreign,
             stopReason = "end_turn",
             echoPrompt,
@@ -104,6 +105,14 @@ new acp.AgentSideConnection(
             }
           }
           if (elicitResults.length) await say(params.sessionId, JSON.stringify(elicitResults))
+          if (postTurnElicit) {
+            setTimeout(async () => {
+              try {
+                const response = await conn.createElicitation({ sessionId, ...postTurnElicit })
+                writeFileSync(join(chats, params.sessionId), `post_turn_elicit:${JSON.stringify(response)}\n`, { flag: "a" })
+              } catch { /* test detached */ }
+            }, 25)
+          }
           return { stopReason }
         }
         if (text.includes('COMPUTER_CONFIG_TEST')) {

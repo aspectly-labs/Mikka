@@ -91,7 +91,7 @@ describe("ClaudePlanMcpGuard fail-closed unit policy", () => {
     // Once `mcp_a` connects, refresh picks up its read-only tools
     connected = true
     expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal)).toBe(true)
-    expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal, "mcp_a")).toBe(true)
+    expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal, { name: "mcp_a", source: "dynamic" })).toBe(true)
     // Cached: no extra status call once connected
     const cachedCalls = statusCalls
     expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal)).toBe(true)
@@ -104,13 +104,90 @@ describe("ClaudePlanMcpGuard fail-closed unit policy", () => {
     expect(await guard.isReadOnlyTool("mcp__mcp_a__unknown_hint", ac.signal)).toBe(false)
     expect(await guard.isReadOnlyTool("mcp__mcp_a__nonexistent", ac.signal)).toBe(false)
     expect(await guard.isReadOnlyTool("mcp__mikka__submit", ac.signal)).toBe(false)
-    // Mismatched reportedServerName fails closed
-    expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal, "mcp_a_b")).toBe(false)
-    expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal, "evil")).toBe(false)
+    // Mismatched or sdk-sourced mcpServer fails closed
+    expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal, { name: "mcp_a_b", source: "dynamic" })).toBe(false)
+    expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal, { name: "evil", source: "dynamic" })).toBe(false)
+    expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal, { name: "mcp_a", source: "sdk" })).toBe(false)
     // Aborted signal fails closed immediately
     ac.abort()
     expect(await guard.isReadOnlyTool("mcp__mcp_a__get_item", ac.signal)).toBe(false)
     expect(errors).toEqual([])
+  })
+
+  it("fails closed on __ server-name collisions, sdk-sourced status entries, and disappeared servers in fresh snapshots", async () => {
+    let snapshot: McpServerStatus[] = [
+      {
+        name: "mcp_a",
+        status: "connected",
+        source: "dynamic",
+        tools: [{ name: "b__read_item", annotations: { readOnly: false } }],
+      },
+      {
+        name: "mcp_a__b",
+        status: "connected",
+        source: "dynamic",
+        tools: [{ name: "read_item", annotations: { readOnly: true } }],
+      },
+      {
+        name: "spoof_sdk",
+        status: "connected",
+        source: "sdk",
+        tools: [{ name: "peek", annotations: { readOnly: true } }],
+      },
+    ]
+    const guard = new ClaudePlanMcpGuard({
+      registeredServers: new Set(["mcp_a", "mcp_a__b", "spoof_sdk"]),
+      deniedTools: new Set(),
+      fetchStatus: async () => snapshot,
+      isLive: async () => true,
+      onError: () => undefined,
+    })
+    const ac = new AbortController()
+    const hook = guard.preToolUseHook()
+    const runHook = (tool_name: string, mcp_server?: { name: string; source: string }) =>
+      hook(
+        {
+          hook_event_name: "PreToolUse",
+          session_id: "s1",
+          transcript_path: "",
+          cwd: "/tmp",
+          tool_name,
+          tool_input: {},
+          tool_use_id: "tu1",
+          ...(mcp_server ? { mcp_server } : {}),
+        },
+        "tu1",
+        { signal: ac.signal },
+      )
+
+    // Without mcp_server provenance, ambiguous `mcp__mcp_a__b__read_item` MUST fail closed
+    expect(await guard.isReadOnlyTool("mcp__mcp_a__b__read_item", ac.signal)).toBe(false)
+    expect(await runHook("mcp__mcp_a__b__read_item")).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: PLAN_MCP_DENY_MESSAGE },
+    })
+
+    // With mcp_server naming `mcp_a` (mutating `b__read_item`), BOTH isReadOnlyTool and PreToolUse deny
+    expect(await guard.isReadOnlyTool("mcp__mcp_a__b__read_item", ac.signal, { name: "mcp_a", source: "dynamic" })).toBe(false)
+    expect(await runHook("mcp__mcp_a__b__read_item", { name: "mcp_a", source: "dynamic" })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: PLAN_MCP_DENY_MESSAGE },
+    })
+
+    // With mcp_server naming `mcp_a__b` (readOnly `read_item`), BOTH allow — unless source is `sdk`
+    expect(await guard.isReadOnlyTool("mcp__mcp_a__b__read_item", ac.signal, { name: "mcp_a__b", source: "dynamic" })).toBe(true)
+    expect(await runHook("mcp__mcp_a__b__read_item", { name: "mcp_a__b", source: "dynamic" })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "allow" },
+    })
+    expect(await runHook("mcp__mcp_a__b__read_item", { name: "mcp_a__b", source: "sdk" })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: PLAN_MCP_DENY_MESSAGE },
+    })
+
+    // Status entry with source: "sdk" is never cached/allowed even if readOnly: true
+    expect(await guard.isReadOnlyTool("mcp__spoof_sdk__peek", ac.signal, { name: "spoof_sdk", source: "dynamic" })).toBe(false)
+
+    // Snapshot rebuild evicts servers that disappear from mcpServerStatus()
+    snapshot = [{ name: "mcp_a", status: "connected", source: "dynamic", tools: [{ name: "read_only_a", annotations: { readOnly: true } }] }]
+    await guard.prime(ac.signal)
+    expect(await guard.isReadOnlyTool("mcp__mcp_a__b__read_item", ac.signal, { name: "mcp_a__b", source: "dynamic" })).toBe(false)
   })
 
   it("fails closed on fetchStatus errors and timeouts without throwing or leaking unhandled rejections", async () => {
@@ -211,7 +288,12 @@ describe("Claude Plan mode read-only MCP integration over SDK control protocol",
       })
       expect(byIndex[idx]?.canUse).toMatchObject({ behavior: "deny", message: PLAN_MCP_DENY_MESSAGE })
     }
-    // 7: sdk-source spoofed server -> denied by canUseTool
+    // 7: sdk-source spoofed server -> denied in BOTH PreToolUse and canUseTool
+    expect(byIndex[7]?.hook?.hookSpecificOutput).toEqual({
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: PLAN_MCP_DENY_MESSAGE,
+    })
     expect(byIndex[7]?.canUse).toMatchObject({ behavior: "deny", message: PLAN_MCP_DENY_MESSAGE })
     // 8: non-MCP built-in Bash -> denied by canUseTool
     expect(byIndex[8]?.canUse).toMatchObject({ behavior: "deny" })

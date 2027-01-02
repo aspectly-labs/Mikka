@@ -1,11 +1,12 @@
-import type { HookCallback, McpServerStatus } from "@anthropic-ai/claude-agent-sdk"
+import type { HookCallback, McpServerProvenance, McpServerStatus } from "@anthropic-ai/claude-agent-sdk"
 
 export const PLAN_MCP_DENY_MESSAGE = "Only read-only MCP tools are available in Plan mode."
 
 const STATUS_TIMEOUT_MS = 5_000
 
-/** Parse `mcp__<server>__<tool>` strictly against known registered server names
- * (longest-prefix match) and cross-check any CLI-reported `mcpServer.name`. */
+/** Parse `mcp__<server>__<tool>` strictly against known registered server names.
+ * When `reportedServerName` is present, verify exact server match; when absent,
+ * require a single unambiguous prefix match (fail closed on `__` collisions). */
 function parseRegisteredMcpTool(
   toolName: string,
   registeredServers: ReadonlySet<string>,
@@ -18,14 +19,14 @@ function parseRegisteredMcpTool(
     if (!toolName.startsWith(prefix) || toolName.length <= prefix.length) return null
     return { serverName: reportedServerName, mcpToolName: toolName.slice(prefix.length) }
   }
-  const ordered = [...registeredServers].sort((a, b) => b.length - a.length)
-  for (const serverName of ordered) {
+  const matches: { serverName: string; mcpToolName: string }[] = []
+  for (const serverName of registeredServers) {
     const prefix = `mcp__${serverName}__`
     if (toolName.startsWith(prefix) && toolName.length > prefix.length) {
-      return { serverName, mcpToolName: toolName.slice(prefix.length) }
+      matches.push({ serverName, mcpToolName: toolName.slice(prefix.length) })
     }
   }
-  return null
+  return matches.length === 1 ? matches[0]! : null
 }
 
 function isAnnotatedReadOnly(tool: NonNullable<McpServerStatus["tools"]>[number]): boolean {
@@ -102,20 +103,20 @@ export class ClaudePlanMcpGuard {
           }),
         ])
         if (this.disposed || !Array.isArray(statuses)) return
+        const next = new Map<string, Map<string, boolean>>()
         for (const server of statuses) {
           if (!this.options.registeredServers.has(server.name)) continue
-          if (server.status !== "connected" || !Array.isArray(server.tools)) {
-            this.connectedTools.delete(server.name)
-            continue
-          }
+          if (server.source === "sdk" || server.status !== "connected" || !Array.isArray(server.tools)) continue
           const map = new Map<string, boolean>()
           for (const tool of server.tools) {
             if (typeof tool.name === "string" && tool.name.length > 0) {
               map.set(tool.name, isAnnotatedReadOnly(tool))
             }
           }
-          this.connectedTools.set(server.name, map)
+          next.set(server.name, map)
         }
+        this.connectedTools.clear()
+        for (const [name, tools] of next) this.connectedTools.set(name, tools)
       } finally {
         clearTimeout(timer)
         disposeWaiter.cleanup()
@@ -139,12 +140,17 @@ export class ClaudePlanMcpGuard {
   }
 
   /** Returns `true` ONLY when `toolName` belongs to a live, connected, registered
-   * app MCP server, is not in `deniedTools`, and explicitly declares
+   * non-SDK app MCP server, is not in `deniedTools`, and explicitly declares
    * `annotations.readOnly === true` without `destructive === true`. */
-  async isReadOnlyTool(toolName: string, signal: AbortSignal, reportedServerName?: string): Promise<boolean> {
+  async isReadOnlyTool(
+    toolName: string,
+    signal: AbortSignal,
+    mcpServer?: Pick<McpServerProvenance, "name"> & { source?: string },
+  ): Promise<boolean> {
     if (this.disposed || signal.aborted || !await this.options.isLive()) return false
+    if (mcpServer?.source === "sdk") return false
     if (this.options.deniedTools.has(toolName)) return false
-    const parsed = parseRegisteredMcpTool(toolName, this.options.registeredServers, reportedServerName)
+    const parsed = parseRegisteredMcpTool(toolName, this.options.registeredServers, mcpServer?.name)
     if (!parsed) return false
     if (!this.connectedTools.has(parsed.serverName)) await this.refresh(signal)
     if (this.disposed || signal.aborted || !await this.options.isLive()) return false
@@ -181,7 +187,7 @@ export class ClaudePlanMcpGuard {
   preToolUseHook(): HookCallback {
     return async (input, _toolUseId, { signal }) => {
       if (input.hook_event_name !== "PreToolUse" || !input.tool_name.startsWith("mcp__")) return {}
-      const allowed = await this.isReadOnlyTool(input.tool_name, signal)
+      const allowed = await this.isReadOnlyTool(input.tool_name, signal, input.mcp_server)
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",

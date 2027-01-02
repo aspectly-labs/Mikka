@@ -200,6 +200,8 @@ function rawToolText(content: acp.ToolCallContent[] | null | undefined): string 
 
 export type CursorStart = StartOptions | (SessionOptions & { restartId: string })
 
+const allowAcpElicitation = (options: CursorStart) => !options.factoryCheck && options.kind !== "acceptance"
+
 async function openChat(
   child: CliChild,
   agent: acp.ClientContext,
@@ -214,7 +216,7 @@ async function openChat(
     clientCapabilities: {
       fs: { readTextFile: false, writeTextFile: false },
       terminal: false,
-      ...(!options.factoryCheck ? { elicitation: { form: {} } } : {}),
+      ...(allowAcpElicitation(options) ? { elicitation: { form: {} } } : {}),
     },
   })
   await untilReady(child, init, "cursor initialize")
@@ -283,9 +285,9 @@ function createCursorElicitationHandler(
   return async (params, requestSignal) => {
     if (requestSignal.aborted) return { action: "cancel" }
     const active = activeQueue()
-    if (options.factoryCheck || !active || !("sessionId" in params) || params.sessionId !== active.sessionId) {
-      return { action: "decline" }
-    }
+    if (!allowAcpElicitation(options) || !active || !("sessionId" in params) || params.sessionId !== active.sessionId) return { action: "decline" }
+    const turnSignal = active.turnAbort?.signal
+    if (!turnSignal || turnSignal.aborted) return { action: "decline" }
     if (!await approvalLive()) return { action: "cancel" }
     if (!acp.CreateElicitationRequest.isForm(params)) return { action: "decline" }
     const plan = toAcpNativeQuestion(params, {
@@ -296,7 +298,7 @@ function createCursorElicitationHandler(
     if (!plan) return { action: "decline" }
     const controller = new AbortController()
     const abort = () => controller.abort()
-    const signals = [requestSignal, ...(active.turnAbort ? [active.turnAbort.signal] : [])]
+    const signals = [requestSignal, turnSignal]
     if (signals.some(sig => sig.aborted)) return { action: "cancel" }
     for (const sig of signals) sig.addEventListener("abort", abort, { once: true })
     const offRevoke = options.toolApproval?.onRevoke(abort)

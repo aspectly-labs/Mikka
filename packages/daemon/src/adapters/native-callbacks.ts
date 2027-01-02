@@ -22,8 +22,7 @@ export function claudeCanUseTool({ queue, approval, sensitiveText, current, nati
     const denied = { behavior: 'deny' as const, message: 'This tool is unavailable.' }
     if (!current().firstPromptId) return denied
     if (planMcpGuard && method.startsWith('mcp__')) {
-      if (mcpServer?.source === 'sdk') return { behavior: 'deny' as const, message: PLAN_MCP_DENY_MESSAGE }
-      const allowed = await planMcpGuard.isReadOnlyTool(method, signal, mcpServer?.name)
+      const allowed = await planMcpGuard.isReadOnlyTool(method, signal, mcpServer)
       return allowed
         ? { behavior: 'allow' as const, updatedInput: input }
         : { behavior: 'deny' as const, message: PLAN_MCP_DENY_MESSAGE }
