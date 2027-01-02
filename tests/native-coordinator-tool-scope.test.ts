@@ -114,6 +114,17 @@ test('an unavailable interactive Eve search returns without calling the legacy s
   assert.equal(effect.mock.callCount(), 1)
 })
 
+test('the computer Bot tool requires an explicit Environment before execution', async () => {
+  const { coordinatorTools } = await import('../workflows/coordinator/tools')
+  const { z } = await import('zod')
+  const schema = coordinatorTools(user, COORDINATOR_BOT, scope, { computerEnabled: true }).create_computer_bot!.inputSchema
+  assert.ok(schema instanceof z.ZodType)
+  const input = { workspaceId: WORKSPACE, name: 'Bot' }
+  assert.equal(schema.safeParse(input).success, false)
+  const selected = { ...input, environmentId: '40100000-0000-4000-8000-000000000002' }
+  assert.deepEqual(schema.parse(selected), selected)
+})
+
 const factoryTools = [
   'dispatch_factory_task', 'recover_factory_check', 'list_factory_questions',
   'answer_factory_context', 'escalate_factory_question', 'list_factory_requests',
@@ -151,7 +162,7 @@ const calls = {
   githubCall:()=>steps.githubMcp(user,{name:'get_me',arguments:{}},scope),
   dispatchRun:()=>steps.dispatchRun(user,{issueId:'issue',repo:'owner/repo'},scope,COORDINATOR_BOT),
   listComputerWorkspaces:()=>steps.listComputerWorkspaces(user,scope),
-  createComputerBot:()=>steps.createComputerBot(user,{workspaceId:'workspace',name:'Bot'},'tool-call',scope),
+  createComputerBot:()=>steps.createComputerBot(user,{workspaceId:'workspace',environmentId:'environment',name:'Bot'},'tool-call',scope),
   listComputerBots:()=>steps.listComputerBots(user,scope),
   wakeComputerBot:()=>steps.wakeComputerBot(user,{botId:'bot'},scope),
   listBotSubscriptions:()=>steps.listBotSubscriptions(user,{botId:'bot'},scope),

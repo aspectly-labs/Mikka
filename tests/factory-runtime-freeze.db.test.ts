@@ -141,7 +141,7 @@ test('factoryRuntimeForBot uses the shared post-stage freeze contract on real Po
     })
     await assert.rejects(runtime.dispatch(f.userId, {
       binding: factoryBinding(routed.task), deviceRepoId: f.deviceRepoId,
-    }), { code: 'standard_bot_requires_environment' })
+    }), { code: 'botEnvironmentUnavailable' })
     assert.equal((await pool.query('SELECT id FROM threads WHERE issue_id=$1', [f.issueId])).rowCount, 0)
     assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rowCount, 0)
   })

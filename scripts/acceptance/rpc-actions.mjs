@@ -1,3 +1,4 @@
+import { createFixtureBot } from './fixture-bot.mjs'
 import { createHash } from 'node:crypto'
 import { publishedActions, readRendererActions } from '@mikka/protocol/renderer-actions'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
@@ -121,6 +122,15 @@ export async function accountRpc(account, action, args, signal) {
   const decoded = rpcResult(await response.json())
   if (decoded.failure || decoded.result?.error) throw new Error(`RPC ${action} refused`)
   return decoded.result
+}
+
+export async function createAccountBot(account, input, signal) {
+  const response = await account.request('/api/workspace/switcher', { signal })
+  if (!response.ok) throw new Error('fixture_workspace_unavailable')
+  const { currentAccountId, workspace } = await response.json()
+  if (currentAccountId !== account.userId || !uuid(workspace?.id)) throw new Error('fixture_workspace_mismatch')
+  return createFixtureBot((action, args) => accountRpc(account, action, args, signal), workspace.id, input,
+    environmentId => console.info(JSON.stringify({ event: 'fixture_environment_created', environmentId })))
 }
 
 /** The public version document names the Web release's source (`build`) and,

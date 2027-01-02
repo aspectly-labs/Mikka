@@ -5,12 +5,12 @@ import { ActionFailureError } from '@/lib/action-error'
 import { db, pool, withDatabaseTransaction } from '@/lib/db'
 import { bots, coordinatorBots, WORKSPACE_BOT_MODELS } from '@/lib/db/schema'
 import { ACCEPTED_BOT_SHAPES, DEFAULT_BOT_COLOR, isStoredBotColor } from '@/lib/bot-shapes'
-import { defaultBotEnvironment } from '@/lib/bot-environment'
 import type { BotSettingsInput } from '@/lib/bot-settings'
 import { botConflict, assertBotSettings, assertBotWorkerDefaults, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
-import { repositoryAvailable, workspaceBotDefaults } from '@/lib/workspace-admin/bots'
+import { workspaceBotDefaults } from '@/lib/workspace-admin/bots'
 import { botListChanged } from './live/lists'
-import { withTaskWorkspace } from './task-workspace'
+import type { MainTransaction } from '@/lib/workspace-admin/general'
+import { withTaskWorkspace, type WorkspaceTransaction } from './task-workspace'
 import { initializeWorkVisibility, readWorkCreationPolicy, workCreationVisibility } from './settings/work-creation'
 
 export interface CreateBotInput extends BotSettingsInput {
@@ -18,46 +18,31 @@ export interface CreateBotInput extends BotSettingsInput {
   color?: string
   shape: string
   model?: string | null
-  /** An older client's 仓库 choice: the Bot binds the Environment that lists it. Never stored on the Bot. */
-  repository?: string | null
   /** Omitted uses the owner's workspace-scoped default and creation policy. */
   visibility?: 'shared' | 'private'
   /** Members who follow the Bot from the start. */
   subscribers?: string[]
 }
 
-/**
- * 新建 Bot, for the web's action and the iOS app's route: a name, a colour and
- * a shape, and Captain's settings (decision 2026-11-19-2105): the Environment
- * it works in, where it and its tasks run, its default Agent and profile, its
- * alias, access and followers. `model` defaults to the workspace's 新 Bot 默认值;
- * without an Environment the Bot binds the one listing the workspace's default
- * repository, else the workspace default Environment, made now when there is
- * none. The Bot row, its access and its followers are one transaction.
- */
+// Only first-use onboarding can create a paired Environment instead of supplying its ID.
 export async function createOwnedBot(owner: { ownerId: string; workspaceId: string }, input: CreateBotInput, options: { seed?: true; requestId?: string } = {}) {
-  const { name, color, shape, model: requestedModel, repository: requestedRepository, visibility, subscribers, ...rest } = input
+  const { name, color, shape, model: requestedModel, visibility, subscribers, ...rest } = input
   const parsed = z.object({
     name: z.string().trim().min(1).max(60), color: z.string().refine(isStoredBotColor).default(DEFAULT_BOT_COLOR), shape: z.enum(ACCEPTED_BOT_SHAPES),
-    model: z.enum(WORKSPACE_BOT_MODELS).nullable().optional(), repository: z.string().trim().min(1).max(300).nullable().optional(),
+    model: z.enum(WORKSPACE_BOT_MODELS).nullable().optional(),
     visibility: z.enum(['shared', 'private']).optional(),
-  }).safeParse({ name, color, shape, model: requestedModel, repository: requestedRepository, visibility })
+  }).safeParse({ name, color, shape, model: requestedModel, visibility })
   if (!parsed.success) throw new ActionFailureError(parsed.error.issues[0]?.path[0] === 'name' ? 'validationNameRequired' : 'validationGeneric')
-  const { model, repository, visibility: access, ...look } = parsed.data
+  const { model, visibility: access, ...look } = parsed.data
+  if (rest.environmentId === null || (!rest.environmentId && !options.seed)) throw new ActionFailureError('botEnvironmentUnavailable')
   const settings = parseBotSettings(rest)
-  if (settings.environmentId === null) throw new ActionFailureError('botEnvironmentUnavailable')
-  // A bot works only in a repository the workspace has installed; never trust the client's choice.
-  if (repository && !(await repositoryAvailable(owner.workspaceId, repository))) throw new ActionFailureError('botDefaultRepositoryUnavailable')
   await assertBotSettings(pool, owner, settings)
   const actor = { userId: owner.ownerId, workspaceId: owner.workspaceId }
   const access_ = await import('@/lib/bot-access')
-  const defaults = model === undefined || (!settings.environmentId && repository === undefined) ? await workspaceBotDefaults(owner.workspaceId) : null
-  // Every new Bot has an Environment: the one picked, else the default (made now in a workspace with none).
-  const environmentId = settings.environmentId
-    ?? await defaultBotEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
+  const selectedModel = model === undefined ? (await workspaceBotDefaults(owner.workspaceId)).defaultModel : model
   const bot = { id: options.requestId ?? crypto.randomUUID(), ...look, factoryName: options.seed ? null : look.name }
   // The Bot, its access and its followers commit together or not at all.
-  return withTaskWorkspace(owner.ownerId, owner.workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
+  const write = (tx: MainTransaction, workspaceTx: WorkspaceTransaction) => withDatabaseTransaction(tx, async () => {
     if (options.seed) {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'coordinator-bot:' + owner.ownerId + ':' + owner.workspaceId},0))`)
       const [existing] = await tx.select({ id: bots.id, name: bots.name, factoryName: bots.factoryName, color: bots.color, shape: bots.shape }).from(bots)
@@ -74,12 +59,14 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
     // held until this Bot and its existing ACL trigger commit together.
     await access_.assertBotAccessInput(actor, access ?? policy.effectiveVisibility, subscribers ?? [])
     workCreationVisibility(policy, access)
+    const environmentId = settings.environmentId
+      ?? await (await import('./project-resources/store')).createSeedBotEnvironment(workspaceTx, owner.ownerId, owner.workspaceId)
     try {
-      const insert = tx.insert(bots).values({ ...bot, ...owner, ...botSettingsColumns(settings), environmentId, model: model === undefined ? defaults!.defaultModel : model })
+      const insert = tx.insert(bots).values({ ...bot, ...owner, ...botSettingsColumns(settings), environmentId, model: selectedModel })
       if (!options.requestId) await insert
       else if (!(await insert.onConflictDoNothing({ target: bots.id }).returning({ id: bots.id })).length) {
         const [same] = await tx.select({ id: bots.id, name: bots.name, factoryName: bots.factoryName, color: bots.color, shape: bots.shape }).from(bots)
-          .where(and(eq(bots.id, bot.id), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId), eq(bots.name, bot.name)))
+          .where(and(eq(bots.id, bot.id), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId), eq(bots.name, bot.name), eq(bots.environmentId, environmentId)))
         if (!same) throw new ActionFailureError('submissionConflict')
         return same
       }
@@ -93,5 +80,13 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
     // Access and followers need the Bot's policy row, which its insert registered.
     if (subscribers?.length) await access_.setBotSubscribers(actor, bot.id, subscribers)
     return bot
-  })))
+  })
+  if (options.seed && !settings.environmentId) {
+    // A seed must commit its paired Environment before publishing the Bot.
+    const { withWorkspaceConnection, workspaceTransactionKey, withoutWorkspaceTransaction } = await import('./workspace-db')
+    const seed = () => withWorkspaceConnection(() => db.transaction(tx =>
+      withTaskWorkspace(owner.ownerId, owner.workspaceId, (_workspace, workspaceTx) => write(tx, workspaceTx))))
+    return workspaceTransactionKey() ? withoutWorkspaceTransaction(seed) : seed()
+  }
+  return withTaskWorkspace(owner.ownerId, owner.workspaceId, (_workspace, workspaceTx) => db.transaction(tx => write(tx, workspaceTx)))
 }

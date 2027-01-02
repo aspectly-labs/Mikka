@@ -217,7 +217,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "6bae72117dd7495fd6c494ee6d454e3bc90e273661a8ff979cc5746e962967eb"
+      "sourceHash": "c9e914f1d2255288c6a89663cea589b3d43a0eec86e97637e7abdd838f1d96c7"
     },
     {
       "path": "/mikka/api/bots/[botId]",

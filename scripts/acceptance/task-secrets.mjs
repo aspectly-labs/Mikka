@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createFixtureBot } from './fixture-bot.mjs'
 import { matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { ownSubscription } from './model-order-cases.mjs'
 import { observeEveSession, submitEveMessage } from './eve-session.mjs'
@@ -319,8 +320,9 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
       report.fixture.signingKeySource = 'none_production_claim_uses_existing_application_key'
     }
     report.resources.botName = `测试1712 ${fixtureId.slice(0, 8)}`
-    const bot = await secretMutation(report.resources, 'bot_create', () => client.rpc('bots.createBot', [{ name: report.resources.botName,
-      color: 'gris', shape: 'cercle', model: null, repository: null }]), value => {
+    const bot = await secretMutation(report.resources, 'bot_create', () => createFixtureBot(client.rpc, scope.workspaceId, { name: report.resources.botName,
+      color: 'gris', shape: 'cercle', model: null },
+      async id => { report.resources.environmentId = id; await checkpoint() }), value => {
       check(UUID.test(value?.id ?? ''), 'bot'); report.resources.botId = value.id
     }, checkpoint, now)
     check(UUID.test(bot?.id ?? ''), 'bot'); botId = bot.id

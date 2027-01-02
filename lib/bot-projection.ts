@@ -43,12 +43,6 @@ interface OwnedBotSettings {
   effort: ModelRoutingEffort | null
 }
 
-interface BotDispatchEnvironmentInput {
-  coordinator?: boolean | null
-  environmentId: string | null
-  repository: string | null
-}
-
 interface RawWorkspaceBotRow {
   id: string
   name: string
@@ -60,8 +54,6 @@ interface RawWorkspaceBotRow {
   coordinator?: boolean | null
   environmentId?: string | null
   environmentRepository?: string | null
-  hasLiveEnvironment?: boolean
-  legacyRepository: string | null
   runningThreads: number
 }
 
@@ -125,24 +117,6 @@ export function projectOwnedBotSettings(row: OwnedBotSettings & { coordinator?: 
   return projected
 }
 
-/**
- * Normalizes a Bot's Environment & legacy repository reference for read/dispatch resolution.
- */
-export function projectBotDispatchEnvironment(input: BotDispatchEnvironmentInput): {
-  environmentId: string | null
-  repository: string | null
-} {
-  return {
-    environmentId: input.environmentId ?? null,
-    repository: input.repository ?? null,
-  }
-}
-
-/**
- * Read-only projection for the workspace Bot directory (`workspaceBots` / `listWorkspaceBots`).
- * All Bots resolve
- * their live Environment's first repository with legacy fallback only when unbound/archived.
- */
 export function projectWorkspaceBotRow(row: RawWorkspaceBotRow): {
   id: string
   name: string
@@ -158,9 +132,6 @@ export function projectWorkspaceBotRow(row: RawWorkspaceBotRow): {
   runningThreads: number
 } {
   const runningThreads = Number.isFinite(row.runningThreads) && row.runningThreads > 0 ? Math.trunc(row.runningThreads) : 0
-  const repository = row.environmentId && row.hasLiveEnvironment
-      ? row.environmentRepository ?? null
-      : row.legacyRepository ?? null
   return {
     id: row.id,
     name: row.name,
@@ -169,7 +140,7 @@ export function projectWorkspaceBotRow(row: RawWorkspaceBotRow): {
     ownerId: row.ownerId,
     ownerName: row.ownerId === null ? null : row.ownerName ?? null,
     model: row.model,
-    repository,
+    repository: row.environmentRepository ?? null,
     status: runningThreads > 0 ? 'running' : 'idle',
     runningThreads,
   }

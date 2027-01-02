@@ -1,5 +1,5 @@
 import { setupLocalAccount } from './setup.mjs'
-import { accountRpc, ownedThreadId } from '../acceptance/rpc-actions.mjs'
+import { accountRpc, createAccountBot, ownedThreadId } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
 // HTTP + real daemon acceptance. Never import Playwright or impersonate CI.
 import assert from 'node:assert/strict'
@@ -443,8 +443,8 @@ async function accept(device) {
     } finally { await rm(runtime.scenario.barePath, { recursive: true, force: true }); await rename(unavailable, runtime.scenario.barePath) }
   })
   if (only.includes('4')) await check('item4-agent-communication', 240_000, async signal => {
-    const first = await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Sender ${runId.slice(0, 8)}`, color: 'bleu', shape: 'cercle' }], signal)
-    const second = await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Receiver ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }], signal)
+    const first = await createAccountBot(accounts.owner, { name: `Sender ${runId.slice(0, 8)}`, color: 'bleu', shape: 'cercle' }, signal)
+    const second = await createAccountBot(accounts.owner, { name: `Receiver ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }, signal)
     const workspace = await setupLocalAccount(runtime, accounts.owner, signal)
     const group = await json(accounts.owner, '/api/conversations', { workspaceId: workspace, title: `Communication ${runId}`, leadBotId: first.id, members: [first, second].map(bot => ({ memberType: 'bot', memberId: bot.id })) })
     await json(accounts.owner, `/api/conversations/${group.id}/messages`, { body: `请 ${first.name} 先发送短消息“交接 ${runId}”，并在回复的mentions中邀请当前成员 ${second.id} 回答。请 ${second.name} 在读到对方消息后回复“收到 ${runId}”。这是两位Agent互相传话的验收。`, mentions: [{ memberType: 'bot', memberId: first.id }] })
