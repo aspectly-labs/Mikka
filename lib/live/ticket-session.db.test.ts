@@ -16,7 +16,7 @@ if (url) {
   if (process.env.ORVILO_DATABASE_URL) assert.equal(process.env.ORVILO_DATABASE_URL, url)
 }
 
-test('real tickets authorize only active workspaces and recheck a revoked Better Auth session', { skip: !url, timeout: 120_000 }, async workerTest => {
+test('real tickets authorize only active workspaces and recheck a revoked Better Auth session', { skip: !url }, async workerTest => {
   const database = new Pool({ connectionString: url, max: 4 })
   let handle!: (request: Request) => Promise<Response>
   const server = createServer(async (request, response) => {

@@ -16,7 +16,7 @@ import { type WatchdogDependencies } from './watchdog'
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 process.env.MIKKA_BYOS_ENABLED = '1'
 
-test('PG: request epochs, stale completion fences and unattended handoff are durable', { skip: !dbUrl, timeout: 120000 }, async t => {
+test('PG: request epochs, stale completion fences and unattended handoff are durable', { skip: !dbUrl }, async t => {
   assert.ok(dbUrl)
   // Recovery scans the oldest 40 eligible tasks across the installation.
   // Isolate the whole sweep, including the independent membership checks.

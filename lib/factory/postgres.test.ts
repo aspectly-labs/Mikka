@@ -49,7 +49,7 @@ const rejects = (fn: () => Promise<unknown>, code: string) =>
 
 test(
   "PG17: routing, 10-way replay/CAS, actual SQL rollback/reconnect, attempts, candidate fences and API isolation",
-  { skip: !dbURL, timeout: 120000 },
+  { skip: !dbURL },
   async (t) => {
     overrideDeploymentSwitch('byos', true);
     t.after(() => overrideDeploymentSwitch('byos', undefined));

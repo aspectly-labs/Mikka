@@ -33,7 +33,7 @@ else if (process.env.REQUIRE_DB === '1') assert.fail('Personal MCP tests require
 const DROP_SHARES = '20261228022447_drop_retired_personal_mcp_workspace_shares.sql'
 const RETIRE_SHARES = '20261127170034_retire_personal_mcp_workspace_shares.sql'
 
-test('a personal MCP server serves its owner only; retired workspace grants admit nothing', { skip: !url, timeout: 180_000 }, async t => {
+test('a personal MCP server serves its owner only; retired workspace grants admit nothing', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const database = `workspace_mcp_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')

@@ -3,6 +3,7 @@ import { test, expect, register, app, openCreateIssue } from './fixtures'
 const schemes = ['light', 'dark'] as const
 
 test.describe('Mikka Cloud 机器名截图', () => {
+  // Light/dark × desktop/mobile screenshot matrix exceeds the 180s E2E default on CI.
   test.setTimeout(240_000)
   for (const colorScheme of schemes) {
     test(`新建任务：Mikka Cloud 选中、下拉、休眠/唤醒、移动端 ${colorScheme}`, async ({ page }, testInfo) => {
@@ -55,6 +56,7 @@ async function seedReply(email: string, content: string) {
 
 for (const colorScheme of schemes) {
   test(`电脑卡片：休眠与唤醒 ${colorScheme}`, async ({ page }, testInfo) => {
+    // Seeds PG fixture and captures light/dark sleep+wake ComputerCard screenshots across full loads.
     test.setTimeout(240_000)
     await page.emulateMedia({ colorScheme })
     await page.setViewportSize({ width: 1280, height: 800 })

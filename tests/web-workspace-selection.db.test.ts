@@ -22,7 +22,7 @@ type Session = { token: string; cookie: string; userId: string }
 type CreatedIssue = { issue?: { id: string; workspaceId: string }; error?: string }
 type PayloadBarrier = { issueId: string; reached(): void; resume: Promise<void>; armed: boolean }
 
-test('remote Web Workspace selection survives bearer-only HTTP and never broadens a tenant or PAT', { skip: !enabled, timeout: 120_000 }, async t => {
+test('remote Web Workspace selection survives bearer-only HTTP and never broadens a tenant or PAT', { skip: !enabled }, async t => {
   const oldEnvironment = { BETTER_AUTH_URL: process.env.BETTER_AUTH_URL, NODE_ENV: process.env.NODE_ENV,
     MIKKA_DATABASE_URL: process.env.MIKKA_DATABASE_URL, DATABASE_URL: process.env.DATABASE_URL }
   // This is the ordinary development HTTP ingress, with real Better Auth and

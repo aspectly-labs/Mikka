@@ -105,7 +105,6 @@ test('默认工作区解析后改用带 workspace 的读取时，管理员分区
 })
 
 test('设置页打开并空闲后，每个分区首次打开都不显示骨架屏', async ({ page }) => {
-  test.setTimeout(120000)
   // A team workspace, so every section (members, permissions, audit) is there to open.
   await registerInTeam(page, '/settings?section=preferences')
   const sidebar = page.locator('[data-slot="settings-list"]')
@@ -129,7 +128,6 @@ test('设置页打开并空闲后，每个分区首次打开都不显示骨架�
 })
 
 test('设置读取接口沿用原来的权限：仅管理员可读的只给管理员，外人只得到错误', async ({ page, browser, baseURL }) => {
-  test.setTimeout(120000)
   await registerInTeam(page, '/settings/members')
   await page.getByRole('button', { name: '邀请成员', exact: true }).click()
   const invite = page.getByRole('dialog', { name: '邀请成员', exact: true })

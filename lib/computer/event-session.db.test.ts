@@ -9,7 +9,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('computer events authorize real sessions and read bounded owner/workspace pages from PostgreSQL', { skip: !url, timeout: 120_000 }, async t => {
+test('computer events authorize real sessions and read bounded owner/workspace pages from PostgreSQL', { skip: !url }, async t => {
   const database = new Pool({ connectionString: url, max: 4 })
   const workspaceId = randomUUID(), otherWorkspaceId = randomUUID(), restrictedWorkspaceId = randomUUID()
   const workspaceIds = [workspaceId, otherWorkspaceId, restrictedWorkspaceId]

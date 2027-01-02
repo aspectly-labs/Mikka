@@ -91,7 +91,7 @@ const pullRequest = (url: string, number: number, action: string, extra: Record<
     user: { id: 1 }, head: { sha: 'a'.repeat(40) }, merge_commit_sha: null, updated_at: '2026-11-05T00:00:00Z', ...extra },
 })
 
-test('one GitHub delivery stays within its statement budget', { skip: !valid, timeout: 120_000 }, async t => {
+test('one GitHub delivery stays within its statement budget', { skip: !valid }, async t => {
   const owner = `gh-stmt-${randomUUID()}`
   // The preceding run-publication suite keeps its audit rows and GitHub accounts starting at 800001.
   const githubId = randomInt(1_000_000_000_000, 2_000_000_000_000)

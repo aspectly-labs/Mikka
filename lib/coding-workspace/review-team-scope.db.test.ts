@@ -9,7 +9,7 @@ import { dbUrl, seedAbsentMembership, seedUser, seedWorkspace, seedBot, seedAgen
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 
-test('review capabilities follow real team relation changes and their transaction boundary', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('review capabilities follow real team relation changes and their transaction boundary', { skip: !dbUrl }, async t => {
   assert.ok(dbUrl)
   const admin = new Pool({ connectionString: dbUrl, max: 1 })
   const database = `review_team_${randomUUID().replaceAll('-', '')}_e2e`

@@ -37,7 +37,7 @@ before(async () => {
 })
 after(() => mock.restoreAll())
 
-test('real PG: lists retain their reader scope and publish only the originating committed writes', { skip: !url, timeout: 180_000 }, async t => {
+test('real PG: lists retain their reader scope and publish only the originating committed writes', { skip: !url }, async t => {
   // Observe the writer's notifications only. A Coordinator wake can otherwise
   // create its personal Bot and backfill old rows, producing unrelated lists.
   const coordinator = await isolateCoordinatorWakes(t)

@@ -13,7 +13,7 @@ mock.module('@/lib/auth', { namedExports: { auth: { api: { getSession: async (op
 // transaction, policy change, usage read and audit write uses real PostgreSQL.
 mock.module('@/lib/due-timer', { namedExports: { armDueTimerAfterCommit: () => {}, armDueTimerSoon: (kind: string) => assert.equal(kind, 'run-recovery') } })
 
-test('Team governance HTTP handlers enforce actual entitlements and workspace boundaries', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('Team governance HTTP handlers enforce actual entitlements and workspace boundaries', { skip: !dbUrl }, async t => {
   const previousEdition = process.env.MIKKA_EDITION
   process.env.MIKKA_EDITION = 'cloud'
   const [{ pool }, { workspacePool }, governance, usage] = await Promise.all([

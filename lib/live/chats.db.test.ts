@@ -17,7 +17,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('bot chat keys reach only the owner in the bot workspace, after the actual writer commits', { skip: !url, timeout: 180_000 }, async t => {
+test('bot chat keys reach only the owner in the bot workspace, after the actual writer commits', { skip: !url }, async t => {
   const pending: (() => Promise<void>)[] = []
   const sent: { scope: LiveScope; events: LiveInvalidation[] }[] = []
   const nextServer = await import('@/lib/server-runtime/server')

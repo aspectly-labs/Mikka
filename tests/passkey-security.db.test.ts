@@ -143,7 +143,7 @@ class Browser {
   }
 }
 
-test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard, cross-user rejection, and account deletion', { skip: !target, timeout: 120_000 }, async t => {
+test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard, cross-user rejection, and account deletion', { skip: !target }, async t => {
   process.env.BETTER_AUTH_URL ||= 'http://localhost:3100'
   const database = new Pool({ connectionString: target })
   const { auth, authBaseURL } = await import('../lib/auth')

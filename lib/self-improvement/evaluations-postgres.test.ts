@@ -21,7 +21,7 @@ import { REPORT_BENCHMARK, freezeBenchmarkInstance } from './report-benchmark'
 
 const databaseURL=improvementTestDatabase(process.env)
 test('PG frozen benchmark queues actual owned assignments atomically and keeps seeds internal',
-  {skip:!databaseURL,timeout:120000},async t=>{
+  {skip:!databaseURL},async t=>{
     const target=new URL(await isolatedPostgresURL(databaseURL!)),schema=`skill_evaluation_${randomUUID().replaceAll('-','')}`
     const admin=new Pool({connectionString:target.toString(),max:1})
     await admin.query(`CREATE SCHEMA "${schema}"`)

@@ -39,7 +39,7 @@ const proposalJudge: ProposalJudge = async (_userId, input, questions) => {
 
 const testURL = improvementTestDatabase(process.env)
 const enabled = Boolean(testURL)
-test('actual PG17 and HTTP: immutable feedback → scores → aggregate → immutable request awaiting real model candidate', { skip: !enabled, timeout: 120000 }, async t => {
+test('actual PG17 and HTTP: immutable feedback → scores → aggregate → immutable request awaiting real model candidate', { skip: !enabled }, async t => {
   // Never fall back to an application URL. Retain this synthetic schema for
   // inspection; deleting fixtures requires separate approval.
   const target = new URL(testURL!)

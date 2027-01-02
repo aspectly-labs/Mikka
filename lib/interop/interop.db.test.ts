@@ -18,7 +18,7 @@ import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 
 mock.module(new URL('../coordinator/decide.ts', import.meta.url).href, { namedExports: { invokeDecision: async () => null } })
 
-test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspace', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspace', { skip: !dbUrl }, async t => {
   const wakes = await isolateCoordinatorWakes(t)
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const { pool: appPool, db } = await import('../db')

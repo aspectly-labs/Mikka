@@ -13,7 +13,7 @@ const base = process.env.E2E_DATABASE_URL
 if (base) assert.ok(disposableDatabase(), 'memory authority regression only uses loopback *_e2e databases')
 if (!base && process.env.REQUIRE_DB === '1') throw new Error('Memory authority regression requires PostgreSQL')
 
-test('memory uses authoritative membership across two real PostgreSQL databases', { skip: !base, timeout: 120_000 }, async t => {
+test('memory uses authoritative membership across two real PostgreSQL databases', { skip: !base }, async t => {
   const admin = new Pool({ connectionString: base, max: 1 })
   const suffix = randomUUID().replaceAll('-', '')
   const appName = `memory_app_${suffix}_e2e`, workspaceName = `memory_workspace_${suffix}_e2e`

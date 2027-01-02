@@ -38,7 +38,7 @@ const url = process.env.E2E_DATABASE_URL;
 if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE);
 else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("a task's sandbox serves only that task's runs, parks between them and ends with the task", { skip: !url, timeout: 180000 }, async (t) => {
+test("a task's sandbox serves only that task's runs, parks between them and ends with the task", { skip: !url }, async (t) => {
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `thr_task_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');

@@ -15,7 +15,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('the device list key reaches only the owner home, after real device writers commit', { skip: !url, timeout: 180_000 }, async t => {
+test('the device list key reaches only the owner home, after real device writers commit', { skip: !url }, async t => {
   const pending: (() => Promise<void>)[] = []
   const sent: { scope: LiveScope; events: LiveInvalidation[] }[] = []
   const next = await import('@/lib/server-runtime/server')

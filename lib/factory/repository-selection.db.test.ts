@@ -24,7 +24,7 @@ if (url) {
   assert.match(target.pathname, /^\/[a-z0-9_]+_e2e$/)
 } else if (process.env.REQUIRE_DB === '1') assert.fail('An isolated *_e2e database is required')
 
-test('Agent repository selection creates an authorized new execution, retaining history, model and Factory fences', { skip: !url, timeout: 180000 }, async t => {
+test('Agent repository selection creates an authorized new execution, retaining history, model and Factory fences', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const database = `repository_selection_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')

@@ -23,7 +23,7 @@ const event = (state: 'open' | 'closed' = 'closed', merged = true) => ({
 })
 const content = JSON.stringify({ type: 'doc', attrs: { mikka: { pullRequests: [{ url: pr, state: 'open' }] } }, content: [] })
 
-test('the PR status key reaches each delivered task\'s audience, after the real GitHub webhook writer commits', { skip: !url, timeout: 180_000 }, async t => {
+test('the PR status key reaches each delivered task\'s audience, after the real GitHub webhook writer commits', { skip: !url }, async t => {
   const pending: (() => Promise<void>)[] = []
   const sent: { scope: LiveScope; events: LiveInvalidation[] }[] = []
   const next = await import('@/lib/server-runtime/server')

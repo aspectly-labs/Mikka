@@ -671,6 +671,8 @@ function runCommand(command, args, options, outputFiles) {
   })
 }
 
+export const DEFAULT_DB_TEST_TIMEOUT_MS = 300_000
+
 export async function runScript(command, args, options) {
   const testIndex = args.indexOf('--test')
   const flags = args.slice(0, testIndex)
@@ -688,12 +690,13 @@ export async function runScript(command, args, options) {
   let next = 0
   const configured = Number(flags.find(flag => /^--test-concurrency=\d+$/.test(flag))?.split('=')[1])
   const workers = Math.min(files.length, configured || Math.max(1, availableParallelism() - 1))
+  const timeoutFlag = flags.some(flag => /^--test-timeout(?:=|$)/.test(flag)) ? [] : [`--test-timeout=${DEFAULT_DB_TEST_TIMEOUT_MS}`]
   try {
     const runs = await Promise.allSettled(Array.from({ length: workers }, async () => {
       while (next < files.length) {
         const index = next++
         const file = files[index]
-        const result = await runCommand(command, [...flags, '--experimental-test-isolation=none', '--test', file],
+        const result = await runCommand(command, [...flags, ...timeoutFlag, '--experimental-test-isolation=none', '--test', file],
           { ...options, script: `${options.script ?? command} ${file}` }, ['stdout', 'stderr'].map(stream => join(directory, `${index}.${stream}`)))
         const error = checkSummary(file, result.status, parseSummary(`${result.stdout}\n${result.stderr}`))
         results[index] = { ...result, error }

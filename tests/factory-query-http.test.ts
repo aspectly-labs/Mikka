@@ -12,7 +12,7 @@ import type { FactoryTaskSummary } from "../lib/factory/store";
 const enabled = process.env.FACTORY_QUERY_LOCAL_HTTP === "1";
 test(
   "real local HTTP: issue discovery survives lost task ids and enforces owner, absence and revocation boundaries",
-  { skip: !enabled, timeout: 120000 },
+  { skip: !enabled },
   async t => {
     const origin = new URL(process.env.FACTORY_QUERY_HTTP_ORIGIN!);
     const target = new URL(process.env.FACTORY_QUERY_DATABASE_URL!);

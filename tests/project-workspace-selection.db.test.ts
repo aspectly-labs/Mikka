@@ -24,7 +24,7 @@ type ProjectEvent = { id: string; projectId: string; userId: string }
 type ProjectTeam = { projectId: string; teamId: string; workspaceId: string }
 type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string }
 
-test('registered Project RPC reads and writes stay inside a native human session\'s selected Workspace', { skip: !enabled, timeout: 120_000 }, async t => {
+test('registered Project RPC reads and writes stay inside a native human session\'s selected Workspace', { skip: !enabled }, async t => {
   const oldEnvironment = { BETTER_AUTH_URL: process.env.BETTER_AUTH_URL, NODE_ENV: process.env.NODE_ENV,
     MIKKA_DATABASE_URL: process.env.MIKKA_DATABASE_URL, DATABASE_URL: process.env.DATABASE_URL }
   Object.assign(process.env, { NODE_ENV: 'development' })

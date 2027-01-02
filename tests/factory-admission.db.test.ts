@@ -28,7 +28,7 @@ type Fixture = {
   remoteUrl: string; remoteKey: string; eventId: string; task: FactoryTask
 }
 
-test('real Factory admission preserves host scope, policy and transaction ownership', { skip: !enabled, timeout: 120_000 }, async t => {
+test('real Factory admission preserves host scope, policy and transaction ownership', { skip: !enabled }, async t => {
   // A Factory run is frozen with a model from 优先使用的模型 like any run: the fixture person has a subscription model.
   const priorByos = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'

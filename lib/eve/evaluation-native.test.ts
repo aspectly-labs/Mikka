@@ -22,6 +22,7 @@ const root=resolve(import.meta.dirname,'../..')
 const secret='synthetic-evaluation-service-key-1918-test-only'
 const scope={ownerId:'fixture-owner',botId:'018f0000-0000-7000-8000-000000000001',workspaceId:'018f0000-0000-7000-8000-000000000002',surface:'web' as const}
 
+// Compiles the full public Eve runtime bundle and executes native evaluation sessions over HTTP.
 test('Agent Kit evaluations run through compiled public Eve sessions with inert capabilities',{timeout:180000},async t=>{
  const fixture=await mkdtemp(join(tmpdir(),'mikka-eve-evaluations-')),cwd=join(fixture,'apps/eve')
  let child:ReturnType<typeof spawn>|undefined

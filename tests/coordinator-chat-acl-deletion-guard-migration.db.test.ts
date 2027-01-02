@@ -17,7 +17,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('the Coordinator chat backfill passes an owner under account deletion whose chat policy exists, and the deletion guard still refuses new or widened authority', { skip: !url, timeout: 240_000 }, async () => {
+test('the Coordinator chat backfill passes an owner under account deletion whose chat policy exists, and the deletion guard still refuses new or widened authority', { skip: !url }, async () => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const name = `chat_acl_guard_${randomUUID().replaceAll('-', '')}_e2e`
   let pool: Pool | undefined

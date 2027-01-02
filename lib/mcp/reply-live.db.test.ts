@@ -45,7 +45,7 @@ async function bounded<T>(promise: Promise<T>, milliseconds = 5_000) {
   } finally { clearTimeout(timer) }
 }
 
-test('MCP waits use committed PG notifications; independent web observers still receive the existing live keys', { skip: !valid, timeout: 120_000 }, async t => {
+test('MCP waits use committed PG notifications; independent web observers still receive the existing live keys', { skip: !valid }, async t => {
   const pending: Promise<void>[] = []
   const deliveries: { ownerId: string; workspaceId: string; events: unknown }[] = []
   let onSchedule = () => {}

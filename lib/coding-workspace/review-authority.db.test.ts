@@ -9,7 +9,7 @@ import { dbUrl, seedUser, seedWorkspace, seedBot, seedAgent, seedTeam } from '..
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 
-test('task review: current owner, session, tenant and immutable physical checkout', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('task review: current owner, session, tenant and immutable physical checkout', { skip: !dbUrl }, async t => {
   assert.ok(dbUrl)
   const admin = new Pool({ connectionString: dbUrl, max: 1 })
   const database = `review_authority_${randomUUID().replaceAll('-', '')}_e2e`

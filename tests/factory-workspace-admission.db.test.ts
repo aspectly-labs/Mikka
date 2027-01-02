@@ -19,7 +19,7 @@ if (process.env.REQUIRE_DB === '1' && !allowed) throw new Error('Factory admissi
 const code = (error: unknown): string | undefined => error && typeof error === 'object'
   ? 'code' in error && typeof error.code === 'string' ? error.code : 'cause' in error ? code(error.cause) : undefined : undefined
 
-test('human Factory admission holds Workspace before APP and reuses Profile membership with both pools at one', { skip: !allowed, timeout: 180_000 }, async t => {
+test('human Factory admission holds Workspace before APP and reuses Profile membership with both pools at one', { skip: !allowed }, async t => {
   const admin = new Pool({ connectionString: target, max: 1 })
   const database = 'factory_workspace_' + randomUUID().replaceAll('-', '') + '_e2e'
   await createTestDatabase(admin, database, 'template0')

@@ -15,7 +15,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('the hosted billing key reaches the workspace and the card owner, after the real Stripe writers commit', { skip: !url, timeout: 180_000 }, async t => {
+test('the hosted billing key reaches the workspace and the card owner, after the real Stripe writers commit', { skip: !url }, async t => {
   const pending: (() => Promise<void>)[] = []
   const sent: { scope: LiveScope; events: LiveInvalidation[] }[] = []
   const next = await import('@/lib/server-runtime/server')

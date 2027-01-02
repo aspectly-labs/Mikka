@@ -29,7 +29,7 @@ if (url) {
   assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
 } else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("thread filesystem snapshots and worker claims stay with the assigned task machine", { skip: !url, timeout: 180000 }, async (t) => {
+test("thread filesystem snapshots and worker claims stay with the assigned task machine", { skip: !url }, async (t) => {
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `thr_snap_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');

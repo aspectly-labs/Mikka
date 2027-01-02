@@ -30,7 +30,7 @@ if (url) {
   assert.match(target.pathname, /^\/[a-z0-9_]+_e2e$/)
 } else if (process.env.REQUIRE_DB === '1') assert.fail('REQUIRE_DB=1 needs an isolated E2E_DATABASE_URL')
 
-test('real PG: question receipts preserve one execution without opening a repair-cap bypass', { skip: !url, timeout: 120_000 }, async t => {
+test('real PG: question receipts preserve one execution without opening a repair-cap bypass', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const database = `question_cap_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')

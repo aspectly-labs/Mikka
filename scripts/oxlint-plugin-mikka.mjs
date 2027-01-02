@@ -641,7 +641,7 @@ function createModuleSpecifierTracker() {
   }
 }
 
-function createRatchetedRule({ ruleName, allowlist, meta, defaultBaselinePath, createVisitors }) {
+function createRatchetedRule({ ruleName, allowlist, meta, createVisitors }) {
   return {
     meta: {
       type: 'problem',
@@ -661,7 +661,7 @@ function createRatchetedRule({ ruleName, allowlist, meta, defaultBaselinePath, c
 
       const baseline = getBaselineLimit(ruleName, relPath, {
         rootDir,
-        baselinePath: option.baselinePath ?? defaultBaselinePath,
+        baselinePath: option.baselinePath,
       })
 
       const violations = []
@@ -1090,10 +1090,16 @@ function hasJustificationComment(context, node) {
   if (typeof text !== 'string' || typeof line !== 'number' || line < 1) return false
   const lines = text.split(/\r?\n/)
   const current = lines[line - 1] ?? ''
-  if (/\/\/\s*\S{2,}|\/\*\s*\S{2,}/.test(current)) return true
+  const inlineLine = /\/\/(.*)$/.exec(current)
+  if (inlineLine && inlineLine[1].trim().length >= 2) return true
+  const inlineBlock = /\/\*([\s\S]*?)(?:\*\/|$)/.exec(current)
+  if (inlineBlock && inlineBlock[1].replace(/^\*+/, '').trim().length >= 2) return true
   if (line >= 2) {
     const prev = (lines[line - 2] ?? '').trim()
-    if (/^(?:\/\/|\/\*|\*)\s*\S{2,}/.test(prev)) return true
+    if (/^(?:\/\/|\/\*|\*)/.test(prev)) {
+      const body = prev.replace(/^(?:\/\/|\/\*|\*+)\s*/, '').replace(/\*\/$/, '').trim()
+      if (body.length >= 2) return true
+    }
   }
   return false
 }
@@ -1114,7 +1120,6 @@ function isTestRunnerCallee(node) {
 const noTestTimeoutOrUnreasonedSkipRule = createRatchetedRule({
   ruleName: 'no-test-timeout-or-unreasoned-skip',
   allowlist: RULE_ALLOWLISTS['no-test-timeout-or-unreasoned-skip'],
-  defaultBaselinePath: 'scripts/test-timeout-baseline.json',
   meta: {
     docs: {
       description: 'Disallow .only, unreasoned .skip, and unreasoned oversized test timeouts (> 60s) in test files.',

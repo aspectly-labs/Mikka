@@ -14,7 +14,7 @@ type Phase = { calls: number; statements: number; rows: number; jsonBytes: numbe
 type Socket = { bytesRead: number; bytesWritten: number }
 const empty = (): Phase => ({ calls: 0, statements: 0, rows: 0, jsonBytes: 0, repeatedRunReads: 0 })
 
-test('cloud locked run Profile: fresh authority and normal Task database budget', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('cloud locked run Profile: fresh authority and normal Task database budget', { skip: !dbUrl }, async t => {
   assert.ok(dbUrl)
   const admin = new Pool({ connectionString: dbUrl, max: 1 })
   const database = 'claim_locked_run_' + randomUUID().replaceAll('-', '') + '_e2e'

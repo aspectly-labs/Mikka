@@ -36,7 +36,7 @@ mock.module('@/lib/due-timer', {
   },
 })
 
-test('WS-G device policy/repositories, billing settings, ops metrics and usage environment preserve strict tenant and owner boundaries on PG17', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('WS-G device policy/repositories, billing settings, ops metrics and usage environment preserve strict tenant and owner boundaries on PG17', { skip: !dbUrl }, async t => {
   const previousEdition = process.env.MIKKA_EDITION
   process.env.MIKKA_EDITION = 'cloud'
   const [

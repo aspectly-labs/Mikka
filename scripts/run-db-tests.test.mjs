@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { BOOTSTRAP, BROWSER_SUITES, REQUIRED_SUITES, SELF_MANAGED, TEMPLATE_BOUND, checkSummary, cloneDatabaseName, createClones, concurrency, inventory, launch, runScript, scriptSteps, shardScripts, suiteEnv, main, parseSummaries, parseSummary, readTree, testSteps, validateTarget } from './run-db-tests.mjs'
+import { BOOTSTRAP, BROWSER_SUITES, DEFAULT_DB_TEST_TIMEOUT_MS, REQUIRED_SUITES, SELF_MANAGED, TEMPLATE_BOUND, checkSummary, cloneDatabaseName, createClones, concurrency, inventory, launch, runScript, scriptSteps, shardScripts, suiteEnv, main, parseSummaries, parseSummary, readTree, testSteps, validateTarget } from './run-db-tests.mjs'
 import { isE2eTarget } from '../tests/helpers/e2e-target.mjs'
 
 const target = 'postgresql://e2e:local@127.0.0.1:5432/mikka_e2e'
@@ -1000,4 +1000,29 @@ test('affected execution narrows only after complete inventory and cannot hide m
   ran.length = 0
   assert.equal(await main({ root: fixture.root, env: fullEnv, run, clone: cloneAll }), 1)
   assert.deepEqual(ran, [], 'unselected inventory corruption fails before execution')
+})
+
+test('runScript supplies DEFAULT_DB_TEST_TIMEOUT_MS for direct force-exit suites and preserves explicit --test-timeout', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'mikka-db-timeout-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.mock.method(process.stdout, 'write', () => true)
+  const file = 'timeout-flag.test.mjs'
+  writeFileSync(join(root, file), [
+    "import assert from 'node:assert/strict'",
+    "import test from 'node:test'",
+    "test('records node execArgv', () => {",
+    "  const flags = process.execArgv.filter(arg => arg.startsWith('--test-timeout'))",
+    "  console.log('TIMEOUT_FLAGS=' + JSON.stringify(flags))",
+    "  assert.equal(flags.length, 1)",
+    "})",
+  ].join('\n'))
+  const childEnv = { ...process.env }
+  delete childEnv.NODE_TEST_CONTEXT
+  const defaultRun = await runScript(process.execPath, ['--test-force-exit', '--test', file], { cwd: root, env: childEnv, script: 'test:timeout-default-db' })
+  assert.equal(defaultRun.status, 0, defaultRun.stderr)
+  assert.ok(defaultRun.stdout.includes(`TIMEOUT_FLAGS=["--test-timeout=${DEFAULT_DB_TEST_TIMEOUT_MS}"]`), defaultRun.stdout)
+
+  const explicitRun = await runScript(process.execPath, ['--test-force-exit', '--test-timeout=45000', '--test', file], { cwd: root, env: childEnv, script: 'test:timeout-explicit-db' })
+  assert.equal(explicitRun.status, 0, explicitRun.stderr)
+  assert.ok(explicitRun.stdout.includes('TIMEOUT_FLAGS=["--test-timeout=45000"]'), explicitRun.stdout)
 })

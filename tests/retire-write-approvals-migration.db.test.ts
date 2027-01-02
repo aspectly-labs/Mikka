@@ -18,7 +18,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('retiring write approvals closes waiting proposals, rewrites ask to allow, skips guarded workspaces, strips retired browser actions\' mutations and reruns as a no-op', { skip: !url, timeout: 240_000 }, async () => {
+test('retiring write approvals closes waiting proposals, rewrites ask to allow, skips guarded workspaces, strips retired browser actions\' mutations and reruns as a no-op', { skip: !url }, async () => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const name = `retire_writes_${randomUUID().replaceAll('-', '')}_e2e`
   let pool: Pool | undefined

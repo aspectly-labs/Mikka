@@ -46,7 +46,7 @@ async function exportOutcome(database: Pool, userId: string, beforeTenantRead?: 
   return { text, error, json: error ? null : JSON.parse(text) }
 }
 
-test('canonical ACL visibility, not row ownership alone, governs exported tenant metadata', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('canonical ACL visibility, not row ownership alone, governs exported tenant metadata', { skip: !dbUrl }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
   const owner = await seedUser(database, 'export-acl-owner')
   const admin = await seedUser(database, 'export-acl-admin')
@@ -80,7 +80,7 @@ test('canonical ACL visibility, not row ownership alone, governs exported tenant
   assert.equal(taskIds.includes(sharedPeerTask), true)
 })
 
-test('workspace revocation after export start but before tenant enumeration fails instead of false-completing', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('workspace revocation after export start but before tenant enumeration fails instead of false-completing', { skip: !dbUrl }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
   const owner = await seedUser(database, 'export-revoke-owner')
   const admin = await seedUser(database, 'export-revoke-admin')
@@ -97,7 +97,7 @@ test('workspace revocation after export start but before tenant enumeration fail
   assert.equal(result.json, null)
 })
 
-test('workspace revocation between thread message pages stops the nested stream', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('workspace revocation between thread message pages stops the nested stream', { skip: !dbUrl }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
   const owner = await seedUser(database, 'export-message-owner')
   const admin = await seedUser(database, 'export-message-admin')
@@ -136,7 +136,7 @@ test('workspace revocation between thread message pages stops the nested stream'
 })
 
 
-test('the export epoch distinguishes an ACL restriction from wider access before enumeration', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('the export epoch distinguishes an ACL restriction from wider access before enumeration', { skip: !dbUrl }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
   const owner = await seedUser(database, 'export-epoch-owner')
   const admin = await seedUser(database, 'export-epoch-admin')
@@ -163,7 +163,7 @@ test('the export epoch distinguishes an ACL restriction from wider access before
   assert.ok(expanded.json.threads.some((row: { id: string }) => row.id === sharedThread))
 })
 
-test('unassigned history blocks incomplete export without creating a Bot or moving messages', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('unassigned history blocks incomplete export without creating a Bot or moving messages', { skip: !dbUrl }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
   const owner = await seedUser(database, 'export-nullbot-owner')
   const personal = await seedPersonalWorkspace(database, owner)
@@ -181,7 +181,7 @@ test('unassigned history blocks incomplete export without creating a Bot or movi
 })
 
 
-test('export-start authorization uses one repeatable-read linearization point for tenant epochs and grants', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('export-start authorization uses one repeatable-read linearization point for tenant epochs and grants', { skip: !dbUrl }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
   const owner = await seedUser(database, 'export-snapshot-owner')
   const personal = await seedPersonalWorkspace(database, owner)

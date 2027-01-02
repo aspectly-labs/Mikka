@@ -7,7 +7,6 @@ import { test, expect } from './test-account-fixtures'
 import { app, rail, parseBrowserRpc } from './fixtures'
 
 test('workspace idle reads stay within budget across settings, return and page departure', async ({ page, testAccounts }, testInfo) => {
-  test.setTimeout(180_000)
   const { scope } = testAccounts
   const issue = { type: 'issues', id: randomUUID(), ownerId: scope.owner.userId }
   const originalTitle = `Before settings ${randomUUID()}`

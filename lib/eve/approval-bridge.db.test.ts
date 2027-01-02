@@ -26,7 +26,7 @@ const assertSharedE2eDatabases=()=>{
   if(!url||process.env.MIKKA_DATABASE_URL!==url||process.env.DATABASE_URL!==url||(process.env.ORVILO_DATABASE_URL&&process.env.ORVILO_DATABASE_URL!==url))throw new Error('Native service-entry acceptance requires APP, Workspace and E2E database URLs to name the same isolated target')
 }
 
-test('product writes run without approval: one durable replay record and the existing personal operation ledger',{skip:!url,timeout:180000},async t=>{
+test('product writes run without approval: one durable replay record and the existing personal operation ledger',{skip:!url},async t=>{
   const schema=`eve_approval_${randomUUID().replaceAll('-','')}`,owner='fixture-owner',bot=randomUUID(),workspace=randomUUID()
   const admin=new Pool({connectionString:url}),pool=new Pool({connectionString:url,options:`-c search_path=${schema},pg_catalog`})
   await admin.query(`CREATE SCHEMA ${schema}`)

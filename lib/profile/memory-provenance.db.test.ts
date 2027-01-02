@@ -14,7 +14,7 @@ const base = process.env.E2E_DATABASE_URL
 if (base) assert.ok(disposableDatabase(), 'memory provenance regression only uses loopback *_e2e databases')
 if (!base && process.env.REQUIRE_DB === '1') throw new Error('Memory provenance regression requires PostgreSQL')
 
-test('real memory producers persist authorized sources across separate application and workspace databases', { skip: !base, timeout: 120_000 }, async t => {
+test('real memory producers persist authorized sources across separate application and workspace databases', { skip: !base }, async t => {
   const admin = new Pool({ connectionString: base, max: 1 }), suffix = randomUUID().replaceAll('-', '')
   const appName = `memory_sources_app_${suffix}_e2e`, workspaceName = `memory_sources_workspace_${suffix}_e2e`
   const appUrl = new URL(base!), workspaceUrl = new URL(base!)

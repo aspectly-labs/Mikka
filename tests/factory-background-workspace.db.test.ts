@@ -15,7 +15,7 @@ if (process.env.REQUIRE_DB === '1' && !allowed) throw new Error('Factory backgro
 const code = (error: unknown): string | undefined => error && typeof error === 'object'
   ? 'code' in error && typeof error.code === 'string' ? error.code : 'cause' in error ? code(error.cause) : undefined : undefined
 
-test('background Factory transactions use persisted tenants before the APP pool and preserve native device authority', { skip: !allowed, timeout: 180_000 }, async t => {
+test('background Factory transactions use persisted tenants before the APP pool and preserve native device authority', { skip: !allowed }, async t => {
   const admin = new Pool({ connectionString: target, max: 1 })
   const database = 'factory_background_' + randomUUID().replaceAll('-', '') + '_e2e'
   await createTestDatabase(admin, database, 'template0')

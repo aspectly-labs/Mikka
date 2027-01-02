@@ -10,7 +10,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true') assert.ok(url, 'CI requires real isolated PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('deferred post-commit reads retain their database and device authority after releasing the writer', { skip: !url, timeout: 120_000 }, async t => {
+test('deferred post-commit reads retain their database and device authority after releasing the writer', { skip: !url }, async t => {
   const connectionString = await isolatedPostgresURL(url!)
   const admin = new Pool({ connectionString })
   const { pool, createRequestDatabaseScope, withDatabaseClient, withoutDatabaseClient } = await import('./request-scope')

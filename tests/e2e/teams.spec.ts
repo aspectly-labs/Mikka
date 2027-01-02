@@ -51,7 +51,6 @@ function boardCard(page: Page, title: string) {
 }
 
 test('公开团队创建、搜索、编辑、负责人保护、任务归属和项目多团队关联', async ({ page }) => {
-  test.setTimeout(180000)
   await registerInTeam(page, '/settings/teams')
   await createTeam(page, '产品团队', 'PRODUCT')
   await createTeam(page, '工程团队', 'ENGINEER')
@@ -125,7 +124,6 @@ test('公开团队创建、搜索、编辑、负责人保护、任务归属和�
 })
 
 test('公开范围限于工作区，未加入团队可访问，停用成员后撤销访问', async ({ page, browser, baseURL }) => {
-  test.setTimeout(180000)
   await registerInTeam(page, '/settings/teams')
   await createTeam(page, '共享团队', 'SHARED')
   await rail(page, '主页').click()
@@ -186,7 +184,6 @@ test('公开范围限于工作区，未加入团队可访问，停用成员后�
 })
 
 test('非创建者成员在他人公开任务上改父子关系，关系区与选择器立即刷新', async ({ page, browser, baseURL }) => {
-  test.setTimeout(180000)
   await registerInTeam(page, '/settings/teams')
   await createTeam(page, '协作团队', 'COLLAB')
   await rail(page, '主页').click()

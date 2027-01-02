@@ -83,7 +83,7 @@ const tables = `
 
 test(
   "PG reply triggers are transaction-bound and cover both databases and scope loss",
-  { skip: !valid, timeout: 120_000 },
+  { skip: !valid },
   async (t) => {
     const admin = new Pool({ connectionString: target, max: 1 });
     const names = [

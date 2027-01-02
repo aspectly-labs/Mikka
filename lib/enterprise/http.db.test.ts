@@ -44,7 +44,7 @@ class Cookies {
   header() { return [...this.values].map(([name, value]) => `${name}=${value}`).join('; ') }
 }
 
-test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revocation', { skip: !target, timeout: 120_000 }, async t => {
+test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revocation', { skip: !target }, async t => {
   const pool = new Pool({ connectionString: target, max: 4 })
   observePoolCommits(pool)
   // Native HTTP uses the production API request adapters, as the mobile DB fixture does.

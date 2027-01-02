@@ -37,7 +37,7 @@ const base = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(base && disposableDatabase(), 'isolated database is required')
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jCZkAAAAASUVORK5CYII=', 'base64')
 
-test('Factory activity: one owner-scoped SQL read model for every run, computer interval and artifact', { skip: !base, timeout: 120_000 }, async t => {
+test('Factory activity: one owner-scoped SQL read model for every run, computer interval and artifact', { skip: !base }, async t => {
   assert.ok(disposableDatabase())
   const live = await ownLiveRuntime(t)
   const adminUrl = assertE2eTarget(base!), name = `activity_${randomUUID().replaceAll('-', '')}_e2e`

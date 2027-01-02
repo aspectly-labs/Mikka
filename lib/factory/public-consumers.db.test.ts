@@ -7,7 +7,7 @@ import { factory194Target } from '../../tests/helpers/factory194-target'
 
 const connectionString=process.env.E2E_DATABASE_URL
 
-test('tracked public consumer upgrade preserves historical grants and enforces new principal/credential constraints', {skip:!connectionString,timeout:120000},async()=>{
+test('tracked public consumer upgrade preserves historical grants and enforces new principal/credential constraints', {skip:!connectionString},async()=>{
   assert.equal(process.env.REQUIRE_DB,'1')
   const config=factory194Target(connectionString!,true),admin=new Pool({...config,max:1})
   const schema=`factory_public_upgrade_${randomUUID().replaceAll('-','')}`

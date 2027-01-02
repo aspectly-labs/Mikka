@@ -10,7 +10,7 @@ const required = process.env.REQUIRE_DB === '1'
 const enabled = disposableDatabase() && process.env.DATABASE_URL === connection
 if (required && !enabled) throw new Error('Issue numbering regression requires a loopback *_e2e PG')
 
-test('issue numbering: read-only lists and transactional owner counters', { skip: !enabled, timeout: 120000 }, async (t) => {
+test('issue numbering: read-only lists and transactional owner counters', { skip: !enabled }, async (t) => {
   const { db, pool } = await import('../lib/db')
   const { issues } = await import('../lib/db/schema')
   const { allocateIssueNumbers } = await import('../lib/issue-numbering')
@@ -200,7 +200,7 @@ test('issue numbering: read-only lists and transactional owner counters', { skip
   }
 })
 
-test('counter expand backfills once and synchronizes legacy writers', { skip: !enabled, timeout: 120000 }, async () => {
+test('counter expand backfills once and synchronizes legacy writers', { skip: !enabled }, async () => {
   const { Pool } = await import('pg')
   const { readFile } = await import('node:fs/promises')
   const admin = new Pool({ connectionString: connection, max: 1 })
