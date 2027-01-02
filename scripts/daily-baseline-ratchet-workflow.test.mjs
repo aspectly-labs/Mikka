@@ -62,8 +62,6 @@ test('daily-baseline-ratchet workflow verifies strict shrink-only safety before 
   for (const script of [
     'scripts/anti-bloat-policy.mjs --write-baseline',
     'scripts/check-knip.mjs --write-baseline',
-    'scripts/route-guard-policy.mjs --write-baseline',
-    'scripts/architecture-boundaries.mjs --write-baseline',
     'scripts/check-copy.mjs --write-baseline',
   ]) {
     assert.ok(writeRun.includes(script), `writer step must run ${script}`)
@@ -73,12 +71,16 @@ test('daily-baseline-ratchet workflow verifies strict shrink-only safety before 
   for (const check of [
     'scripts/anti-bloat-policy.mjs --strict-ratchet --base origin/main',
     'scripts/check-knip.mjs --strict-ratchet --base origin/main',
-    'scripts/route-guard-policy.mjs --strict-ratchet --base origin/main',
-    'scripts/architecture-boundaries.mjs --strict-ratchet --base origin/main',
     'scripts/check-copy.mjs --strict-ratchet --base origin/main',
-    'scripts/external-client-mock-policy.mjs --strict-ratchet',
   ]) {
     assert.ok(verifyRun.includes(check), `verify step must run ${check}`)
+  }
+  for (const retired of [
+    'scripts/route-guard-baseline.json',
+    'scripts/architecture-boundary-baseline.json',
+    'scripts/external-client-mock-baseline.json',
+  ]) {
+    assert.equal(raw.includes(retired), false, `workflow must not reference retired zero baseline ${retired}`)
   }
 
   const prStep = steps[prIndex]

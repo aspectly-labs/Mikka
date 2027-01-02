@@ -1,9 +1,15 @@
-// L4 external architecture approval gate (docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4).
-// Detects changes touching major architectural surfaces (new DB tables/core entities,
-// public protocol contracts, desktop RPC wire contracts, package export visibility,
-// R4 compatibility shims, and CI/governance gates) and
-// verifies that the PR or commits carry an ADR, Spec, or Issue authority reference.
-// Zero false positives on ordinary bug fixes and approved-architecture slices.
+// L4 external architecture approval gate (docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4)
+// and Standing Rule #10 hard merge-blocker enforcement (AGENTS.md):
+// - Detects changes touching major architectural surfaces (new DB tables/core entities,
+//   public protocol contracts, desktop RPC wire contracts, package export visibility,
+//   R4 compatibility shims, and CI/governance gates) and verifies ADR/Spec/Issue authority.
+// - Rule M1 (HARD FAIL): blocks any NEW *baseline*.json / *allowlist*.json / *exception*.json /
+//   *ledger*.json under scripts/ or tests/.
+// - Rule M2 (HARD FAIL): blocks any expansion (added key/entry or increased count/cap) in an
+//   existing *baseline*.json or scripts/compat-lifecycle-ledger.json (shrink-only or delete-only).
+// - Rule M3: HARD FAIL on added inline compiler/lint suppressions in production code; requires
+//   an ADR file (docs/design/decisions/...) + explicit Architecture-Approval: for new policy/lint
+//   gate scripts (scripts/*-policy.*, scripts/no-*.test.*, scripts/semantic-lint/rules/*).
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -37,8 +43,15 @@ const DB_SCHEMA_STRUCTURAL_RE = /\b(?:pgTable|pgEnum|pgSchema|foreignKey|uniqueI
 const COMPAT_SHIM_ADDITION_RE = /"(?:id|path)"\s*:/
 const TEST_FILE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)/
 const ADR_FILE_RE = /^docs\/design\/decisions\/20\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md$/
+const ADR_PATH_IN_TEXT_RE = /\bdocs\/design\/decisions\/20\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md\b/
 const PACKAGE_VISIBILITY_RE = /^(?:package\.json|(?:packages|apps|cloudflare|services)(?:\/[^/]+)*\/package\.json)$/
 const PACKAGE_VISIBILITY_EXCLUDED_RE = /(?:^|\/)(?:node_modules|dist|out|build|coverage)(?:\/|$)|(?:^|\/)scripts\/(?:ci|e2b)\/fixtures\/|(?:^|\/)packages\/daemon\/test\/fixtures\//
+const PATCH_BASELINE_FILE_RE = /^(?:scripts|tests)\/(?:.+\/)?[^/]*(?:baseline|allowlist|exception|ledger)[^/]*\.json$/i
+const EXISTING_SHRINK_ONLY_JSON_RE = /^(?:(?:scripts|tests)\/(?:.+\/)?[^/]*baseline[^/]*\.json|scripts\/compat-lifecycle-ledger\.json)$/i
+const PRODUCTION_CODE_RE = /\.(?:[cm]?[jt]sx?)$/
+const NON_PRODUCTION_CODE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)|^(?:tests|packages\/[^/]+\/test)\/|(?:^|\/)fixtures\//
+const INLINE_SUPPRESSION_RE = /(?:\/\/\/?|\/\*+|\*)[ \t]*(@ts-(?:ignore|nocheck)\b|(?:oxlint|eslint)-disable(?:-next-line|-line)?\b)/g
+
 export const DESKTOP_WIRE_CONTRACT_PATHS = new Set([
   'lib/desktop-rpc/output-schemas.ts',
   'lib/desktop-rpc/registry.ts',
@@ -62,8 +75,12 @@ const EVIDENCE_PATTERNS = Object.freeze([
     regex: /\b(?:Spec|RFC|Design\s+Doc)\s*[:#]\s*[A-Za-z0-9._/#-]+/i,
   },
   {
+    kind: 'architecture_approval',
+    regex: /\bArchitecture-Approval:[ \t]+(?![`*_])[^\r\n]+/i,
+  },
+  {
     kind: 'issue',
-    regex: /(?:^|[\s([])(?:MIK-\d+|#\d+)\b|\bArchitecture-Approval:\s*\S+/i,
+    regex: /(?:^|[\s([])(?:MIK-\d+|#\d+)\b/i,
   },
 ])
 
@@ -88,6 +105,185 @@ function normalizeFileEntries(files) {
   })
 }
 
+export function isNewPatchBaselinePath(filePath) {
+  return PATCH_BASELINE_FILE_RE.test(normalizePath(filePath))
+}
+
+export function isShrinkOnlyBaselinePath(filePath) {
+  return EXISTING_SHRINK_ONLY_JSON_RE.test(normalizePath(filePath))
+}
+
+export function isNewPolicyScriptPath(filePath) {
+  const normalized = normalizePath(filePath)
+  if (/^scripts\/(?:.+\/)?no-[^/]+\.test\.[^/]+$/.test(normalized)) return true
+  if (TEST_FILE_RE.test(normalized)) return false
+  if (/^scripts\/(?:.+\/)?[^/]+-policy\.[^/]+$/.test(normalized)) return true
+  if (/^scripts\/semantic-lint\/rules\/.+/.test(normalized)) return true
+  return false
+}
+
+export function isProductionSuppressionTarget(filePath) {
+  const normalized = normalizePath(filePath)
+  return PRODUCTION_CODE_RE.test(normalized) && !NON_PRODUCTION_CODE_RE.test(normalized)
+}
+
+export function detectInlineSuppressions(addedLines) {
+  const found = new Set()
+  for (const match of String(addedLines ?? '').matchAll(INLINE_SUPPRESSION_RE)) {
+    if (match[1]) found.add(match[1])
+  }
+  return [...found]
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (isPlainObject(value)) {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+function arrayItemIdentity(item) {
+  if (isPlainObject(item)) {
+    if (typeof item.id === 'string') {
+      return typeof item.path === 'string' ? `id:${item.id}::path:${item.path}` : `id:${item.id}`
+    }
+    if (typeof item.count === 'number') {
+      const { count: _ignored, ...identity } = item
+      return `counted:${stableJson(identity)}`
+    }
+  }
+  return stableJson(item)
+}
+
+function isAllowedPositiveProgressField(filePath, pointer, key) {
+  if (pointer !== '') return false
+  // anti-bloat-baseline.json summary records informational repo totals written by --write-baseline.
+  if (filePath === 'scripts/anti-bloat-baseline.json' && key === 'summary') return true
+  // desktop-output-schema-baseline.json frozenActions grows as actions move out of unfrozenActions/unfrozenCount.
+  if (filePath === 'scripts/desktop-output-schema-baseline.json' && key === 'frozenActions') return true
+  return false
+}
+
+function compareShrinkOnly(filePath, beforeVal, afterVal, pointer, violations) {
+  const label = pointer || '<root>'
+  if (typeof beforeVal === 'number' && typeof afterVal === 'number') {
+    if (afterVal > beforeVal) violations.push(`${label} increased from ${beforeVal} to ${afterVal}`)
+    return
+  }
+  if (Array.isArray(beforeVal) && Array.isArray(afterVal)) {
+    if (afterVal.length > beforeVal.length) {
+      violations.push(`${label} entry count increased from ${beforeVal.length} to ${afterVal.length}`)
+    }
+    const beforeBuckets = new Map()
+    for (const item of beforeVal) {
+      const key = arrayItemIdentity(item)
+      const list = beforeBuckets.get(key) ?? []
+      list.push(item)
+      beforeBuckets.set(key, list)
+    }
+    const usedCounts = new Map()
+    for (const item of afterVal) {
+      const key = arrayItemIdentity(item)
+      const priorList = beforeBuckets.get(key) ?? []
+      const seenIndex = usedCounts.get(key) ?? 0
+      if (seenIndex >= priorList.length) {
+        violations.push(`${label} added new or expanded entry ${key}`)
+        continue
+      }
+      usedCounts.set(key, seenIndex + 1)
+      if (isPlainObject(item) && isPlainObject(priorList[seenIndex])) {
+        compareShrinkOnly(filePath, priorList[seenIndex], item, `${label}[${key}]`, violations)
+      }
+    }
+    return
+  }
+  if (isPlainObject(beforeVal) && isPlainObject(afterVal)) {
+    for (const [key, afterChild] of Object.entries(afterVal)) {
+      if (isAllowedPositiveProgressField(filePath, pointer, key)) continue
+      const childPointer = pointer ? `${pointer}.${key}` : key
+      if (!Object.prototype.hasOwnProperty.call(beforeVal, key)) {
+        violations.push(`${childPointer} added new key`)
+        continue
+      }
+      compareShrinkOnly(filePath, beforeVal[key], afterChild, childPointer, violations)
+    }
+    return
+  }
+  if (typeof beforeVal !== typeof afterVal || Array.isArray(beforeVal) !== Array.isArray(afterVal)) {
+    violations.push(`${label} changed structural JSON type`)
+  }
+}
+
+export function detectBaselineJsonGrowth(filePath, before, after) {
+  if (after === undefined) return []
+  const normalized = normalizePath(filePath)
+  if (before === undefined || before === null || after === null) {
+    return [`${normalized}: cannot verify shrink-only diff due to missing or null JSON baseline`]
+  }
+  const violations = []
+  compareShrinkOnly(normalized, before, after, '', violations)
+  return violations
+}
+
+export function detectHardBlocks({ files, addedLinesByFile = null, jsonDiffsByFile = null }) {
+  const normalized = normalizeFileEntries(files)
+  const hardBlocks = []
+
+  for (const { path, status } of normalized) {
+    if (!path || status === 'D') continue
+
+    // Rule M1: adding a new *baseline* / *allowlist* / *exception* / *ledger* JSON under scripts/ or tests/.
+    if ((status === 'A' || status === 'C' || status === 'R') && isNewPatchBaselinePath(path)) {
+      hardBlocks.push({
+        rule: 'M1',
+        path,
+        reason: `Standing Rule #10 (hard block): adding new patch baseline/allowlist/exception/ledger file "${path}" is forbidden. Solve the defect from the underlying type, DB, or runtime primitive instead of creating a new baseline.`,
+      })
+      continue
+    }
+
+    // Rule M2: modifying an existing *baseline*.json or compat-lifecycle-ledger.json may only shrink or delete.
+    if (status === 'M' && isShrinkOnlyBaselinePath(path) && jsonDiffsByFile && Object.prototype.hasOwnProperty.call(jsonDiffsByFile, path)) {
+      const diff = jsonDiffsByFile[path]
+      if (diff?.error) {
+        hardBlocks.push({
+          rule: 'M2',
+          path,
+          reason: `Standing Rule #10 (hard block): cannot verify shrink-only baseline "${path}" (${diff.error}).`,
+        })
+      } else {
+        const growth = detectBaselineJsonGrowth(path, diff?.before, diff?.after)
+        if (growth.length > 0) {
+          hardBlocks.push({
+            rule: 'M2',
+            path,
+            reason: `Standing Rule #10 (hard block): existing baseline/ledger "${path}" is strictly shrink-only or delete-only (${growth.join('; ')}).`,
+          })
+        }
+      }
+    }
+
+    // Rule M3a: adding inline compiler/lint suppressions in non-test production JS/TS files.
+    if (isProductionSuppressionTarget(path) && addedLinesByFile && Object.prototype.hasOwnProperty.call(addedLinesByFile, path)) {
+      const directives = detectInlineSuppressions(addedLinesByFile[path])
+      if (directives.length > 0) {
+        hardBlocks.push({
+          rule: 'M3',
+          path,
+          reason: `Standing Rule #10 (hard block): added inline compiler/lint suppression (${directives.join(', ')}) in production source "${path}". Fix the underlying type or lint root cause instead of suppressing it.`,
+        })
+      }
+    }
+  }
+
+  return hardBlocks
+}
+
 export function detectArchitecturalSurfaces({ files, addedLinesByFile = null }) {
   if (!Array.isArray(files)) {
     throw new TypeError('ARCH_GATE_FILES_ARRAY_REQUIRED')
@@ -110,6 +306,16 @@ export function detectArchitecturalSurfaces({ files, addedLinesByFile = null }) 
     const isTest = TEST_FILE_RE.test(path)
     const hasDiff = addedLinesByFile !== null && Object.prototype.hasOwnProperty.call(addedLinesByFile, path)
     const addedLines = hasDiff ? String(addedLinesByFile[path] ?? '') : null
+
+    // Rule M3b: creating a new policy or semantic-lint gate script requires ADR file + Architecture-Approval:.
+    if ((status === 'A' || status === 'C' || status === 'R') && isNewPolicyScriptPath(path)) {
+      triggered.push({
+        surface: 'patch-style-gate',
+        path,
+        reason: 'New policy or semantic-lint gate script requires an ADR file (docs/design/decisions/...) proving no underlying type/DB/runtime primitive can enforce the invariant plus explicit Architecture-Approval:',
+      })
+      continue
+    }
 
     if (/^drizzle\/[^/]+\.sql$/.test(path)) {
       triggered.push({ surface: 'db-schema-entity', path, reason: 'SQL migration under drizzle/' })
@@ -174,25 +380,46 @@ export function extractArchitectureEvidence({ prTitle = '', prBody = '', commitM
 export function evaluateArchitectureApprovalGate({
   files,
   addedLinesByFile = null,
+  jsonDiffsByFile = null,
   prTitle = '',
   prBody = '',
   commitMessages = [],
 }) {
   const triggeredSurfaces = detectArchitecturalSurfaces({ files, addedLinesByFile })
+  const hardBlocks = detectHardBlocks({ files, addedLinesByFile, jsonDiffsByFile })
+  const hardBlocked = hardBlocks.length > 0
   const requiresApproval = triggeredSurfaces.length > 0
   const evidence = requiresApproval
     ? extractArchitectureEvidence({ prTitle, prBody, commitMessages, files })
     : []
-  const ok = !requiresApproval || evidence.length > 0
+
+  const needsPatchGateApproval = triggeredSurfaces.some(surface => surface.surface === 'patch-style-gate')
+  const commitsText = Array.isArray(commitMessages) ? commitMessages.join('\n') : String(commitMessages ?? '')
+  const corpus = [String(prTitle ?? ''), stripHtmlComments(prBody), commitsText].filter(Boolean).join('\n')
+  const hasAdrFile = evidence.some(item => item.kind === 'adr_file') || ADR_PATH_IN_TEXT_RE.test(corpus)
+  const hasArchitectureApproval = evidence.some(item => item.kind === 'architecture_approval')
+
+  let ok = true
+  let missingReason = null
+  if (hardBlocked) {
+    ok = false
+    missingReason = hardBlocks.map(block => `[${block.rule}] ${block.reason}`).join('\n')
+  } else if (needsPatchGateApproval && !(hasAdrFile && hasArchitectureApproval)) {
+    ok = false
+    missingReason = 'Standing Rule #10: new policy/semantic-lint gate scripts require BOTH an ADR file (docs/design/decisions/...) proving no underlying type/DB/runtime primitive can enforce the invariant AND explicit Architecture-Approval: (an issue reference like #123 alone is insufficient).'
+  } else if (requiresApproval && evidence.length === 0) {
+    ok = false
+    missingReason = 'Changes touch major architectural or governance surfaces without an ADR, Spec, or Issue reference in the PR title/body or commit messages (docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4).'
+  }
 
   return {
     ok,
+    hardBlocked,
+    hardBlocks,
     requiresApproval,
     triggeredSurfaces,
     evidence,
-    missingReason: ok
-      ? null
-      : 'Changes touch major architectural or governance surfaces without an ADR, Spec, or Issue reference in the PR title/body or commit messages (docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4).',
+    missingReason,
   }
 }
 
@@ -292,14 +519,23 @@ function collectGitChangeSet(baseRef, headRef) {
   const files = parseGitNameStatus(rawStatus, path => packageVisibilityChanged(mergeBase, headRef, path))
 
   const addedLinesByFile = {}
+  const jsonDiffsByFile = {}
   for (const { path, status } of files) {
     if (status === 'D') continue
     if (
       path === 'lib/db/schema.ts' ||
       path.startsWith('lib/db/schema/') ||
-      path === 'scripts/compat-lifecycle-ledger.json'
+      path === 'scripts/compat-lifecycle-ledger.json' ||
+      isProductionSuppressionTarget(path)
     ) {
       addedLinesByFile[path] = collectGitAddedLines(baseRef, headRef, path)
+    }
+    if (status === 'M' && isShrinkOnlyBaselinePath(path)) {
+      const before = gitJsonAtRef(mergeBase, path)
+      const after = gitJsonAtRef(headRef, path)
+      jsonDiffsByFile[path] = before === undefined || after === undefined
+        ? { error: 'failed to read or parse JSON at merge-base or head' }
+        : { before, after }
     }
   }
 
@@ -309,7 +545,7 @@ function collectGitChangeSet(baseRef, headRef) {
   })
   const commitMessages = rawCommits.trim() ? [rawCommits.trim()] : []
 
-  return { files, addedLinesByFile, commitMessages }
+  return { files, addedLinesByFile, jsonDiffsByFile, commitMessages }
 }
 
 function parseCliArgs(argv) {
@@ -333,10 +569,11 @@ function parseCliArgs(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const opts = parseCliArgs(process.argv.slice(2))
-  const { files, addedLinesByFile, commitMessages } = collectGitChangeSet(opts.base, opts.head)
+  const { files, addedLinesByFile, jsonDiffsByFile, commitMessages } = collectGitChangeSet(opts.base, opts.head)
   const result = evaluateArchitectureApprovalGate({
     files,
     addedLinesByFile,
+    jsonDiffsByFile,
     prTitle: opts.prTitle,
     prBody: opts.prBody,
     commitMessages,
@@ -344,6 +581,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
 
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2))
+  } else if (result.hardBlocked) {
+    console.error('L4 architecture approval gate: HARD BLOCKED (Standing Rule #10)')
+    for (const block of result.hardBlocks) {
+      console.error(`  - [${block.rule}] ${block.path}: ${block.reason}`)
+    }
   } else if (!result.requiresApproval) {
     console.log('L4 architecture approval gate: PASS (no major architectural surfaces touched)')
   } else if (result.ok) {
