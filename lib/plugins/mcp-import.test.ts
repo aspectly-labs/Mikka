@@ -55,6 +55,14 @@ function makeReq(path: string, body: unknown, origin = 'https://mikka.test') {
   })
 }
 
+test('imports reject legacy environment bindings instead of silently widening their scope', async () => {
+  const workspaceId = randomUUID()
+  const payload = { mcpServers: { docs: { url: 'https://docs.example.com', environmentId: randomUUID() } } }
+  assert.equal((await personalImportRoute.POST(makeReq('/api/integrations/mcp/import', payload))).status, 400)
+  assert.equal((await workspaceImportRoute.POST(makeReq(`/api/workspaces/${workspaceId}/mcp-servers/import`, payload),
+    { params: Promise.resolve({ workspaceId }) })).status, 400)
+})
+
 test('Personal .mcp.json import parses http/streamable-http/sse/stdio (with cwd), skips duplicates, rejects SSRF/query-secret URLs, and never echoes credentials', async () => {
   sessionUser = null
   assert.equal((await personalImportRoute.POST(makeReq('/api/integrations/mcp/import', { mcpServers: { a: { url: 'https://a.example' } } }))).status, 401)

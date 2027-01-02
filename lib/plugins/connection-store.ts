@@ -1,9 +1,8 @@
-import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { PluginError } from './contracts'
 import type { PersonalPluginStore } from './store'
 import { WorkspaceMcpStore } from './workspace-mcp'
-import { mcpEnvironmentSettings, mcpToolName, type McpConnectionDetails, type McpConnectionStatus, type McpToolView } from './connection-contracts'
+import { mcpToolName, type McpConnectionDetails, type McpConnectionStatus, type McpToolView } from './connection-contracts'
 import { McpOAuthStore } from './mcp-oauth'
 import { mcpFailure, runMcpCommand, type McpDependencies } from './mcp'
 import { saveToolSnapshot } from './tool-snapshot'
@@ -20,8 +19,6 @@ export class McpConnectionStore {
     if (!server) throw new PluginError('mcpNotFound', 404)
     return server
   }
-  private async members() { return this.personal.membership ?? (await import('@/lib/workspace-db')).workspacePool }
-
   async detail(userId: string, serverId: string, workspaceId?: string): Promise<McpConnectionDetails> {
     if (workspaceId) await new WorkspaceMcpStore(this.personal.pool, this.personal.membership).workspace(userId, workspaceId)
     return this.readDetail(userId, serverId)
@@ -33,17 +30,15 @@ export class McpConnectionStore {
     if (!state) throw new PluginError('mcpNotFound', 404)
     const { rows: tools } = await this.personal.pool.query<McpToolView>(`SELECT tool_name AS name,enabled,description,available FROM mcp_server_tools
       WHERE server_id=$1 ORDER BY tool_name`, [serverId])
-    const { rows: environments } = await this.personal.pool.query<{ environment_id: string }>(`SELECT environment_id FROM mcp_server_environments
-      WHERE server_id=$1 ORDER BY environment_id`, [serverId])
     const { rows: [deviceCheck] } = await this.personal.pool.query<{ id: string; device_id: string; expires_at: Date }>(`SELECT id,device_id,expires_at FROM mcp_device_checks WHERE server_id=$1 AND completed_at IS NULL ORDER BY created_at DESC LIMIT 1`, [serverId])
     const expired = deviceCheck && deviceCheck.expires_at.getTime() <= Date.now()
     return { id: serverId, status: state.enabled ? expired ? 'check_failed' : state.connection_status : 'disabled', lastCheckedAt: state.last_checked_at?.toISOString() ?? null,
       failureReason: expired ? 'deviceCheckExpired' : state.check_failure, authorizationUrl: await this.oauth.authorizationUrl(userId, serverId),
-      tools, environmentIds: environments.map(row => row.environment_id), deviceCheck: deviceCheck ? { id: deviceCheck.id, deviceId: deviceCheck.device_id,
+      environmentIds: [], tools, deviceCheck: deviceCheck ? { id: deviceCheck.id, deviceId: deviceCheck.device_id,
         expiresAt: deviceCheck.expires_at.toISOString(), status: deviceCheck.expires_at.getTime() > Date.now() ? 'pending' : 'expired' } : null }
   }
 
-  async search(userId: string, options: { workspaceId?: string; query?: string; environmentId?: string } = {}) {
+  async search(userId: string, options: { workspaceId?: string; query?: string } = {}) {
     const page = options.workspaceId ? await new WorkspaceMcpStore(this.personal.pool, this.personal.membership).list(userId, options.workspaceId) : null
     const servers = page?.servers ?? await this.personal.listMcp(userId)
     const query = (options.query ?? '').trim().toLowerCase()
@@ -51,33 +46,15 @@ export class McpConnectionStore {
     // One listing for every candidate, instead of a full detail (and its workspace listing)
     // per connection, so a search matching one connection reads one page of rows.
     const ids = servers.map(server => server.id)
-    const { rows: bindings } = await this.personal.pool.query<{ server_id: string; workspace_id: string; environment_id: string }>(
-      'SELECT server_id,workspace_id,environment_id FROM mcp_server_environments WHERE server_id=ANY($1::uuid[])', [ids])
     const { rows: toolRows } = await this.personal.pool.query<{ server_id: string; name: string }>(
       `SELECT server_id,tool_name AS name FROM mcp_server_tools
       WHERE server_id=ANY($1::uuid[])`, [ids])
     const candidates = servers.filter(server => {
-      const scoped = bindings.filter(binding => binding.server_id === server.id)
-      // A connection bound only to other workspaces cannot run here.
-      if (scoped.length && options.workspaceId && !scoped.some(binding => binding.workspace_id === options.workspaceId)) return false
-      const visible = scoped.filter(binding => !options.workspaceId || binding.workspace_id === options.workspaceId)
-      if (options.environmentId && visible.length && !visible.some(binding => binding.environment_id === options.environmentId)) return false
       const tools = toolRows.filter(tool => tool.server_id === server.id)
       return !query || [server.name, server.url ?? '', ...tools.map(tool => tool.name)].some(value => value.toLowerCase().includes(query))
     })
     const matched = await Promise.all(candidates.map(async server => ({ ...server, ...await this.readDetail(userId, server.id) })))
     return { ...(page ? { workspaceId: page.workspaceId, workspaceKind: page.workspaceKind } : {}), servers: matched, count: matched.length }
-  }
-
-  /** Owner-only changes that invalidate frozen references (the revision bump fails runs admitted
-   * against the old scope). A tool switch is not one of them: see `setTool`. */
-  private async write<T>(userId: string, serverId: string, work: (client: PoolClient) => Promise<T>): Promise<T> {
-    return withPoolTransaction(this.personal.pool, async client => {
-      if (!(await client.query('SELECT 1 FROM personal_mcp_servers WHERE id=$1 AND user_id=$2 FOR UPDATE', [serverId, userId])).rowCount) throw new PluginError('mcpNotFound', 404)
-      const result = await work(client)
-      await client.query('UPDATE personal_mcp_servers SET revision=revision+1 WHERE id=$1', [serverId])
-      return result
-    })
   }
 
   /**
@@ -106,24 +83,6 @@ export class McpConnectionStore {
     })
     if (changed) await ownerIntegrationSettingsChanged(this.personal.pool, userId)
     return this.detail(userId, serverId)
-  }
-
-  async setEnvironments(userId: string, serverId: string, raw: z.infer<typeof mcpEnvironmentSettings>) {
-    const input = mcpEnvironmentSettings.parse(raw)
-    await this.owned(userId, serverId)
-    const sharing = new WorkspaceMcpStore(this.personal.pool, this.personal.membership)
-    await sharing.workspace(userId, input.workspaceId)
-    const members = await this.members()
-    const { rows } = await members.query<{ id: string }>(`SELECT id FROM workspace_environments WHERE "workspaceId"=$1 AND id=ANY($2::uuid[]) AND "archivedAt" IS NULL
-      AND (scope='workspace' OR "ownerId"=$3)`, [input.workspaceId, input.environmentIds, userId])
-    if (rows.length !== input.environmentIds.length) throw new PluginError('environmentAccessDenied', 403)
-    await this.write(userId, serverId, async client => {
-      await sharing.workspace(userId, input.workspaceId)
-      await client.query('DELETE FROM mcp_server_environments WHERE server_id=$1 AND workspace_id=$2', [serverId, input.workspaceId])
-      for (const environmentId of input.environmentIds) await client.query(`INSERT INTO mcp_server_environments(server_id,workspace_id,environment_id) VALUES($1,$2,$3)`, [serverId, input.workspaceId, environmentId])
-    })
-    await ownerIntegrationSettingsChanged(this.personal.pool, userId)
-    return this.detail(userId, serverId, input.workspaceId)
   }
 
   /** Enumerate all pages before changing the catalogue. A partial failed check

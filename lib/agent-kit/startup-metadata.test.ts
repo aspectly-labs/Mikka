@@ -62,7 +62,7 @@ stub('../bot-model-selection.ts', { freezeBotModel: async (scope: AgentScope) =>
 } })
 stub('../subscription-runtime.ts', { authorizeSubscriptionWorkspace: forbidden, subscriptionRuntime: forbidden })
 stub('../coordinator/instructions.ts', { COORDINATOR_INSTRUCTIONS: base })
-stub('../plugins/runtime.ts', { personalPlugins: { snapshotForBot: async () => {
+stub('../plugins/runtime.ts', { personalPlugins: { snapshot: async () => {
   pluginSnapshots++; return { servers: [], skills: [] }
 } } })
 stub('../../workflows/coordinator/tool-scope.ts', { assertNativeToolScope: forbidden })

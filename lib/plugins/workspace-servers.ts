@@ -32,7 +32,7 @@ import { workspaceListChanged } from '@/lib/live/lists'
  */
 type Query = Pick<Pool | PoolClient, 'query'>
 type ServerRow = {
-  id: string; workspace_id: string; server_key: string; name: string; url: string; transport: 'http' | 'sse'; environment_id: string | null;
+  id: string; workspace_id: string; server_key: string; name: string; url: string; transport: 'http' | 'sse';
   connection_mode: 'shared' | 'member'; auth_kind: 'none' | 'header' | 'oauth'; enabled: boolean; revision: number;
   auth_header: string | null; ciphertext: string | null; iv: string | null; key_version: number | null;
   connection_status: 'connected' | 'needs_connect' | 'check_failed'; last_checked_at: Date | null; check_failure: string | null;
@@ -43,7 +43,7 @@ type UpdateInput = z.infer<typeof updateWorkspaceMcpSchema>
 type ToolRow = { name: string; enabled: boolean; description: string; available: boolean }
 
 const MAX_SERVERS = 50
-const columns = 'id,workspace_id,server_key,name,url,transport,environment_id,connection_mode,auth_kind,enabled,revision,auth_header,ciphertext,iv,key_version,connection_status,last_checked_at,check_failure,created_by,created_at,updated_at'
+const columns = 'id,workspace_id,server_key,name,url,transport,connection_mode,auth_kind,enabled,revision,auth_header,ciphertext,iv,key_version,connection_status,last_checked_at,check_failure,created_by,created_at,updated_at'
 const headerAad = (row: Pick<ServerRow, 'workspace_id' | 'id' | 'url'>, header: string) => JSON.stringify(['workspace-mcp', row.workspace_id, row.id, row.url, header.toLowerCase()])
 const oauthAad = (workspaceId: string, serverId: string, principal: string | null) => JSON.stringify(['workspace-mcp-oauth', workspaceId, serverId, principal ?? 'shared'])
 const unavailable = () => new PluginError('mcpUnavailable', 403)
@@ -177,8 +177,8 @@ export class WorkspaceMcpServers {
     return rows.map(row => {
       const account = accounts.some(entry => entry.server_id === row.id && entry.user_id === this.principal(row, userId))
       return {
-        id: row.id, workspaceId: row.workspace_id, serverKey: row.server_key, name: row.name, url: row.url, transport: row.transport,
-        environmentId: row.environment_id, connectionMode: row.connection_mode, authKind: row.auth_kind, enabled: row.enabled, revision: row.revision,
+        id: row.id, workspaceId: row.workspace_id, environmentId: null, serverKey: row.server_key, name: row.name, url: row.url, transport: row.transport,
+        connectionMode: row.connection_mode, authKind: row.auth_kind, enabled: row.enabled, revision: row.revision,
         createdBy: row.created_by, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
         group: row.connection_mode === 'member' ? 'member' as const : 'organization' as const,
         connected: row.enabled && (row.auth_kind !== 'oauth' || account),
@@ -218,12 +218,6 @@ export class WorkspaceMcpServers {
 
   // ---- writes ------------------------------------------------------------
 
-  private async environment(workspaceId: string, environmentId: string | null | undefined) {
-    if (!environmentId) return
-    const { rowCount } = await (await this.members()).query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=$1 AND id=$2 AND "archivedAt" IS NULL', [workspaceId, environmentId])
-    if (!rowCount) throw new PluginError('environmentAccessDenied', 403)
-  }
-
   private sealHeader(row: Pick<ServerRow, 'workspace_id' | 'id' | 'url'>, input: Pick<CreateInput, 'auth' | 'headers'>) {
     const header = input.headers ? '__headers__' : input.auth?.name.toLowerCase()
     if (!header) return null
@@ -233,7 +227,6 @@ export class WorkspaceMcpServers {
 
   async create(userId: string, workspaceId: string, input: CreateInput) {
     if ((await this.member(userId, workspaceId)).kind !== 'team') throw new PluginError('workspaceAccessDenied', 403)
-    await this.environment(workspaceId, input.environmentId)
     const id = randomUUID()
     const credential = this.sealHeader({ workspace_id: workspaceId, id, url: input.url }, input)
     const created = await withPoolTransaction(this.pool, async client => {
@@ -246,8 +239,8 @@ export class WorkspaceMcpServers {
       if (input.serverKey && taken.has(base)) throw new PluginError('mcpServerKeyTaken', 409)
       const key = Array.from({ length: 100 }, (_, n) => n === 0 ? base : `${base.slice(0, 40 - `${n + 1}`.length - 1)}-${n + 1}`).find(candidate => !taken.has(candidate))
       if (!key) throw new PluginError('mcpServerKeyTaken', 409)
-      await client.query(`INSERT INTO workspace_mcp_servers(id,workspace_id,server_key,name,url,transport,environment_id,auth_kind,enabled,auth_header,ciphertext,iv,key_version,created_by)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, [id, workspaceId, key, input.name, input.url, input.transport, input.environmentId ?? null,
+      await client.query(`INSERT INTO workspace_mcp_servers(id,workspace_id,server_key,name,url,transport,auth_kind,enabled,auth_header,ciphertext,iv,key_version,created_by)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, [id, workspaceId, key, input.name, input.url, input.transport,
         credential ? 'header' : 'none', input.enabled, credential?.header ?? null, credential?.sealed.ciphertext ?? null, credential?.sealed.iv ?? null,
         credential?.sealed.keyVersion ?? null, userId])
       await activeWorkspace(await this.members(), userId, workspaceId)
@@ -260,7 +253,6 @@ export class WorkspaceMcpServers {
   /** Any member, as Capy. Every edit except a tool switch is a new revision: runs frozen on
    * the old one stop using it. A changed endpoint or credential drops every saved account. */
   async update(userId: string, workspaceId: string, serverId: string, input: UpdateInput) {
-    await this.environment(workspaceId, input.environmentId)
     await this.write(userId, workspaceId, serverId, async (client, row) => {
       if (input.expectedRevision !== undefined && input.expectedRevision !== row.revision) throw new PluginError('mcpConnectionChanged', 409)
       if (input.serverKey && input.serverKey !== row.server_key
@@ -283,11 +275,11 @@ export class WorkspaceMcpServers {
       // Capy: switching to "Each member" removes the workspace account; switching to "Shared" removes every member's.
       if (mode !== row.connection_mode) await client.query(`DELETE FROM workspace_mcp_oauth WHERE server_id=$1 AND ${mode === 'member' ? 'user_id IS NULL' : 'user_id IS NOT NULL'}`, [serverId])
       const reset = credentialChanged || endpointChanged || mode !== row.connection_mode
-      await client.query(`UPDATE workspace_mcp_servers SET name=$2,url=$3,transport=$4,server_key=$5,environment_id=$6,enabled=$7,connection_mode=$8,auth_kind=$9,
-        auth_header=$10,ciphertext=$11,iv=$12,key_version=$13,
-        connection_status=CASE WHEN $14 THEN 'needs_connect' ELSE connection_status END,check_failure=CASE WHEN $14 THEN NULL ELSE check_failure END,
+      await client.query(`UPDATE workspace_mcp_servers SET name=$2,url=$3,transport=$4,server_key=$5,enabled=$6,connection_mode=$7,auth_kind=$8,
+        auth_header=$9,ciphertext=$10,iv=$11,key_version=$12,
+        connection_status=CASE WHEN $13 THEN 'needs_connect' ELSE connection_status END,check_failure=CASE WHEN $13 THEN NULL ELSE check_failure END,
         revision=revision+1,updated_at=now() WHERE id=$1`, [serverId, input.name ?? row.name, url, transport, input.serverKey ?? row.server_key,
-        input.environmentId === undefined ? row.environment_id : input.environmentId, input.enabled ?? row.enabled, mode, authKind,
+        input.enabled ?? row.enabled, mode, authKind,
         header, sealed?.ciphertext ?? null, sealed?.iv ?? null, sealed?.keyVersion ?? null, reset])
     })
     await workspaceListChanged(this.pool, workspaceId, ['workspace_settings'])
@@ -417,17 +409,16 @@ export class WorkspaceMcpServers {
 
 /**
  * The servers a run may use, frozen for its requester (the thread's starter). A server
- * without an account for that requester, outside the run's environment, or whose key
+ * without an account for that requester, or whose key
  * one of the requester's own servers already uses (`ownKeys`), is left out.
  */
-export async function workspaceMcpGrants(query: Query, requester: string, workspaceId: string, environmentId: string | null | undefined, ownKeys: ReadonlySet<string>): Promise<McpServerGrant[]> {
-  const { rows } = await query.query<Pick<ServerRow, 'id' | 'name' | 'server_key' | 'revision' | 'connection_mode' | 'auth_kind' | 'environment_id'> & { account: boolean }>(
-    `SELECT s.id,s.name,s.server_key,s.revision,s.connection_mode,s.auth_kind,s.environment_id,
+export async function workspaceMcpGrants(query: Query, requester: string, workspaceId: string, ownKeys: ReadonlySet<string>): Promise<McpServerGrant[]> {
+  const { rows } = await query.query<Pick<ServerRow, 'id' | 'name' | 'server_key' | 'revision' | 'connection_mode' | 'auth_kind'> & { account: boolean }>(
+    `SELECT s.id,s.name,s.server_key,s.revision,s.connection_mode,s.auth_kind,
       EXISTS (SELECT 1 FROM workspace_mcp_oauth o WHERE o.server_id=s.id AND o.connected
         AND o.user_id IS NOT DISTINCT FROM (CASE WHEN s.connection_mode='member' THEN $2 ELSE NULL END)) AS account
     FROM workspace_mcp_servers s WHERE s.workspace_id=$1 AND s.enabled ORDER BY s.created_at,s.id`, [workspaceId, requester])
-  return rows.filter(row => (row.environment_id === null || row.environment_id === (environmentId ?? null))
-    && (row.auth_kind !== 'oauth' || row.account) && !ownKeys.has(row.server_key))
+  return rows.filter(row => (row.auth_kind !== 'oauth' || row.account) && !ownKeys.has(row.server_key))
     .map(row => ({ id: row.id, name: row.name, revision: row.revision, ownerId: requester, grantId: null, source: 'workspace' as const, mode: row.connection_mode }))
 }
 
@@ -435,11 +426,11 @@ export async function workspaceMcpGrants(query: Query, requester: string, worksp
 export async function validateWorkspaceMcpGrants(query: Query, authority: McpAuthority, grants: McpServerGrant[]) {
   if (!grants.length) return
   if (!authority.workspaceId) throw unavailable()
-  const { rows } = await query.query<Pick<ServerRow, 'id' | 'workspace_id' | 'enabled' | 'revision' | 'connection_mode' | 'environment_id'>>(
-    'SELECT id,workspace_id,enabled,revision,connection_mode,environment_id FROM workspace_mcp_servers WHERE id=ANY($1::uuid[])', [grants.map(grant => grant.id)])
+  const { rows } = await query.query<Pick<ServerRow, 'id' | 'workspace_id' | 'enabled' | 'revision' | 'connection_mode'>>(
+    'SELECT id,workspace_id,enabled,revision,connection_mode FROM workspace_mcp_servers WHERE id=ANY($1::uuid[])', [grants.map(grant => grant.id)])
   for (const grant of grants) {
     const row = rows.find(entry => entry.id === grant.id)
     if (!row || row.workspace_id !== authority.workspaceId || !row.enabled || row.revision !== grant.revision || row.connection_mode !== grant.mode
-      || grant.ownerId !== authority.requester || row.environment_id !== null && row.environment_id !== (authority.environmentId ?? null)) throw unavailable()
+      || grant.ownerId !== authority.requester) throw unavailable()
   }
 }

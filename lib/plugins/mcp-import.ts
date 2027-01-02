@@ -21,7 +21,6 @@ const rawEntrySchema = z.object({
   env: z.record(z.string().max(128), z.string().max(4_096)).optional(),
   enabled: z.boolean().optional(),
   disabled: z.boolean().optional(),
-  environmentId: z.uuid().nullable().optional(),
 }).strict()
 
 export const mcpJsonImportBodySchema = z.strictObject({
@@ -90,7 +89,6 @@ function parseEntryForWorkspace(name: string, entry: RawMcpEntry) {
     url: entry.url,
     transport,
     ...(entry.headers && Object.keys(entry.headers).length ? { headers: entry.headers } : {}),
-    ...(entry.environmentId !== undefined ? { environmentId: entry.environmentId } : {}),
     enabled,
   })
   return parsed.success

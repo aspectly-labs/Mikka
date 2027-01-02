@@ -28,7 +28,7 @@ test('workspace MCP servers: any member manages them, threads resolve by their s
   const target = new URL(database!); target.pathname = `/${isolated}`
   const pool = new Pool({ connectionString: target.toString(), max: 8 })
   const alice = 'org-mcp-alice', bob = 'org-mcp-bob', carol = 'org-mcp-carol', mallory = 'org-mcp-mallory'
-  const workspace = randomUUID(), foreign = randomUUID(), solo = randomUUID(), environment = randomUUID()
+  const workspace = randomUUID(), foreign = randomUUID(), solo = randomUUID()
   // Each sign-in code issues its own account's bearer; the fixture reports which account a call used.
   const accounts: Record<string, string> = { 'code-alice': `token-alice-${randomUUID()}`, 'code-bob': `token-bob-${randomUUID()}`, 'code-shared': `token-shared-${randomUUID()}` }
   const owners = new Map(Object.entries(accounts).map(([code, token]) => [token, code.slice(5)]))
@@ -84,7 +84,6 @@ test('workspace MCP servers: any member manages them, threads resolve by their s
       await pool.query('INSERT INTO mikka_workspaces(id,"userId",name,kind) VALUES($1,$2,\'Org MCP fixture\',$3)', [id, users[0], kind])
       for (const user of users) await pool.query('INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,$2,$3,$4,\'active\')', [id, user, `${user}@example.invalid`, user === users[0] ? 'admin' : 'member'])
     }
-    await pool.query('INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy") VALUES($1,$2,\'Fixture\',\'{}\',$3,$3)', [environment, workspace, alice])
 
     const servers = new WorkspaceMcpServers(pool, env, pool, { transport }, transport)
     const personal = new PersonalPluginStore(pool, env, pool, undefined, servers)
@@ -96,11 +95,13 @@ test('workspace MCP servers: any member manages them, threads resolve by their s
     let docs = await servers.create(alice, workspace, docsInput)
 
     await t.test('a new server is Shared, as Capy, and any active member can edit, switch tools and see it', async () => {
+      assert.equal(docs.environmentId, null)
       assert.equal(docs.connectionMode, 'shared'); assert.equal(docs.group, 'organization'); assert.equal(docs.serverKey, 'docs'); assert.equal(docs.authKind, 'header')
       assert.ok(!JSON.stringify(docs).includes('workspace-account'))
       const checked = await servers.check(bob, workspace, docs.id)
       assert.equal(checked.status, 'connected'); assert.deepEqual(checked.tools.map(tool => tool.name), ['read', 'write'])
       const renamed = await servers.update(carol, workspace, docs.id, { name: 'Team docs', expectedRevision: docs.revision })
+      assert.equal(renamed.environmentId, null)
       assert.equal(renamed.name, 'Team docs'); assert.equal(renamed.revision, docs.revision + 1)
       await assert.rejects(servers.update(bob, workspace, docs.id, { name: 'Stale', expectedRevision: docs.revision }), /mcpConnectionChanged/)
       const before = renamed.revision
@@ -108,7 +109,10 @@ test('workspace MCP servers: any member manages them, threads resolve by their s
       await assert.rejects(servers.setTool(carol, workspace, docs.id, 'write', false, { expectedEnabled: true }), /mcpConnectionChanged/)
       docs = await servers.detail(alice, workspace, docs.id)
       assert.equal(docs.revision, before); assert.equal(docs.tools.find(tool => tool.name === 'write')?.enabled, false)
-      assert.equal((await servers.list(carol, workspace)).count, 1)
+      assert.equal(docs.environmentId, null)
+      const list = await servers.list(carol, workspace)
+      assert.equal(list.count, 1)
+      assert.equal(list.servers[0].environmentId, null)
       // A second server derives the next free key; a named key that is taken is refused.
       const other = await servers.create(bob, workspace, createWorkspaceMcpSchema.parse({ name: 'Docs', url: 'https://docs.example.com/other' }))
       assert.equal(other.serverKey, 'docs-2')
@@ -246,7 +250,7 @@ test('workspace MCP servers: any member manages them, threads resolve by their s
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM workspace_mcp_oauth WHERE user_id=$1', [carol])).rows[0].n, 0)
     })
 
-    await t.test('the claim fence delivers tool switches as it locks them; Enabled, environment and edits are rechecked', async () => {
+    await t.test('the claim fence delivers tool switches as it locks them; Enabled and edits are rechecked', async () => {
       const bobs = await freezer.freeze(bob, workspace)
       const assignment = await personal.nativeMcpAssignment(bob, bobs)
       const exported = assignment.servers.find(entry => entry.name === nativeMcpName(docs.id))
@@ -286,19 +290,15 @@ test('workspace MCP servers: any member manages them, threads resolve by their s
       await assert.rejects(fence(), /mcpUnavailable/)
       assert.equal((await freezer.freeze(bob, workspace)).servers.some(grant => grant.id === docs.id), false)
       await servers.update(bob, workspace, docs.id, { enabled: true })
-      // One environment: only that environment's runs.
-      await servers.update(bob, workspace, docs.id, { environmentId: environment })
-      assert.equal((await freezer.freeze(bob, workspace)).servers.some(grant => grant.id === docs.id), false)
-      const scoped = await freezer.freeze(bob, workspace, pool, environment)
-      assert.ok(scoped.servers.some(grant => grant.id === docs.id))
-      assert.ok(!('error' in await call(bob, scoped, docs.id)))
-      await assert.rejects(servers.update(bob, workspace, docs.id, { environmentId: randomUUID() }), /environmentAccessDenied/)
+      const restored = await freezer.freeze(bob, workspace)
+      assert.ok(restored.servers.some(grant => grant.id === docs.id))
+      assert.ok(!('error' in await call(bob, restored, docs.id)))
       // A new endpoint drops the saved credential: it never follows a URL to another host.
-      const moved = await servers.update(bob, workspace, docs.id, { url: 'https://elsewhere.example.com/docs', environmentId: null })
+      const moved = await servers.update(bob, workspace, docs.id, { url: 'https://elsewhere.example.com/docs' })
       assert.equal(moved.authKind, 'none')
       const { rows: [row] } = await pool.query('SELECT auth_header,ciphertext FROM workspace_mcp_servers WHERE id=$1', [docs.id])
       assert.deepEqual(row, { auth_header: null, ciphertext: null })
-      assert.deepEqual(await call(bob, scoped, docs.id), { error: 'mcpUnavailable' })
+      assert.deepEqual(await call(bob, restored, docs.id), { error: 'mcpUnavailable' })
     })
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()))
