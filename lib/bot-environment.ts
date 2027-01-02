@@ -2,7 +2,7 @@ import 'server-only'
 import { sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
 import { projectBotDispatchEnvironment } from '@/lib/bot-projection'
-import { legacyRepositoryKey } from '@/lib/bot-settings'
+import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { workspaceDb } from '@/lib/workspace-db'
 
 export interface BotEnvironmentRef {
@@ -41,6 +41,19 @@ export async function botEnvironmentOptions(workspaceId: string): Promise<BotEnv
   return rows.map(row => ({ id: row.id, name: row.name, repositoryKeys: keysOf(row.repositoryKeys) }))
 }
 
+function repositoryKeyFromInput(repository: string | null | undefined): string | null {
+  const value = repository?.trim().toLowerCase().replace(/\.git$/, '')
+  if (!value) return null
+  const candidate = value.startsWith('v2/')
+    ? value
+    : /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/.test(value)
+      ? `v2/github.com/${value}`
+      : null
+  if (!candidate) return null
+  const parsed = projectRepositoryKey.safeParse(candidate)
+  return parsed.success ? parsed.data : null
+}
+
 /**
  * The Environment a new Bot binds when the person picked none: the oldest one
  * listing `repository` (an older client's 仓库 choice or the workspace's 新 Bot
@@ -50,7 +63,7 @@ export async function botEnvironmentOptions(workspaceId: string): Promise<BotEnv
  */
 export async function defaultBotEnvironment(ownerId: string, workspaceId: string, repository?: string | null): Promise<string> {
   const options = await botEnvironmentOptions(workspaceId)
-  const key = legacyRepositoryKey(repository)
+  const key = repositoryKeyFromInput(repository)
   const chosen = (key ? options.find(option => option.repositoryKeys.includes(key)) : undefined)?.id ?? options[0]?.id
   if (chosen) return chosen
   const { ensureBotEnvironment } = await import('@/lib/project-resources/store')

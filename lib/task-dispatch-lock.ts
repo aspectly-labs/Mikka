@@ -1,7 +1,7 @@
 import 'server-only'
-import { Pool } from 'pg'
+import type { Pool } from 'pg'
 import { currentDatabasePool } from '@/lib/db/request-scope'
-import { manageDatabasePool } from '@/lib/db/pool-lifecycle'
+import { createManagedDatabasePool } from '@/lib/db/pool-lifecycle'
 import { samplePoolTransport } from '@/lib/db/transport-sample'
 
 const lockPools = new WeakMap<Pool, Pool>()
@@ -12,7 +12,7 @@ function taskLockPool(): Pool {
   if (locks) return locks
   // A dispatch holds its lock while admission performs business queries. The
   // lock must not consume the last connection those queries need to finish.
-  locks = manageDatabasePool(new Pool({ ...application.options, max: 2, allowExitOnIdle: true }))
+  locks = createManagedDatabasePool({ ...application.options, max: 2, allowExitOnIdle: true })
   samplePoolTransport(locks, 'default')
   lockPools.set(application, locks)
   const closeApplication = application.end.bind(application)
