@@ -1,12 +1,12 @@
 import { setupLocalAccount } from './setup.mjs'
-import { accountRpc } from '../acceptance/rpc-actions.mjs'
+import { accountRpc, createAccountBot } from '../acceptance/rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { observeEveSession, submitEveMessage } from '../acceptance/eve-session.mjs'
 
 export async function verifyBotGoal({ runtime, account, json, query, until, signal, progress, runId }) {
   const item = 'item13-bot-goal'
-  const named = await accountRpc(account, 'bots.createBot', [{ name: `Goal Bot ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }], signal)
+  const named = await createAccountBot(account, { name: `Goal Bot ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }, signal)
   await setupLocalAccount(runtime, account, signal)
   for (const bot of [null, named.id]) {
     const menu = await accountRpc(account, 'execution-settings.getBotModelMenu', [bot], signal)

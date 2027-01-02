@@ -23,11 +23,19 @@ test('canary rejects missing account credentials before dispatch', async () => {
 
 test('a second canary invocation reuses the owned workspace bot instead of creating another', async () => {
   const bots = [], calls = []
+  const workspaceId = '00000000-0000-4000-8000-000000000002'
+  const environmentId = '00000000-0000-4000-8000-000000000003'
   const client = {
     async rpc(action, args) {
       calls.push(action)
       if (action === 'bots.listBots') return bots
+      if (action === 'project-resources.saveEnvironment') {
+        assert.equal(args[0].workspaceId, workspaceId)
+        return { id: environmentId }
+      }
       assert.equal(action, 'bots.createBot')
+      assert.equal(args[0].environmentId, environmentId)
+      assert.equal(args[1], workspaceId)
       const bot = { id: '00000000-0000-4000-8000-000000000001', ...args[0] }
       bots.push(bot)
       return bot
@@ -36,14 +44,17 @@ test('a second canary invocation reuses the owned workspace bot instead of creat
       return bots.find(bot => path === `/api/bots/${bot.id}`)
     },
   }
-  const first = await acceptanceBot(client, undefined, 'first-run', { mode: 'canary' })
-  const second = await acceptanceBot(client, undefined, 'second-run', { mode: 'canary' })
+  const environments = []
+  const first = await acceptanceBot(client, undefined, 'first-run', { mode: 'canary', workspaceId, rememberEnvironment: id => environments.push(id) })
+  assert.deepEqual(environments, [environmentId])
+  const second = await acceptanceBot(client, undefined, 'second-run', { mode: 'canary', workspaceId })
   assert.equal(first.created, true)
   assert.equal(second.created, false)
   assert.equal(second.botId, first.botId)
   assert.equal(second.retention, 'retained_reusable_canary')
   assert.equal(bots.length, 1)
   assert.equal(calls.filter(action => action === 'bots.createBot').length, 1)
+  assert.equal(calls.filter(action => action === 'project-resources.saveEnvironment').length, 1)
 })
 
 test('canary refuses a failed, malformed or ambiguous bot listing without creating a bot', async () => {

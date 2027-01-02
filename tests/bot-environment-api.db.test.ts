@@ -95,7 +95,7 @@ test('the actually seeded and later Bot have the same Environment authority befo
       values ($1,$2,$3,'{}',$4,$5,$6,$6,$7)`, [id, tenant, name, scope, scope === 'personal' ? actor : null, actor, new Date(Date.now() + offset)])
     return id
   }
-  const shared = await environment(workspaceId, 'Shared fixture', -60_000)
+  const existing = await environment(workspaceId, 'Shared fixture', -60_000)
   const alternate = await environment(workspaceId, 'Other shared fixture', -30_000)
   const personal = await environment(workspaceId, 'Owner-only fixture', 0, 'personal')
   const foreign = await environment(otherWorkspace, 'Separate Workspace fixture', 0)
@@ -109,7 +109,8 @@ test('the actually seeded and later Bot have the same Environment authority befo
   const [seeded] = await persisted()
   assert.equal(seeded.id, seededId)
   assert.equal(seeded.name, 'Coordinator')
-  assert.equal(seeded.environmentId, shared)
+  const shared = seeded.environmentId
+  assert.ok(shared && !new Set<string>([existing, alternate, personal, foreign]).has(shared))
   const ordinaryName = 'Research fixture'
   type BotReply = { id?: string; name?: string; error?: string }
   const ordinary = actionResult(await owner<BotReply>('bots.createBot', [
@@ -130,9 +131,11 @@ test('the actually seeded and later Bot have the same Environment authority befo
   const list = (client: typeof owner, tenant: string) => client<Choices>('bots.listBotEnvironments', [tenant], tenant)
 
   await t.test('the API offers shared live Environments only and rejects unavailable links at creation', async () => {
-    assert.deepEqual(actionResult(await list(owner, workspaceId)).environments?.map(row => row.id), [shared, alternate])
+    assert.deepEqual(actionResult(await list(owner, workspaceId)).environments?.map(row => row.id), [existing, alternate, shared])
     assert.deepEqual(actionResult(await list(owner, otherWorkspace)).environments?.map(row => row.id), [foreign])
     assert.equal(actionResult(await list(peer, otherWorkspace)).error, 'workspaceAccessDenied')
+    const missing = await owner<BotReply>('bots.createBot', [{ name: 'No Environment', shape: seeded.shape }, workspaceId], workspaceId)
+    assert.deepEqual([missing.status, missing.ok, missing.error], [400, false, 'botEnvironmentUnavailable'])
     for (const [index, environmentId] of [personal, foreign].entries()) {
       // Test creation as well as immutable updates so the existing binding
       // constraint cannot mask an incorrectly accepted Environment.
@@ -172,7 +175,7 @@ test('the actually seeded and later Bot have the same Environment authority befo
     assert.equal(actionResult(await update(owner, seededId, { name: ordinaryName })).name, ordinaryName)
     await checkParity([ordinaryName, 'Coordinator'])
   })
-  await t.test('an owner can explicitly create and keep a binding to a non-default shared Environment', async () => {
+  await t.test('an owner can explicitly create and keep a binding to another shared Environment', async () => {
     const name = 'Explicit environment fixture'
     const created = actionResult(await owner<BotReply>('bots.createBot', [
       { name, color: seeded.color, shape: seeded.shape, environmentId: alternate }, workspaceId,

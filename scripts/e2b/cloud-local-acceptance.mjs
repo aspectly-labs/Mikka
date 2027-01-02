@@ -1,6 +1,6 @@
 // Actual cloud-worker repository task through fake E2B HTTP + fake LiteLLM.
 import { setupLocalAccount } from '../dev-local/setup.mjs'
-import { accountRpc } from '../acceptance/rpc-actions.mjs'
+import { accountRpc, createAccountBot } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
 // Run only after local acceptance, with the isolated server's database env:
 // NODE_USE_ENV_PROXY=1 node --import ./tests/support/server-only.mjs --import tsx \
@@ -94,7 +94,7 @@ async function main() {
   metric.accountLeaseSource = ownsAccounts ? 'independent-helper' : 'owning-driver'
   stage = 'actor-fixture'
   actor = { userId: accounts.owner.userId, workspaceId: (await api('/api/workspace')).workspace.id }
-  botId = (await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Cloud acceptance ${id.slice(0, 8)}`, color: 'bleu', shape: 'cercle' }], abort.signal)).id
+  botId = (await createAccountBot(accounts.owner, { name: `Cloud acceptance ${id.slice(0, 8)}`, color: 'bleu', shape: 'cercle' }, abort.signal)).id
   stage = 'source-sandbox'
   const source = await Sandbox.create(parentTemplate, { ...connection, timeoutMs: 900_000, metadata: { purpose: 'isolated-cloud-source', acceptance: id } })
   sourceSandboxId = source.sandboxId

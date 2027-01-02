@@ -92,6 +92,7 @@ function driverFixture({ failedCleanup = false, loseBotResponse = false, invalid
     },
     async rpc(action, args) {
       if (action === 'issues.listWorkspaceIssues') return []
+      if (action === 'project-resources.saveEnvironment') return { id: id(910) }
       if (action === 'bots.createBot') {
         actions.push('create:bot')
         if (loseBotResponse) throw Error(privateText)
@@ -144,6 +145,7 @@ test('case one unconfirmed cleanup, lost response or missing created ID prevents
     assert.equal(report.cases[0].productCleanup.status, 'unconfirmed')
     assert.equal(report.cleanup.signedOut, true); assert.equal(JSON.stringify(report).includes(privateText), false)
     if (change.loseBotResponse || change.invalidBotResponse) {
+      assert.equal(report.cases[0].environmentId, id(910))
       assert.equal(report.cases[0].botId, undefined)
       assert.equal(report.cases[0].intents.find(item => item.kind === 'bot_create').state, 'uncertain')
     }

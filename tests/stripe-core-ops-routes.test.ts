@@ -576,7 +576,7 @@ test('bots route: enforces auth, workspace PAT fencing, strict Zod schemas, size
   const crossOrigin = await botsRoute.POST(new Request(`${ORIGIN}/api/bots`, {
     method: 'POST',
     headers: { origin: 'https://evil.example', 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'Scout' }),
+    body: JSON.stringify({ environmentId: UUID_1, name: 'Scout' }),
   }))
   assert.equal(crossOrigin.status, 403)
   assert.equal(createBotCalls.length, 0)
@@ -585,7 +585,7 @@ test('bots route: enforces auth, workspace PAT fencing, strict Zod schemas, size
   const badBody = await botsRoute.POST(new Request(`${ORIGIN}/api/bots`, {
     method: 'POST',
     headers: { origin: ORIGIN, 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'Scout', ownerId: 'attacker' }),
+    body: JSON.stringify({ environmentId: UUID_1, name: 'Scout', ownerId: 'attacker' }),
   }))
   await assertStripeErrorEnvelope(badBody, 400, 'VALIDATION_ERROR')
   assert.equal(createBotCalls.length, 0)
@@ -603,7 +603,7 @@ test('bots route: enforces auth, workspace PAT fencing, strict Zod schemas, size
   const failed = await botsRoute.POST(new Request(`${ORIGIN}/api/bots`, {
     method: 'POST',
     headers: { origin: ORIGIN, 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'Scout' }),
+    body: JSON.stringify({ environmentId: UUID_1, name: 'Scout' }),
   }))
   const failedBody = await assertStripeErrorEnvelope(failed, 503, 'UPSTREAM_UNAVAILABLE')
   assert.equal(JSON.stringify(failedBody).includes('super_secret_token'), false)
@@ -613,7 +613,7 @@ test('bots route: enforces auth, workspace PAT fencing, strict Zod schemas, size
   const duplicate = await botsRoute.POST(new Request(`${ORIGIN}/api/bots`, {
     method: 'POST',
     headers: { origin: ORIGIN, 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'Scout' }),
+    body: JSON.stringify({ environmentId: UUID_1, name: 'Scout' }),
   }))
   await assertStripeErrorEnvelope(duplicate, 409, 'RESOURCE_CONFLICT')
 
@@ -622,7 +622,7 @@ test('bots route: enforces auth, workspace PAT fencing, strict Zod schemas, size
   const keyMissing = await botsRoute.POST(new Request(`${ORIGIN}/api/bots`, {
     method: 'POST',
     headers: { origin: ORIGIN, 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'Scout' }),
+    body: JSON.stringify({ environmentId: UUID_1, name: 'Scout' }),
   }))
   const keyMissingErr = await assertStripeErrorEnvelope(keyMissing, 503, 'UPSTREAM_UNAVAILABLE')
   assert.equal(JSON.stringify(keyMissingErr).includes('internal-key-path'), false)
@@ -633,7 +633,7 @@ test('bots POST: stateless durable Postgres Idempotency-Key (scoped deterministi
   const makePost = (payload: Record<string, unknown>, ws = WS_A) => new Request(`${ORIGIN}/api/bots?workspaceId=${ws}`, {
     method: 'POST',
     headers: { origin: ORIGIN, 'content-type': 'application/json', [IDEMPOTENCY_KEY_HEADER]: key },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ environmentId: UUID_1, ...payload }),
   })
 
   const first = await botsRoute.POST(makePost({ name: ' Atlas ', visibility: 'private' }))
@@ -643,7 +643,7 @@ test('bots POST: stateless durable Postgres Idempotency-Key (scoped deterministi
   assert.match(created.id, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
   assert.equal(created.name, 'Atlas')
   assert.equal(createBotCalls.length, 1)
-  assert.deepEqual(createBotCalls[0], [{ userId: 'user-1', workspaceId: WS_A }, 'Atlas', { id: created.id, visibility: 'private' }])
+  assert.deepEqual(createBotCalls[0], [{ userId: 'user-1', workspaceId: WS_A }, 'Atlas', { id: created.id, environmentId: UUID_1, visibility: 'private' }])
 
   // Retry hits durable Postgres store with the EXACT same deterministic scoped UUID (zero volatile RAM cache)
   const retry = await botsRoute.POST(makePost({ name: 'Atlas', visibility: 'private' }))
