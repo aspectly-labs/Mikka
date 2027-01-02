@@ -10,16 +10,18 @@ const owner = 'projection-version-owner'
 const botId = '70000000-0000-4000-8000-000000000001'
 const workspaceId = '70000000-0000-4000-8000-000000000002'
 const otherWorkspaceId = '70000000-0000-4000-8000-000000000003'
+const homeThreadId = '70000000-0000-4000-8000-000000000004'
+const attempt2Id = '70000000-0000-4000-8000-000000000005'
 const botRead = 'select "workspaceId" from "bots" where ("bots"."id" = $1 and "bots"."ownerId" = $2) limit $3'
 const prefixHash = 'a'.repeat(32)
 const storedHash = 'b'.repeat(32)
 const createdAt = '2026-11-08T00:00:00.000Z'
 const foreman = { stage: 'approval', visited: ['clarify', 'approval'], status: 'passed', outcome: 'answer', createdAt, finishedAt: createdAt }
 const messages = [
-  { id: 'row-1', position: 1, message: { role: 'user', content: 'First question' }, createdAt },
-  { id: 'row-2', position: 2, message: { role: 'assistant', content: '', mikkaStopped: true, mikkaStreamId: 'stopped:0' }, createdAt },
-  { id: 'row-3', position: 3, message: { role: 'user', content: 'Next question' }, createdAt },
-  { id: 'row-4', position: 4, message: { role: 'assistant', content: 'Latest reply', mikkaStreamId: 'latest:0' }, createdAt },
+  { id: 'row-1', position: 1, message: { role: 'user', content: 'First question' }, createdAt, attemptId: null },
+  { id: 'row-2', position: 2, message: { role: 'assistant', content: '', mikkaStopped: true, mikkaStreamId: 'stopped:0' }, createdAt, attemptId: null },
+  { id: 'row-3', position: 3, message: { role: 'user', content: 'Next question' }, createdAt, attemptId: attempt2Id },
+  { id: 'row-4', position: 4, message: { role: 'assistant', content: 'Latest reply', mikkaStreamId: 'latest:0' }, createdAt, attemptId: attempt2Id },
 ]
 const reads: string[] = []
 const workspaceReads: string[] = []
@@ -37,11 +39,11 @@ const database = drizzle(async (query, params) => {
   if (query.includes('"chat_messages"')) {
     const after = query.match(/"coordinator_messages"\."position" > \$(\d+)/)
     const rows = messages.filter(row => !after || row.position > Number(params[Number(after[1]) - 1])).toReversed()
-    // Native state, session, fold, compact rows, latest/prior/custom digests, failure, inbox and latest turn.
-    return { rows: [[false, null, null, null, null, null, null, null, rows, storedHash, after ? storedHash : null, null, null, [], foreman]] }
+    // Native state, session, fold, compact rows, latest/prior/custom digests, failure, inbox, latest turn, and homeThreadId.
+    return { rows: [[false, null, null, null, null, null, null, null, rows, storedHash, after ? storedHash : null, null, null, [], foreman, homeThreadId]] }
   }
   if (query.includes('"latest"')) {
-    return { rows: [[false, null, null, null, null, null, null, 4, storedHash, 'assistant', 'latest:0', createdAt, foreman, []]] }
+    return { rows: [[false, null, null, null, null, null, null, 4, storedHash, 'assistant', 'latest:0', createdAt, foreman, [], homeThreadId]] }
   }
   throw new Error('unexpected_projection_version_query')
 })
@@ -90,6 +92,7 @@ test('unchanged rows invalidate the pre-projection chat version while current re
   assert.notEqual(current.version, joinedTurnsVersion, 'a client that cached joined Eve turns must read the corrected body')
   const preFactoryFlowVersion = createHash('sha256').update(`coordinator-chat:5|200|${storedHash}||`).digest('hex').slice(0, 32)
   assert.notEqual(current.version, preFactoryFlowVersion, 'a client cached before factoryFlow must resnapshot once')
+  assert.equal(current.homeThreadId, homeThreadId)
   assert.deepEqual(current.factoryFlow, { stage: 'completed', stages: ['triage', 'handoff', 'completed'], completion: 'answered', workStatus: 'done' })
   assert.equal((await store.chatVersionState(owner, 200, botId)).version, current.version)
 })
@@ -97,9 +100,12 @@ test('unchanged rows invalidate the pre-projection chat version while current re
 test('a legacy prefix rebuilds the cached stopped reply', async () => {
   const repaired = await store.chatUpdate(owner, botId, { after: 3, cursor: 4, prefix: prefixHash })
   assert.equal('after' in repaired, false, 'a v0 proof must not retain the old projected prefix')
+  assert.equal(repaired.homeThreadId, homeThreadId)
   const stopped = repaired.items.find(item => item.position === 2)
   assert.equal(stopped?.streamId, 'stopped:0')
   assert.equal(stopped?.stopped, true)
+  assert.equal(repaired.items.find(item => item.position === 3)?.attemptId, attempt2Id)
+  assert.equal(repaired.items.find(item => item.position === 4)?.attemptId, attempt2Id)
 })
 
 test('a current prefix still reads only the tail', async () => {
@@ -108,7 +114,9 @@ test('a current prefix still reads only the tail', async () => {
   const update = await store.chatUpdate(owner, botId, full.continuation)
   assert.ok('after' in update)
   assert.equal(update.after, full.continuation!.after)
+  assert.equal(update.homeThreadId, homeThreadId)
   assert.deepEqual(update.items.map(item => item.position), [4])
+  assert.equal(update.items[0]?.attemptId, attempt2Id)
   assert.deepEqual(update.factoryFlow, full.factoryFlow)
   const snapshots = reads.slice(before).filter(query => query.includes('"coordinator_messages"'))
   assert.equal(snapshots.length, 1, 'a tail validates and renews its proof in the transcript statement')

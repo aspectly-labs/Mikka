@@ -1210,10 +1210,13 @@ test('wave 1 agents thread read schemas (pollIssueThreads, getOlderIssueThread, 
 
 test('wave 1 coordinator output schemas (all 8 actions) accept real payloads and reject drift', async () => {
   const { ActionFailureError, runAction } = await import('@/lib/action-error')
+  const homeThreadId = '44444444-4444-4444-8444-444444444444'
+  const attemptId = '55555555-5555-4555-8555-555555555555'
   const history = {
     version: 'v1',
+    homeThreadId,
     items: [{
-      id: capture, position: 1, from: 'coordinator' as const, text: 'Ready.',
+      id: capture, attemptId, position: 1, from: 'coordinator' as const, text: 'Ready.',
       tools: [], threads: [], createdAt: stamp, artifacts: [],
     }],
     cursor: 1,
@@ -1234,6 +1237,7 @@ test('wave 1 coordinator output schemas (all 8 actions) accept real payloads and
     live: { ownerId: owner, workspaceId: workspace, revisions: { bot_chat: 2 } },
   }
   const unchanged = {
+    homeThreadId,
     expectedQuestionId: null,
     unchanged: true as const,
     version: 'v1',
@@ -1246,9 +1250,12 @@ test('wave 1 coordinator output schemas (all 8 actions) accept real payloads and
     metadata: { sources: {}, artifacts: {} },
   }
   assert.equal(schema('coordinator.coordinatorHistory').safeParse(history).success, true)
+  assert.equal(schema('coordinator.coordinatorHistory').safeParse({ ...history, homeThreadId: 'not-a-uuid' }).success, false)
+  assert.equal(schema('coordinator.coordinatorHistory').safeParse({ ...history, items: [{ ...history.items[0], attemptId: 'not-a-uuid' }] }).success, false)
   assert.equal(schema('coordinator.coordinatorHistory').safeParse({ ...history, extra: true }).success, false)
   assert.equal(schema('coordinator.pollCoordinatorChat').safeParse(chat).success, true)
   assert.equal(schema('coordinator.pollCoordinatorChat').safeParse(unchanged).success, true)
+  assert.equal(schema('coordinator.pollCoordinatorChat').safeParse({ ...unchanged, homeThreadId: 'not-a-uuid' }).success, false)
   assert.equal(schema('coordinator.pollCoordinatorChat').safeParse({ ...unchanged, extra: true }).success, false)
 
   const botDenied = await runAction(async () => { throw new ActionFailureError('botNotFound') })

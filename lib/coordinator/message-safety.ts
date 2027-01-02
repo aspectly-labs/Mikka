@@ -21,7 +21,7 @@ export interface EventSource {
   payload: Record<string, unknown>
 }
 interface EventProvenance { packet: string; eventKind: string; observedState: string | null }
-export type SourcedMessage = ModelMessage & { mikkaModel?: string; mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string } }
+export type SourcedMessage = ModelMessage & { mikkaModel?: string; mikkaAttemptId?: string; mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string } }
 const asTime = (value: Date | string | null | undefined) => value instanceof Date ? value.toISOString() : value ?? null
 
 /** Called with the stored server event, never with JSON decoded from its body. */
@@ -52,7 +52,7 @@ export function sourcedEventMessage(event: EventSource, projection: string): Sou
   } }
 }
 export function modelMessage(message: ModelMessage): ModelMessage {
-  const { mikkaEvent, mikkaUserEvent, mikkaDisplay: _display, mikkaModel: _model, ...plain } = message as SourcedMessage
+  const { mikkaEvent, mikkaUserEvent, mikkaDisplay: _display, mikkaModel: _model, mikkaAttemptId: _attempt, ...plain } = message as SourcedMessage
   if (mikkaUserEvent) {
     if (!mikkaUserEvent.taskDestination && !mikkaUserEvent.profileId && !mikkaUserEvent.taskTitle) return plain
     const selection = [mikkaUserEvent.taskDestination ? taskDestinationPrompt(mikkaUserEvent.taskDestination) : '', mikkaUserEvent.profileId ? `The person explicitly selected Factory Agent Profile ${mikkaUserEvent.profileId}. The Factory applies this choice.` : '', mikkaUserEvent.taskTitle ? `The request specifies this task title: ${JSON.stringify(mikkaUserEvent.taskTitle)}. Use this exact title if the task needs to be created.` : ''].filter(Boolean).join('\n')

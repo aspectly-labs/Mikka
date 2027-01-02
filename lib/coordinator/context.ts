@@ -35,6 +35,8 @@ export interface StoredMessage {
   message: ModelMessage
   /** coordinator_messages.id for persisted rows; absent for pending inbox items. */
   id?: string
+  /** SQL-verified settled, branchable factory_thread_turns.attempt_id on this Bot's active bot_home thread. */
+  attemptId?: string | null
 }
 
 /**
@@ -130,6 +132,8 @@ export interface ChatItem {
   submissionId?: string
   /** coordinator_messages.id of the row this item starts at; absent while the message is still pending in the inbox. */
   id?: string
+  /** Verified settled, branchable factory_thread_turns.attempt_id on this Bot's active bot_home thread. */
+  attemptId?: string
   position: number
   from: 'person' | 'coordinator' | 'event'
   modelLabel?: string
@@ -197,7 +201,7 @@ function flushWaitingArtifacts(state: ChatProjectionState) {
 
 function appendUserMessageItem(
   state: ChatProjectionState,
-  row: { id?: string; position: number; createdAt: Date; pending?: true },
+  row: { id?: string; attemptId?: string | null; position: number; createdAt: Date; pending?: true },
   message: Extract<ModelMessage, { role: 'user' }>,
   display: MessageDisplay | null,
 ) {
@@ -249,7 +253,9 @@ function appendUserMessageItem(
   // The turn that answered this message failed (store.failTurn): the reason stays under it.
   const reason = (message as { mikkaFailure?: unknown }).mikkaFailure
   const failure = typeof reason === 'string' && reason ? chatFailure({ working: false, error: reason, failureDetails: (message as { mikkaFailureDetails?: unknown }).mikkaFailureDetails }) : null
-  state.items.push({ ...base, from: 'person', text, ...(source.mikkaUserEvent?.submissionId ? { submissionId: source.mikkaUserEvent.submissionId } : {}), ...((message as { mikkaEveAccepted?: unknown }).mikkaEveAccepted === true ? { native: true as const } : {}), ...(quote ? { quote } : {}), ...(notes.length ? { notes } : {}), ...(suggestion ? { suggestion } : {}), ...(images ? { images } : {}), ...(failure ? { failure } : {}) })
+  const attemptId = !row.pending && typeof row.attemptId === 'string' && row.attemptId ? row.attemptId : undefined
+  state.items.push({ ...base, ...(attemptId ? { attemptId } : {}), from: 'person', text, ...(source.mikkaUserEvent?.submissionId ? { submissionId: source.mikkaUserEvent.submissionId } : {}), ...((message as { mikkaEveAccepted?: unknown }).mikkaEveAccepted === true ? { native: true as const } : {}), ...(quote ? { quote } : {}), ...(notes.length ? { notes } : {}), ...(suggestion ? { suggestion } : {}), ...(images ? { images } : {}), ...(failure ? { failure } : {}) })
+  state.briefingBoundary = false
 }
 
 function appendAssistantMessageItem(
@@ -283,11 +289,15 @@ function appendAssistantMessageItem(
   const modelLabel = row.message.role === 'assistant' ? historyModelLabel((row.message as SourcedMessage).mikkaModel) : undefined
   const handoff = (message as { mikkaFactoryRunId?: unknown }).mikkaFactoryRunId
   const runs = typeof handoff === 'string' && /^[0-9a-f-]{36}$/i.test(handoff) ? [handoff] : []
+  const directAttemptId = typeof row.attemptId === 'string' && row.attemptId ? row.attemptId : undefined
+  const inheritedAttemptId = !directAttemptId && !state.briefingBoundary && last?.from === 'person' && !last.pending ? last.attemptId : undefined
+  const attemptId = directAttemptId ?? inheritedAttemptId
   // Native Eve stream IDs identify whole turns. Legacy streams can span several rounds of one reply.
   const nextEveTurn = streamId?.startsWith('eve:') && last?.streamId?.startsWith('eve:') && last.streamId !== streamId
+  const nextAttempt = Boolean(directAttemptId && last?.attemptId && last.attemptId !== directAttemptId)
   // A stopped-only round must keep its own identity and position, even after an older reply.
   const merges = last?.from === 'coordinator' && !state.waiting.ids.length && !state.briefingBoundary
-    && last.modelLabel === modelLabel && !nextEveTurn && !(stopped && streamId && last.streamId !== streamId)
+    && last.modelLabel === modelLabel && !nextEveTurn && !nextAttempt && !(stopped && streamId && last.streamId !== streamId)
   const cited = { text: '', ids: [] as string[] }
   const steps: ChatTool[] = []
   const previous = merges ? last.text : ''
@@ -308,6 +318,7 @@ function appendAssistantMessageItem(
   const shows = Boolean(cited.text || steps.length || thought || stopped || runs.length)
   if (last && merges) {
     if (!last.streamId && shows && streamId) last.streamId = streamId
+    if (!last.attemptId && attemptId) last.attemptId = attemptId
     if (steps.length || thought) last.activity = { tools: [...last.activity?.tools ?? [], ...steps], thought: Boolean(last.activity?.thought || thought),
       ...(last.activity?.reasoningAt || readable ? { reasoningAt: [...last.activity?.reasoningAt ?? [], ...(readable ? [row.position] : [])] } : {}) }
     last.text = [last.text, cited.text].filter(Boolean).join('\n\n')
@@ -316,7 +327,7 @@ function appendAssistantMessageItem(
     last.artifacts = [...new Set([...last.artifacts, ...cited.ids])]
     if (stopped) last.stopped = true
   } else if (shows || shown.length) {
-    state.items.push({ ...(row.id ? { id: row.id } : {}), position: row.position, from: 'coordinator', text: cited.text,
+    state.items.push({ ...(row.id ? { id: row.id } : {}), ...(attemptId ? { attemptId } : {}), position: row.position, from: 'coordinator', text: cited.text,
       ...(modelLabel ? { modelLabel } : {}), tools, threads: runs, createdAt: row.createdAt.toISOString(), artifacts: [...new Set(shown)],
       ...(stopped ? { stopped } : {}), ...(streamId && shows ? { streamId } : {}),
       ...(steps.length || thought ? { activity: { tools: steps, thought, ...(readable ? { reasoningAt: [row.position] } : {}) } } : {}) })

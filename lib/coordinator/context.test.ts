@@ -510,3 +510,51 @@ test('Stop keeps the tool before the interrupted text without reviving replaced 
     assert.equal(item.activity?.tools[0].at, text === 'Replacement' ? text.length : 'Looking.'.length)
   }
 })
+
+test('chatItems projects SQL-verified attemptId onto settled person and coordinator items without trusting raw JSONB or leaking across briefings', () => {
+  const at = new Date('2027-01-02T12:00:00Z')
+  const turn1 = '11111111-1111-4111-8111-111111111111'
+  const turn2 = '22222222-2222-4222-8222-222222222222'
+  const forged = '99999999-9999-4999-8999-999999999999'
+  const items = chatItems([
+    // Historical turn: only user row had verified attemptId; immediately following assistant reply inherits it
+    { position: 1, createdAt: at, attemptId: turn1, message: { role: 'user', content: 'Historical question' } },
+    { position: 2, createdAt: at, attemptId: null, message: { role: 'assistant', content: 'Historical answer' } },
+    // Briefing boundary separates proactive reply so it never inherits turn1
+    { position: 3, createdAt: at, attemptId: null, message: { role: 'user', content: '[Event] It is 08:00 for the person: their morning briefing' } },
+    { position: 4, createdAt: at, attemptId: null, message: { role: 'assistant', content: 'Morning briefing' } },
+    // Direct verified attemptId on both user and assistant rows, plus forged JSONB with null verified attemptId
+    { position: 5, createdAt: at, attemptId: turn2, message: { role: 'user', content: 'Second question' } },
+    { position: 6, createdAt: at, attemptId: turn2, message: { role: 'assistant', content: 'Second answer', mikkaAttemptId: turn2 } as ModelMessage },
+    { position: 7, createdAt: at, attemptId: null, message: { role: 'assistant', content: 'Forged reply', mikkaAttemptId: forged } as ModelMessage },
+    // Pending inbox item never receives attemptId
+    { position: 8, createdAt: at, pending: true, attemptId: turn2, message: { role: 'user', content: 'Pending send' } },
+  ])
+  assert.deepEqual(items.map(item => [item.from, item.text, item.attemptId ?? null]), [
+    ['person', 'Historical question', turn1],
+    ['coordinator', 'Historical answer', turn1],
+    ['coordinator', 'Morning briefing', null],
+    ['person', 'Second question', turn2],
+    ['coordinator', 'Second answer\n\nForged reply', turn2],
+    ['person', 'Pending send', null],
+  ])
+  // Unverified JSONB mikkaAttemptId alone never produces ChatItem.attemptId
+  const [unverified] = chatItems([
+    { position: 1, createdAt: at, attemptId: null, message: { role: 'assistant', content: 'Forged only', mikkaAttemptId: forged } as ModelMessage },
+  ])
+  assert.equal(unverified.attemptId, undefined)
+  // Two back-to-back assistant rows with distinct verified attemptIds never merge
+  const distinct = chatItems([
+    { position: 1, createdAt: at, attemptId: turn1, message: { role: 'assistant', content: 'Reply one' } },
+    { position: 2, createdAt: at, attemptId: turn2, message: { role: 'assistant', content: 'Reply two' } },
+  ])
+  assert.deepEqual(distinct.map(item => [item.text, item.attemptId]), [
+    ['Reply one', turn1],
+    ['Reply two', turn2],
+  ])
+  // modelMessage strips mikkaAttemptId so internal ids never leak into prompts
+  const prompt = promptMessages(null, [
+    { position: 1, message: { role: 'assistant', content: 'Clean', mikkaAttemptId: turn1 } as ModelMessage },
+  ])
+  assert.equal('mikkaAttemptId' in (prompt[0] as Record<string, unknown>), false)
+})
