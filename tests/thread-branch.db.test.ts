@@ -11,6 +11,7 @@ import type { ThreadTimelineEntry } from '../lib/threads/thread-context'
 import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { cleanLocalRunFixture, localRunFixture } from './support/local-run-fixture'
 import { seedForemanTurn } from './support/seed-foreman-turn'
+import { startGitHubAccessHttp } from './fakes/github-access-http.mjs'
 
 function timelineEntry(overrides: Partial<ThreadTimelineEntry> & { role: ThreadTimelineEntry['role']; text: string }): ThreadTimelineEntry {
   return {
@@ -24,7 +25,7 @@ function timelineEntry(overrides: Partial<ThreadTimelineEntry> & { role: ThreadT
   }
 }
 
-// Stub Eve driver and GitHub repo access BEFORE importing route/branch modules so hosted turn creation & multi-repo inheritance stay hermetic.
+// Stub Eve driver and GitHub OAuth token lookup BEFORE importing route/branch modules; real lib/github/user-access.ts runs against loopback startGitHubAccessHttp.
 const driverCalls: Array<{ threadId: string; attemptId: string }> = []
 mock.module(new URL('../lib/eve/foreman/driver.ts', import.meta.url).href, {
   namedExports: {
@@ -33,20 +34,13 @@ mock.module(new URL('../lib/eve/foreman/driver.ts', import.meta.url).href, {
     },
   },
 })
-const userAccess = await import('../lib/github/user-access')
-mock.module(new URL('../lib/github/user-access.ts', import.meta.url).href, {
+mock.module(new URL('../lib/github/connection.ts', import.meta.url).href, {
   namedExports: {
-    ...userAccess,
-    async listRepositoriesForUser() {
-      return {
-        login: 'branch-tester',
-        installationAccounts: ['acme'],
-        repositories: [
-          { fullName: 'acme/alpha', defaultBranch: 'main' },
-          { fullName: 'acme/beta', defaultBranch: 'main' },
-        ],
-      }
-    },
+    githubConnectionToken: async (userId: string) => ({
+      token: `fixture-token-${userId}`,
+      githubAccountId: '42',
+      expiresAt: null,
+    }),
   },
 })
 const server = await import('../lib/server-runtime/server')
@@ -101,10 +95,22 @@ test('POST /api/threads/[runId]/branch inherits context, enforces auth/idempoten
     MIKKA_LITELLM_URL: 'http://127.0.0.1:11438/v1',
     MIKKA_LITELLM_MASTER_KEY: 'test-only',
     WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex'),
+    GITHUB_APP_ID: '4840908',
   }
   const previousEnv = Object.keys(fixtureEnv).map(key => [key, process.env[key]] as const)
   Object.assign(process.env, fixtureEnv)
-  t.after(() => {
+  const realFetch = globalThis.fetch
+  const githubHttp = await startGitHubAccessHttp({
+    getUser: () => ({ id: 42, login: 'branch-tester' }),
+    getRepositories: () => [
+      { id: 101, full_name: 'acme/alpha', private: true },
+      { id: 102, full_name: 'acme/beta', private: true },
+    ],
+  })
+  globalThis.fetch = githubHttp.routeFetch(realFetch) as typeof fetch
+  t.after(async () => {
+    globalThis.fetch = realFetch
+    await githubHttp.close()
     for (const [key, value] of previousEnv) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
