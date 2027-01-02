@@ -39,8 +39,7 @@ export const POST = defineRoute<'human-session-only', 'none', Params, unknown, C
     workspace: 'none',
     freshSession: true,
     maxBodyBytes: 16_000,
-    bodySchema: createWorkspaceMcpSchema.safeExtend({ environmentId: z.null().optional() })
-      .transform(({ environmentId: _unused, ...server }) => server),
+    bodySchema: createWorkspaceMcpSchema,
   },
   async ({ request, params, session, requestId, body }) => {
     const workspaceId = z.uuid().safeParse(params.workspaceId)
