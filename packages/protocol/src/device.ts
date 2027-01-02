@@ -806,10 +806,7 @@ export const MAILBOX_NOTICE_HEADER = 'x-mikka-mailbox-notices'
 /** Advertises support for `compact` commands and `clientComposed` / `slashCommand` input flags (#3333). */
 export const RUN_CONTROL_COMMANDS_HEADER = 'x-mikka-run-control-commands'
 
-const slashCommandRefSchema = z.object({
-  name: z.string().trim().min(1).max(160),
-  args: z.string().max(10_000).optional(),
-})
+const slashCommandRefSchema = z.object({ name: z.string().trim().min(1).max(160), args: z.string().max(10_000).optional() })
 
 const runMessageFields = {
   runId: id,
