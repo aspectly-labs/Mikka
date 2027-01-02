@@ -1,7 +1,10 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { and, desc, eq, isNull, sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
-import { pool } from '@/lib/db'
+import { db, pool } from '@/lib/db'
+import { bots, coordinatorMessages } from '@/lib/db/schema'
 import { botChatResourceId } from '@/lib/resource-access/store'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
@@ -11,6 +14,10 @@ import { aclParams, aclPredicate, admitPrincipal, principalSender, requireIntero
 const uuid = z.uuid()
 const CHAT_LIMIT = 40
 const PART_LIMIT = 4_000
+const listBotsSql = new PgDialect().sqlToQuery(sql`SELECT b.id,b.name,b."publicRole",b."ownerId" FROM ${bots} b
+     WHERE b."workspaceId"=$1 AND b."archivedAt" IS NULL AND b."ownerId" IS NOT NULL
+       AND ${sql.raw(aclPredicate(2, '$1', 'bot', 'b.id', 'canDiscover'))}
+     ORDER BY b.name, b.id LIMIT 100`).sql
 
 export interface InteropBot { id: string; name: string; publicRole: string; ownedByOwner: boolean }
 
@@ -19,10 +26,7 @@ export async function listInteropBots(principal: InteropPrincipal): Promise<Inte
   await admitPrincipal(principal)
   const [owner] = aclParams(principal)
   const { rows } = await pool.query<{ id: string; name: string; publicRole: string; ownerId: string | null }>(
-    `SELECT b.id,b.name,b."publicRole",b."ownerId" FROM bots b
-     WHERE b."workspaceId"=$1 AND b."archivedAt" IS NULL AND b."ownerId" IS NOT NULL
-       AND ${aclPredicate(2, '$1', 'bot', 'b.id', 'canDiscover')}
-     ORDER BY b.name, b.id LIMIT 100`, [principal.workspaceId, ...aclParams(principal)])
+    listBotsSql, [principal.workspaceId, ...aclParams(principal)])
   return rows.map(row => ({ id: row.id, name: row.name, publicRole: row.publicRole, ownedByOwner: row.ownerId === owner }))
 }
 
@@ -31,8 +35,9 @@ type BotTarget = { id: string; ownerId: string; workspaceId: string; name: strin
 async function botTarget(principal: InteropPrincipal, botId: string): Promise<BotTarget> {
   if (!uuid.safeParse(botId).success) throw new InteropError('interop_not_found')
   await admitPrincipal(principal)
-  const { rows: [bot] } = await pool.query<{ ownerId: string | null; workspaceId: string; name: string }>(
-    'SELECT "ownerId","workspaceId",name FROM bots WHERE id=$1 AND "archivedAt" IS NULL', [botId])
+  const [bot] = await db.select({ ownerId: bots.ownerId, workspaceId: bots.workspaceId, name: bots.name })
+    .from(bots)
+    .where(and(eq(bots.id, botId), isNull(bots.archivedAt)))
   if (!bot?.ownerId || bot.workspaceId !== principal.workspaceId) throw new InteropError('interop_not_found')
   return { id: botId, ownerId: bot.ownerId, workspaceId: bot.workspaceId, name: bot.name }
 }
@@ -53,9 +58,11 @@ function modelMessageText(message: Record<string, unknown>): string {
 export async function readBotChat(principal: InteropPrincipal, botId: string, limit = CHAT_LIMIT): Promise<{ botId: string; name: string; messages: { role: string; text: string; createdAt: string }[] }> {
   const bot = await botTarget(principal, botId)
   await requireInterop(principal, { kind: 'chat', id: botChatResourceId(bot.ownerId, bot.id) }, 'canReadContent')
-  const { rows } = await pool.query<{ message: Record<string, unknown>; createdAt: Date }>(
-    `SELECT message,"createdAt" FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 ORDER BY position DESC LIMIT $3`,
-    [bot.ownerId, bot.id, Math.max(1, Math.min(limit, CHAT_LIMIT))])
+  const rows = await db.select({ message: coordinatorMessages.message, createdAt: coordinatorMessages.createdAt })
+    .from(coordinatorMessages)
+    .where(and(eq(coordinatorMessages.userId, bot.ownerId), eq(coordinatorMessages.botId, bot.id)))
+    .orderBy(desc(coordinatorMessages.position))
+    .limit(Math.max(1, Math.min(limit, CHAT_LIMIT)))
   const messages = rows.reverse().flatMap(row => {
     const role = typeof row.message.role === 'string' ? row.message.role : 'unknown'
     const text = modelMessageText(row.message)

@@ -1,6 +1,8 @@
 import 'server-only'
+import { and, eq, isNull } from 'drizzle-orm'
 import { z } from 'zod'
-import { pool } from '@/lib/db'
+import { db, pool } from '@/lib/db'
+import { agentRuns, bots } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
@@ -113,8 +115,8 @@ export async function requireInterop(principal: InteropPrincipal, reference: Int
 /** A Bot acting in its own tenant, with its owner's identity. */
 export async function botPrincipal(ownerId: string, botId: string): Promise<InteropPrincipal> {
   if (!uuid.safeParse(botId).success) throw new InteropError('interop_not_found')
-  const { rows: [bot] } = await pool.query<{ workspaceId: string | null }>(
-    'SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL', [botId, ownerId])
+  const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots)
+    .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), isNull(bots.archivedAt)))
   if (!bot?.workspaceId) throw new InteropError('interop_not_found')
   const principal: InteropPrincipal = { kind: 'bot', botId, ownerId, workspaceId: bot.workspaceId }
   await admitPrincipal(principal)
@@ -124,8 +126,8 @@ export async function botPrincipal(ownerId: string, botId: string): Promise<Inte
 /** An Agent inside a live run (already proven by its run token). */
 export async function runPrincipal(ownerId: string, runId: string): Promise<InteropPrincipal> {
   if (!uuid.safeParse(runId).success) throw new InteropError('interop_not_found')
-  const { rows: [run] } = await pool.query<{ workspaceId: string | null }>(
-    'SELECT "workspaceId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, ownerId])
+  const [run] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, ownerId)))
   if (!run?.workspaceId) throw new InteropError('interop_not_found')
   const principal: InteropPrincipal = { kind: 'run', runId, ownerId, workspaceId: run.workspaceId }
   await admitPrincipal(principal)

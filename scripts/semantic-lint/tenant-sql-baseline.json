@@ -146,25 +146,6 @@
       "36170acdc04c6a8c82014520": 1
     }
   },
-  "lib/captures/poster-store.ts": {
-    "fingerprints": {
-      "9d1f3265ee3a61a7fbbd5cfb": 1,
-      "a9a5e7a5d58dc3c5ad241661": 1,
-      "be2b29bc047cf61862de0f1e": 1,
-      "cb4c258c6fa2d3a3a1fe2811": 1
-    }
-  },
-  "lib/captures/publication.ts": {
-    "fingerprints": {
-      "34bcb3e52a70b9741f433d11": 1
-    }
-  },
-  "lib/captures/screen.ts": {
-    "fingerprints": {
-      "b4d3b735f39e63704d92d70b": 1,
-      "d0af3c3a66e6da9d81afb4c9": 1
-    }
-  },
   "lib/chat-attachments/store.ts": {
     "fingerprints": {
       "1e40d757c5387cea9323211d": 1,
@@ -427,44 +408,6 @@
       "16db4021cccb2ab980f3460d": 1,
       "1c71dbb8ee750d1c29195c21": 1,
       "ed153de4603d21f03826b2f7": 1
-    }
-  },
-  "lib/coordinator/coordinator-bot.ts": {
-    "fingerprints": {
-      "b6621f848605b5b99cdffee4": 1
-    }
-  },
-  "lib/coordinator/github-context.ts": {
-    "fingerprints": {
-      "cef1149256cb0023a7826464": 1
-    }
-  },
-  "lib/coordinator/group-factory.ts": {
-    "fingerprints": {
-      "eb9bb098e574439e24346a46": 1
-    }
-  },
-  "lib/coordinator/issue-team.ts": {
-    "fingerprints": {
-      "f5912f58a6ed2828c7cc263a": 2
-    }
-  },
-  "lib/coordinator/repository-resolution.ts": {
-    "fingerprints": {
-      "411707ba4ed497ebabce0b9e": 1,
-      "a0216b5865e57477f68f1474": 1,
-      "d38acfe1c6137e58432ed690": 4
-    }
-  },
-  "lib/coordinator/run-completion-delivery.ts": {
-    "fingerprints": {
-      "8d1929cb32aceb3eb68b7a8e": 1,
-      "e80574cff310fd9045a22029": 1
-    }
-  },
-  "lib/coordinator/store.ts": {
-    "fingerprints": {
-      "83d9b06a257da648d88e62af": 1
     }
   },
   "lib/device-gateway-notify.ts": {
@@ -772,44 +715,6 @@
       "8d1929cb32aceb3eb68b7a8e": 1
     }
   },
-  "lib/interop/artifacts.ts": {
-    "fingerprints": {
-      "c7e776789dff28012223aa98": 1,
-      "e1b014234db8e5a54a6c0e79": 1
-    }
-  },
-  "lib/interop/bots.ts": {
-    "fingerprints": {
-      "052eac7e288429770ecd6154": 1,
-      "34d8c94ab4ef58837e9260d2": 1
-    }
-  },
-  "lib/interop/drive.ts": {
-    "fingerprints": {
-      "109ab23f8b1dd8cf4a421167": 1,
-      "21b103cb79511668a6ee3179": 1
-    }
-  },
-  "lib/interop/grants.ts": {
-    "fingerprints": {
-      "17253098c8a7080b5f495e90": 1,
-      "76cfbe6537017a9f333680d5": 1,
-      "9d5c27b89cd9aa675095a5b7": 1,
-      "c9a8a8f5db584c5e189083a5": 1
-    }
-  },
-  "lib/interop/principal.ts": {
-    "fingerprints": {
-      "85cc85d1ade9d7d62a170923": 1,
-      "f5912f58a6ed2828c7cc263a": 1
-    }
-  },
-  "lib/interop/threads.ts": {
-    "fingerprints": {
-      "9789ae08e78dbc651646ccbd": 1,
-      "faaefda894e7b7da44896cd2": 1
-    }
-  },
   "lib/issue-search.ts": {
     "fingerprints": {
       "d54db6d4e575ac8957ffd7ce": 1,
@@ -819,42 +724,6 @@
   "lib/issue-summary-columns.ts": {
     "fingerprints": {
       "6b39f928f68949523f887d8c": 1
-    }
-  },
-  "lib/live/artifacts.ts": {
-    "fingerprints": {
-      "c226c41f1f0dfc487c78ba3d": 1
-    }
-  },
-  "lib/live/chats.ts": {
-    "fingerprints": {
-      "cc7f2c1eaa32f631eb382643": 1
-    }
-  },
-  "lib/live/computer-state.ts": {
-    "fingerprints": {
-      "1df48463755ca194039b47ed": 1
-    }
-  },
-  "lib/live/coordinator-session.ts": {
-    "fingerprints": {
-      "8d1929cb32aceb3eb68b7a8e": 1
-    }
-  },
-  "lib/live/lists.ts": {
-    "fingerprints": {
-      "5792348bf7957c2c1b43642d": 1,
-      "7d74d22cddc8f5c57b0c5ee5": 1,
-      "8c87794eeb0dc18b0ebfe502": 1,
-      "988c229409189281f281df6b": 1,
-      "9d5c27b89cd9aa675095a5b7": 1
-    }
-  },
-  "lib/live/panels.ts": {
-    "fingerprints": {
-      "0ae360b7a40da6c719ac6b02": 1,
-      "0b50f0cdb05c08031d580314": 1,
-      "fb80ec97a7a74483d54d3b0c": 1
     }
   },
   "lib/model-admission/store.ts": {
@@ -1201,14 +1070,6 @@
   "packages/daemon/src/agents/mikka-mcp-backend.mjs": {
     "fingerprints": {
       "02e3fe5aad80ca85ace4db35": 1
-    }
-  },
-  "workflows/coordinator/steps.ts": {
-    "fingerprints": {
-      "8d1929cb32aceb3eb68b7a8e": 3,
-      "941114d40b5f96e359d75f14": 1,
-      "a2d472ba7bd75fafb1771605": 1,
-      "f5912f58a6ed2828c7cc263a": 1
     }
   }
 }

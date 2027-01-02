@@ -1,10 +1,12 @@
 import 'server-only'
 import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 import { createHash } from 'node:crypto'
+import { and, eq, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { MCP_DRIVE_LIMITS } from '@mikka/protocol/task-mcp'
-import { pool } from '@/lib/db'
+import { db, pool } from '@/lib/db'
+import { agentRuns, bots } from '@/lib/db/schema'
 import { workspacePool } from '@/lib/workspace-db'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { ActionFailureError } from '@/lib/action-error'
@@ -82,7 +84,8 @@ async function resolveDriveTarget(principal: InteropPrincipal, input: { scope: s
     case 'bot': {
       if (!uuid.safeParse(input.scopeId).success) denied()
       await admitPrincipal(principal)
-      const { rows: [bot] } = await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "archivedAt" IS NULL', [input.scopeId])
+      const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots)
+        .where(and(eq(bots.id, input.scopeId!), isNull(bots.archivedAt)))
       if (bot?.workspaceId !== workspaceId) denied()
       // A Bot always reaches its own Drive; everyone else needs the ACL.
       const self = principal.kind === 'bot' && principal.botId === input.scopeId
@@ -239,7 +242,7 @@ export interface DriveSyncScope { scope: InteropDriveScope; scopeId: string; wri
  */
 export async function driveSyncScopes(principal: InteropPrincipal): Promise<DriveSyncScope[]> {
   if (principal.kind !== 'run') throw new InteropError('interop_invalid_request')
-  const { rows: [run] } = await pool.query<{ botId: string | null }>('SELECT "botId" FROM agent_runs WHERE id=$1', [principal.runId])
+  const [run] = await db.select({ botId: agentRuns.botId }).from(agentRuns).where(eq(agentRuns.id, principal.runId))
   const candidates: { scope: InteropDriveScope; scopeId?: string }[] = [{ scope: 'thread', scopeId: principal.runId }]
   if (run?.botId) candidates.push({ scope: 'bot', scopeId: run.botId })
   candidates.push({ scope: 'workspace' })

@@ -2,7 +2,7 @@ import { afterLiveCommit, publishLiveTargets, sendLiveTargets } from './publish'
 import type { PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { agentRuns, threads } from '../db/schema'
+import { agentRuns, bots, issues, threads } from '../db/schema'
 import { runtimeEnv } from '@/lib/env/server'
 import { databaseCommitScope } from '../db/commit-effects'
 import type { LiveInvalidation } from '@mikka/protocol/live'
@@ -13,6 +13,7 @@ import { wakeTokens, wakeWorkflowAfterCommit } from '../workflow-wake'
 import { armDueTimerAfterCommit } from '../due-timer'
 import { publishThreadStreamWithPool } from '../interop/thread-stream'
 
+const dialect = new PgDialect()
 type Database = Pick<PoolClient, 'query'>
 type Source = { id: string; userId: string; workspaceId: string }
 export type ThreadLiveReference = { id: string; workspaceId: string | null }
@@ -34,22 +35,21 @@ async function sourceScopes(workspaceDatabase: Database, sources: Source[]): Pro
 
 export async function threadLiveReferences(database: Database, workspaceDatabase: Database, runIds: string[], ownerId: string): Promise<ThreadLiveReference[]> {
   if (!runIds.length) return []
-  const { rows } = await database.query<Source>(
-    `SELECT r.id,r."userId",r."issueId",b.id AS "botId",i.scope,r."workspaceId" FROM agent_runs r
-     LEFT JOIN issues i ON i.id=r."issueId"
-     LEFT JOIN bots b ON b.id=coalesce(
-       (SELECT owned.id FROM computer_run_bindings crb JOIN bots owned ON owned.id=crb."botId" AND owned."ownerId"=crb."ownerId"
+  const stmt = dialect.sqlToQuery(sql`SELECT r.id,r."userId",r."issueId",b.id AS "botId",i.scope,r."workspaceId" FROM ${agentRuns} r
+     LEFT JOIN ${issues} i ON i.id=r."issueId"
+     LEFT JOIN ${bots} b ON b.id=coalesce(
+       (SELECT owned.id FROM computer_run_bindings crb JOIN ${bots} owned ON owned.id=crb."botId" AND owned."ownerId"=crb."ownerId"
          WHERE crb."runId"=r.id AND crb."ownerId"=r."userId"),
-       (SELECT owned.id FROM bots owned WHERE owned.id=r."botId" AND owned."ownerId"=r."userId"),
-       (SELECT owned.id FROM bot_cloud_runtimes runtime JOIN bots owned ON owned.id=runtime."botId" AND owned."ownerId"=runtime."ownerId"
+       (SELECT owned.id FROM ${bots} owned WHERE owned.id=r."botId" AND owned."ownerId"=r."userId"),
+       (SELECT owned.id FROM bot_cloud_runtimes runtime JOIN ${bots} owned ON owned.id=runtime."botId" AND owned."ownerId"=runtime."ownerId"
          WHERE runtime."agentId"=r."agentId" AND runtime."ownerId"=r."userId" LIMIT 1))
-     WHERE r.id=ANY($1::uuid[]) AND r."userId"=$2
+     WHERE r.id=ANY(${sql.param(runIds)}::uuid[]) AND r."userId"=${ownerId}
        AND (r."issueId" IS NULL OR i."ownershipState"='bound')
        AND r."workspaceId" IS NOT NULL
        AND (r."issueId" IS NULL OR i."workspaceId"=r."workspaceId")
        AND (b."workspaceId" IS NULL OR r."workspaceId"=b."workspaceId")
-       AND (r."botId" IS NULL OR b.id IS NOT NULL)`, [runIds, ownerId],
-  )
+       AND (r."botId" IS NULL OR b.id IS NOT NULL)`)
+  const { rows } = await database.query<Source>(stmt.sql, stmt.params)
   const scopes = await sourceScopes(workspaceDatabase, rows)
   return runIds.map(id => ({ id, workspaceId: scopes.get(id)?.workspaceId ?? null }))
 }
@@ -58,9 +58,9 @@ export async function threadLiveReferences(database: Database, workspaceDatabase
 export async function issueAudienceTargets(database: Database, workspaceDatabase: Database, issueIds: readonly string[],
   kind: 'issue_document' | 'issue_relations' | 'issue_threads' | 'issue_members' | 'pull_request_status', viewerId: string | null = null,
   previous?: { workspaceId: string; readers: Set<string>; events: LiveInvalidation[] }) {
-  const { rows } = issueIds.length ? await database.query<{ id: string; workspaceId: string }>(
-    `SELECT id,"workspaceId" FROM issues WHERE id=ANY($1::uuid[]) AND "ownershipState"='bound' AND "workspaceId" IS NOT NULL
-       AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL`, [issueIds]) : { rows: [] }
+  const issueStmt = dialect.sqlToQuery(sql`SELECT id,"workspaceId" FROM ${issues} WHERE id=ANY(${sql.param(issueIds)}::uuid[]) AND "ownershipState"='bound' AND "workspaceId" IS NOT NULL
+       AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL`)
+  const { rows } = issueIds.length ? await database.query<{ id: string; workspaceId: string }>(issueStmt.sql, issueStmt.params) : { rows: [] }
   const byId = new Map(rows.map(row => [row.id, row.workspaceId]))
   const byWorkspace = Map.groupBy(issueIds.filter(id => byId.has(id.toLowerCase())), id => byId.get(id.toLowerCase())!)
   // A deleted task has no visible row. Its previous readers still need the same membership check.
@@ -95,7 +95,7 @@ export async function documentLiveWorkspace(database: Database, workspaceDatabas
 async function resolveRunLiveState(database: Database, workspaceDatabase: Database, runId: string, change: 'run' | 'thread' | 'title') {
   const kind = change === 'run' ? 'run' : 'thread'
   // Only the unique dispatcher of a child thread may cross tasks.
-  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",r."issueId",t.id AS "threadId",
+  const source = dialect.sqlToQuery(sql`SELECT r."userId",r."workspaceId",r."issueId",t.id AS "threadId",
       ARRAY(SELECT p.id FROM ${agentRuns} p
         WHERE ${kind === 'run'} AND coalesce(r."retryOf",r."continuesRunId",q.origin,r."parentRunId") IS NOT NULL
           AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId" AND p.id<>r.id AND (
@@ -143,7 +143,8 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
 /** A run's panels (its owner) and its issue's thread list (the issue's members), one request per channel. */
 async function runChangeState(database: Database, workspaceDatabase: Database, runId: string) {
   const { targets, streamKeys } = await resolveRunLiveState(database, workspaceDatabase, runId, 'run')
-  const { rows: [run] } = await database.query<{ issueId: string | null }>('SELECT "issueId" FROM agent_runs WHERE id=$1', [runId])
+  const runStmt = dialect.sqlToQuery(sql`SELECT "issueId" FROM ${agentRuns} WHERE id=${runId}`)
+  const { rows: [run] } = await database.query<{ issueId: string | null }>(runStmt.sql, runStmt.params)
   if (!run?.issueId) return { targets, streamKeys }
   const merged = new Map(targets.map(target => [JSON.stringify(target.scope), target]))
   for (const target of await issueAudienceTargets(database, workspaceDatabase, [run.issueId], 'issue_threads')) {

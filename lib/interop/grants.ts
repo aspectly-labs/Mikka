@@ -1,8 +1,9 @@
 import 'server-only'
-import { sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { db, pool, withDatabaseClient } from '@/lib/db'
+import { agentRuns, bots } from '@/lib/db/schema'
 import { workspacePool } from '@/lib/workspace-db'
 import { ActionFailureError } from '@/lib/action-error'
 import { borrowTaskWorkspaceMembership, requireTaskWorkspace, withTaskWorkspace } from '@/lib/task-workspace'
@@ -60,14 +61,14 @@ async function target(manager: Manager, rawKind: string, rawId: string): Promise
   catch (error) { if (error instanceof ActionFailureError) notFound(error); throw error }
   let id = rawId
   if (kind.data === 'thread') {
-    const { rows: [run] } = await pool.query<{ userId: string; workspaceId: string | null }>('SELECT "userId","workspaceId" FROM agent_runs WHERE id=$1', [rawId])
+    const [run] = await db.select({ userId: agentRuns.userId, workspaceId: agentRuns.workspaceId }).from(agentRuns).where(eq(agentRuns.id, rawId))
     if (!run || run.workspaceId !== manager.workspaceId) notFound()
     const root = await readThreadRootRunId(pool, run.userId, rawId)
     if (!root) notFound()
     id = root
   }
   if (kind.data === 'chat') {
-    const { rows: [bot] } = await pool.query<{ ownerId: string | null; workspaceId: string }>('SELECT "ownerId","workspaceId" FROM bots WHERE id=$1', [rawId])
+    const [bot] = await db.select({ ownerId: bots.ownerId, workspaceId: bots.workspaceId }).from(bots).where(eq(bots.id, rawId))
     if (!bot?.ownerId || bot.workspaceId !== manager.workspaceId) notFound()
     id = botChatResourceId(bot.ownerId, rawId)
   }
@@ -91,11 +92,21 @@ async function isAdmin(manager: Manager, workspace: Pick<PoolClient, 'query'> = 
 
 /** The subject exists, in the same tenant, and is alive. */
 async function requireSubject(workspaceId: string, kind: AgentGrantSubject, id: string): Promise<void> {
-  const found = kind === 'bot'
-    ? await pool.query('SELECT 1 FROM bots WHERE id=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL', [id, workspaceId])
-    : kind === 'run'
-    ? await pool.query('SELECT 1 FROM agent_runs WHERE id=$1 AND "workspaceId"=$2', [id, workspaceId])
-    : await workspacePool.query('SELECT 1 FROM mikka_workspace_service_identities WHERE id=$1 AND "workspaceId"=$2 AND enabled', [id, workspaceId])
+  if (kind === 'bot') {
+    const [found] = await db.select({ id: bots.id }).from(bots)
+      .where(and(eq(bots.id, id), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
+      .limit(1)
+    if (!found) throw new InteropError('interop_invalid_request')
+    return
+  }
+  if (kind === 'run') {
+    const [found] = await db.select({ id: agentRuns.id }).from(agentRuns)
+      .where(and(eq(agentRuns.id, id), eq(agentRuns.workspaceId, workspaceId)))
+      .limit(1)
+    if (!found) throw new InteropError('interop_invalid_request')
+    return
+  }
+  const found = await workspacePool.query('SELECT 1 FROM mikka_workspace_service_identities WHERE id=$1 AND "workspaceId"=$2 AND enabled', [id, workspaceId])
   if (!found.rowCount) throw new InteropError('interop_invalid_request')
 }
 

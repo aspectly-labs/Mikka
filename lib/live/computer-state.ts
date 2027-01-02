@@ -1,20 +1,25 @@
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { bots } from '../db/schema'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterCommit, hasCommitEffect } from '../db/commit-effects'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 
+const dialect = new PgDialect()
 type Database = Pick<Pool, 'query'>
 type Target = { botId?: string; ownerId?: string; workspaceId?: string }
 
 /** Computer reads are owner-only, including in a shared workspace. Resolve
  * the persisted Bot again after COMMIT; a stale caller cannot choose a channel. */
 export async function computerLiveTargets(database: Database, workspaceDatabase: Database, target: Target) {
-  const { rows } = await database.query<{ id: string; ownerId: string; workspaceId: string }>(
-    `SELECT id,"ownerId","workspaceId" FROM bots WHERE ($1::uuid IS NULL OR id=$1)
-      AND ($2::text IS NULL OR "ownerId"=$2) AND ($3::uuid IS NULL OR "workspaceId"=$3)`,
-    [target.botId ?? null, target.ownerId ?? null, target.workspaceId ?? null],
-  )
+  const botId = target.botId ?? null
+  const ownerId = target.ownerId ?? null
+  const workspaceId = target.workspaceId ?? null
+  const stmt = dialect.sqlToQuery(sql`SELECT id,"ownerId","workspaceId" FROM ${bots} WHERE (${botId}::uuid IS NULL OR id=${botId})
+      AND (${ownerId}::text IS NULL OR "ownerId"=${ownerId}) AND (${workspaceId}::uuid IS NULL OR "workspaceId"=${workspaceId})`)
+  const { rows } = await database.query<{ id: string; ownerId: string; workspaceId: string }>(stmt.sql, stmt.params)
   if (!rows.length) return []
   const key = ({ ownerId, workspaceId }: LiveScope) => `${ownerId}:${workspaceId}`
   const groups = Map.groupBy(rows, key)

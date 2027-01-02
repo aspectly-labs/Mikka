@@ -1,9 +1,13 @@
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, bots } from '../db/schema'
 import { publishLiveTargets } from './publish'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import { coordinatorSessionScope } from './coordinator-session'
 import type { LiveScope } from './scope'
 
+const dialect = new PgDialect()
 type Database = Pick<PoolClient, 'query'>
 type Target = { scope: LiveScope; events: LiveInvalidation[] }
 
@@ -21,9 +25,9 @@ export async function botChatTargets(database: Database, workspaceDatabase: Data
 
 /** A run's state shows on its cards in its own bot's chat, for the run's owner only. */
 export async function runBotChatTargets(database: Database, workspaceDatabase: Database, runId: string): Promise<Target[]> {
-  const { rows: [run] } = await database.query<{ userId: string; botId: string | null }>(
-    `SELECT r."userId",r."botId" FROM agent_runs r JOIN bots b ON b.id=r."botId"
-     WHERE r.id=$1 AND r."workspaceId"=b."workspaceId" AND r."userId"=b."ownerId"`, [runId])
+  const stmt = dialect.sqlToQuery(sql`SELECT r."userId",r."botId" FROM ${agentRuns} r JOIN ${bots} b ON b.id=r."botId"
+     WHERE r.id=${runId} AND r."workspaceId"=b."workspaceId" AND r."userId"=b."ownerId"`)
+  const { rows: [run] } = await database.query<{ userId: string; botId: string | null }>(stmt.sql, stmt.params)
   return run?.botId ? botChatTargets(database, workspaceDatabase, run.userId, run.botId, false) : []
 }
 

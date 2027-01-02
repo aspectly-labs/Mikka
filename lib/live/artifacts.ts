@@ -1,16 +1,21 @@
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { artifacts } from '../db/schema'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterLiveCommit } from './publish'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import { liveGatewayConfig, type LiveScope } from './scope'
 
+const dialect = new PgDialect()
 type Database = Pick<PoolClient, 'query'>
 
 /** The owner ACL is preserved, on the artifact's actual tenant channel. A
  * deletion carries its previously authorized tenant, never a guessed home. */
 export async function artifactTargets(database: Database, workspaceDatabase: Database, ownerId: string, artifactId: string, deletedWorkspaceId?: string): Promise<{ scope: LiveScope; events: LiveInvalidation[] }[]> {
   if (!LIVE_ID.test(artifactId)) return []
-  const { rows: [row] } = await database.query<{ userId: string; workspaceId: string | null }>('SELECT "userId","workspaceId" FROM artifacts WHERE id=$1', [artifactId])
+  const stmt = dialect.sqlToQuery(sql`SELECT "userId","workspaceId" FROM ${artifacts} WHERE id=${artifactId}`)
+  const { rows: [row] } = await database.query<{ userId: string; workspaceId: string | null }>(stmt.sql, stmt.params)
   if (row && row.userId !== ownerId) return []
   const workspaceId = row?.workspaceId ?? (!row ? deletedWorkspaceId : undefined)
   if (!workspaceId) return []

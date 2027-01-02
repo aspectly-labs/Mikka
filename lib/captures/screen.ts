@@ -1,9 +1,12 @@
 import 'server-only'
 import type { Sandbox } from 'e2b'
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { RECORDING_MAX_SECONDS, type CaptureView } from '@mikka/protocol/capture'
 import { pool } from '@/lib/db'
+import { agentRuns } from '@/lib/db/schema'
 import * as provider from '@/lib/computer/e2b-provider'
 import { currentRecording, failRecording, finishRecording, markRecordingStarted, openRecording, recordStep, recordingSteps, runRecordings, saveCapture, withRecordingFinalization, type CaptureError, type CaptureOwner } from './store'
 
@@ -23,6 +26,16 @@ const DEFAULT_RECORDING_SECONDS = 120
 const CAPTURE_FENCE_MS = 30_000
 
 type Target = { owner: CaptureOwner; sandboxId: string; display: number }
+type ScreenTargetRow = {
+  issueId: string | null
+  botId: string
+  display: string | number
+  control: string | null
+  controlUntil: Date | string | null
+  sandboxId: string | null
+  state: string | null
+  permission: string | null
+}
 
 const unavailable: CaptureError = { error: 'unavailable', message: 'The cloud computer is unavailable; no automatic retry.' }
 const uncertain: CaptureError = { error: 'unavailable', message: 'Capture outcome is unknown; do not automatically retry.' }
@@ -33,24 +46,24 @@ export class ScreenCaptures {
 
   /** The run's Bot desktop, if this device may capture it now. */
   private async target(caller: ScreenCaller, runId: string, purpose: 'capture' | 'stop', client: PoolClient | typeof pool = pool): Promise<Target | CaptureError> {
-    const { rows } = await client.query(`SELECT r."issueId", b."botId",
+    const { rows } = await drizzle(client).execute<ScreenTargetRow>(sql`SELECT r."issueId", b."botId",
       CASE WHEN t."runId" IS NULL THEN d.display ELSE 1 END AS display,
       CASE WHEN t."runId" IS NULL THEN d.control ELSE 'agent' END AS control,
       CASE WHEN t."runId" IS NULL THEN d."controlUntil" ELSE NULL END AS "controlUntil",
       CASE WHEN t."runId" IS NULL THEN m."sandboxId" ELSE t."sandboxId" END AS "sandboxId",
       CASE WHEN t."runId" IS NULL THEN m.state ELSE t.state END AS state, p.permission
-      FROM agent_runs r
+      FROM ${agentRuns} r
       JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       LEFT JOIN thread_machines t ON t."runId"=b."runId" AND t."workspaceId"=b."workspaceId" AND t."ownerId"=b."ownerId" AND t."botId"=b."botId"
       LEFT JOIN bot_desktops d ON d."botId"=b."botId" AND d."workspaceId"=b."workspaceId" AND d."ownerId"=b."ownerId" AND t."runId" IS NULL
       LEFT JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId" AND t."runId" IS NULL
       LEFT JOIN workspace_computer_policies p ON p."workspaceId"=b."workspaceId"
-      WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."deviceId"=$4
-        AND ((t."runId" IS NOT NULL AND t."deviceId"=$4) OR (t."runId" IS NULL AND m."deviceId"=$4 AND d.display IS NOT NULL))
-        AND r.status=ANY($5::text[]) AND r."stopRequestedAt" IS NULL`, [runId, caller.userId, caller.workspaceId, caller.deviceId, LIVE])
+      WHERE r.id=${runId} AND r."userId"=${caller.userId} AND b."workspaceId"=${caller.workspaceId} AND r."deviceId"=${caller.deviceId}
+        AND ((t."runId" IS NOT NULL AND t."deviceId"=${caller.deviceId}) OR (t."runId" IS NULL AND m."deviceId"=${caller.deviceId} AND d.display IS NOT NULL))
+        AND r.status=ANY(${sql.param(LIVE)}::text[]) AND r."stopRequestedAt" IS NULL`)
     const row = rows[0]
     if (!row) return { error: 'not_found', message: 'This thread has no cloud computer.' }
-    if (row.permission === 'deny' || !row.sandboxId || !['starting', 'running'].includes(row.state)) return unavailable
+    if (row.permission === 'deny' || !row.sandboxId || !row.state || !['starting', 'running'].includes(row.state)) return unavailable
     // While the person holds the desktop, what they do on it is not the thread's evidence.
     if (purpose === 'capture' && row.control === 'user' && row.controlUntil && new Date(row.controlUntil).getTime() > this.now())
       return { error: 'conflict', message: 'The person is using this computer; try again after they hand it back.' }
@@ -79,12 +92,12 @@ export class ScreenCaptures {
       // owns the transaction; PostgreSQL releases its locks independently.
       await client.query("SET LOCAL idle_in_transaction_session_timeout = '40s'")
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${caller.workspaceId}`])
-      const locked = await client.query(`SELECT r.id FROM agent_runs r JOIN devices dev ON dev.id=r."deviceId"
-        JOIN device_tokens tok ON tok.id=$5 AND tok."userId"=r."userId" AND tok."boundDeviceId"=r."deviceId"
-          AND tok."boundWorkspaceId"=$6 AND tok."revokedAt" IS NULL AND tok."expiresAt">now()
-        WHERE r.id=$1 AND r."userId"=$2 AND r."deviceId"=$3 AND dev."ownerId"=$2 AND dev.enabled=true
-          AND r.status=ANY($4::text[]) AND r."stopRequestedAt" IS NULL AND r."leaseExpiresAt">now()
-        FOR NO KEY UPDATE OF r FOR SHARE OF dev,tok`, [runId, caller.userId, caller.deviceId, LIVE, caller.tokenId, caller.workspaceId])
+      const locked = await drizzle(client).execute(sql`SELECT r.id FROM ${agentRuns} r JOIN devices dev ON dev.id=r."deviceId"
+        JOIN device_tokens tok ON tok.id=${caller.tokenId} AND tok."userId"=r."userId" AND tok."boundDeviceId"=r."deviceId"
+          AND tok."boundWorkspaceId"=${caller.workspaceId} AND tok."revokedAt" IS NULL AND tok."expiresAt">now()
+        WHERE r.id=${runId} AND r."userId"=${caller.userId} AND r."deviceId"=${caller.deviceId} AND dev."ownerId"=${caller.userId} AND dev.enabled=true
+          AND r.status=ANY(${sql.param(LIVE)}::text[]) AND r."stopRequestedAt" IS NULL AND r."leaseExpiresAt">now()
+        FOR NO KEY UPDATE OF r FOR SHARE OF dev,tok`)
       if (!locked.rowCount) { await client.query('COMMIT'); return { error: 'not_found', message: 'This thread has no live cloud computer lease.' } }
       const deadline = new Promise<never>((_, reject) => {
         cancel = () => { controller.abort(); reject(new Error('capture cancelled')) }

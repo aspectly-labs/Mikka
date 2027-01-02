@@ -119,13 +119,14 @@ const remoteFullName = (remoteUrl: string) => remoteUrl.trim().replace(/^(?:http
 
 /** The repositories of the person's threads in this task's team workspace (or, for a personal task, all of theirs). */
 const taskContext: RepositoryContextSource = async (userId, issueId) => {
-  const [{ pool }, { workspacePool }] = await Promise.all([import('@/lib/db'), import('@/lib/workspace-db')])
+  const [{ db }, { workspacePool }, { agentRuns }, { sql }] = await Promise.all([
+    import('@/lib/db'), import('@/lib/workspace-db'), import('@/lib/db/schema'), import('drizzle-orm'),
+  ])
   const team = (await workspacePool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM mikka_team_issues WHERE "issueId"=$1', [issueId])).rows[0]
   const siblings = team ? (await workspacePool.query<{ issueId: string }>('SELECT "issueId" FROM mikka_team_issues WHERE "workspaceId"=$1', [team.workspaceId])).rows.map(row => row.issueId) : null
-  const runs = 'SELECT DISTINCT d."remoteUrl" FROM agent_runs r JOIN device_repos d ON d.id=r."deviceRepoId" WHERE r."userId"=$1 AND d."remoteUrl" IS NOT NULL'
-  const { rows } = siblings
-    ? await pool.query<{ remoteUrl: string }>(`${runs} AND r."issueId"=ANY($2::uuid[]) LIMIT 200`, [userId, siblings])
-    : await pool.query<{ remoteUrl: string }>(`${runs} LIMIT 200`, [userId])
+  const issueFilter = siblings ? sql` AND r."issueId"=ANY(${sql.param(siblings)}::uuid[])` : sql``
+  const { rows } = await db.execute<{ remoteUrl: string }>(sql`SELECT DISTINCT d."remoteUrl" FROM ${agentRuns} r JOIN device_repos d ON d.id=r."deviceRepoId"
+    WHERE r."userId"=${userId} AND d."remoteUrl" IS NOT NULL${issueFilter} LIMIT 200`)
   return { used: rows.map(row => remoteFullName(row.remoteUrl)) }
 }
 

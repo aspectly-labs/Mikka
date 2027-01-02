@@ -99,10 +99,16 @@ function agentTextFromChunks(chunks: readonly Record<string, unknown>[], limit =
 export async function readThreadMessages(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[] }> {
   const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
   const runIds = chain.attempts.map(attempt => attempt.runId)
-  const [{ rows: reports }, { rows: messages }, { rows: chunks }] = await Promise.all([
-    pool.query<{ id: string; summary: string | null }>(`SELECT id, report->>'summary' AS summary FROM agent_runs WHERE id=ANY($1::uuid[])`, [runIds]),
-    pool.query<{ runId: string; text: string; createdAt: Date }>(`SELECT "runId",text,"createdAt" FROM run_messages
-      WHERE "runId"=ANY($1::uuid[]) ORDER BY "createdAt" DESC LIMIT $2`, [runIds, MESSAGE_LIMIT]),
+  const [reports, messages, { rows: chunks }] = await Promise.all([
+    runIds.length
+      ? db.select({ id: agentRuns.id, summary: sql<string | null>`${agentRuns.report}->>'summary'` })
+        .from(agentRuns).where(inArray(agentRuns.id, runIds))
+      : [],
+    runIds.length
+      ? db.select({ runId: runMessages.runId, text: runMessages.text, createdAt: runMessages.createdAt })
+        .from(runMessages).where(inArray(runMessages.runId, runIds))
+        .orderBy(desc(runMessages.createdAt)).limit(MESSAGE_LIMIT)
+      : [],
     // The newest chunks of each attempt, bounded per run.
     pool.query<{ runId: string; chunk: Record<string, unknown> }>(`SELECT c."runId",c.chunk FROM unnest($1::uuid[]) AS r(id)
       CROSS JOIN LATERAL (SELECT "runId",chunk,seq FROM run_chunks WHERE "runId"=r.id ORDER BY seq DESC LIMIT 400) c

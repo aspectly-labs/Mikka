@@ -17,7 +17,7 @@ import { workerModelDispatchFromTarget, type WorkerDefinitionSnapshot, type Work
 import { issueVisibility } from '@/lib/issue-visibility'
 import { createHash } from 'node:crypto'
 import { assertNativeToolScope, type NativeToolScope } from './tool-scope'
-import { and, asc, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
 import type { TaskThreadRun } from '@/lib/thread-dispatch'
 import { actAs } from '@/lib/acting-user'
@@ -30,7 +30,7 @@ import * as store from '@/lib/coordinator/store'
 import { db, pool } from '@/lib/db'
 import { webSearch } from '@/lib/search'
 import { withCoordinatorWebSearchTiming } from '@/lib/coordinator/tool-boundary-timing'
-import { issueMembers, issues } from '@/lib/db/schema'
+import { bots, issueMembers, issues } from '@/lib/db/schema'
 import { type ApprovalActionName, type ComposioActionName } from '@/lib/composio-actions'
 import { runComposioAction } from '@/lib/composio'
 import { writeAccountAction } from '@/lib/pending-action-store'
@@ -526,9 +526,9 @@ export async function listComputerBots(userId: string, scope?: NativeToolScope) 
   await assertNativeToolScope(userId, scope)
   if (!cloudComputerRunsEnabled()) return { error: 'cloudComputerUnavailable' }
   const { authorizeSubscriptionWorkspace } = await import('@/lib/subscription-runtime')
-  const { rows } = await pool.query(`SELECT b.id,b.name,b."workspaceId",coalesce(array_agg(r.harness) FILTER (WHERE r.harness IS NOT NULL),'{}') AS harnesses
-    FROM bots b LEFT JOIN bot_cloud_runtimes r ON r."botId"=b.id AND r."ownerId"=b."ownerId" AND r."workspaceId"=b."workspaceId"
-    WHERE b."ownerId"=$1 GROUP BY b.id ORDER BY b."createdAt",b.id LIMIT 50`, [userId])
+  const { rows } = await db.execute<{ id: string; name: string; workspaceId: string; harnesses: string[] }>(sql`SELECT b.id,b.name,b."workspaceId",coalesce(array_agg(r.harness) FILTER (WHERE r.harness IS NOT NULL),'{}') AS harnesses
+    FROM ${bots} b LEFT JOIN bot_cloud_runtimes r ON r."botId"=b.id AND r."ownerId"=b."ownerId" AND r."workspaceId"=b."workspaceId"
+    WHERE b."ownerId"=${userId} GROUP BY b.id ORDER BY b."createdAt",b.id LIMIT 50`)
   const visible = await Promise.all(rows.map(async row => {
     try { await authorizeSubscriptionWorkspace(userId, row.workspaceId); return { id: row.id, name: row.name, harnesses: row.harnesses } }
     catch { return null }
@@ -546,8 +546,8 @@ export async function dispatchComputerThread(userId: string, input: WorkRequest 
   if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) return { error: 'factoryLifecycleUnavailable' as const }
   if (!cloudComputerRunsEnabled() || !toolCallId || toolCallId.length > 200) return { error: 'cloudComputerUnavailable' as const }
   const { brief, ...request } = input
-  const bot = (await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL', [request.botId, userId])).rows[0]
-  if (!bot) return { error: 'cloudComputerUnavailable' as const }
+  const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots).where(and(eq(bots.id, request.botId), eq(bots.ownerId, userId), isNull(bots.archivedAt)))
+  if (!bot?.workspaceId) return { error: 'cloudComputerUnavailable' as const }
   try { await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, bot.workspaceId) } catch { return { error: 'cloudComputerUnavailable' as const } }
   if (!await issueForUser(userId, request.issueId)) return { error: 'issueNotFound' as const }
   const selection = await asToolResult(async () => (await import('@/lib/factory/profile-request')).requestedTaskSelection(pool,
@@ -622,12 +622,12 @@ export async function dispatchComputerTask(userId: string, input: { command?: Ta
   await assertNativeToolScope(userId, scope)
   if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) return { error: 'factoryLifecycleUnavailable' as const }
   if (!cloudComputerRunsEnabled() || !toolCallId || toolCallId.length > 200) return { error: 'cloudComputerUnavailable' }
-  const target = (await pool.query<{ workspaceId: string; agentId: string; repoId: string; deviceId: string }>(`SELECT b."workspaceId",r."agentId",r."repoId",a."deviceId" FROM bots b
+  const target = (await db.execute<{ workspaceId: string; agentId: string; repoId: string; deviceId: string }>(sql`SELECT b."workspaceId",r."agentId",r."repoId",a."deviceId" FROM ${bots} b
     JOIN bot_cloud_runtimes r ON r."botId"=b.id AND r."ownerId"=b."ownerId" AND r."workspaceId"=b."workspaceId"
     JOIN agents a ON a.id=r."agentId" AND a."userId"=b."ownerId" AND a.harness=r.harness
     JOIN devices d ON d.id=a."deviceId" AND d."ownerId"=b."ownerId" AND d.kind='cloud' AND d.enabled=true
     JOIN cloud_machines m ON m."deviceId"=d.id AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId"
-    WHERE b.id=$1 AND b."ownerId"=$2 AND b."archivedAt" IS NULL AND r.harness=$3`, [input.botId, userId, input.harness])).rows[0]
+    WHERE b.id=${input.botId} AND b."ownerId"=${userId} AND b."archivedAt" IS NULL AND r.harness=${input.harness}`)).rows[0]
   if (!target) return { error: 'cloudComputerUnavailable' }
   const { timedPhase } = await import('@/lib/dispatch-timing')
   try { await timedPhase('authorizeSubscriptionWorkspace', async () => (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, target.workspaceId)) } catch { return { error: 'cloudComputerUnavailable' } }
@@ -690,11 +690,11 @@ export async function wakeComputerBot(userId: string, input: { botId: string }, 
   'use step'
   await assertNativeToolScope(userId, scope)
   if (!cloudComputerRunsEnabled()) return { error: 'cloudComputerUnavailable' }
-  const bot = (await pool.query('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2', [input.botId, userId])).rows[0]
-  if (!bot) return { error: 'cloudComputerUnavailable' }
+  const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots).where(and(eq(bots.id, input.botId), eq(bots.ownerId, userId)))
+  if (!bot?.workspaceId) return { error: 'cloudComputerUnavailable' }
   try {
     await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, bot.workspaceId)
-    const actor = { userId, workspaceId: bot.workspaceId as string }
+    const actor = { userId, workspaceId: bot.workspaceId }
     await new ComputerStore(pool).operate(actor, input.botId, 'wake')
     await (await import('@/lib/computer/wake-worker')).ensureCloudBotWorker(pool, actor, input.botId)
     // Worker installation is not evidence that any model credential is bound
@@ -707,8 +707,8 @@ export async function listBotSubscriptions(userId: string, input: { botId: strin
   'use step'
   await assertNativeToolScope(userId, scope)
   if (!cloudComputerRunsEnabled()) return { error: 'cloudComputerUnavailable' }
-  const bot = (await pool.query('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2', [input.botId, userId])).rows[0]
-  if (!bot) return { error: 'cloudComputerUnavailable' }
+  const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots).where(and(eq(bots.id, input.botId), eq(bots.ownerId, userId)))
+  if (!bot?.workspaceId) return { error: 'cloudComputerUnavailable' }
   try { await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, bot.workspaceId) } catch { return { error: 'cloudComputerUnavailable' } }
   // The owner's subscriptions from any workspace: their own always work for their own bots (decision 2026-11-01-2240).
   const rows = (await pool.query(`SELECT id,provider,epoch FROM byos_connections WHERE "ownerId"=$1 AND state='connected' AND paused=false ORDER BY "createdAt",id LIMIT 50`, [userId])).rows
@@ -815,15 +815,15 @@ export async function startWebSubagent(userId: string, input: { botId: string; t
   'use step'
   await assertNativeToolScope(userId, scope)
   if (!toolCallId || toolCallId.length > 200) return { error: 'browserUnavailable' }
-  const bot = (await pool.query('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2', [input.botId, userId])).rows[0]
-  if (!bot) return { error: 'botUnavailable' }
+  const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots).where(and(eq(bots.id, input.botId), eq(bots.ownerId, userId)))
+  if (!bot?.workspaceId) return { error: 'botUnavailable' }
   await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, bot.workspaceId)
   const { SubagentStore } = await import('@/lib/cloud-computer/subagents')
   const { start } = await import('workflow/api')
   const { webSubagentWorkflow } = await import('@/workflows/subagent/workflow')
   const digest = createHash('sha256').update(JSON.stringify(input.suggestionId ? ['suggestion-web', userId, input.suggestionId] : ['web-subagent', userId, input.botId, toolCallId])).digest('hex')
   const id = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
-  const actor = { userId, workspaceId: bot.workspaceId as string }
+  const actor = { userId, workspaceId: bot.workspaceId }
   if (input.suggestionId) {
     const suggestion = await pool.query('SELECT 1 FROM suggestion_executions WHERE "suggestionId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND ("botId" IS NULL OR "botId"=$4)', [input.suggestionId, userId, actor.workspaceId, input.botId])
     if (!suggestion.rowCount) return { error: 'suggestionUnavailable' }

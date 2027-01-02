@@ -1,5 +1,7 @@
 import 'server-only'
-import { pool } from '@/lib/db'
+import { and, eq, isNull } from 'drizzle-orm'
+import { db } from '@/lib/db'
+import { bots } from '@/lib/db/schema'
 import { workspacePool } from '@/lib/workspace-db'
 import { ActionFailureError } from '@/lib/action-error'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
@@ -11,7 +13,8 @@ type IssueTeamChoice =
 
 /** Host Bot identity is the tenant authority, independently of Team grouping. */
 export async function coordinatorTaskWorkspace(userId: string, botId: string) {
-  const bot = (await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL', [botId, userId])).rows[0]
+  const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots)
+    .where(and(eq(bots.id, botId), eq(bots.ownerId, userId), isNull(bots.archivedAt)))
   if (!bot?.workspaceId) throw new ActionFailureError('workspaceAccessDenied')
   return requireTaskWorkspace(userId, bot.workspaceId)
 }
@@ -25,8 +28,9 @@ export async function coordinatorTaskWorkspace(userId: string, botId: string) {
  * workspace still determines the task's tenant.
  */
 export async function coordinatorIssueTeam(userId: string, botId: string, requestedTeamId?: string): Promise<IssueTeamChoice> {
-  const bot = (await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL', [botId, userId])).rows[0]
-  if (!bot) throw new ActionFailureError('workspaceAccessDenied')
+  const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots)
+    .where(and(eq(bots.id, botId), eq(bots.ownerId, userId), isNull(bots.archivedAt)))
+  if (!bot?.workspaceId) throw new ActionFailureError('workspaceAccessDenied')
   await requireTaskWorkspace(userId, bot.workspaceId)
   const { rows } = await workspacePool.query<{ id: string; name: string; isMember: boolean }>(`SELECT t.id,t.name,EXISTS (SELECT 1 FROM mikka_team_members tm WHERE tm."teamId"=t.id AND tm."userId"=$2) AS "isMember"
     FROM mikka_teams t

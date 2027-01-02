@@ -19,10 +19,12 @@ const source: GitHubContextSource = {
   used: usedRepositoriesForBot,
 }
 export async function usedRepositoriesForBot(userId: string, botId: string): Promise<readonly string[]> {
-  const { pool } = await import('@/lib/db')
-  const { rows } = await pool.query<{ remoteUrl: string }>(`SELECT DISTINCT d."remoteUrl" FROM agent_runs r JOIN device_repos d ON d.id=r."deviceRepoId"
-    JOIN bots b ON b.id=r."botId" WHERE r."userId"=$1 AND d."remoteUrl" IS NOT NULL
-      AND b."workspaceId"=(SELECT "workspaceId" FROM bots WHERE id=$2 AND "ownerId"=$1) LIMIT 200`, [userId, botId])
+  const [{ db }, { agentRuns, bots }, { sql }] = await Promise.all([
+    import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm'),
+  ])
+  const { rows } = await db.execute<{ remoteUrl: string }>(sql`SELECT DISTINCT d."remoteUrl" FROM ${agentRuns} r JOIN device_repos d ON d.id=r."deviceRepoId"
+    JOIN ${bots} b ON b.id=r."botId" WHERE r."userId"=${userId} AND d."remoteUrl" IS NOT NULL
+      AND b."workspaceId"=(SELECT "workspaceId" FROM ${bots} WHERE id=${botId} AND "ownerId"=${userId}) LIMIT 200`)
   return rows.map(row => row.remoteUrl.trim().replace(/^(?:https:\/\/|git@)github\.com[/:]/i, '').replace(/\.git$/i, '').replace(/\/+$/, ''))
 }
 

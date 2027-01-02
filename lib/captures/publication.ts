@@ -1,15 +1,18 @@
 import { publicationCandidate } from '../tenant-data/factory-publication'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { CAPTURE_MAX_BYTES } from '@mikka/protocol/capture'
 import { runVisualEvidence } from '@mikka/protocol/run'
 import { withBasePath } from '../base-path'
+import { runCaptures, runCaptureShares } from '../db/schema'
 import { factoryEventId } from '../factory/event-id'
 import { completedRecoveryEvidence } from '../factory/completion-recovery'
 import { PublicationError } from '../run-publication-result'
 import { publicationEvidenceDigest, publicCaptureToken, validPublicationEvidence, type PublicationEvidence, type PublicCapture } from './publication-contract'
 
-type Query = Pick<PoolClient, 'query'>
+type Query = Pool | PoolClient
 type Identity = { userId: string; issueId: string; runId: string; sha: string }
 type Current = Identity & { taskId: string; candidateId: string; visualEvidence: unknown }
 type Capture = { id: string; kind: 'image' | 'video'; contentType: PublicCapture['contentType']; size: number; durationMs: number | null; sha256: string }
@@ -45,15 +48,16 @@ async function validateReceipt(tx: Query, receipt: PublicationEvidence, current:
   const report = runVisualEvidence.safeParse(current.visualEvidence)
   const declared = report.success ? report.data : []
   if (declared.length !== receipt.captures.length || declared.some(ref => !receipt.captures.some(capture => capture.captureId === ref.captureId))) throw rejected()
+  const txDb = drizzle(tx)
+  const lockClause = lock ? sql`FOR SHARE OF c,s` : sql``
   for (const capture of receipt.captures) {
     const token = publicCaptureToken(capture.url)
     if (!token) throw rejected()
-    const { rows } = await tx.query(`SELECT c.id FROM run_captures c
-      JOIN run_capture_shares s ON s."captureId"=c.id AND s."createdBy"=$3 AND s."tokenHash"=$4 AND s."revokedAt" IS NULL
-      WHERE c.id=$1 AND c."runId"=$2 AND c."userId"=$3 AND c.status='ready' AND (c."issueId" IS NULL OR c."issueId"=$10)
-        AND c.kind=$5 AND c."contentType"=$6 AND c.sha256=$7 AND c.size=$8
-        AND c."durationMs" IS NOT DISTINCT FROM $9 ${lock ? 'FOR SHARE OF c,s' : ''}`,
-    [capture.captureId, receipt.runId, receipt.userId, hashToken(token), capture.kind, capture.contentType, capture.sha256, capture.size, capture.durationMs, receipt.issueId])
+    const { rows } = await txDb.execute(sql`SELECT c.id FROM ${runCaptures} c
+      JOIN ${runCaptureShares} s ON s."captureId"=c.id AND s."createdBy"=${receipt.userId} AND s."tokenHash"=${hashToken(token)} AND s."revokedAt" IS NULL
+      WHERE c.id=${capture.captureId} AND c."runId"=${receipt.runId} AND c."userId"=${receipt.userId} AND c.status='ready' AND (c."issueId" IS NULL OR c."issueId"=${receipt.issueId})
+        AND c.kind=${capture.kind} AND c."contentType"=${capture.contentType} AND c.sha256=${capture.sha256} AND c.size=${capture.size}
+        AND c."durationMs" IS NOT DISTINCT FROM ${capture.durationMs} ${lockClause}`)
     if (rows.length !== 1) throw rejected()
   }
 }
@@ -79,9 +83,8 @@ export async function prepareFactoryPublicationEvidence(pool: Pick<Pool, 'connec
     const declarations = parsed.success ? parsed.data : []
     if (!origin || !declarations.length || new Set(declarations.map(ref => ref.captureId)).size !== declarations.length) throw rejected()
     const captureIds = declarations.map(ref => ref.captureId).sort()
-    const { rows } = await tx.query<Capture>(`SELECT id,kind,"contentType",size,"durationMs",sha256 FROM run_captures
-      WHERE id=ANY($1::uuid[]) AND "runId"=$2 AND "userId"=$3 AND ("issueId" IS NULL OR "issueId"=$4) AND status='ready' ORDER BY id FOR SHARE`,
-    [captureIds, identity.runId, identity.userId, identity.issueId])
+    const { rows } = await drizzle(tx).execute<Capture>(sql`SELECT id,kind,"contentType",size,"durationMs",sha256 FROM ${runCaptures}
+      WHERE id=ANY(${sql.param(captureIds)}::uuid[]) AND "runId"=${identity.runId} AND "userId"=${identity.userId} AND ("issueId" IS NULL OR "issueId"=${identity.issueId}) AND status='ready' ORDER BY id FOR SHARE`)
     if (rows.length !== captureIds.length) throw rejected()
     const captures: PublicCapture[] = []
     for (const row of rows) {

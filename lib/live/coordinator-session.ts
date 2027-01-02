@@ -1,15 +1,18 @@
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { bots } from '../db/schema'
 import { publishLiveTargets } from './publish'
 import type { LiveScope } from './scope'
 
+const dialect = new PgDialect()
 type Database = Pick<PoolClient, 'query'>
 
 /** The authenticated actor owns this persisted Bot; the browser's active
  * workspace and the member who triggered a reply cannot choose its channel. */
 export async function coordinatorSessionScope(database: Database, workspaceDatabase: Database, ownerId: string, botId: string): Promise<LiveScope | null> {
-  const { rows: [bot] } = await database.query<{ workspaceId: string }>(
-    'SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2', [botId, ownerId],
-  )
+  const stmt = dialect.sqlToQuery(sql`SELECT "workspaceId" FROM ${bots} WHERE id=${botId} AND "ownerId"=${ownerId}`)
+  const { rows: [bot] } = await database.query<{ workspaceId: string }>(stmt.sql, stmt.params)
   if (!bot) return null
   const member = await workspaceDatabase.query(
     `SELECT 1 FROM mikka_workspace_members m JOIN mikka_workspaces w ON w.id=m."workspaceId"

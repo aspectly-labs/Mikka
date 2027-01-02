@@ -11,7 +11,7 @@ import { issueVisibility, type IssueReader } from '@/lib/issue-visibility'
 import 'server-only'
 import { taskReviewSummaries } from '../coding-workspace/task-review/summaries'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableName, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { ModelMessage } from 'ai'
 import { db, pool } from '@/lib/db'
 import { agentRuns, coordinatorEvents, coordinatorMessages, coordinatorSessions, issues, runChunks } from '@/lib/db/schema'
@@ -129,8 +129,8 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
   const ownIds = runs.filter(row => row.agentId).map(row => row.id)
   // The prompt and tool count belong to the same authorized owner runs. One
   // bounded projection avoids opening a third APP connection beside tasks.
-  const ownedRuns = ownIds.length ? await db.select({ id: agentRuns.id, prompt: threadNamePrompt, title: agentRuns.title, facts: sql<unknown>`${sql.raw(SUBAGENT_FACTS_SQL('agent_runs'))}`,
-    steps: sql<number>`(select count(*) from ${runChunks} c where c."runId" = agent_runs.id
+  const ownedRuns = ownIds.length ? await db.select({ id: agentRuns.id, prompt: threadNamePrompt, title: agentRuns.title, facts: sql<unknown>`${sql.raw(SUBAGENT_FACTS_SQL(getTableName(agentRuns)))}`,
+    steps: sql<number>`(select count(*) from ${runChunks} c where c."runId" = ${agentRuns}."id"
       and c.chunk->>'type' = 'tool-input-available')`.mapWith(Number),
   }).from(agentRuns).where(and(inArray(agentRuns.id, ownIds), eq(agentRuns.userId, userId))) : []
   const prompts = new Map(ownedRuns.map(row => [row.id, row.prompt]))

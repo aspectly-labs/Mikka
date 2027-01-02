@@ -1,12 +1,15 @@
 import { botGroups, groupParticipants } from './groups'
 import type { PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, bots, issues } from '../db/schema'
 import type { workspaceDb } from '../workspace-db'
 import { runtimeEnv } from '@/lib/env/server'
 import { liveIdKey, publishLiveTargets, type Target } from './publish'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import { ownerLiveScopes } from './owner-scope'
 
+const dialect = new PgDialect()
 type Database = Pick<PoolClient, 'query'>
 export type OwnerListKind = 'thread_list' | 'task_run_list' | 'bot_chat_list' | 'device_list'
 export type WorkspaceListKind = 'issue_list' | 'bot_list' | 'group_list' | 'workspace_settings' | 'schedule_list'
@@ -38,10 +41,12 @@ type IssueScope = { workspaceId: string | null }
 export async function issueListTargets(
   database: Database, workspaceDatabase: Database, issueId: string, titleChanged = false, previous: readonly LiveScope[] = [],
 ): Promise<Target[]> {
-  const { rows: [issue] } = await database.query<IssueScope>(`SELECT id,"userId",scope,"workspaceId" FROM issues WHERE id=$1 AND "ownershipState"='bound'`, [issueId])
+  const issueStmt = dialect.sqlToQuery(sql`SELECT id,"userId",scope,"workspaceId" FROM ${issues} WHERE id=${issueId} AND "ownershipState"='bound'`)
+  const { rows: [issue] } = await database.query<IssueScope>(issueStmt.sql, issueStmt.params)
   // Read run owners before checking membership so both lists use the same fresh audience.
+  const ownersStmt = dialect.sqlToQuery(sql`SELECT DISTINCT "userId" FROM ${agentRuns} WHERE "issueId"=${issueId}`)
   const { rows: owners } = titleChanged && issue?.workspaceId
-    ? await database.query<{ userId: string }>('SELECT DISTINCT "userId" FROM agent_runs WHERE "issueId"=$1', [issueId])
+    ? await database.query<{ userId: string }>(ownersStmt.sql, ownersStmt.params)
     : { rows: [] }
   const runOwners = new Set(owners.map(owner => owner.userId))
   const scopes = issue?.workspaceId ? await workspaceScopes(workspaceDatabase, issue.workspaceId) : []
@@ -91,9 +96,8 @@ function changed(executor: object, key: string, resolve: Resolve) {
  * A reply preview changes threads only; it cannot refresh every board card. */
 export async function runListChanged(executor: object, runId: string, previewOnly = false) {
   await changed(executor, `run:${runId}:${previewOnly ? 'reply' : 'state'}`, async (database, workspace) => {
-    const { rows: [run] } = await database.query<{ userId: string; issueId: string | null }>(
-      'SELECT "userId","issueId" FROM agent_runs WHERE id=$1', [runId],
-    )
+    const runStmt = dialect.sqlToQuery(sql`SELECT "userId","issueId" FROM ${agentRuns} WHERE id=${runId}`)
+    const { rows: [run] } = await database.query<{ userId: string; issueId: string | null }>(runStmt.sql, runStmt.params)
     if (!run) return []
     const { threadLiveReferences } = await import('./panels')
     const [reference] = await threadLiveReferences(database, workspace, [runId], run.userId)
@@ -109,7 +113,8 @@ export const issueListChanged = async (executor: object, issueId: string, titleC
   await changed(executor, `issue:${issueId}:${titleChanged ? 'title' : 'content'}`, (db, workspace) => issueListTargets(db, workspace, issueId, titleChanged))
 }
 export const botListChanged = (executor: object, botId: string) => changed(executor, `bot:${botId}`, async (db, workspace) => {
-  const { rows: [bot] } = await db.query<LiveScope>('SELECT "ownerId","workspaceId" FROM bots WHERE id=$1', [botId])
+  const botStmt = dialect.sqlToQuery(sql`SELECT "ownerId","workspaceId" FROM ${bots} WHERE id=${botId}`)
+  const { rows: [bot] } = await db.query<LiveScope>(botStmt.sql, botStmt.params)
   return bot ? botListTargets(workspace, bot) : []
 })
 /** A deleted bot has no row to read its scope from: the same lists as botListChanged, from its owner and workspace. */
@@ -145,7 +150,8 @@ export const workspaceListChanged = (executor: object, workspaceId: string, kind
  * list. Refresh only the owner's actual issue scopes, with no issue IDs on the
  * wire, when that persisted display metadata changes. */
 export const ownerIssueListsChanged = (executor: object, ownerId: string) => changed(executor, `owner-issues:${ownerId}`, async (database, workspace) => {
-  const { rows: tasks } = await database.query<{ workspaceId: string }>(`SELECT DISTINCT "workspaceId" FROM issues WHERE "userId"=$1 AND "ownershipState"='bound'`, [ownerId])
+  const tasksStmt = dialect.sqlToQuery(sql`SELECT DISTINCT "workspaceId" FROM ${issues} WHERE "userId"=${ownerId} AND "ownershipState"='bound'`)
+  const { rows: tasks } = await database.query<{ workspaceId: string }>(tasksStmt.sql, tasksStmt.params)
   const { rows: scopes } = tasks.length ? await workspace.query<LiveScope>(`SELECT DISTINCT m."userId" AS "ownerId",w.id AS "workspaceId"
     FROM mikka_workspaces w
     JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m.status='active'
