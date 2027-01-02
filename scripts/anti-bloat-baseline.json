@@ -7,16 +7,10 @@
   },
   "summary": {
     "filesScanned": 2262,
-    "totalProductionLines": 203375
+    "totalProductionLines": 203074
   },
-  "fileLines": {
-    "lib/db/schema.ts": 1733
-  },
-  "functionLines": {
-    "lib/mcp/reply-wait.ts::waitForReply": 166,
-    "lib/model-dispatch.ts::resolveModelDispatch": 126,
-    "lib/slack/eve-channel.ts::createMikkaSlackChannel": 224
-  },
+  "fileLines": {},
+  "functionLines": {},
   "functionNesting": {},
   "silentCatches": {},
   "boundaryFallbacks": {},
