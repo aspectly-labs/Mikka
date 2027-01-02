@@ -62,7 +62,8 @@ export default defineHandler(async event => {
     finally { span.end(); }
   });
   await provider?.forceFlush();
-  return { providerStarted: Boolean(provider), pgWrapped: pg.Client.prototype.query.__wrapped === true, parentId, queryFailed, version: ${version}, workerId: threadId };
+  const keepAliveTimeout = event.req.runtime?.node?.req?.socket?.server?.keepAliveTimeout;
+  return { providerStarted: Boolean(provider), pgWrapped: pg.Client.prototype.query.__wrapped === true, parentId, queryFailed, keepAliveTimeout, version: ${version}, workerId: threadId };
 });\n`
   await writeFile(route, routeSource(1), { mode: 0o600 })
   let nitro, worker
@@ -100,6 +101,7 @@ export default defineHandler(async event => {
       assert.equal(result.providerStarted, true)
       assert.equal(result.pgWrapped, true)
       assert.equal(result.queryFailed, true)
+      assert.equal(result.keepAliveTimeout, 0)
       assert.equal(result.version, version)
       assert.notEqual(result.workerId, previousWorker)
       previousWorker = result.workerId
