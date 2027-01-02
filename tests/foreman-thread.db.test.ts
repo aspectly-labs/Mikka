@@ -717,31 +717,39 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
     assert.deepEqual(await complete(oldest, 'answer', 'Back in the workspace'), { accepted: true })
   })
 
-  await t.test('disabling a local device cancels in-flight Foreman turns so re-enabling on the same connection never stalls', async () => {
-    const { setOwnedDeviceEnabled } = await import('../lib/device-removal')
-    const interrupted = await startFactoryThread(owner, {
-      ...submission,
-      requestId: randomUUID(),
-      foremanModel: { id: otherModel },
-      message: 'Interrupted by disable',
+  const { setOwnedDeviceEnabled } = await import('../lib/device-removal')
+  const { writeDevicePolicy } = await import('../lib/settings/device-policy')
+  const switches = {
+    owner: (enabled: boolean) => setOwnedDeviceEnabled(p.id, deviceId, enabled),
+    policy: (schedulingEnabled: boolean) => writeDevicePolicy({ userId: p.id }, deviceId, { schedulingEnabled }),
+  }
+  for (const [source, setEnabled] of Object.entries(switches)) {
+    await t.test(`disabling via ${source} cancels in-flight Foreman turns without replay on re-enable`, async () => {
+      const interrupted = await startFactoryThread(owner, {
+        ...submission,
+        requestId: randomUUID(),
+        foremanModel: { id: otherModel },
+        message: 'Interrupted by disable',
+      })
+      const active = await readCommand()
+      assert.ok(active && active.threadId === interrupted.threadId)
+      await setEnabled(false)
+      assert.equal(await readCommand(), null)
+      assert.deepEqual(await complete(active, 'answer', 'Late after disable'), { accepted: false })
+      await setEnabled(true)
+      assert.equal(await readCommand(), null)
+      assert.deepEqual(await complete(active, 'answer', 'Late after re-enable'), { accepted: false })
+      const { rows: [cancelledTurn] } = await pool.query('SELECT outcome FROM factory_thread_turns WHERE attempt_id=$1', [active.attemptId])
+      assert.equal(cancelledTurn.outcome, 'cancelled')
+      const resumed = await startFactoryThread(owner, {
+        ...submission,
+        requestId: randomUUID(),
+        foremanModel: { id: otherModel },
+        message: 'After re-enable',
+      })
+      const next = await readCommand()
+      assert.ok(next && next.threadId === resumed.threadId && next.attemptId !== active.attemptId)
+      assert.deepEqual(await complete(next, 'answer', 'Ready again'), { accepted: true })
     })
-    const active = await readCommand()
-    assert.ok(active && active.threadId === interrupted.threadId)
-    await setOwnedDeviceEnabled(p.id, deviceId, false)
-    assert.equal(await readCommand(), null)
-    assert.deepEqual(await complete(active, 'answer', 'Late after disable'), { accepted: false })
-    const { rows: [cancelledTurn] } = await pool.query('SELECT outcome FROM factory_thread_turns WHERE attempt_id=$1', [active.attemptId])
-    assert.equal(cancelledTurn.outcome, 'cancelled')
-    await setOwnedDeviceEnabled(p.id, deviceId, true)
-    assert.equal(await readCommand(), null)
-    const resumed = await startFactoryThread(owner, {
-      ...submission,
-      requestId: randomUUID(),
-      foremanModel: { id: otherModel },
-      message: 'After re-enable',
-    })
-    const next = await readCommand()
-    assert.ok(next && next.threadId === resumed.threadId && next.attemptId !== active.attemptId)
-    assert.deepEqual(await complete(next, 'answer', 'Ready again'), { accepted: true })
-  })
+  }
 })
