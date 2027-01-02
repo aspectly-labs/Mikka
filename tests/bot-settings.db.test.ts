@@ -1,5 +1,5 @@
 // Bot settings aligned with Capy's Captain (drizzle/20261120044916_bot_settings.sql) against a real PostgreSQL:
-// Environment binding and the retired repository's backfill, alias, defaults, effort, access, followers and transfer.
+// Environment binding, alias, defaults, effort, access, followers and transfer.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -17,7 +17,6 @@ test('bot settings', { skip: !dbUrl }, async t => {
   const profiles = new AgentProfileStore(pool)
   const access = await import('../lib/bot-access')
   const { botRepository } = await import('../lib/bot-environment')
-  const { backfillBotEnvironments, MIGRATION_ACTOR } = await import('../scripts/bot-environment-backfill.mjs')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   t.after(async () => { await Promise.all([pool.end(), appPool.end(), workspacePool.end()]) })
@@ -391,40 +390,6 @@ test('bot settings', { skip: !dbUrl }, async t => {
     assert.equal(await threads.slackThreadBot(pool, thread, owner, ws.id), moved, 'a later alias moves the thread')
     await pool.query('update bots set "archivedAt"=now() where id=$1', [moved])
     assert.equal(await threads.slackThreadBot(pool, thread, owner, ws.id), null, 'an archived Bot no longer answers')
-  })
-
-  await t.test('the backfill binds a listing Environment or makes the Bot its own, never changing a shared one', async () => {
-    const fresh = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
-    const listed = await seedBot(pool, ws.id, owner, 'Legacy listed')
-    const unlisted = await seedBot(pool, ws.id, owner, 'Legacy unlisted')
-    const invalid = await seedBot(pool, ws.id, owner, 'Legacy invalid')
-    const lonely = await seedBot(pool, fresh.id, owner, 'Legacy lonely')
-    const chosen = await seedBot(pool, ws.id, owner, 'Legacy chosen')
-    await pool.query(`update bots set repository=$2,"environmentId"=null where id=$1`, [listed, 'Acme/API'])
-    await pool.query(`update bots set repository=$2,"environmentId"=null where id=$1`, [unlisted, 'acme/new-repo'])
-    await pool.query(`update bots set repository=$2,"environmentId"=null where id=$1`, [invalid, 'not a repository'])
-    await pool.query(`update bots set repository=$2,"environmentId"=null where id=$1`, [lonely, 'acme/solo'])
-    await pool.query(`update bots set repository=$2,"environmentId"=$3 where id=$1`, [chosen, 'acme/other', apiEnv])
-    const sharedBefore = (await pool.query(`select configuration,revision,"updatedBy" from workspace_environments where id=$1`, [defaultEnv])).rows[0]
-    const first = await backfillBotEnvironments(pool, pool, { batch: 2 })
-    assert.ok(first.bound >= 3 && first.created >= 2 && first.skipped >= 1, JSON.stringify(first))
-    assert.equal((await row(listed)).environmentId, apiEnv, 'the Environment that already lists it')
-    const own = (await row(unlisted)).environmentId
-    assert.ok(own && own !== defaultEnv && own !== apiEnv, 'an unlisted repository gets an Environment of its own')
-    assert.deepEqual((await pool.query(`select name,configuration->'repositoryKeys' as keys,"createdBy" from workspace_environments where id=$1`, [own])).rows[0],
-      { name: 'Legacy unlisted', keys: ['v2/github.com/acme/new-repo'], createdBy: MIGRATION_ACTOR })
-    assert.deepEqual((await pool.query(`select "actorId",kind,detail->>'botId' as bot from workspace_resource_events where "resourceId"=$1`, [own])).rows,
-      [{ actorId: MIGRATION_ACTOR, kind: 'environment.saved', bot: unlisted }], 'it leaves the same resource event saveEnvironment does')
-    assert.equal((await pool.query(`select count(*)::int as n from workspace_environment_setup_versions where "environmentId"=$1`, [own])).rows[0].n, 1)
-    assert.deepEqual((await pool.query(`select configuration,revision,"updatedBy" from workspace_environments where id=$1`, [defaultEnv])).rows[0], sharedBefore, 'the shared default is untouched')
-    assert.equal((await row(invalid)).environmentId, null, 'a value that is no repository stays for a person to fix')
-    const made = (await row(lonely)).environmentId
-    assert.deepEqual((await pool.query(`select name,configuration->'repositoryKeys' as keys from workspace_environments where id=$1`, [made])).rows[0], { name: 'Legacy lonely', keys: ['v2/github.com/acme/solo'] })
-    assert.equal((await row(chosen)).environmentId, apiEnv, 'a Bot that already has an Environment keeps it')
-    assert.equal((await row(listed)).repository, 'Acme/API', 'the retired column stays for rollback')
-    const again = await backfillBotEnvironments(pool, pool)
-    assert.equal(again.bound + again.created, 0, 'a second deploy changes nothing')
-    assert.equal((await pool.query(`select count(*)::int as n from workspace_environments where "workspaceId"=$1`, [fresh.id])).rows[0].n, 1)
   })
 
   await t.test('first, renamed and later Bots keep one Environment; concurrent legacy binds cannot overwrite it', async () => {

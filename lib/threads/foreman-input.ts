@@ -39,6 +39,7 @@ export const foremanSettings = z.strictObject({
   model: taskRunSettingsSchema.shape.model,
 })
 export const factoryThreadStart = z.strictObject({
+  attachmentDraftId: z.uuid().optional(),
   expectedOwnerId: z.string().min(1).max(256), expectedWorkspaceId: z.uuid(),
   surface: z.literal('bot').optional(), expectedQuestionId: z.uuid().nullish(),
   expectedUnavailableDeviceId: z.uuid().optional(),
@@ -55,6 +56,7 @@ export const factoryThreadStart = z.strictObject({
 export type FactoryThreadStart = z.infer<typeof factoryThreadStart>
 export type ForemanSettings = z.infer<typeof foremanSettings>
 export const foremanReply = z.strictObject({
+  attachmentDraftId: z.uuid().optional(),
   expectedOwnerId: z.string().min(1).max(256), expectedWorkspaceId: z.uuid(),
   requestId: z.uuid(), threadId: z.uuid(), expectedTurnId: z.uuid().nullable(),
   expectedLatestRunId: z.uuid().optional(), foremanModel: foremanModel.nullish(),

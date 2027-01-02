@@ -9,6 +9,12 @@ import { foremanResult, matchesForemanDelivery, threadForeman } from '../../../.
 import { foremanRuntime } from '../../../../lib/eve/foreman/model'
 import { eveGoalAuth, matchesEveGoalDelivery, readEveGoalAuthority, readEveGoalStartingIssuer } from '../../../../lib/eve/goal-auth'
 
+// The settled view exposes calls and content separately, without their shared fact positions.
+function recordDisplayPart(id: string) {
+  const order = turnRequest.get().displayOrder
+  if (order) turnRequest.update(request => ({ ...request, displayOrder: [...order, id] }))
+}
+
 export default defineHook({events:{
   async 'session.started'(_event,ctx) {
     // Foreman sessions are bound only by the host. Registering one as a
@@ -114,7 +120,8 @@ export default defineHook({events:{
       if (!planMode && previousGoal) await pauseUnclaimedEveGoal(scope, ctx.session.id, previousGoal)
     }
     const scheduled = originalSource ? await (await import('../../../../lib/eve/scheduled-read')).loadScheduledRead(scope,originalSource) : null
-    turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line, planMode, goal }))
+    turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line, planMode, goal,
+      ...(!ctx.session.parent && scope.surface === 'web' && !scheduled ? { displayOrder: [] } : {}) }))
     const { asProductPrincipal } = await import('../../../../lib/eve/product-principal')
     await asProductPrincipal(scope, async () => {
       const [{ botRuntime }, { agentKitEnabled, agentKitStore, agentKitDefaults }] = await Promise.all([
@@ -125,7 +132,7 @@ export default defineHook({events:{
         agentKitEnabled() ? (async () => {
           const { personalPlugins } = await import('../../../../lib/plugins/runtime')
           const [current, plugins] = await Promise.all([
-            agentKitStore.active(scope, agentKitDefaults()), personalPlugins.snapshotForBot(scope.ownerId, scope.botId, scope.workspaceId),
+            agentKitStore.active(scope, agentKitDefaults()), personalPlugins.snapshot(scope.ownerId, undefined, scope.workspaceId),
           ])
           const effectiveTools = new Set<string>(current.effectiveTools)
           if (plugins.servers.length) { effectiveTools.add('list_personal_mcp_tools'); effectiveTools.add('call_personal_mcp_tool') }
@@ -152,6 +159,12 @@ export default defineHook({events:{
       const { projectTurnState } = await import('../../../../lib/eve/projection')
       await projectTurnState(scope,ctx.session.id,event.data.turnId,true)
     }
+  },
+  'content.completed'(event) {
+    if (event.data.kind === 'text' || event.data.kind === 'reasoning') recordDisplayPart('part:' + event.data.partId)
+  },
+  'call.requested'(event) {
+    if (event.data.capability.kind === 'tool') recordDisplayPart('call:' + event.data.callId)
   },
   async 'turn.settled'(event,ctx) {
     const foreman = threadForeman(ctx.session.auth.current)
@@ -191,7 +204,9 @@ export default defineHook({events:{
     // Children retain their read authority but never publish or settle the
     // root occurrence. Only the root reports its messages.
     const messages = ctx.session.parent ? undefined
-      : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,outcome,stoppedText,webChat ? turnModel.get()?.model : undefined)
+      : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,outcome, {
+        stoppedText, model: webChat ? turnModel.get()?.model : undefined, displayOrder: turnRequest.get().displayOrder,
+      })
     await productRpc(scope,{
       operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome,
       ...(messages ? {messages} : {}),

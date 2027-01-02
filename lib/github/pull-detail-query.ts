@@ -23,6 +23,7 @@ export const PULL_DETAIL_QUERY = `query PullDetail($owner: String!, $name: Strin
       headRefName
       baseRefName
       headRefOid
+      baseRefOid
       mergeStateStatus
       mergeable
       reviewDecision

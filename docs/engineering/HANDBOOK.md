@@ -112,6 +112,8 @@ Every person must sign in before they can enter a workspace, configure a harness
 
 The [Blueprint and Worker decision](../design/decisions/2026-12-30-0524-blueprint-worker-authority.md) governs all dispatch. Both Bot and New chat enter the same Blueprint. Eve handles intake, including a direct answer through handoff and clarification while waiting for input. Only a current authorized stage may launch its worker. A worker may use its own configured route or inherit the task settings. Keep the exact credential through retries, follow-ups and placement changes. Require the owner's explicit choice to change billing source. Quota exhaustion pauses the run. A removed account stays unavailable even when another account offers the same model.
 
+Resolve [MCP connections](../design/decisions/2027-01-01-0228-global-mcp-connections.md) from the thread starter and active workspace. Never bind a connection to a Bot or Environment. Preserve personal ownership, workspace membership, account selection and per-tool switches across placement changes.
+
 ### Seven-layer backend and cross-repo primitive architecture
 
 Every recurring defect class maps to one executable primitive layer (full path map in [`docs/architecture/primitives.md`](../architecture/primitives.md)):

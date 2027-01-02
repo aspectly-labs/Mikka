@@ -2,12 +2,14 @@ import type { AuthInfo } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'mcp-handler'
 import { z } from 'zod'
 import { workerRun } from '@/lib/mcp/worker'
-import { runCustomMcp, runMcpAuthority } from './run-mcp'
+import { pool } from '@/lib/db'
+import { runMcpAuthority } from '@/lib/execution-identity'
+import { runCustomMcp } from './run-mcp'
 
 /** Called only after the ordinary run-token middleware has authenticated the request. */
 export async function customRunMcpHandler(request: Request, auth: AuthInfo) {
   const scope = workerRun(auth)
-  const authority = await runMcpAuthority(scope.userId, scope.id)
+  const authority = await runMcpAuthority(pool, scope.id, scope.userId)
   if (!authority?.servers.length) return Response.json({ error: 'runAppUnavailable' }, { status: 403, headers: { 'cache-control': 'no-store' } })
   const metadata = JSON.stringify(authority.servers.map(({ id, name, ownerId }) => ({ id, name, ownerId })))
   return createMcpHandler(server => {

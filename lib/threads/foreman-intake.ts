@@ -37,6 +37,7 @@ type Request = {
   owner: Owner
   requestId: string
   message: string
+  attachmentDraftId?: string
   hash: string
   expectedUnavailableDeviceId?: string
 }
@@ -44,11 +45,13 @@ type Target = ForemanScope & { environmentId: string }
 type Previous = Target & { attemptId: string | null; settings: ForemanSettings; outcome: string | null; host?: ForemanHost }
 type Receipt = { input: ThreadForemanInput; duplicate: boolean; settled: boolean; deviceId?: string | null; checkoutDeviceId?: string | null }
 
-function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspaceId: string; requestId: string; source?: 'queue' }, message: string): Request {
+function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspaceId: string; requestId: string; source?: 'queue'; attachmentDraftId?: string; surface?: 'bot' }, message: string): Request {
   if (data.expectedOwnerId !== owner.ownerId) throw new ActionFailureError('authRequired')
   if (data.expectedWorkspaceId.toLowerCase() !== owner.workspaceId) throw new ActionFailureError('workspaceAccessDenied')
-  if (data.source !== 'queue' && splitChatFiles(message).files.length) throw new ActionFailureError('messageRequired')
-  return { owner, message, requestId: data.requestId.toLowerCase(), hash: createHash('sha256').update(JSON.stringify(data)).digest('hex') }
+  const attachmentDraftId = data.attachmentDraftId?.toLowerCase()
+  if (data.source !== 'queue' && (Boolean(splitChatFiles(message).files.length) !== Boolean(attachmentDraftId) ||
+      (attachmentDraftId && data.surface))) throw new ActionFailureError('messageRequired')
+  return { owner, message, attachmentDraftId, requestId: data.requestId.toLowerCase(), hash: createHash('sha256').update(JSON.stringify(data)).digest('hex') }
 }
 
 async function replay(client: Pick<PoolClient,'query'>, req: Request): Promise<Receipt | undefined> {
@@ -177,7 +180,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       const chain = await readOwnedThread(client, { ownerId, workspaceId, threadId })
       if (chain?.latestRunId !== target.expectedLatestRunId) throw new ActionFailureError('threadReplaced')
       if (chain) {
-        if (splitChatFiles(req.message).files.length) {
+        if (!req.attachmentDraftId && splitChatFiles(req.message).files.length) {
           const claim = await client.query(`SELECT 1 FROM thread_queued_messages
             WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "rootRunId"=$4 AND "claimRunId"=$5
               AND "claimMode"='afterRun' AND "systemEvent" IS NULL AND status='delivering' AND text=$6 FOR SHARE`,
@@ -187,6 +190,19 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
         }
         continuation = await boundWorkerContext(client,{...binding,threadId},chain.latestRunId)
         if (continuation.accepted && settings.workerModel) throw new ActionFailureError('threadModelUnavailable')
+      }
+    }
+    if (req.attachmentDraftId) {
+      const { validateChatFileIds } = await import('../chat-attachments/store')
+      const { ChatFileError } = await import('../chat-attachments/extract')
+      const names = new Map(splitChatFiles(req.message).files.map(file => [file.id, file.name]))
+      try {
+        await validateChatFileIds(ownerId, { kind: 'bot', id: target.botId }, [...names.keys()], {
+          executor: client, workspaceId, foreman: { draftId: req.attachmentDraftId, threadId, reply: !!target.threadId, names },
+        })
+      } catch (error) {
+        if (error instanceof ChatFileError) throw new ActionFailureError('messageRequired', undefined, undefined, { cause: error })
+        throw error
       }
     }
     const scope = { ...binding, threadId, expectedQuestionId }
@@ -261,6 +277,7 @@ export async function startFactoryThreadWithAttempt(
     ...(parsedAutomation ? { automation: parsedAutomation } : {}),
   }
   const req = { ...request(owner, data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
+  if (req.attachmentDraftId && (source || parsedAutomation)) throw new ActionFailureError('messageRequired')
   const existing = await replay(pool, req)
   const reference = source && { threadId: source.threadId, quote: source.quote }
   const settings: ForemanSettings = {

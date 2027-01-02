@@ -437,7 +437,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "9f159a7642e85a231ecf37d91e521d06f6549eeac0d146c65955828a1b9fbd9c"
+      "sourceHash": "deee3183b60c389544b3ec23c0efbfe9b9905212cc472397e35c5674c41ee4a7"
     },
     {
       "path": "/mikka/api/chat/attachments/[id]",
@@ -447,7 +447,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "24b626491be8154ed52b9e2d376427a551e08a3838d878f0486ed8fc60ab7bfd"
+      "sourceHash": "2135f298f7fae310058509898480bbbd54800b0e374dab9eabacca5933771c9b"
     },
     {
       "path": "/mikka/api/chat/dictation",
@@ -1680,7 +1680,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "38e33fb93e94008c94bde002a31e90f1f446ed0b0af71f310cb49c6d0514d921"
+      "sourceHash": "c7797c748e2fd64c1f232e1f87de695acd8e726c680bbf5120a985d249d1eabb"
     },
     {
       "path": "/mikka/api/integrations/mcp/[id]",
@@ -1708,15 +1708,6 @@
         "POST"
       ],
       "sourceHash": "5a14c46d0915e59ed5d608529848d7ad4245834e56190640a2652f09c306d65d"
-    },
-    {
-      "path": "/mikka/api/integrations/mcp/[id]/environments",
-      "template": "/api/integrations/mcp/[id]/environments",
-      "source": "app/api/integrations/mcp/[id]/environments/route.ts",
-      "methods": [
-        "PATCH"
-      ],
-      "sourceHash": "4c5eabc3d67cfd96b2e3bd8793b7550cd8919797cd9d55eb8f8044f0c55c6c7d"
     },
     {
       "path": "/mikka/api/integrations/mcp/[id]/oauth/callback",
@@ -3582,7 +3573,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "284522d69c0bf129e62955f5263617af1f2d806d4cf9d7137b1c889a3e32326d"
+      "sourceHash": "3542ea2aaef9147cf858535c302823fb2f7275253c6ccea9e3e3afea6c222d39"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/mcp-servers/import",
@@ -3891,7 +3882,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "57d334814eccab838a22c4375a5fb55270e40ea5824fa2167fcfe14338a81feb"
+      "sourceHash": "d1619da6acfdf49765a192fcd420d87a07dfe1d7008b71de81962188fef0e338"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",

@@ -18,6 +18,9 @@ const taskRecord = s.object({
   status: z.enum(s.ISSUE_STATUS_CODES), priority: z.enum(s.ISSUE_PRIORITY_CODES),
 })
 const taskEdit = taskRecord.extend({ id: s.uuid, revision: s.positive, stateId: s.uuid.nullable().optional() })
+const queueTarget = s.object({
+  expectedOwnerId: s.text(256), expectedWorkspaceId: s.uuid, issueId: s.uuid.nullable(), runId: s.uuid, messageId: s.uuid,
+})
 const threadTarget = s.tuple(s.uuid.nullable(), s.uuid)
 
 /** Explicit transport whitelist. Optional parameters and array lengths are
@@ -105,7 +108,10 @@ export const desktopActionSchemas = {
   'agents.pauseThreadGoal': s.tuple(s.threadGoalActionTarget),
   'agents.resumeThreadGoal': s.tuple(s.threadGoalActionTarget.extend({ requestId: s.uuid })),
   'agents.clearThreadGoal': s.tuple(s.threadGoalActionTarget),
-  'agents.changeQueuedThreadReply': s.tuple(s.object({expectedOwnerId:s.text(256),expectedWorkspaceId:s.uuid,issueId: s.uuid.nullable(), runId: s.uuid, messageId: s.uuid, action: z.enum(['cancel','sendNow','edit']), text: s.text(10_000).optional()})),
+  'agents.changeQueuedThreadReply': s.tuple(z.union([
+    queueTarget.extend({ action: z.enum(['cancel','sendNow','edit']), text: s.text(10_000).optional() }),
+    queueTarget.extend({ action: z.enum(['moveUp','moveDown']), neighborToken: s.uuid }),
+  ])),
   'agents.getThreadModelMenu': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid })),
   'agents.getThreadName': s.oneId,
   'agents.stopRun': s.oneId,

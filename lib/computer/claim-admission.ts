@@ -367,7 +367,7 @@ async function admitProjectRun(ctx: QueuedClaim) {
   let servers: TaskMcpServer[] = [], mcpAuthority: McpAuthority | undefined
   if (definition?.customMcp && ['claude_code', 'codex', 'cursor'].includes(harness)) {
     try {
-      const assignment = await (await import('@/lib/plugins/runtime')).personalPlugins.nativeMcpAssignment(caller.userId, definition.customMcp, projectEnvironment?.id ?? null)
+      const assignment = await (await import('@/lib/plugins/runtime')).personalPlugins.nativeMcpAssignment(caller.userId, definition.customMcp)
       servers = taskMcpForDaemon(assignment.servers, ctx.mcpToolFilters)
       if (servers.length !== assignment.servers.length)
         return daemonUpgradeError('Upgrade the Mikka daemon before using MCP tool filters.', { fail: ctx })
