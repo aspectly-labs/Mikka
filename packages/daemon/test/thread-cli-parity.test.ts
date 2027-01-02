@@ -592,4 +592,27 @@ describe('mikka CLI parity: login, logout, new, stop', () => {
       expect(io.stderr[0]).toContain('invalid JSON response')
     }
   })
+
+  it('rejects empty or null-byte --data-dir and refuses to remove a directory at cli-auth.json', async () => {
+    const unusedFetch = vi.fn()
+    for (const badDir of ['', '   ', '/tmp/mikka\0evil']) {
+      const io = makeIo()
+      expect(await runThreadCli(['logout', '--data-dir', badDir], io.io, { fetch: unusedFetch, env: {} })).toBe(2)
+      expect(io.stderr[0]).toContain('--data-dir')
+    }
+
+    const dir = tempDir()
+    const authDir = daemonPaths(dir).cliAuth
+    mkdirSync(authDir)
+
+    const logoutIo = makeIo()
+    expect(await runThreadCli(['logout', '--data-dir', dir], logoutIo.io, { fetch: unusedFetch, env: {} })).toBe(1)
+    expect(logoutIo.stderr[0]).toContain('not a file')
+    expect(existsSync(authDir)).toBe(true)
+
+    const threadsIo = makeIo()
+    expect(await runThreadCli(['threads', '--data-dir', dir], threadsIo.io, { fetch: unusedFetch, env: {} })).toBe(1)
+    expect(threadsIo.stderr[0]).toContain('Saved CLI credentials file is invalid')
+    expect(unusedFetch).not.toHaveBeenCalled()
+  })
 })

@@ -18,6 +18,7 @@ import {
   readForemanThreadMessages,
   readForemanThreadStreamDelta,
   readForemanThreadStreamSnapshot,
+  type ForemanThreadScope,
 } from './foreman-thread-view'
 import { publishThreadStream } from './thread-stream'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
@@ -36,7 +37,13 @@ const MESSAGE_LIMIT = 50
 const DIFF_LIMIT = 512 * 1024
 const uuid = z.uuid()
 
-export type ThreadTarget = { ownerId: string; workspaceId: string; chain: RunChain & { threadId: string }; foremanOnly?: true }
+export type ThreadTarget = {
+  ownerId: string
+  workspaceId: string
+  chain: RunChain & { threadId: string }
+  foremanOnly?: true
+  foremanScope?: ForemanThreadScope
+}
 
 /**
  * The thread `runId` belongs to, after the principal passes the ACL on its root
@@ -115,8 +122,8 @@ function agentTextFromChunks(chunks: readonly Record<string, unknown>[], limit =
 
 /** The thread's attempts with what was sent to it and what its agent said, masked with the owner's Secrets. */
 export async function readThreadMessages(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[] }> {
-  const { ownerId, workspaceId, chain, foremanOnly } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
-  if (foremanOnly) return readForemanThreadMessages(ownerId, workspaceId, chain.threadId)
+  const { ownerId, workspaceId, chain, foremanScope } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
+  if (foremanScope) return readForemanThreadMessages(foremanScope)
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [{ rows: reports }, { rows: messages }, { rows: chunks }] = await Promise.all([
     pool.query<{ id: string; summary: string | null }>(`SELECT id, report->>'summary' AS summary FROM agent_runs WHERE id=ANY($1::uuid[])`, [runIds]),
@@ -205,8 +212,8 @@ function isAfterMessageCursor(row: { createdAt: string; id: string }, cursor: Th
  * or saturate at `MESSAGE_LIMIT`.
  */
 export async function readThreadStreamSnapshot(principal: InteropPrincipal, runId: string): Promise<ThreadStreamSnapshot> {
-  const { ownerId, workspaceId, chain, foremanOnly } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
-  if (foremanOnly) return readForemanThreadStreamSnapshot(ownerId, workspaceId, chain.threadId)
+  const { ownerId, workspaceId, chain, foremanScope } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
+  if (foremanScope) return readForemanThreadStreamSnapshot(foremanScope)
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [reports, messages, chunkGroups, mask] = await Promise.all([
     db.select({ id: agentRuns.id, report: agentRuns.report }).from(agentRuns).where(inArray(agentRuns.id, runIds)),
@@ -269,9 +276,9 @@ export async function readThreadStreamDelta(
   pendingByRun: ReadonlyMap<string, string>,
   afterMessageByRun: ReadonlyMap<string, ThreadMessageCursor>,
 ): Promise<ThreadStreamDelta> {
-  const { ownerId, workspaceId, chain, foremanOnly } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
-  if (foremanOnly) {
-    return readForemanThreadStreamDelta(ownerId, workspaceId, chain.threadId, afterSeqByRun, pendingByRun, afterMessageByRun)
+  const { ownerId, workspaceId, chain, foremanScope } = await authorizedThread(principal, runId, 'canReadContent', { includeForemanOnly: true })
+  if (foremanScope) {
+    return readForemanThreadStreamDelta(foremanScope, afterSeqByRun, pendingByRun, afterMessageByRun)
   }
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [reports, messages, chunkGroups, mask] = await Promise.all([

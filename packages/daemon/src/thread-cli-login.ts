@@ -1,8 +1,8 @@
-import { lstatSync, mkdirSync, rmSync } from 'node:fs'
+import { lstatSync, mkdirSync, unlinkSync } from 'node:fs'
+import { basename, dirname, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import type { CliIO } from './cli'
 import { writeJsonAtomic } from './fs-util'
-import { daemonPaths } from './paths'
 import {
   apiHeaders,
   handleErrorResponse,
@@ -154,8 +154,18 @@ export async function runLogin(
   const me = await parseApiJson(response, meResponseSchema, io, '/api/v1/me')
   if (!me) return 1
 
-  mkdirSync(target.dataDir, { recursive: true, mode: 0o700 })
-  writeJsonAtomic(daemonPaths(target.dataDir).cliAuth, {
+  const resolvedDataDir = resolve(target.dataDir)
+  const resolvedAuthFile = resolve(resolvedDataDir, 'cli-auth.json')
+  if (
+    dirname(resolvedAuthFile) !== resolvedDataDir
+    || basename(resolvedAuthFile) !== 'cli-auth.json'
+    || !resolvedAuthFile.startsWith(resolvedDataDir + sep)
+  ) {
+    io.err('Refusing to write CLI credentials outside the selected profile directory.')
+    return 1
+  }
+  mkdirSync(resolvedDataDir, { recursive: true, mode: 0o700 })
+  writeJsonAtomic(resolvedAuthFile, {
     serverUrl: target.serverUrl,
     token: acquired.token,
     principalKind: me.principalKind,
@@ -197,15 +207,28 @@ export async function runLogout(
     io.err(target.error)
     return target.exitCode
   }
-  const authFile = daemonPaths(target.dataDir).cliAuth
+  const resolvedDataDir = resolve(target.dataDir)
+  const resolvedAuthFile = resolve(resolvedDataDir, 'cli-auth.json')
+  if (
+    dirname(resolvedAuthFile) !== resolvedDataDir
+    || basename(resolvedAuthFile) !== 'cli-auth.json'
+    || !resolvedAuthFile.startsWith(resolvedDataDir + sep)
+  ) {
+    io.err('Refusing to remove CLI credentials outside the selected profile directory.')
+    return 1
+  }
   let existed = false
   try {
-    lstatSync(authFile)
+    const stat = lstatSync(resolvedAuthFile)
+    if (!stat.isFile() && !stat.isSymbolicLink()) {
+      io.err('Saved CLI credentials path is not a file; refusing to remove it.')
+      return 1
+    }
     existed = true
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
   }
-  if (existed) rmSync(authFile, { force: true })
+  if (existed) unlinkSync(resolvedAuthFile)
   if (options.json) {
     io.out(JSON.stringify({ loggedOut: existed, serverUrl: target.serverUrl }, null, 2))
   } else {

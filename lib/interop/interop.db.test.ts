@@ -1007,6 +1007,42 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       sseBuf = await readUntil('Checking queue depth...', sseBuf)
       assert.ok(sseBuf.includes('event: delta'))
 
+      // A second Foreman-only thread that streams preview text then settles with a non-prefix final answer
+      // must emit the full final answer without clipping it against the preview offset.
+      const answerRes = await postThread(teammateWritePat, { message: 'Summarize queue health', botId }, randomUUID())
+      assert.equal(answerRes.status, 202)
+      const answerThread = await answerRes.json() as { threadId: string; eventId: string }
+      const answerStreamRes = await callStream(answerThread.threadId, teammateReadPat)
+      assert.equal(answerStreamRes.status, 200)
+      const answerReader = answerStreamRes.body!.getReader()
+      const readAnswerUntil = async (needle: string, buf = ''): Promise<string> => {
+        let acc = buf
+        const deadline = Date.now() + 5_000
+        while (!acc.includes(needle)) {
+          if (Date.now() > deadline) throw new Error(`Timed out waiting for ${needle} in answer SSE buffer:\n${acc}`)
+          const next = await answerReader.read()
+          if (next.done) break
+          acc += decoder.decode(next.value, { stream: true })
+        }
+        return acc
+      }
+      let answerBuf = await readAnswerUntil('event: snapshot')
+      assert.deepEqual(await relayForeman(actor, {
+        action: 'stream',
+        attemptId: answerThread.eventId,
+        chunks: [{ type: 'text-delta', delta: 'Checking all three worker queues right now...' }],
+      }), { accepted: true })
+      answerBuf = await readAnswerUntil('Checking all three worker queues right now...', answerBuf)
+      assert.deepEqual(await relayForeman(actor, {
+        action: 'finish',
+        attemptId: answerThread.eventId,
+        result: { kind: 'answer', text: 'Healthy.' },
+      }), { accepted: true })
+      answerBuf = await readAnswerUntil('event: done', answerBuf)
+      assert.ok(answerBuf.includes('Healthy.'), `expected full settled answer without clipping:\n${answerBuf}`)
+      assert.ok(answerBuf.includes('"status":"succeeded"'))
+      await answerReader.cancel()
+
       // 2. POST /api/v1/threads/[runId]/stop: fail-closed auth, scope, cross-user, cross-tenant, and validation checks.
       const callStop = (id: string, options: { token?: string; key?: string; body?: string } = {}) => stopRoute.POST(
         new Request(`http://localhost/mikka/api/v1/threads/${id}/stop`, {

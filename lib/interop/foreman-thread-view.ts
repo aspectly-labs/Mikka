@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, isNull } from 'drizzle-orm'
 import { db, pool } from '@/lib/db'
 import { factoryAttempts, factoryThreadTurns } from '@/lib/db/schema'
 import { maskDeep, maskStreamStep } from '@/lib/secrets/mask'
@@ -11,8 +11,17 @@ import type { InteropPrincipal } from './principal'
 import type { ThreadAttemptView, ThreadMessageCursor, ThreadStreamDelta, ThreadStreamSnapshot } from './threads'
 
 const AGENT_TEXT_TAIL = 8_000
+const SETTLED_SEQ_OFFSET = 1_000_000_000
 
 type ForemanOutcome = typeof factoryThreadTurns.$inferSelect.outcome
+
+export type ForemanThreadScope = {
+  ownerId: string
+  workspaceId: string
+  threadId: string
+  botId: string
+  environmentId: string | null
+}
 
 type ForemanTurnRow = {
   attemptId: string
@@ -38,13 +47,40 @@ function mapForemanOutcomeToStatus(outcome: ForemanOutcome): string {
   }
 }
 
-function foremanTurnRawText(row: Pick<ForemanTurnRow, 'response' | 'output'>): string {
-  if (typeof row.response === 'string' && row.response.length > 0) return row.response
+function foremanStreamText(row: Pick<ForemanTurnRow, 'output'>): string {
   const stream = row.output?.foremanStream
   if (stream && typeof stream === 'object' && typeof (stream as { text?: unknown }).text === 'string') {
     return (stream as { text: string }).text
   }
   return ''
+}
+
+function foremanTurnRawText(row: Pick<ForemanTurnRow, 'response' | 'output'>): string {
+  if (typeof row.response === 'string' && row.response.length > 0) return row.response
+  return foremanStreamText(row)
+}
+
+function foremanSettledMarker(settled: string): number {
+  return SETTLED_SEQ_OFFSET + settled.length
+}
+
+function foremanTurnDeltaSlice(
+  row: Pick<ForemanTurnRow, 'response' | 'output'>,
+  prevOffset: number,
+): { slice: string; nextSeq: number } {
+  const streamed = foremanStreamText(row)
+  const settled = typeof row.response === 'string' && row.response.length > 0 ? row.response : null
+  if (!settled) {
+    const slice = streamed.length > prevOffset ? streamed.slice(prevOffset) : ''
+    return { slice, nextSeq: Math.max(prevOffset, streamed.length) }
+  }
+  const marker = foremanSettledMarker(settled)
+  if (prevOffset >= SETTLED_SEQ_OFFSET) return { slice: '', nextSeq: prevOffset }
+  if (prevOffset === 0) return { slice: settled, nextSeq: marker }
+  if (streamed.length >= prevOffset && settled.startsWith(streamed.slice(0, prevOffset))) {
+    return { slice: settled.slice(prevOffset), nextSeq: marker }
+  }
+  return { slice: `\n${settled}`, nextSeq: marker }
 }
 
 function isAfterMessageCursor(row: { createdAt: string; id: string }, cursor: ThreadMessageCursor | undefined): boolean {
@@ -53,11 +89,7 @@ function isAfterMessageCursor(row: { createdAt: string; id: string }, cursor: Th
   return row.id > cursor.id
 }
 
-async function readForemanTurns(
-  ownerId: string,
-  workspaceId: string,
-  threadId: string,
-): Promise<ForemanTurnRow[]> {
+async function readForemanTurns(scope: ForemanThreadScope): Promise<ForemanTurnRow[]> {
   return db
     .select({
       attemptId: factoryThreadTurns.attemptId,
@@ -72,9 +104,13 @@ async function readForemanTurns(
     .from(factoryThreadTurns)
     .leftJoin(factoryAttempts, eq(factoryAttempts.id, factoryThreadTurns.attemptId))
     .where(and(
-      eq(factoryThreadTurns.threadId, threadId),
-      eq(factoryThreadTurns.ownerId, ownerId),
-      eq(factoryThreadTurns.workspaceId, workspaceId),
+      eq(factoryThreadTurns.threadId, scope.threadId),
+      eq(factoryThreadTurns.ownerId, scope.ownerId),
+      eq(factoryThreadTurns.workspaceId, scope.workspaceId),
+      eq(factoryThreadTurns.botId, scope.botId),
+      scope.environmentId === null
+        ? isNull(factoryThreadTurns.environmentId)
+        : eq(factoryThreadTurns.environmentId, scope.environmentId),
     ))
     .orderBy(asc(factoryThreadTurns.createdAt), asc(factoryThreadTurns.attemptId))
 }
@@ -86,7 +122,13 @@ async function readForemanTurns(
 export async function readAuthorizedForemanThreadTarget(
   principal: InteropPrincipal,
   threadId: string,
-): Promise<{ ownerId: string; workspaceId: string; chain: RunChain & { threadId: string }; foremanOnly: true } | null> {
+): Promise<{
+  ownerId: string
+  workspaceId: string
+  chain: RunChain & { threadId: string }
+  foremanOnly: true
+  foremanScope: ForemanThreadScope
+} | null> {
   if (principal.kind !== 'account') return null
   const scope = await readAuthorizedThreadScopeRow(
     pool,
@@ -94,7 +136,14 @@ export async function readAuthorizedForemanThreadTarget(
     threadId,
   )
   if (!scope || scope.kind !== 'work') return null
-  const turns = await readForemanTurns(scope.ownerId, scope.workspaceId, scope.threadId)
+  const foremanScope: ForemanThreadScope = {
+    ownerId: scope.ownerId,
+    workspaceId: scope.workspaceId,
+    threadId: scope.threadId,
+    botId: scope.botId,
+    environmentId: scope.environmentId,
+  }
+  const turns = await readForemanTurns(foremanScope)
   if (!turns.length) return null
   const first = turns[0]!
   const latest = turns.at(-1)!
@@ -102,6 +151,7 @@ export async function readAuthorizedForemanThreadTarget(
     ownerId: scope.ownerId,
     workspaceId: scope.workspaceId,
     foremanOnly: true,
+    foremanScope,
     chain: {
       threadId: scope.threadId,
       rootRunId: first.attemptId,
@@ -126,13 +176,11 @@ function requireForemanTurns(turns: ForemanTurnRow[]): { first: ForemanTurnRow; 
 }
 
 export async function readForemanThreadMessages(
-  ownerId: string,
-  workspaceId: string,
-  threadId: string,
+  scope: ForemanThreadScope,
 ): Promise<{ threadId: string; rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[] }> {
   const [turns, mask] = await Promise.all([
-    readForemanTurns(ownerId, workspaceId, threadId),
-    secretMaskerFor({ workspaceId, ownerId }),
+    readForemanTurns(scope),
+    secretMaskerFor({ workspaceId: scope.workspaceId, ownerId: scope.ownerId }),
   ])
   const { first, latest } = requireForemanTurns(turns)
   const attempts: ThreadAttemptView[] = turns.map((turn, index) => {
@@ -146,17 +194,15 @@ export async function readForemanThreadMessages(
       messages: [{ text: turn.message, createdAt: turn.createdAt.toISOString() }],
     }
   })
-  return maskDeep({ threadId, rootRunId: first.attemptId, latestRunId: latest.attemptId, attempts }, mask)
+  return maskDeep({ threadId: scope.threadId, rootRunId: first.attemptId, latestRunId: latest.attemptId, attempts }, mask)
 }
 
 export async function readForemanThreadStreamSnapshot(
-  ownerId: string,
-  workspaceId: string,
-  threadId: string,
+  scope: ForemanThreadScope,
 ): Promise<ThreadStreamSnapshot> {
   const [turns, mask] = await Promise.all([
-    readForemanTurns(ownerId, workspaceId, threadId),
-    secretMaskerFor({ workspaceId, ownerId }),
+    readForemanTurns(scope),
+    secretMaskerFor({ workspaceId: scope.workspaceId, ownerId: scope.ownerId }),
   ])
   const { first, latest } = requireForemanTurns(turns)
   const seqByRun: Record<string, number> = {}
@@ -164,10 +210,12 @@ export async function readForemanThreadStreamSnapshot(
   const messageCursorByRun: Record<string, ThreadMessageCursor> = {}
 
   const attempts: ThreadAttemptView[] = turns.map((turn, index) => {
-    const raw = foremanTurnRawText(turn)
+    const streamed = foremanStreamText(turn)
+    const settled = typeof turn.response === 'string' && turn.response.length > 0 ? turn.response : null
+    const raw = settled ?? streamed
     const isFinal = turn.outcome !== null
     const stepped = maskStreamStep(mask, '', raw, isFinal)
-    seqByRun[turn.attemptId] = raw.length
+    seqByRun[turn.attemptId] = settled ? foremanSettledMarker(settled) : raw.length
     pendingByRun[turn.attemptId] = stepped.pending
     const createdAt = turn.createdAt.toISOString()
     messageCursorByRun[turn.attemptId] = { createdAt, id: turn.attemptId }
@@ -182,7 +230,7 @@ export async function readForemanThreadStreamSnapshot(
     }
   })
   return {
-    ...maskDeep({ threadId, rootRunId: first.attemptId, latestRunId: latest.attemptId, attempts }, mask),
+    ...maskDeep({ threadId: scope.threadId, rootRunId: first.attemptId, latestRunId: latest.attemptId, attempts }, mask),
     seqByRun,
     pendingByRun,
     messageCursorByRun,
@@ -190,23 +238,19 @@ export async function readForemanThreadStreamSnapshot(
 }
 
 export async function readForemanThreadStreamDelta(
-  ownerId: string,
-  workspaceId: string,
-  threadId: string,
+  scope: ForemanThreadScope,
   afterSeqByRun: ReadonlyMap<string, number>,
   pendingByRun: ReadonlyMap<string, string>,
   afterMessageByRun: ReadonlyMap<string, ThreadMessageCursor>,
 ): Promise<ThreadStreamDelta> {
   const [turns, mask] = await Promise.all([
-    readForemanTurns(ownerId, workspaceId, threadId),
-    secretMaskerFor({ workspaceId, ownerId }),
+    readForemanTurns(scope),
+    secretMaskerFor({ workspaceId: scope.workspaceId, ownerId: scope.ownerId }),
   ])
   const { first, latest } = requireForemanTurns(turns)
   const attempts = turns.map((turn, index) => {
-    const raw = foremanTurnRawText(turn)
     const prevOffset = afterSeqByRun.get(turn.attemptId) ?? 0
-    const freshSlice = raw.length > prevOffset ? raw.slice(prevOffset) : ''
-    const nextSeq = Math.max(prevOffset, raw.length)
+    const { slice: freshSlice, nextSeq } = foremanTurnDeltaSlice(turn, prevOffset)
     const isFinal = turn.outcome !== null
     const stepped = maskStreamStep(mask, pendingByRun.get(turn.attemptId) ?? '', freshSlice, isFinal)
     const createdAt = turn.createdAt.toISOString()
@@ -225,7 +269,7 @@ export async function readForemanThreadStreamDelta(
     }
   })
   return {
-    threadId,
+    threadId: scope.threadId,
     rootRunId: first.attemptId,
     latestRunId: latest.attemptId,
     hasMore: false,

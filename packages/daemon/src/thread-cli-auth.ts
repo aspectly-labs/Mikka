@@ -7,6 +7,7 @@ import {
   openSync,
   readFileSync,
 } from 'node:fs'
+import { resolve } from 'node:path'
 import { z } from 'zod'
 import { HOSTED_API_HEADERS, type Flavor } from '@mikka/protocol'
 import type { CliIO } from './cli'
@@ -145,10 +146,19 @@ export function resolveServerTarget(
     }
   }
 
+  let explicitDataDir: string | undefined
+  if (values['data-dir'] !== undefined) {
+    const trimmed = values['data-dir'].trim()
+    if (!trimmed || trimmed.includes('\0')) {
+      return { ok: false, error: 'Expected a valid non-empty directory path for --data-dir.', exitCode: 2 }
+    }
+    explicitDataDir = resolve(trimmed)
+  }
+
   let deviceServerUrl: string | undefined
   let explicitDirAuth: CliAuthRead = { state: 'missing' }
-  if (values['data-dir']) {
-    const device = readSavedDeviceServer(values['data-dir'])
+  if (explicitDataDir) {
+    const device = readSavedDeviceServer(explicitDataDir)
     if (device.state === 'missing_server') {
       return {
         ok: false,
@@ -169,7 +179,7 @@ export function resolveServerTarget(
       }
     }
 
-    explicitDirAuth = readSavedCliAuth(values['data-dir'])
+    explicitDirAuth = readSavedCliAuth(explicitDataDir)
     if (explicitDirAuth.state === 'invalid' && !allowCorruptAuthFile) {
       return { ok: false, error: 'Saved CLI credentials file is invalid. Run `mikka login` to re-authenticate.', exitCode: 1 }
     }
@@ -189,8 +199,8 @@ export function resolveServerTarget(
 
   const savedAuthServer = explicitDirAuth.state === 'valid' ? explicitDirAuth.serverUrl : undefined
   const serverUrl = explicitServer ?? deviceServerUrl ?? savedAuthServer ?? SERVER_URLS[flavor]
-  const dataDir = values['data-dir'] ?? accountDataDir(flavor, serverUrl, null, env)
-  const savedAuth = values['data-dir'] ? explicitDirAuth : readSavedCliAuth(dataDir)
+  const dataDir = explicitDataDir ?? resolve(accountDataDir(flavor, serverUrl, null, env))
+  const savedAuth = explicitDataDir ? explicitDirAuth : readSavedCliAuth(dataDir)
   return { ok: true, serverUrl, dataDir, explicitServer, savedAuth }
 }
 
