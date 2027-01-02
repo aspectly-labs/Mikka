@@ -238,3 +238,49 @@ test('only a successful authenticated Eve stream exposes its version and availab
     assert.deepEqual(exposed(preflight), [])
   } finally { await server.close() }
 })
+
+test('real Node HTTP connected Web attachment downloads receive redirect:error and CORS content-disposition while same-origin keeps 307', { timeout: 5_000 }, async () => {
+  const signedUrl = 'https://r2.mikka.example/signed/diagram.png'
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+  const route = fixture('/api/chat/attachments/[id]', 'GET', async request => {
+    const query = new URL(request.url).searchParams
+    if (query.has('download-url')) return Response.json({ downloadUrl: signedUrl })
+    if (request.redirect !== 'error') {
+      return new Response(null, { status: 307, headers: { location: signedUrl } })
+    }
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        'content-type': 'image/png',
+        'content-disposition': 'attachment; filename="diagram.png"',
+      },
+    })
+  })
+  const transport = createWebTransport({ env: {}, authenticate: async () => ({ user: { id: 'owner' }, session: { id: 'session' } }) })
+  const server = await nodeApplication(createApiHandler([route], () => ({ run: work => work(), finish: () => {} }), transport))
+  try {
+    const connectedDownload = await fetch(`${server.origin}/mikka/api/chat/attachments/00000000-0000-4000-8000-000000000001?download`, {
+      headers: { origin: officialOrigin, authorization },
+      redirect: 'manual',
+    })
+    assert.equal(connectedDownload.status, 200)
+    assert.equal(connectedDownload.headers.has('location'), false)
+    assert.equal(connectedDownload.headers.get('access-control-allow-origin'), officialOrigin)
+    assert.ok(connectedDownload.headers.get('access-control-expose-headers')?.split(', ').includes('content-disposition'))
+    assert.equal(connectedDownload.headers.get('content-disposition'), 'attachment; filename="diagram.png"')
+    assert.deepEqual(new Uint8Array(await connectedDownload.arrayBuffer()), bytes)
+
+    const connectedUrl = await fetch(`${server.origin}/mikka/api/chat/attachments/00000000-0000-4000-8000-000000000001?download-url`, {
+      headers: { origin: officialOrigin, authorization },
+      redirect: 'manual',
+    })
+    assert.equal(connectedUrl.status, 200)
+    assert.deepEqual(await connectedUrl.json(), { downloadUrl: signedUrl })
+
+    const sameOrigin = await fetch(`${server.origin}/mikka/api/chat/attachments/00000000-0000-4000-8000-000000000001?download`, {
+      redirect: 'manual',
+    })
+    assert.equal(sameOrigin.status, 307)
+    assert.equal(sameOrigin.headers.get('location'), signedUrl)
+  } finally { await server.close() }
+})
