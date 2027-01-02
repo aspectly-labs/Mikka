@@ -1,3 +1,5 @@
+import { publishDiagnosticError } from '../primitives/diagnostics'
+
 export type ReplyRead<T> = { done: false } | { done: true; value: T };
 /** Subscriptions own transport recovery; reconnection requests one fresh read. */
 export type ReplyObserver = { readonly lost: boolean; close(): void };
@@ -184,8 +186,8 @@ export async function waitForReply<T>(
               : Math.max(0, (setupEnded ?? ended) - setupStarted),
           durationMs: Math.max(0, ended - started),
         });
-      } catch {
-        /* Diagnostic failure cannot change the reply, abort, or cleanup. */
+      } catch (error) {
+        publishDiagnosticError('mcp.replyWait.diagnostic', error)
       }
     }
   }

@@ -1,4 +1,6 @@
 /** Fixed diagnostics only. This module is also safe to import in the Workflow VM. */
+import { safeErrorSummary } from './primitives/cleanup'
+
 export const GENERATION_FAILURES = new Set([
   'binding_required', 'account_unavailable', 'binding_mismatch', 'stale_binding',
   'pending_auth', 'reconnect_required', 'disconnected', 'quota_unknown', 'quota_exhausted',
@@ -34,7 +36,12 @@ type FailureDetails = { errorClass: string; errorCode: string | null; statusCode
 
 function field(value: unknown, key: 'name' | 'code' | 'statusCode' | 'cause'): unknown {
   if (!value || typeof value !== 'object') return undefined
-  try { return (value as Record<string, unknown>)[key] } catch { return undefined }
+  try {
+    return (value as Record<string, unknown>)[key]
+  } catch (error) {
+    console.warn('[subscription] generation diagnostic field read failed', { key, ...safeErrorSummary(error) })
+    return undefined
+  }
 }
 
 function details(error: unknown): FailureDetails {

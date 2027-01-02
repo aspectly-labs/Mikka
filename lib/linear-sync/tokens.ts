@@ -6,6 +6,7 @@ import { linearConnections } from '@/lib/db/schema'
 import { readEnv } from '@/lib/env/server'
 import { seal, unseal } from './crypto'
 import { LinearApiError } from './graphql'
+import { readJsonBodyResult } from '../primitives/http-body'
 
 const tokenPayload = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive() })
 
@@ -32,7 +33,8 @@ export async function postToken(form: URLSearchParams) {
     throw new LinearApiError('Could not reach Linear OAuth', true, { cause: error })
   }
   if (!response.ok) {
-    const reason = response.status === 400 ? await response.json().catch(() => null) : null
+    const parsed = response.status === 400 ? await readJsonBodyResult(response) : null
+    const reason = parsed?.ok && parsed.value && typeof parsed.value === 'object' ? (parsed.value as { error?: unknown }) : null
     throw new LinearApiError('Linear OAuth token exchange failed', response.status >= 500 || response.status === 429, {
       status: response.status, credentialRejected: reason?.error === 'invalid_grant',
     })

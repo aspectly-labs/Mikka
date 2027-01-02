@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
+import { parseJsonResult } from './primitives/json'
+import { publishDiagnosticError } from './primitives/diagnostics'
 
 const stateSchema = z.object({ cookies: z.array(z.string()).min(1).max(16), target: z.string(), workspaceId: z.uuid().nullable().optional(), origin: z.string().url(), csrf: z.string(), expires: z.number() }).strict()
 export type MobileHandoff = z.infer<typeof stateSchema>
@@ -13,14 +15,22 @@ export function sealHandoff(state: MobileHandoff, secret: string): string {
   return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64url')
 }
 export function openHandoff(value: string, secret: string): MobileHandoff | null {
+  if (value.length > 16000) return null
+  const bytes = Buffer.from(value, 'base64url')
+  if (bytes.length < 28 || bytes.toString('base64url') !== value) return null
+  let plaintext: string
   try {
-    if (value.length > 16000) return null
-    const bytes = Buffer.from(value, 'base64url')
-    if (bytes.toString('base64url') !== value) return null
     const decipher = createDecipheriv('aes-256-gcm', key(secret), bytes.subarray(0, 12))
     decipher.setAuthTag(bytes.subarray(12, 28))
-    const state = stateSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString()))
-    return state.expires > Date.now() ? state : null
-  } catch { return null }
+    plaintext = Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString()
+  } catch (error) {
+    publishDiagnosticError('mobile-handoff.decrypt', error)
+    return null
+  }
+  const json = parseJsonResult(plaintext)
+  if (!json.ok) return null
+  const parsed = stateSchema.safeParse(json.value)
+  if (!parsed.success) return null
+  return parsed.data.expires > Date.now() ? parsed.data : null
 }
 export const handoffSessionCookie = (cookies: string[]) => cookies.map(cookie => cookie.split(';')[0]).join('; ')

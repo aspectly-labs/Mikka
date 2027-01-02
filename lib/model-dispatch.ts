@@ -10,6 +10,7 @@ import { byoE2BKeyEnabled } from './secrets/flag'
 import { botModelPreference } from './bot-model-choice'
 import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
+import { safeErrorSummary } from './primitives/cleanup'
 import { isCatalogId } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
 import { effectiveAgentHarness, entriesForAgent, entryKey, sameModelSource, pickedModelEntries, planDispatch, whyNoDevice, type DispatchEntry, type NoDeviceWhy, type NothingReason, type OrderEntry, type OrderHarness, type PoolDevice, type RunLocation, type SkippedEntry, type WorkerHarness } from './model-order-plan'
@@ -314,7 +315,10 @@ async function e2bKeyWouldFix(query: Pick<Pool, 'query'>, ownerId: string) {
   try {
     const { rows: [row] } = await query.query<{ fixes: boolean }>(`SELECT NOT ${ownE2BKeyReadySql('$1::text')} AS fixes`, [ownerId])
     return row?.fixes === true
-  } catch { return false }
+  } catch (error) {
+    console.warn('[model-dispatch] e2bKeyWouldFix lookup failed', safeErrorSummary(error))
+    return false
+  }
 }
 
 const HARNESS_NAMES: Record<WorkerHarness, string> = { claude_code: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }

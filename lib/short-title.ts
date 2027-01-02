@@ -5,6 +5,8 @@
 // The limits and instructions follow Codex's thread titles (decision 2026-11-19-1600-codex-thread-titles):
 // at most 36 characters, under five words where possible, starting with an imperative verb.
 
+import { parseJsonResult } from './primitives/json'
+
 /** Limits for newly generated or manually entered titles (36 characters, as Codex's); CJK text keeps its own, shorter bound. */
 export const SHORT_TITLE_CJK_MAX = 12
 const SHORT_TITLE_WORDS_MAX = 5
@@ -104,8 +106,9 @@ export function parseShortTitle(text: string, cjk: boolean): string | null {
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
   if (start < 0 || end <= start) return null
-  let body: unknown
-  try { body = JSON.parse(text.slice(start, end + 1)) } catch { return null }
+  const parsed = parseJsonResult(text.slice(start, end + 1))
+  if (!parsed.ok) return null
+  const body = parsed.value
   const title = body && typeof body === 'object' ? (body as { title?: unknown }).title : null
   return typeof title === 'string' ? cleanShortTitle(title, cjk) : null
 }

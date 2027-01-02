@@ -1,6 +1,7 @@
 import 'server-only'
 // Node-only numeric observation. Never retain a request, credential or identity.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { publishDiagnosticError } from './primitives/diagnostics'
 
 const METHODS = ['status', 'oauthStart', 'oauthResume', 'oauthComplete', 'oauthPoll', 'oauthHandoff', 'refresh', 'recover', 'disconnect', 'nativeAuth', 'nativeContext', 'prepare', 'prepareStream', 'quota', 'usage', 'models', 'cleanup', 'execute', 'executeStream', 'nativeStream', 'acquire'] as const
 type Method = typeof METHODS[number] | 'unobserved'
@@ -37,7 +38,10 @@ function goTiming(value: unknown): WorkerGoTiming | undefined {
       result.accessReadBackend = fields.accessReadBackend as WorkerGoTiming['accessReadBackend']
     }
     return result
-  } catch { return undefined }
+  } catch (error) {
+    publishDiagnosticError('subscription.workerTiming.goTiming', error)
+    return undefined
+  }
 }
 
 
@@ -72,7 +76,10 @@ function transportTiming(value: unknown): WorkerTransportTiming | undefined {
       result[key] = field as boolean | null
     }
     return result
-  } catch { return undefined }
+  } catch (error) {
+    publishDiagnosticError('subscription.workerTiming.transportTiming', error)
+    return undefined
+  }
 }
 
 type RequestedServiceTier = 'priority' | 'ultrafast' | 'omitted'
@@ -105,7 +112,10 @@ function serviceTier(value: unknown): WorkerServiceTier | undefined {
     }
     return { version: 1, inputRequested: fields.inputRequested as RequestedServiceTier, requested: fields.requested as RequestedServiceTier,
       created: fields.created as ActualServiceTier, completed: fields.completed as ActualServiceTier, incomplete: fields.incomplete as ActualServiceTier }
-  } catch { return undefined }
+  } catch (error) {
+    publishDiagnosticError('subscription.workerTiming.serviceTier', error)
+    return undefined
+  }
 }
 
 type WorkerRow = {
@@ -134,7 +144,15 @@ export class SubscriptionCallTiming {
   private firstIpcChunkMs: number | null = null
   private firstSdkTextMs: number | null = null
   constructor(private readonly now: () => number = () => performance.now()) { this.origin = this.clock() }
-  private clock() { try { const value = this.now(); return Number.isFinite(value) ? value : null } catch { return null } }
+  private clock() {
+    try {
+      const value = this.now()
+      return Number.isFinite(value) ? value : null
+    } catch (error) {
+      publishDiagnosticError('subscription.workerTiming.clock', error)
+      return null
+    }
+  }
   offset() { return elapsed(this.clock(), this.origin) }
   streamEntry() { this.streamEntryMs ??= this.offset() }
   firstIpcChunk() { this.firstIpcChunkMs ??= this.offset() }

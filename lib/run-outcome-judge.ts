@@ -8,6 +8,7 @@ import { runSummaryText } from '@/lib/issue-run-conversation'
 import { ENDED_RUN_STATUSES, OUTCOME_CHOICES, OUTCOME_QUESTIONS, outcomeText, readOutcome, type OutcomeEvidence } from '@/lib/run-outcome'
 import { runListChanged } from '@/lib/live/lists'
 import { OUTCOME_RETRY_AT_SQL } from '@/lib/run-recovery-due'
+import { safeErrorSummary } from './primitives/cleanup'
 
 /** Ended runs older than this are not judged (the backfill window too). */
 const OUTCOME_WINDOW_DAYS = 7
@@ -40,7 +41,10 @@ const defaultJudges: OutcomeJudges = {
       const answer = answers?.get('outcome')
       const confidence = answer?.type === 'choice' && answer.confidence !== undefined ? ` (${Math.round(answer.confidence * 100)}%)` : ''
       return { outcome, decidedBy: 'decision', reason: `${OUTCOME_CHOICES.find(choice => choice.value === outcome)!.description}${confidence}` }
-    } catch { return null }
+    } catch (error) {
+      console.warn('[run-outcome-judge] decision model failed', safeErrorSummary(error))
+      return null
+    }
   },
 }
 
@@ -115,6 +119,12 @@ export async function judgePendingOutcomes(judges: OutcomeJudges = defaultJudges
        ORDER BY coalesce("finishedAt", "updatedAt") DESC LIMIT $3 FOR UPDATE SKIP LOCKED)
      RETURNING id`, [[...ENDED_RUN_STATUSES], OUTCOME_WINDOW_DAYS, limit])
   let judged = 0
-  for (const { id } of rows) if (await judgeRunOutcome(id, judges, true).catch(() => null)) judged++
+  for (const { id } of rows) {
+    try {
+      if (await judgeRunOutcome(id, judges, true)) judged++
+    } catch (error) {
+      console.warn('[run-outcome-judge] sweep item failed', { runId: id, ...safeErrorSummary(error) })
+    }
+  }
   return judged
 }

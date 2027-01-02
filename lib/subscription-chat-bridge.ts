@@ -8,6 +8,7 @@ import { stepIdentity } from './model-call-timing'
 import { db, pool } from './db'
 import { claimSubscriptionUsage, finishSubscriptionUsage, type ModelReceipt } from './model-gateway/ledger'
 import { SUBSCRIPTION_CHAT_CALL_HEADER } from './model-gateway/litellm-client'
+import { parseJsonResult } from './primitives/json'
 import { readExecutionThreadId } from './thread-lifecycle-owner'
 import { knownSubscriptionFailure } from './subscription-generation-diagnostics'
 import { chatEnvelopeSchema, SUBSCRIPTION_CHAT_MAX_BYTES, verifySubscriptionChat } from './subscription-chat-ticket'
@@ -43,19 +44,26 @@ function observeChatReceipt() {
         if (!part.startsWith('data:')) continue
         const value = part.slice(5).trim()
         if (value === '[DONE]') { complete = true; continue }
-        try {
-          const data = JSON.parse(value)
-          if (!receipt.messageId && typeof data?.id === 'string' && /^[\w.-]{1,200}$/.test(data.id)) receipt.messageId = data.id
-          const usage = data?.usage
-          if (!usage || typeof usage !== 'object') continue
-          const inputTokens = reported(usage.prompt_tokens), outputTokens = reported(usage.completion_tokens)
-          if (inputTokens === null || outputTokens === null) continue
-          receipt.usage = {
-            inputTokens, outputTokens,
-            cacheReadTokens: reported(usage.prompt_tokens_details?.cached_tokens),
-            cacheWriteTokens: reported(usage.prompt_tokens_details?.cache_write_tokens),
+        const parsed = parseJsonResult(value)
+        if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') continue
+        const data = parsed.value as {
+          id?: unknown
+          usage?: {
+            prompt_tokens?: unknown
+            completion_tokens?: unknown
+            prompt_tokens_details?: { cached_tokens?: unknown; cache_write_tokens?: unknown }
           }
-        } catch { /* Provider output still passes through unchanged. */ }
+        }
+        if (!receipt.messageId && typeof data.id === 'string' && /^[\w.-]{1,200}$/.test(data.id)) receipt.messageId = data.id
+        const usage = data.usage
+        if (!usage || typeof usage !== 'object') continue
+        const inputTokens = reported(usage.prompt_tokens), outputTokens = reported(usage.completion_tokens)
+        if (inputTokens === null || outputTokens === null) continue
+        receipt.usage = {
+          inputTokens, outputTokens,
+          cacheReadTokens: reported(usage.prompt_tokens_details?.cached_tokens),
+          cacheWriteTokens: reported(usage.prompt_tokens_details?.cache_write_tokens),
+        }
       }
     },
   }

@@ -5,6 +5,8 @@ import { cancelMailboxBackend } from '@/lib/mailbox-pg-cancel'
 import { waitForMailboxGuard } from '@/lib/mailbox-transaction-guard'
 import { requestBudgetSignal, type RequestBudget } from '@/lib/request-budget'
 import { workspacePool } from '@/lib/workspace-db'
+import { joinSettlement } from './primitives/cleanup'
+import { publishDiagnosticError } from './primitives/diagnostics'
 
 /** A short read using one owned Workspace checkout, released before returning any result. */
 export async function readBoundedWorkspace<T>(
@@ -51,7 +53,7 @@ export async function readBoundedPostgres<T>(
     const query = async <V>(work: () => Promise<V>) => {
       signal.throwIfAborted()
       const pending = work()
-      inFlight = pending.then(() => undefined, () => undefined)
+      inFlight = joinSettlement(pending, error => publishDiagnosticError('workspace-read-budget.inFlight', error))
       try { return await waitForMailboxGuard(pending, signal) }
       finally { if (!signal.aborted) inFlight = undefined }
     }

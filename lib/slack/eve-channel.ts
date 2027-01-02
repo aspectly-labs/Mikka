@@ -10,12 +10,26 @@ import type { SlackChannelState } from 'eve/channels/slack'
 import { signedCoordinates, signedRevocation } from './installed-routing'
 import { activeSlackGrant, slackRequest } from './channel-scope'
 import { nativeSlackToken, type SlackGrantScope } from './channel-grant'
+import { safeErrorSummary } from '../primitives/cleanup'
 import type { SlackBinding } from './installation-store'
 import { validSlackSignature } from './webhook'
 import type { SlackScope } from './eve-ambient'
 import { runtimeEnv, type EnvMap } from '../env/server'
 import { slackBotAlias } from '../bot-settings'
 import type { SlackThreadKey } from './thread-bots'
+
+async function shouldJoinAmbient(
+  join: (scope: SlackScope, text: string) => Promise<boolean>,
+  scope: SlackScope,
+  text: string,
+): Promise<boolean> {
+  try {
+    return await join(scope, text)
+  } catch (error) {
+    console.warn('[slack] ambient channel join check failed', safeErrorSummary(error))
+    return false
+  }
+}
 
 const GUIDANCE =
   'Reply only in this Slack thread. Do not use or disclose the private Mikka chat, personal memories or unrelated integration content. Use ordinary titles and ids; Slack does not render Mikka source chips. If this message is not intended for you or you cannot add useful help, call no_reply. A dispatched task completes separately; do not promise automatic Slack completion updates.'
@@ -162,11 +176,7 @@ export function createMikkaSlackChannel(dependencies: SlackChannelDependencies =
     })
     if (ctx.isBotMentioned() || message.raw.channel_type === 'im') return admit()
     if (!latest.watched.includes(message.channelId)) return null
-    try {
-      return (await join(scope, message.text)) ? await admit(true) : null
-    } catch {
-      return null
-    }
+    return (await shouldJoinAmbient(join, scope, message.text)) ? admit(true) : null
   }
   const native = slackChannel({
     ...(dependencies.api ? { api: dependencies.api } : {}),

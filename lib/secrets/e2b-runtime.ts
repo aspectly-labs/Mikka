@@ -6,6 +6,7 @@ import { byoE2BKeyEnabled, E2BKeyError, type E2BKeyErrorCode } from './flag'
 import { cloudTemplateModels, type CloudTemplateKind } from '../cloud-template-models'
 import { e2bTemplateForSize, type E2BMachineSize } from '../cloud-computer/e2b-template-pricing'
 import { isCloudEdition } from '../edition'
+import { bestEffortCleanup } from '../primitives/cleanup'
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -96,7 +97,11 @@ export async function withE2BErrors<T>(ownerId: string, creating: boolean, run: 
     if (error instanceof E2BKeyError) throw error
     const code = classifyE2BError(error, creating)
     if (!code) throw error
-    if (byoE2BKeyEnabled(_env) && !_env.E2B_API_KEY?.trim() && code in CARD_CODE) await (await import('./e2b')).recordE2BKeyError(ownerId, CARD_CODE[code as keyof typeof CARD_CODE]).catch(() => undefined)
+    if (byoE2BKeyEnabled(_env) && !_env.E2B_API_KEY?.trim() && code in CARD_CODE) {
+      await bestEffortCleanup('secrets.e2bRuntime.recordKeyError', async () => {
+        await (await import('./e2b')).recordE2BKeyError(ownerId, CARD_CODE[code as keyof typeof CARD_CODE])
+      }, { code })
+    }
     throw Object.assign(new E2BKeyError(code), { cause: error })
   }
 }

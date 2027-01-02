@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { context, trace } from '@opentelemetry/api'
+import { publishDiagnosticError } from './primitives/diagnostics'
 
 const PHASES = new Set(['authorize', 'binding', 'selection', 'admit_before', 'access', 'admit_after', 'connection', 'prepare', 'context', 'native_auth', 'provider_headers', 'request'] as const)
 type Phase = typeof PHASES extends Set<infer Name> ? Name : never
@@ -36,7 +37,9 @@ export function subscriptionNativeTiming(operation: 'http' | 'context' | 'reques
         const span = trace.getSpan(context.active())?.spanContext()
         log(JSON.stringify({ msg: 'subscription_native_timing', operation, runIdHash, startedAt, endedAt: Date.now(), ms: elapsed(started), outcome, phases, truncated,
           ...(span && /^[a-f0-9]{32}$/.test(span.traceId) ? { traceId: span.traceId, spanId: span.spanId } : {}) }))
-      } catch { /* Diagnostics cannot replace the operation's result or error. */ }
+      } catch (error) {
+        publishDiagnosticError('subscription.nativeTiming.log', error, { operation })
+      }
     },
   }
 }

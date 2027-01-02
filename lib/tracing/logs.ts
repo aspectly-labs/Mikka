@@ -7,6 +7,7 @@ import { BatchLogRecordProcessor, LoggerProvider, type LogRecordExporter, type R
 import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { SERVICE_NAME, type TraceEnvironment } from './config'
 import { sanitizeAttributes, sanitizeSpanName } from './sanitize'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 
 /** After a failed export, spans and logs are dropped for this long instead of retried. */
 const EXPORT_PAUSE_MS = 60_000
@@ -37,7 +38,7 @@ export class PausedExporter<T> {
     try { await this.inner.forceFlush?.() } catch { this.pausedUntil = this.now() + EXPORT_PAUSE_MS }
   }
   async shutdown(): Promise<void> {
-    try { await this.inner.shutdown() } catch { /* telemetry shutdown is best effort */ }
+    try { await this.inner.shutdown() } catch (error) { publishDiagnosticError('tracing.logs.shutdown', error) }
   }
 }
 
@@ -74,7 +75,9 @@ export class StageLogProcessor implements SpanProcessor {
         body: failed ? 'mikka.stage.failed' : 'mikka.stage.completed',
         attributes: { ...sanitizeAttributes(span.attributes), 'mikka.stage': sanitizeSpanName(span.name), 'mikka.duration_ms': seconds * 1_000 + nanos / 1e6, 'mikka.status': failed ? 'error' : 'ok' },
       })
-    } catch { /* telemetry never changes the completed operation */ }
+    } catch (error) {
+      publishDiagnosticError('tracing.logs.onEnd', error)
+    }
   }
   forceFlush(): Promise<void> { return this.next?.forceFlush() ?? Promise.resolve() }
   shutdown(): Promise<void> { return this.next?.shutdown() ?? Promise.resolve() }

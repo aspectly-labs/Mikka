@@ -1,3 +1,5 @@
+import { safeErrorSummary } from '../primitives/cleanup'
+
 /** The current client never stores reads in this database. Notify any open
  * legacy tab before removing its persisted data on account/server changes. */
 export async function clearPersistentReadCaches() {
@@ -14,5 +16,7 @@ export async function clearPersistentReadCaches() {
       // A suspended tab can hold a connection. Deletion remains queued until it closes.
       request.onsuccess = request.onerror = request.onblocked = () => resolve()
     })
-  } catch { /* Browser storage can be unavailable. */ }
+  } catch (error) {
+    console.warn('[swr] failed to delete legacy read cache', safeErrorSummary(error))
+  }
 }

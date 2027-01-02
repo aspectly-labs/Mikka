@@ -1,4 +1,5 @@
 import type { GatewayProtocol } from './usage'
+import { parseJsonResult } from '../primitives/json'
 
 const MAX_RECEIPT_BYTES = 16 * 1024 * 1024
 
@@ -13,10 +14,11 @@ export function usageTap(streaming: boolean, onDone: (text: string, complete: bo
   const keep = (line: string) => {
     if (kept.length < MAX_RECEIPT_BYTES && (!streaming || line.includes('usage') || line.includes('message_start') || line.includes('response.created'))) kept += line + '\n'
     if (line.startsWith('data:') && /"(?:message_stop|response\.completed|response\.incomplete)"/.test(line)) {
-      try {
-        const { type } = JSON.parse(line.slice(5))
+      const parsed = parseJsonResult(line.slice(5))
+      if (parsed.ok && parsed.value && typeof parsed.value === 'object') {
+        const { type } = parsed.value as { type?: unknown }
         terminal ||= protocol === 'anthropic' ? type === 'message_stop' : type === 'response.completed' || type === 'response.incomplete'
-      } catch { /* An incomplete event cannot attest completion. */ }
+      }
     }
   }
   const finish = (flushed = false) => settlement ??= (async () => {
