@@ -213,6 +213,23 @@ export async function directoryCitationTargets(database: ThreadQueryable, reader
   return rows as { reference: string; runId: string }[]
 }
 
+/** Only offer threads the citation reader can bind to a visible Worker turn. */
+export async function searchThreadMentions(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, search: string) {
+  const { userId } = taskReaderScope(reader)
+  return await withConversationWorkspace(reader, workspaceId, async () => {
+    const values = [...facts.params, userId, workspaceId, search]
+    const needle = '$' + values.length
+    const { rows } = await database.query(conversationQuery(false) + `
+      SELECT "threadId" AS id,title,asked,"taskTitle","agentName",state
+      FROM visible WHERE NOT archived AND "runStatus" IS NOT NULL
+        AND (${needle}='' OR strpos(lower(coalesce(title,nullif(trim(asked),''),"taskTitle","agentName")),lower(${needle}))>0
+          OR strpos(lower(coalesce(identifier,'')),lower(${needle}))>0)
+      ORDER BY pinned DESC,touched DESC,"threadId" DESC LIMIT 20`, values)
+    return (rows as (ThreadTitleRow & { id: string; state: DirectoryState })[]).map(row =>
+      ({ type: 'thread' as const, id: row.id, title: directoryTitle(row), detail: row.state }))
+  }) ?? []
+}
+
 /** Resolve a batch of mentions without paging or doing a history lookup per marker. */
 export async function directoryThreadReferences(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, ids: string[]) {
   const { userId } = taskReaderScope(reader)

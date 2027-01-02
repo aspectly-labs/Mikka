@@ -2,7 +2,8 @@ import 'server-only'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
-import { agentRuns, devices } from '@/lib/db/schema'
+import { agentRuns } from '@/lib/db/schema'
+import { assertActiveTurnSteer } from './run-control'
 import { threadModelChoice, type ThreadModelChoice } from '@/lib/thread-model-choice'
 import { ActionFailureError } from '@/lib/action-error'
 import { ACTION_ERROR_CODES, type ActionErrorCode } from '@/lib/action-result'
@@ -256,12 +257,7 @@ async function sendActiveThreadMessage(
   const messageSource: Parameters<typeof addRunMessage>[2] = peerAdmission ? { source: 'peer', admission: peerAdmission } : source
   if (delivery === 'steer') {
     if (control?.kind === 'compact') throw new ActionFailureError('threadDeliveryUnavailable')
-    // Cursor queues during a prompt; Claude SDK may defer or fold an input. Only Codex exposes a native active-turn steer receipt.
-    const [run] = await db.select({ harness: sql<string>`${agentRuns.agentDefinition}->>'harness'` })
-      .from(agentRuns).innerJoin(devices, and(eq(devices.id, agentRuns.deviceId), eq(devices.ownerId, agentRuns.userId)))
-      .where(and(eq(agentRuns.id, latestRunId), eq(agentRuns.userId, userId), eq(agentRuns.status, 'running'), isNull(agentRuns.stopRequestedAt),
-        sql`${devices.harnesses} @> '[{"harness":"codex","installed":true,"activeTurnSteer":true}]'::jsonb`))
-    if (run?.harness !== 'codex') throw new ActionFailureError('threadDeliveryUnavailable')
+    await assertActiveTurnSteer(db, userId, latestRunId)
   }
   const messageId = sourceEventId ?? (control ? crypto.randomUUID() : undefined)
   if (control && messageId) await attachMessageControl(userId, latestRunId, messageId, control)
