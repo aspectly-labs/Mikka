@@ -37,7 +37,7 @@ import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import { assertHostedStart, deviceModelForTurn, type ForemanHost } from './device-models'
 import { frozenForemanModel } from './foreman-model'
-import { assertReferencedFilesAdmitted, pinnedThreadRepositories, validateReferencedFiles } from './repo-file-mentions'
+import { pinnedThreadRepositories, validateReferencedFiles } from './repo-file-mentions-query'
 import { enqueueThreadCheckout, resolveCheckoutDevice } from './thread-checkout'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 
@@ -152,7 +152,8 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
         resolvedRepositories = true
       }
     }
-    if (!target.threadId && !target.surface) {
+    if (!target.threadId && !target.surface && settings.referencedFiles?.length) {
+      const { assertReferencedFilesAdmitted } = await import('./repo-file-mentions')
       await assertReferencedFilesAdmitted(ownerId, workspaceId, settings.referencedFiles, pinnedThreadRepositories(settings), {
         checkGitHubAccess: !resolvedRepositories,
       })
@@ -191,7 +192,10 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       const current = await latest(client, req.owner, threadId, target.expectedLatestRunId, 'revalidate')
       if (current.attemptId !== target.expectedTurnId || current.botId !== binding.botId || current.environmentId !== binding.environmentId)
         throw new ActionFailureError('threadReplaced')
-      await assertReferencedFilesAdmitted(ownerId, workspaceId, settings.referencedFiles, pinnedThreadRepositories(current.settings))
+      if (settings.referencedFiles?.length) {
+        const { assertReferencedFilesAdmitted } = await import('./repo-file-mentions')
+        await assertReferencedFilesAdmitted(ownerId, workspaceId, settings.referencedFiles, pinnedThreadRepositories(current.settings))
+      }
       if (current.outcome === 'question') expectedQuestionId = current.attemptId
       const pinnedDevice = current.host?.kind === 'hosted' ? undefined : current.host?.deviceId
       if ((current.attemptId || deviceId) && pinnedDevice !== deviceId) throw new ActionFailureError('threadReplaced')

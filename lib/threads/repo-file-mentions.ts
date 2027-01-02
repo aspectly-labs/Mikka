@@ -3,9 +3,9 @@ import { visibleWorkspacePath } from '@mikka/protocol/coding-workspace-common'
 import { ActionFailureError } from '../action-error'
 import { pool } from '../db'
 import { maskFactoryNote } from '../factory/note-mask'
-import { GitHubAccessError, readRepositoryFileSnippet, readRepositoryTree } from '../github/user-access'
+import type { GitHubAccessError, readRepositoryTree } from '../github/user-access'
 import type { ThreadRepository } from '../project-resources/contracts'
-import { withProjectResourceLease } from '../project-resources/store'
+import { withProjectResourceLease } from '../project-resources/environment-persistence'
 import {
   assertThreadRepositoryAccess,
   assertWorkspaceRepositoryPolicy,
@@ -16,11 +16,15 @@ import type { RequestBudget } from '../request-budget'
 import { secretMaskerFor } from '../secrets/runtime'
 import { readLatestThreadRepositoryBindings } from '../tenant-data/thread-context'
 import type { ReferencedFile } from './foreman-input'
-import { RepoFileMentionError, type RepoFileSearchInput } from './repo-file-mentions-query'
+import {
+  formatReferencedFilesManifest,
+  githubFullNameFromKey,
+  RepoFileMentionError,
+  validateReferencedFiles,
+  type RepoFileSearchInput,
+} from './repo-file-mentions-query'
 import { readThreadScope } from './thread-context'
 
-const GITHUB_KEY_PREFIX = 'v2/github.com/'
-const GITHUB_FULL_NAME = /^[\w.-]+\/[\w.-]+$/
 const MAX_SEARCH_REPOSITORIES = 5
 const TREE_BUDGET_MS = 20_000
 const SNIPPET_BUDGET_MS = 15_000
@@ -40,20 +44,12 @@ type RepoFileSearchResult = {
   unavailableReason?: 'github_not_connected'
 }
 
-type ThreadRepositoryHolder = {
-  repositories?: readonly ThreadRepository[]
-  repositoryKey?: string
-  automation?: { repositoryKey?: string }
+function isGitHubAccessError(error: unknown, ctor: typeof GitHubAccessError): error is GitHubAccessError {
+  return error instanceof ctor
 }
 
-function githubFullNameFromKey(key: string): string | null {
-  if (!key.startsWith(GITHUB_KEY_PREFIX)) return null
-  const fullName = key.slice(GITHUB_KEY_PREFIX.length)
-  return GITHUB_FULL_NAME.test(fullName) ? fullName : null
-}
-
-function isGitHubNotConnected(error: unknown): boolean {
-  return error instanceof GitHubAccessError && (
+function isGitHubNotConnected(error: unknown, ctor: typeof GitHubAccessError): boolean {
+  return isGitHubAccessError(error, ctor) && (
     error.code === 'githubNotConnected' ||
     error.code === 'githubReconnectRequired' ||
     error.code === 'githubNotConfigured'
@@ -66,25 +62,6 @@ function markdownCodeFence(content: string): string {
     if (match[0].length > longest) longest = match[0].length
   }
   return '`'.repeat(Math.max(3, longest + 1))
-}
-
-/** Single-source resolution of a Thread turn's pinned repositories. */
-export function pinnedThreadRepositories(settings: ThreadRepositoryHolder): ThreadRepository[] {
-  if (settings.repositories?.length) return [...settings.repositories]
-  const single = settings.repositoryKey ?? settings.automation?.repositoryKey
-  return single ? [{ key: single, baseBranch: null }] : []
-}
-
-/** Fail closed if any referenced file targets a repository outside the turn's pinned set. */
-export function validateReferencedFiles(
-  files: readonly ReferencedFile[] | undefined,
-  allowedRepositories: readonly Pick<ThreadRepository, 'key'>[],
-): void {
-  if (!files?.length) return
-  const allowed = new Set(allowedRepositories.map(repo => repo.key))
-  if (files.some(file => !allowed.has(file.repositoryKey))) {
-    throw new ActionFailureError('projectRepositoryDenied')
-  }
 }
 
 /** Admission-time authority check under a held project resource lease: pinned repos + live workspace policy + optional live GitHub access. */
@@ -108,10 +85,13 @@ type ResolvedRepositories =
   | { repositories: ThreadRepository[] }
   | { unavailableReason: 'github_not_connected' }
 
-function mapResolutionFailure(error: unknown): ResolvedRepositories {
+async function mapResolutionFailure(error: unknown): Promise<ResolvedRepositories> {
   if (error instanceof ActionFailureError) {
-    if (isGitHubNotConnected(error.cause)) return { unavailableReason: 'github_not_connected' }
-    if (error.cause instanceof GitHubAccessError && error.cause.status >= 500) throw error.cause
+    if (error.cause) {
+      const { GitHubAccessError } = await import('../github/user-access')
+      if (isGitHubNotConnected(error.cause, GitHubAccessError)) return { unavailableReason: 'github_not_connected' }
+      if (isGitHubAccessError(error.cause, GitHubAccessError) && error.cause.status >= 500) throw error.cause
+    }
     if (error.code === 'projectEnvironmentUnavailable') throw new RepoFileMentionError('RESOURCE_NOT_FOUND')
     if (error.code === 'projectRepositoryDenied' || error.code === 'workspaceAccessDenied') {
       throw new RepoFileMentionError('WORKSPACE_ACCESS_DENIED')
@@ -191,16 +171,17 @@ export async function searchReferencedRepositoryFiles(
     .slice(0, MAX_SEARCH_REPOSITORIES)
   if (!targets.length) return { items: [] }
 
+  const { GitHubAccessError, readRepositoryTree: loadTree } = await import('../github/user-access')
   const budget: RequestBudget = { deadline: Date.now() + TREE_BUDGET_MS }
   let trees: Array<{ key: string; repository: string; entries: Awaited<ReturnType<typeof readRepositoryTree>>['entries'] }>
   try {
     trees = await Promise.all(targets.map(async ({ repo, fullName }) => {
-      const tree = await readRepositoryTree(actor.userId, fullName, repo.baseBranch ?? 'HEAD', budget)
+      const tree = await loadTree(actor.userId, fullName, repo.baseBranch ?? 'HEAD', budget)
       return { key: repo.key, repository: tree.repository, entries: tree.entries }
     }))
   } catch (error) {
-    if (isGitHubNotConnected(error)) return { items: [], unavailableReason: 'github_not_connected' }
-    if (error instanceof GitHubAccessError && error.code === 'githubRepositoryForbidden') {
+    if (isGitHubNotConnected(error, GitHubAccessError)) return { items: [], unavailableReason: 'github_not_connected' }
+    if (isGitHubAccessError(error, GitHubAccessError) && error.code === 'githubRepositoryForbidden') {
       throw new RepoFileMentionError('WORKSPACE_ACCESS_DENIED', undefined, { cause: error })
     }
     throw error
@@ -248,19 +229,15 @@ export async function formatReferencedFilesContext(
   repositories: readonly ThreadRepository[],
   options: { fetchSnippets?: boolean; budget?: RequestBudget } = {},
 ): Promise<string | null> {
-  if (!files?.length) return null
+  const manifest = formatReferencedFilesManifest(files, repositories)
+  if (!manifest || !files?.length) return null
+  if (!options.fetchSnippets) return manifest
+
   const repoByKey = new Map(repositories.map(repo => [repo.key, repo]))
   const validFiles = files.filter(file => repoByKey.has(file.repositoryKey))
-  if (!validFiles.length) return null
-
-  const manifest = [
-    'Referenced repository files (user-selected context; grants no extra permissions):',
-    ...validFiles.map(file => `- ${githubFullNameFromKey(file.repositoryKey) ?? file.repositoryKey}: ${file.path}`),
-  ].join('\n')
-  if (!options.fetchSnippets) return maskFactoryNote(manifest)
-
   // Read live workspace policy in a short transaction and release the DB connection before GitHub HTTP I/O.
   const allowedByPolicy = await readWorkspaceAllowedRepositoryKeys(userId, workspaceId)
+  const { GitHubAccessError, readRepositoryFileSnippet } = await import('../github/user-access')
   const budget = options.budget ?? { deadline: Date.now() + SNIPPET_BUDGET_MS }
   let remainingBytes = SNIPPET_TOTAL_MAX_BYTES
   const sections = [manifest]
@@ -288,7 +265,7 @@ export async function formatReferencedFilesContext(
       const suffix = snippet.truncated ? '\n[Truncated]' : ''
       sections.push(`File ${snippet.repository}/${file.path}:\n${fence}\n${snippet.content}${suffix}\n${fence}`)
     } catch (error) {
-      if (error instanceof GitHubAccessError && error.status < 500) {
+      if (isGitHubAccessError(error, GitHubAccessError) && error.status < 500) {
         sections.push(`File ${fullName}/${file.path}: (content unavailable)`)
         continue
       }
@@ -297,16 +274,4 @@ export async function formatReferencedFilesContext(
   }
   const masker = await secretMaskerFor({ workspaceId, ownerId: userId })
   return maskFactoryNote(sections.join('\n\n'), masker)
-}
-
-/** Combine non-empty reference sections with surrogate-safe bounded truncation. */
-export function mergeReferenceContext(parts: readonly (string | null | undefined)[], maxChars = 100_000): string | undefined {
-  const filtered = parts.filter((part): part is string => Boolean(part?.trim()))
-  if (!filtered.length) return undefined
-  const combined = filtered.join('\n\n')
-  if (combined.length <= maxChars) return combined
-  const suffix = '\n[Truncated]'
-  const limit = Math.max(0, maxChars - suffix.length)
-  const end = limit > 0 && combined.charCodeAt(limit - 1) >= 0xd800 && combined.charCodeAt(limit - 1) <= 0xdbff ? limit - 1 : limit
-  return `${combined.slice(0, end)}${suffix}`
 }

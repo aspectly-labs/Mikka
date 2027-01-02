@@ -3,13 +3,15 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { ActionFailureError } from '../action-error'
 import { factoryThreadStart, foremanReply, referencedFilesSchema } from './foreman-input'
+import { formatReferencedFilesContext } from './repo-file-mentions'
 import {
-  formatReferencedFilesContext,
+  formatReferencedFilesManifest,
   mergeReferenceContext,
+  parseRepoFileMentionQuery,
   pinnedThreadRepositories,
+  RepoFileMentionError,
   validateReferencedFiles,
-} from './repo-file-mentions'
-import { parseRepoFileMentionQuery, RepoFileMentionError } from './repo-file-mentions-query'
+} from './repo-file-mentions-query'
 
 const REPO_A = 'v2/github.com/aspectly-labs/mikka'
 const REPO_B = 'v2/github.com/aspectly-labs/mikka-frontend'
@@ -123,20 +125,24 @@ test('parseRepoFileMentionQuery trims, drops trailing empties, dedupes, caps lim
   )
 })
 
-test('formatReferencedFilesContext manifest mode formats pinned files and mergeReferenceContext truncates surrogate-safely', async () => {
+test('formatReferencedFilesManifest and formatReferencedFilesContext format pinned files and mergeReferenceContext truncates surrogate-safely', async () => {
+  const files = [
+    { repositoryKey: REPO_A, path: 'README.md' },
+    { repositoryKey: REPO_C, path: 'ignored.md' },
+  ]
+  const repos = [{ key: REPO_A, baseBranch: 'main' }]
+  const syncManifest = formatReferencedFilesManifest(files, repos)
   const manifest = await formatReferencedFilesContext(
     'owner-1',
     randomUUID(),
-    [
-      { repositoryKey: REPO_A, path: 'README.md' },
-      { repositoryKey: REPO_C, path: 'ignored.md' },
-    ],
-    [{ key: REPO_A, baseBranch: 'main' }],
+    files,
+    repos,
     { fetchSnippets: false },
   )
-  assert.ok(manifest)
-  assert.match(manifest, /aspectly-labs\/mikka: README\.md/)
-  assert.doesNotMatch(manifest, /ignored\.md/)
+  assert.ok(syncManifest)
+  assert.equal(manifest, syncManifest)
+  assert.match(syncManifest, /aspectly-labs\/mikka: README\.md/)
+  assert.doesNotMatch(syncManifest, /ignored\.md/)
 
   const huge = '😀'.repeat(200)
   const truncated = mergeReferenceContext([huge], 100)

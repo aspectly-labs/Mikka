@@ -14,7 +14,7 @@ import { enqueueThreadWorker, wakeThreadExecution } from './standalone'
 import type { Delegation } from '../factory/foreman-decision'
 import type { AcceptedWork } from '../tenant-data/foreman-work'
 import { foremanSettings } from './foreman-input'
-import { formatReferencedFilesContext, pinnedThreadRepositories } from './repo-file-mentions'
+import { formatReferencedFilesManifest, pinnedThreadRepositories } from './repo-file-mentions-query'
 
 export type WorkerRequest = {
   request_id: string
@@ -55,13 +55,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   const branchTranscript = !decision.continuation ? branchContext?.transcript : undefined
   if (repositories) await assertThreadRepositoryAccess(userId, repositories)
   const referencedFilesContext = referencedFiles?.length
-    ? await formatReferencedFilesContext(
-        userId,
-        workspaceId,
-        referencedFiles,
-        pinnedThreadRepositories({ repositories, repositoryKey, automation }),
-        { fetchSnippets: false },
-      ) ?? undefined
+    ? formatReferencedFilesManifest(referencedFiles, pinnedThreadRepositories({ repositories, repositoryKey, automation })) ?? undefined
     : undefined
   const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
   const initialOverride = !decision.continuation && (authorizedMachine !== undefined || requestedModel !== undefined)

@@ -13,7 +13,7 @@ import { requireTaskWorkspace, withTaskWorkspace } from '../task-workspace'
 import { threadRepositories } from '../project-resources/contracts'
 import { referencedFilesSchema } from './foreman-input'
 import { cancelPendingTurn, finishForemanTurn, previousWorkForEve } from './foreman-runtime'
-import { formatReferencedFilesContext, mergeReferenceContext, pinnedThreadRepositories } from './repo-file-mentions'
+import { mergeReferenceContext, pinnedThreadRepositories } from './repo-file-mentions-query'
 
 type Actor = { ownerId: string; deviceId: string; tokenId: string }
 type RequestFor<A> = Extract<DeviceForemanRequest,{action:A}>
@@ -76,7 +76,7 @@ export async function readDeviceForemanCommand(actor: Actor, supportsReferences 
         const parsedFiles = referencedFilesSchema.safeParse(rawFiles)
         const parsedRepos = threadRepositories.safeParse(rawRepos)
         const filesText = parsedFiles.success
-          ? await formatReferencedFilesContext(
+          ? await (await import('./repo-file-mentions')).formatReferencedFilesContext(
               input.ownerId,
               workspaceId,
               parsedFiles.data,
