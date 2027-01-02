@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 218,
+  "unfrozenCount": 209,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -258,15 +258,6 @@
     "project-resources.searchProjectPullAuthors",
     "project-resources.shareEnvironment",
     "project-resources.unshareEnvironment",
-    "projects.archiveProject",
-    "projects.deleteProject",
-    "projects.getProjectLifecycleImpact",
-    "projects.listProjectEvents",
-    "projects.listProjects",
-    "projects.moveIssueToProject",
-    "projects.restoreProject",
-    "projects.saveProject",
-    "projects.updateProjectProperties",
     "settings-activity.deleteSavedLogin",
     "settings-activity.listSavedLoginUsage",
     "settings-activity.replaceSavedLoginPassword",

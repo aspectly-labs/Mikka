@@ -1,6 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 
+/** Test-only fixture helper: register a canonical Project ACL row directly in PostgreSQL. */
+export async function seedProjectPolicy(pool: Pool, ownerId: string, projectId: string, workspaceId: string) {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query(`SELECT set_config('mikka.acl_actor',$1,true), set_config('mikka.acl_source','project_created',true)`, [ownerId])
+    await client.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      VALUES('project',$1::uuid,$2::uuid,$3,'shared','created')`, [projectId, workspaceId, ownerId])
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
 /** Configure actual canonical Project/Environment rows through the production
  * resource writers. Fixtures still queue and continue through real admission.
  * The environment is the task's 「环境」 and carries the repository's base branch
@@ -14,10 +31,7 @@ export async function seedRunProjectResources(pool: Pool, input: {
   const projectId = randomUUID()
   await pool.query(`INSERT INTO workspace_projects(id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
     VALUES($1,$2,$3,'Run resource fixture','','','planned','none','','','','','[]',1)`, [projectId, input.ownerId, input.workspaceId])
-  // Project archive and other ACL-guarded project writers require the same
-  // policy row that the production creation transaction registers.
-  const { registerProjectAccess } = await import('../../lib/resource-access/projects')
-  await registerProjectAccess(input.ownerId, projectId, input.workspaceId)
+  await seedProjectPolicy(pool, input.ownerId, projectId, input.workspaceId)
   const linked = await pool.query(`INSERT INTO workspace_project_tasks("issueId","projectId","workspaceId")
     SELECT id,$1,"workspaceId" FROM issues WHERE id=$2 AND "workspaceId"=$3 AND "ownershipState"='bound'`,
   [projectId, input.issueId, input.workspaceId])
@@ -39,9 +53,11 @@ export async function seedRunProjectResources(pool: Pool, input: {
       if (kind === 'repository') return resources.saveWorkspaceRepositoryPolicy(input.ownerId, {
         workspaceId: input.workspaceId, revision: 0, mode: 'restricted', repositoryKeys: [],
       })
-      if (kind === 'project-archive') return (await import('../../lib/project-lifecycle')).setProjectArchive(input.ownerId, input.workspaceId, {
-        id: projectId, archived: true, message: 'Fixture archives the Project before continuation',
-      })
+      if (kind === 'project-archive') {
+        await pool.query(`UPDATE workspace_projects SET "archivedAt"=now(),"archivedBy"=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1 AND "workspaceId"=$3`,
+          [projectId, input.ownerId, input.workspaceId])
+        return
+      }
       // Without an environment there is no configured branch: the task acquires one that names a new branch.
       if (kind === 'branch' && !environment) {
         const created = await create()

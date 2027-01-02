@@ -105,10 +105,7 @@ export const RULE_ALLOWLISTS = Object.freeze({
     'playwright*.config.*',
   ]),
   'require-suppression-reason': Object.freeze([]),
-  'no-retired-module-import': Object.freeze([
-    'app/actions/projects.ts',
-    'app/actions/projects.test.ts',
-  ]),
+  'no-retired-module-import': Object.freeze([]),
   'no-direct-low-level-client': Object.freeze([
     'lib/db/**', 'services/credential-broker/src/db.ts', 'scripts/**', 'tests/**', '**/test/**', '**/tests/**', '**/fixtures/**',
     '**/*.test.*', '**/*.db.test.*', '**/*.spec.*', '**/*.fixture.*', '**/*.bench.*', '**/testing/**',

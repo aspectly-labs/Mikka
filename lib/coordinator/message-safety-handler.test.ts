@@ -187,7 +187,6 @@ stub('../mcp/artifacts.ts', { submit: () => {}, oauthSubmitter: () => {}, runSub
 stub('../../app/actions/issues.ts', { getIssue: () => {}, saveIssue: () => {} })
 stub('../../app/actions/issue-metadata.ts', { updateIssueMetadata: () => {} })
 stub('../../app/actions/issue-operations.ts', { updateIssueRelation: () => {} })
-stub('../../app/actions/projects.ts', { listProjects: () => {}, listWorkspaceProjects: () => {}, moveIssueToProject: () => {} })
 // Tool settlement retains the real request-owned after() queue; only live
 // delivery stops at the shared unit fixture's response scheduler.
 let POST: typeof import('../../app/api/mcp/route')['POST']

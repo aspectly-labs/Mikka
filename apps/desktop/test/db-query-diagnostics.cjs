@@ -9,7 +9,7 @@ const routes = new Set(scopeKeys.filter(value => value.startsWith('/api/') || va
 const methods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
 const actions = new Set(['desktop.session', 'desktop.bootstrap', 'desktop.readBatch', 'workspace.switchWorkspace',
   'execution-settings.getBotModelMenu', 'preferences.getPreferences', 'agents.listDevices',
-  'bots.pollBots', 'issues.syncIssueList', 'projects.listProjects', 'teams.listTeams', 'team-relations.listProjectTeams',
+  'bots.pollBots', 'issues.syncIssueList', 'teams.listTeams', 'team-relations.listProjectTeams',
   'task-runs.pollTaskRuns', 'task-runs.syncThreadList', 'coordinator.syncCoordinatorChat'])
 const commands = new Set(['SELECT', 'WITH', 'INSERT', 'UPDATE', 'DELETE', 'BEGIN', 'COMMIT', 'ROLLBACK'])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/

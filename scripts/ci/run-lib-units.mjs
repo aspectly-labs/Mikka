@@ -60,7 +60,6 @@ export const STANDARD_EXPLICIT_TEST_FILES = [
   'lib/computer/events.test.ts',
   'lib/agent-history.test.ts',
   'lib/auth-github-profile.test.ts',
-  'scripts/project-input.test.ts',
   'scripts/node22-test-compat.test.mjs',
   'tests/factory-migration-order.test.mjs',
 ]
@@ -81,8 +80,6 @@ export const MODULE_MOCK_TEST_FILES = [
   'lib/coordinator/profile-in-prompt.test.ts',
   'lib/profile/repository.test.ts',
   'lib/plugins/personal-skill-prompt.test.ts',
-  'lib/resource-access/audience.test.ts',
-  'lib/resource-access/confirm-gate.test.ts',
   'lib/tracing/workflow-transport.test.ts',
   'lib/mcp/run-pr-status.test.ts',
   'tests/p0-security-routes.test.ts',

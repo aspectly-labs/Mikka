@@ -8,7 +8,7 @@ import { FactoryError } from '@/lib/factory/contract'
 import { issueForUser } from '@/lib/issue-access'
 import { createIssueForUserInTransaction } from '@/lib/issue-create'
 import { dispatchTaskIntent } from '@/lib/task-create-command'
-import { attachInitialProject, insertExplicitTask, reconcileInitialProject } from '../task-create-scope'
+import { insertExplicitTask } from '../task-create-scope'
 import { withTaskCreationReceipt } from '@/lib/task-creation-receipt'
 import { taskTitleInputSchema } from '@/lib/task-title-input'
 import { backlogTaskDraft } from '@/lib/task-draft'
@@ -37,11 +37,11 @@ export async function createIssueFromRequest(userId: string, input: z.input<type
     if (!event || typeof event.payload.text !== 'string' || !event.payload.text.trim()) throw new FactoryError('factoryHumanRequired')
     const command = dispatchTaskIntent.optional().parse(event.payload.taskCommand)
     const actor = systemActor('coordinator')
-    if ((command?.teamId || command?.projectId) && !event.payload.humanSessionId) throw new FactoryError('factoryHumanRequired')
+    if (command?.projectId) throw new FactoryError('factoryInvalid')
+    if (command?.teamId && !event.payload.humanSessionId) throw new FactoryError('factoryHumanRequired')
     if (event.issueId) {
       const issue = await issueForUser(userId, event.issueId, false, tx)
       if (!issue || issue.workspaceId !== source.workspaceId) throw new FactoryError('factoryNotFound')
-      if (command?.projectId) await reconcileInitialProject(tx, userId, source.workspaceId!, issue.id, command.projectId, actor)
       return { issueId: issue.id, title: issue.title }
     }
     // Use the explicit title on the authenticated event before the model's suggestion.
@@ -54,7 +54,6 @@ export async function createIssueFromRequest(userId: string, input: z.input<type
       let created
       if (command && requestId) {
         created = await insertExplicitTask(tx, userId, source.workspaceId!, requestId, fields, actor, command.teamId)
-        if (command.projectId) await attachInitialProject(tx, userId, source.workspaceId!, created.taskId, command.projectId, actor)
       } else {
         const issue = await createIssueForUserInTransaction(tx, userId, fields, systemActor('coordinator'), { workspaceId: source.workspaceId! })
         if (!issue?.issuedIdentifier) throw new FactoryError('factoryInvalid')

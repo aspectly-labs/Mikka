@@ -20,7 +20,7 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 import { liteLlmByokRoute } from '../lib/model-api-key-providers'
 import { dbUrl, seedBoundBot, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { cleanLocalRunFixture, localRunFixture } from './support/local-run-fixture'
-import { assignTaskEnvironment } from './helpers/run-project-resources'
+import { assignTaskEnvironment, seedProjectPolicy } from './helpers/run-project-resources'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
@@ -423,7 +423,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         repositories: [{ key: repositoryKey, clone: 'start', baseBranch: 'environment-base', primary: true }] })
       await pool.query(`INSERT INTO workspace_projects(id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
         VALUES($1,$2,$3,'Environment execution','','','planned','none','','','','','[]',1)`, [projectId, p.id, p.workspaceId])
-      await (await import('../lib/resource-access/projects')).registerProjectAccess(p.id, projectId, p.workspaceId)
+      await seedProjectPolicy(pool, p.id, projectId, p.workspaceId)
       await seedProjectTasks(pool, projectId, [p.issueId, changedIssue, revokedIssue])
       await assignTaskEnvironment(pool, p.id, p.workspaceId, [p.issueId, changedIssue, revokedIssue], environment.id)
       const environmentBot = await seedBoundBot(pool, p.workspaceId, p.id, { environmentId: environment.id })
