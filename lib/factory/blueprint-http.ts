@@ -38,7 +38,7 @@ type BlueprintDocumentView = z.infer<typeof factoryBlueprintSchema> & { digest: 
 interface WorkspaceBlueprintsResponse {
   blueprint: BlueprintDocumentView; stageCounts: Record<CoreBlueprintStageId, StageCountBucket>
   recentRuns: BlueprintStageRun[]; needsYouCount: number
-  workerAssignments?: { spec: string; implement: string }
+  workerAssignments?: { spec: string; implement: string; review: string }
 }
 
 class BlueprintScopeError extends Error {
@@ -173,7 +173,8 @@ recent AS (
 SELECT (SELECT COALESCE(jsonb_agg(stage_agg), '[]'::jsonb) FROM stage_agg) AS "stageRows",
   (SELECT COALESCE(jsonb_agg(recent ORDER BY "updatedAt" DESC, id DESC), '[]'::jsonb) FROM recent) AS "recentRows",
   (SELECT jsonb_build_object('spec',coalesce(b."defaultPlannerId"::text,'planner'),
-    'implement',coalesce(b."defaultProfileId"::text,'implementer'))
+    'implement',coalesce(b."defaultProfileId"::text,'implementer'),
+    'review',coalesce(b."defaultReviewerId"::text,'reviewer'))
     FROM ${bots} b WHERE b.id=${botId ?? null}::uuid AND b."ownerId"=${ownerId}
     AND b."workspaceId"=${workspaceId} AND b."archivedAt" IS NULL) AS "workerAssignments"`)
 }

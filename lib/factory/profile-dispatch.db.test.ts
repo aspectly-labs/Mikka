@@ -2245,4 +2245,150 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(accepted.delivery.messageId, messageId)
     assert.equal((await feedbackRuns(f)).length, 2); assert.equal(handoffs.length, beforeHandoffs + 1)
   })
+
+  await t.test('Bot defaultReviewerId routes review to an isolated read-only custom Reviewer, repairs back to producer, and fails closed if unconfigured', async () => {
+    const [{ createWorkspaceWorker }, { updateOwnedBot }, { readWorkspaceBlueprints }, { authorizeBlueprintWorker }, { lockQueuedWorker }, { assertLockedRunProfileClaim }, { reconcileFactoryCheck }, { writeTransaction }] = await Promise.all([
+      import('./worker-service'), import('../bot-update'), import('./blueprint-http'),
+      import('./blueprint-authority'), import('../tenant-data/blueprint-grants'), import('./profile-admission'),
+      import('./reconcile-check'), import('../operations/write-transaction'),
+    ])
+    const f = await fixture()
+    const profileStore = new profiles.AgentProfileStore(pool)
+    const customReviewer = await createWorkspaceWorker(profileStore, f.scope, {
+      name: 'Security Reviewer',
+      capabilityRole: 'reviewer',
+      stageIds: ['review'],
+      instructions: 'CUSTOM_REVIEWER_CHECK_INVARIANTS',
+      routing: {
+        place: 'cloud', harness: 'codex', model: model.codex, effort: null, provider: null,
+        source: { kind: 'subscription', connectionId: f.connections.codex },
+      },
+    })
+    assert.equal(customReviewer.capabilityRole, 'reviewer')
+    assert.deepEqual(customReviewer.stageIds, ['review'])
+    assert.equal(customReviewer.conversationMode, 'isolated')
+    await updateOwnedBot({ ownerId: f.ownerId, workspaceId: f.workspaceId }, { botId: f.botId, defaultReviewerId: customReviewer.id })
+    assert.deepEqual((await readWorkspaceBlueprints(pool, f.scope)).workerAssignments, {
+      spec: 'planner', implement: 'implementer', review: customReviewer.id,
+    })
+
+    // Dispatch implementation on Claude Code (f.implement), distinct from Codex customReviewer.
+    const resolved = await profiles.resolveAgentProfileDispatch(pool, f.scope, {
+      issueId: f.issueId, stage: 'execute', profileId: f.implement!.id,
+    })
+    const producerTarget = resolved.target
+    assert.equal(producerTarget.kind, 'cloud')
+    if (producerTarget.kind !== 'cloud') assert.fail('cloud target expected')
+    const producerBindingId = await bindAgentToConnection(pool, f.scope, f.agents.claude_code, 'claude_code', f.connections.claude_code, model.claude_code)
+    const dispatch = createFactoryDispatch(pool, f.store, (tx, _user, _input, _bot, context) => queueCloudRun(pool, f.actor, {
+      botId: f.botId, issueId: f.issueId, agentId: f.agents.claude_code, deviceRepoId: f.repoId,
+      title: 'Implement auth check', body: 'Enforce strict checks', model: model.claude_code,
+      subscriptionBindingId: producerBindingId, agentProfile: resolved.agentProfile,
+      modelDispatch: { mode: 'picked', location: 'cloud', entry: producerTarget.entry },
+      idempotencyKey: `factory:${context.attemptId}`, sourceEventId: context.sourceEventId,
+    }, tx, context))
+    const producer = await dispatch(f.ownerId, { binding: factoryBinding(f.task), agentId: f.agents.claude_code, deviceRepoId: f.repoId })
+    const deliverySha = 'c'.repeat(40)
+    const producerSession = `synthetic-producer-${producer.runId}`
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"startedAt"=now()-interval '2 seconds',"finishedAt"=now(),"sessionId"=$2,report=$3 WHERE id=$1`, [
+      producer.runId, producerSession, JSON.stringify({
+        sourceCommit: 'a'.repeat(40), deliverableCommit: deliverySha, summary: 'Implemented auth check.', runtime: { observedModel: model.claude_code },
+      }),
+    ])
+    await addFactoryVisualEvidence(pool, producer.runId)
+
+    const reconciler = createFactoryReconciler(pool, f.store, undefined, { review: reconcileFactoryCheck }, f.botId, automaticFactoryDispatch(pool))
+    await reconciler.run(f.ownerId, producer.runId)
+
+    const afterReviewDispatch = await f.store.read(f.ownerId, f.task.id)
+    assert.deepEqual([afterReviewDispatch.task.stage, afterReviewDispatch.task.status], ['review', 'running'], afterReviewDispatch.task.reason ?? undefined)
+    const reviewAttempt = afterReviewDispatch.attempts.find(attempt => attempt.id === afterReviewDispatch.task.attemptId)!
+    assert.ok(reviewAttempt.runId)
+    const reviewRun = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [reviewAttempt.runId])).rows[0]
+    assert.equal(reviewRun.kind, 'acceptance')
+    assert.equal(reviewRun.baseBranch, deliverySha)
+    assert.equal(reviewRun.agentDefinition.readOnly, true)
+    assert.equal(reviewRun.agentDefinition.harness, 'codex', 'custom reviewer route wins over built-in claude_code reviewer')
+    assert.equal(reviewRun.agentDefinition.model, model.codex)
+    assert.equal(reviewRun.agentId, f.agents.codex)
+    assert.equal(reviewRun.agentDefinition.agentProfile.profileId, customReviewer.id)
+    assert.equal(reviewRun.agentDefinition.agentProfile.source, 'explicit')
+    assert.match(reviewRun.agentDefinition.agentProfile.instructions, /CUSTOM_REVIEWER_CHECK_INVARIANTS/)
+    assert.equal(reviewRun.continuesRunId, null)
+    assert.equal(reviewRun.sessionId, null)
+    assert.equal(reviewRun.agentDefinition.profileOriginRunId, undefined)
+
+    // Blueprint view projects the custom reviewer ID on the active review run.
+    const activeBlueprint = await readWorkspaceBlueprints(pool, f.scope)
+    assert.equal(activeBlueprint.recentRuns.find(item => item.id === f.task.id)?.workerId, customReviewer.id)
+
+    // Claim authorization grants exact custom reviewer workerId and passes locked profile claim.
+    await writeTransaction(pool, async tx => {
+      const input = { userId: f.ownerId, workspaceId: f.workspaceId, runId: reviewRun.id, deviceId: f.deviceId }
+      const grant = await authorizeBlueprintWorker(tx, input)
+      assert.ok(grant)
+      assert.deepEqual([grant.stage, grant.workerId], ['review', customReviewer.id])
+      const locked = await lockQueuedWorker(tx, input)
+      await assertLockedRunProfileClaim(tx, locked, grant)
+    })
+
+    // Custom reviewer requests changes -> repair MUST route back to the Claude Code producer, never the Codex custom reviewer.
+    const reviewerSession = `synthetic-reviewer-${reviewRun.id}`
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"startedAt"=now()-interval '1 second',"finishedAt"=now(),"sessionId"=$2,report=$3 WHERE id=$1`, [
+      reviewRun.id, reviewerSession, JSON.stringify({
+        summary: 'Missing rate limit check.',
+        filesChanged: [],
+        verify: { status: 'not_run' },
+        check: { sha: deliverySha, readOnly: true },
+        reviewVerdict: 'changes_requested',
+        criteria: [{ text: 'Enforce strict checks', passed: false, evidence: 'Missing guard on line 12.' }],
+        openQuestions: [],
+        nextStep: null,
+      }),
+    ])
+    await reconciler.run(f.ownerId, reviewRun.id)
+    const afterRepair = await f.store.read(f.ownerId, f.task.id)
+    assert.deepEqual([afterRepair.task.stage, afterRepair.task.status], ['execute', 'running'], afterRepair.task.reason ?? undefined)
+    const repairAttempt = afterRepair.attempts.find(attempt => attempt.id === afterRepair.task.attemptId)!
+    assert.ok(repairAttempt.runId)
+    const repairRun = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [repairAttempt.runId])).rows[0]
+    assert.equal(repairRun.agentDefinition.harness, 'claude_code', 'repair stays on producer harness')
+    assert.equal(repairRun.agentDefinition.model, model.claude_code)
+    assert.equal(repairRun.agentDefinition.agentProfile.profileId, f.implement!.id)
+    assert.equal(repairRun.agentId, f.agents.claude_code)
+    assert.equal(repairRun.agentDefinition.readOnly, undefined)
+
+    // Unconfigured custom reviewer (harness: 'inherit') MUST fail closed with workerSetupRequired, never silently fall back to built-in reviewer.
+    const f2 = await fixture()
+    const unconfiguredReviewer = await createWorkspaceWorker(profileStore, f2.scope, {
+      name: 'Unconfigured Reviewer',
+      capabilityRole: 'reviewer',
+      instructions: 'Wait for setup.',
+    })
+    await updateOwnedBot({ ownerId: f2.ownerId, workspaceId: f2.workspaceId }, { botId: f2.botId, defaultReviewerId: unconfiguredReviewer.id })
+    const resolved2 = await profiles.resolveAgentProfileDispatch(pool, f2.scope, {
+      issueId: f2.issueId, stage: 'execute', profileId: f2.implement!.id,
+    })
+    const producerTarget2 = resolved2.target
+    assert.equal(producerTarget2.kind, 'cloud')
+    if (producerTarget2.kind !== 'cloud') assert.fail('cloud target expected')
+    const binding2 = await bindAgentToConnection(pool, f2.scope, f2.agents.claude_code, 'claude_code', f2.connections.claude_code, model.claude_code)
+    const dispatch2 = createFactoryDispatch(pool, f2.store, (tx, _user, _input, _bot, context) => queueCloudRun(pool, f2.actor, {
+      botId: f2.botId, issueId: f2.issueId, agentId: f2.agents.claude_code, deviceRepoId: f2.repoId,
+      title: 'Implement check 2', body: 'Enforce strict checks', model: model.claude_code,
+      subscriptionBindingId: binding2, agentProfile: resolved2.agentProfile,
+      modelDispatch: { mode: 'picked', location: 'cloud', entry: producerTarget2.entry },
+      idempotencyKey: `factory:${context.attemptId}`, sourceEventId: context.sourceEventId,
+    }, tx, context))
+    const producer2 = await dispatch2(f2.ownerId, { binding: factoryBinding(f2.task), agentId: f2.agents.claude_code, deviceRepoId: f2.repoId })
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"startedAt"=now()-interval '1 second',"finishedAt"=now(),"sessionId"=$2,report=$3 WHERE id=$1`, [
+      producer2.runId, `synthetic-producer-${producer2.runId}`, JSON.stringify({
+        sourceCommit: 'a'.repeat(40), deliverableCommit: 'd'.repeat(40), summary: 'Done.', runtime: { observedModel: model.claude_code },
+      }),
+    ])
+    await addFactoryVisualEvidence(pool, producer2.runId)
+    const reconciler2 = createFactoryReconciler(pool, f2.store, undefined, { review: reconcileFactoryCheck }, f2.botId, automaticFactoryDispatch(pool))
+    await assert.rejects(reconciler2.run(f2.ownerId, producer2.runId), { code: 'workerSetupRequired' })
+    assert.equal((await pool.query(`SELECT 1 FROM agent_runs WHERE "issueId"=$1 AND kind='acceptance'`, [f2.issueId])).rowCount, 0)
+  })
 })

@@ -57,6 +57,7 @@ const botSettingFields = {
   defaultAgent: z.enum(BOT_DEFAULT_AGENTS).nullable().optional(),
   defaultProfileId: uuid.nullable().optional(),
   defaultPlannerId: uuid.nullable().optional(),
+  defaultReviewerId: uuid.nullable().optional(),
   runsOn: botRunsOnSchema.nullable().optional(),
   instructions: text(8000).transform(value => value.trim()).refine(value => [...value].length <= 2000).optional(),
 }

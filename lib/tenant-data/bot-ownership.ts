@@ -31,7 +31,7 @@ export function lockOwnedBot(q: Query, owner: Owner, botId: string) {
 
 export async function readOwnedBotConfiguration(q: Query, owner: Owner, botId: string) {
   const { rows: [bot] } = await rows<ReturnType<typeof projectOwnedBotSettings>>(q, sql`
-    SELECT b.alias,b."environmentId",b."crewTarget",b."defaultAgent",b."defaultProfileId",b."defaultPlannerId",b."runsOn",b.instructions,c.effort
+    SELECT b.alias,b."environmentId",b."crewTarget",b."defaultAgent",b."defaultProfileId",b."defaultPlannerId",b."defaultReviewerId",b."runsOn",b.instructions,c.effort
     FROM ${bots} b LEFT JOIN ${botModelChoices} c
       ON c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."botKey"=b.id::text
     WHERE b.id=${botId}::uuid AND b."ownerId"=${owner.ownerId} AND b."workspaceId"=${owner.workspaceId}::uuid`)

@@ -202,6 +202,7 @@ export const botSettingsOutput = z.union([
     defaultAgent: z.enum(BOT_DEFAULT_AGENTS).nullable(),
     defaultProfileId: uuid.nullable(),
     defaultPlannerId: uuid.nullable(),
+    defaultReviewerId: uuid.nullable(),
     runsOn: botRunsOnSchema.nullable(),
     instructions: z.string().refine(value => [...value].length <= BOT_INSTRUCTIONS_MAX).optional(),
     effort: z.enum(MODEL_ROUTING_EFFORTS).nullable(),

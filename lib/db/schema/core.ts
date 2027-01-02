@@ -215,6 +215,7 @@ export const bots = pgTable('bots', {
   /** Distinct Worker IDs in factory_agent_profiles, scoped to this Bot's owner and workspace. */
   defaultProfileId: uuid('defaultProfileId'),
   defaultPlannerId: uuid('defaultPlannerId'),
+  defaultReviewerId: uuid('defaultReviewerId'),
   /** Where the Bot itself runs (lib/bot-settings.ts botRunsOnSchema). */
   runsOn: jsonb('runsOn').$type<import('@/lib/bot-settings').BotRunsOn>(),
   /** Monthly credit cap for this bot; null uses workspace_settings.botMonthlyCreditLimit. */
@@ -224,7 +225,7 @@ export const bots = pgTable('bots', {
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
-  check('bots_distinct_workers', sql`${table.defaultPlannerId} <> ${table.defaultProfileId}`),
+  check('bots_distinct_workers', sql`${table.defaultPlannerId} <> ${table.defaultProfileId} AND ${table.defaultReviewerId} <> ${table.defaultProfileId} AND ${table.defaultReviewerId} <> ${table.defaultPlannerId}`),
   unique('bots_id_workspace_owner_key').on(table.id, table.workspaceId, table.ownerId),
   index('bots_owner_workspace_idx').on(table.ownerId, table.workspaceId),
   uniqueIndex('bots_owner_workspace_name_key').on(table.ownerId, table.workspaceId, sql`lower(${table.name})`),

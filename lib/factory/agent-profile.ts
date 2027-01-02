@@ -259,6 +259,7 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   // Only an authenticated choice or the assigned stage can supply a Profile.
   if (profileId && !row) throw new AgentProfileError('agentProfileNotFound', 404)
   if (row && profileStage(row.definition) !== (request.stage ?? 'execute')) throw new AgentProfileError('agentProfilePinConflict')
+  if (row && request.stage === 'review' && row.definition.conversationMode === 'persistent') throw new AgentProfileError('agentProfilePinConflict')
   if (row && !row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')
   if (row && !(await eligibleProfiles(pool, scope, [row])).eligible.length) throw new AgentProfileError('agentProfileUnavailable')
   // Worker settings apply only at a fresh Blueprint stage without a host-authorized

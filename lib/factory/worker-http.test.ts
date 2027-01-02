@@ -266,11 +266,12 @@ test('workers HTTP handlers fail closed with canonical Stripe errors on unsuppor
 
   // Reviewer + persistent and unsupported custom overrides fail closed with 400 VALIDATION_ERROR & exact param.
   const badCases: Array<[Record<string, unknown>, string]> = [
-    [{ name: 'Broken Reviewer', capabilityRole: 'reviewer', conversationMode: 'persistent' }, 'capabilityRole'],
+    [{ name: 'Broken Reviewer', capabilityRole: 'reviewer', conversationMode: 'persistent' }, 'conversationMode'],
     [{ name: 'Custom Routing', routing: { harness: 'codex', place: 'cloud' } }, 'routing'],
     [{ name: 'Custom Role', capabilityRole: 'classifier' }, 'capabilityRole'],
     [{ name: 'Wrong Stage', capabilityRole: 'analyst', stageIds: ['implement'] }, 'stageIds'],
-    [{ name: 'Custom Stage', stageIds: ['review'] }, 'stageIds'],
+    [{ name: 'Wrong Reviewer Stage', capabilityRole: 'reviewer', stageIds: ['implement'] }, 'stageIds'],
+    [{ name: 'Default Role Stage Mismatch', stageIds: ['review'] }, 'stageIds'],
     [{ name: 'Cloud Cursor', routing: { harness: 'cursor', place: 'cloud', model: 'sonnet', source: { kind: 'api_key', keyId: '33333333-3333-4333-8333-333333333333' } } }, 'routing'],
     [{ name: 'Local Eve', routing: { harness: 'eve_factory', place: 'device' } }, 'routing.harness'],
     [{ name: 'Hosted Eve', routing: { harness: 'eve_factory', place: 'cloud' } }, 'routing.harness'],
@@ -284,6 +285,31 @@ test('workers HTTP handlers fail closed with canonical Stripe errors on unsuppor
     assert.equal(body.error.param, expectedParam)
     assert.equal(body.error.requestId, 'req_bad_custom')
   }
+
+  // Creating a custom reviewer passes stage='review', and PATCH cannot flip an existing reviewer to persistent.
+  const reviewerProfile = makeStoredProfile({ roles: ['reviewer'] })
+  const createdStages: unknown[] = []
+  const reviewerStore: WorkerProfileStore = {
+    ...store,
+    get: async () => reviewerProfile,
+    create: async (_scope, _input, _requestId, _mark, _routing, stage) => {
+      createdStages.push(stage)
+      return reviewerProfile
+    },
+  }
+  const createReviewer = await handleFactoryWorkersCreate(reviewerStore, scope, {
+    name: 'Security Reviewer',
+    capabilityRole: 'reviewer',
+    stageIds: ['review'],
+  }, 'req_reviewer_create')
+  assert.equal(createReviewer.status, 201)
+  assert.deepEqual(createdStages, ['review'])
+  assert.equal(((await createReviewer.json()) as { worker: { capabilityRole: string; stageIds: string[]; conversationMode: string } }).worker.conversationMode, 'isolated')
+  const flipPersistent = await handleFactoryWorkerUpdate(reviewerStore, scope, reviewerProfile.id, {
+    name: 'Security Reviewer',
+    conversationMode: 'persistent',
+  }, 'req_reviewer_persistent')
+  assert.equal(flipPersistent.status, 409)
 
   // Exact AgentProfileError statuses (403, 404, 409, 413, 503) are preserved via toMikkaErrorContract.
   assert.equal((await handleFactoryWorkersList(store, scope, 'req_403')).status, 403)

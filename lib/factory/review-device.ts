@@ -3,6 +3,7 @@ import { AgentProfileError } from './agent-profile-definition'
 import type { FactoryExecutionEnvelope } from './execution-envelope'
 import { factoryNextStage } from './flow'
 import type { FactoryTask } from './store'
+import { readOwnedBotSettings } from '../bot-settings-store'
 import { stageWorkerId, workerPreferences } from './worker-route'
 
 // A local review can only attest to the candidate on its producer's device.
@@ -10,16 +11,19 @@ import { stageWorkerId, workerPreferences } from './worker-route'
 // machine is selected here. configureFactoryCheck still verifies the evidence.
 export async function assertReviewDevice(
   tx: Pick<PoolClient, 'query'>,
-  task: Pick<FactoryTask, 'id' | 'userId' | 'workspaceId' | 'stage' | 'route'>,
+  task: Pick<FactoryTask, 'id' | 'userId' | 'workspaceId' | 'stage' | 'route'> & { botId?: string | null },
   deviceRepoId: string,
   authority: { readOnly: boolean; envelope?: FactoryExecutionEnvelope },
 ) {
   if (task.stage !== 'execute' || authority.readOnly || authority.envelope?.skipsReviewAndApproval ||
       !task.workspaceId || await factoryNextStage(tx, task) !== 'review') return
 
-  const id = stageWorkerId('review')
-  if (!id) return
   const scope = { ownerId: task.userId, workspaceId: task.workspaceId }
+  const reviewerId = task.botId
+    ? (await readOwnedBotSettings(tx, scope, task.botId))?.defaultReviewerId ?? null
+    : null
+  const id = stageWorkerId('review', reviewerId)
+  if (!id) return
   const reviewer = (await workerPreferences(tx, scope, id)).get(id)?.routing
   if (reviewer?.place !== 'device') return
 

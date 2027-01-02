@@ -95,7 +95,7 @@ async function currentGrant(tx: Pick<PoolClient,'query'>, input: WorkerBinding, 
   if(rows.length!==1 || !current)return null
   try {
     const {stage,workerId,digest}=blueprintWorker(current.stage,current.blueprint)
-    const profile = stage === 'review' ? null : current.profileId
+    const profile = current.profileId
     if (profile && profile!=='default' && !z.uuid().safeParse(profile).success) return null
     return {taskId:current.taskId,attemptId:current.attemptId,stage,workerId:profile && profile!=='default'?profile:workerId,digest}
   } catch(error) {
