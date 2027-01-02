@@ -394,6 +394,7 @@ export function mapPullDetail(
   return {
     ...(row.id ? { nodeId: row.id } : {}),
     ...mapPullSummary(repository.nameWithOwner, row, currentRollup?.state ?? null),
+    ...(row.baseRefOid !== undefined ? { baseSha: row.baseRefOid } : {}),
     isDraft: row.isDraft,
     ...(row.body !== undefined ? { bodyMarkdown: row.body } : {}),
     labelDetails,
