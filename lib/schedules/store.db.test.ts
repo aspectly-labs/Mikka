@@ -411,17 +411,28 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
   await t.test('create requires a workspace',async()=>{
    await assert.rejects(store().command({...actor,workspaceId:null,botId:null},{action:'create',requestId:randomUUID(),definition:def()}),/scheduleWorkspaceRequired/)
   })
-  await t.test('deleting a bot keeps the schedule and publishes to the Coordinator chat',async()=>{
+  await t.test('deleting the report Bot fails the occurrence and pauses recurring work without posting elsewhere',async()=>{
    const deleteBot=randomUUID(),deleteEvent=randomUUID()
    await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,$4)',[deleteBot,owner,workspace,`Delete ${deleteBot}`])
    await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'user_message',$4,'{"text":"Schedule a reminder"}','attention')`,[deleteEvent,owner,deleteBot,deleteEvent])
    const deleteActor:Actor={ownerId:owner,workspaceId:workspace,botId:deleteBot,sourceEventId:deleteEvent}
    const row=(await store().command(deleteActor,{action:'create',requestId:randomUUID(),definition:def()}) as {schedule:{id:string}}).schedule
+   const recurring=def({kind:'agent_read',prompt:'Read the controlled issue status',allowedActions:['get_issue']})
+   recurring.timing={kind:'interval',start:new Date(now.getTime()+60_000).toISOString(),minutes:90}
+   const read=(await store().command(deleteActor,{action:'create',requestId:randomUUID(),definition:recurring}) as {schedule:{id:string}}).schedule
    await pool.query('DELETE FROM bots WHERE id=$1',[deleteBot])
    assert.equal((await pool.query('SELECT bot_id FROM user_schedules WHERE id=$1',[row.id])).rows[0].bot_id,null,'the schedule survives with a null bot anchor')
    now=new Date(now.getTime()+60_000);await store().tick()
-   const done=(await history(row.id))[0];assert.equal(done.status,'succeeded')
-   assert.equal((await pool.query('SELECT count(*)::int n FROM coordinator_messages WHERE id=$1 AND "userId"=$2 AND "botId" IS NULL',[done.operation_id,owner])).rows[0].n,1,'the result falls back to the Coordinator chat')
+   await store().flushFailedReports()
+   for(const id of [row.id,read.id]){
+    const [done]=await history(id)
+    assert.deepEqual([done.status,done.error,done.event_id],['failed','scheduleConversationUnavailable',null])
+    assert.equal((await pool.query('SELECT 1 FROM coordinator_messages WHERE id=$1',[done.operation_id])).rowCount,0)
+    assert.equal((await pool.query(`SELECT 1 FROM coordinator_events WHERE payload->>'occurrenceId'=$1`,[done.id])).rowCount,0)
+    assert.equal((await pool.query('SELECT 1 FROM schedule_occurrences WHERE id=$1 AND reported_at IS NULL',[done.id])).rowCount,0)
+   }
+   assert.deepEqual((await pool.query('SELECT status,disabled_reason,next_at FROM user_schedules WHERE id=$1',[read.id])).rows,
+    [{status:'paused',disabled_reason:'scheduleConversationUnavailable',next_at:null}])
   })
   await t.test('cron schedules materialize and pause removes future work',async()=>{
    now=new Date('2030-02-01T08:00:00Z')

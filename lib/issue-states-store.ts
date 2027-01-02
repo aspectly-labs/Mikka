@@ -128,7 +128,7 @@ export async function deleteIssueState(input: DeleteIssueStateInput, actor: Acti
   // (app/actions/issues.ts persistIssue). The bot is resolved before the transaction, as there.
   const owners = await db.selectDistinct({ id: issues.userId }).from(issues)
     .where(and(eq(issues.workspaceId, input.workspaceId), eq(issues.stateId, input.id)))
-  const bots = new Map(await Promise.all(owners.map(async owner => [owner.id, (await coordinatorBot(owner.id, input.workspaceId, { backfill: false })).botId] as const)))
+  const bots = new Map(await Promise.all(owners.map(async owner => [owner.id, (await coordinatorBot(owner.id, input.workspaceId)).botId] as const)))
   return write(input.workspaceId, async tx => {
     if (input.id === input.moveTo) throw new WorkspaceError('issueStateMoveTargetInvalid')
     const state = await lockedState(tx, input.workspaceId, input.id)

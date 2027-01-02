@@ -121,8 +121,6 @@
     "export::lib/conversation-reads-store.ts::resolveMessage",
     "export::lib/coordinator/chat-projection.ts::TOOL_PREVIEW_CHARS",
     "export::lib/coordinator/citations.ts::splitCitations",
-    "export::lib/coordinator/coordinator-bot.ts::backfillCoordinatorChat",
-    "export::lib/coordinator/coordinator-bot.ts::forgetCoordinatorBots",
     "export::lib/coordinator/decision.ts::answersByName",
     "export::lib/coordinator/decision.ts::LEGACY_DECISION_MODEL",
     "export::lib/coordinator/execution-context.ts::executionContextText",

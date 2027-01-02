@@ -11,7 +11,6 @@ const priorKey=process.env.MIKKA_LITELLM_MASTER_KEY, priorFetch=globalThis.fetch
 let events: Array<{id:string;botId?:string;kind:'run_finished'|'run_question'|'run_blocked'|'issue_done'|'user_message';payload:Record<string,unknown>;tier:string|null;lastTriageAttemptAt?:Date|null;runId?:string;observedRun?:{id:string;status:string;finishedAt:string};triageDecision?:Record<string,unknown>}>=[]
 let starts=0
 const sentEvents: string[] = []
-let backfill: (() => void) | undefined
 let dueScopes: Array<{ userId: string; botId: string }> = []
 const requests: Array<Record<string,unknown>>=[]
 const failures: Array<{id:string;reason:string}>=[]
@@ -39,7 +38,6 @@ stub('../attention/store.ts',{releaseAttention:async()=>{}})
 // are synthetic. No old Workflow loop or lease engine participates.
 stub('../default-model.ts',{defaultModelAvailable:async()=>true})
 stub('../threads/device-models.ts',{hasDeviceForeman:async()=>false})
-stub('./coordinator-bot.ts',{coordinatorBot:async()=>{if(backfill)backfill();else for(const event of events)event.botId??='fixture-bot';return {botId:'fixture-bot',workspaceId:'fixture-workspace'}}})
 stub('../db/index.ts',{pool:{query:async(sql:string,parameters?:unknown[])=>{
  if(sql.includes('SELECT DISTINCT "userId","botId" FROM coordinator_events'))return {rows:dueScopes}
  if(sql.includes('FROM coordinator_events WHERE id=$1'))return {rows:events.filter(e=>e.id===parameters?.[0]&&!sentEvents.includes(e.id)).map(e=>({userId:'synthetic',botId:e.botId??null}))}
@@ -66,10 +64,10 @@ before(async()=>{
  globalThis.fetch=async(input,init)=>{assert.equal(String(input),'https://litellm.example/v1/decisions');requests.push(JSON.parse(String(init?.body)));return Response.json({model:DECISION_MODEL,...(response as object)},{headers:{'x-litellm-call-id':'synthetic-generation','x-litellm-response-cost':'0'}})}
  wake=await import('./wake');transport=await import('./decide')
 })
-beforeEach(()=>{process.env.MIKKA_LITELLM_URL='https://litellm.example';process.env.MIKKA_LITELLM_MASTER_KEY='synthetic-no-provider';events=[];dueScopes=[];starts=0;backfill=undefined;stallSweepSend=false;sentEvents.length=0;requests.length=0;failures.length=0;response={answers:[{type:'choice',name:'tier',choice:'result'}]}})
+beforeEach(()=>{process.env.MIKKA_LITELLM_URL='https://litellm.example';process.env.MIKKA_LITELLM_MASTER_KEY='synthetic-no-provider';events=[];dueScopes=[];starts=0;stallSweepSend=false;sentEvents.length=0;requests.length=0;failures.length=0;response={answers:[{type:'choice',name:'tier',choice:'result'}]}})
 after(()=>{if(priorUrl===undefined)delete process.env.MIKKA_LITELLM_URL;else process.env.MIKKA_LITELLM_URL=priorUrl;globalThis.fetch=priorFetch;console.error=priorConsole;if(priorKey===undefined)delete process.env.MIKKA_LITELLM_MASTER_KEY;else process.env.MIKKA_LITELLM_MASTER_KEY=priorKey})
 test('every runtime event reaches the actual model adapter instead of failed/blocked heuristics',async()=>{
- events=['run_finished','run_question','run_blocked','issue_done'].map((kind,i)=>({id:String(i),kind:kind as 'run_finished',payload:{status:'failed',reason:'already recoverable'},tier:null}))
+ events=['run_finished','run_question','run_blocked','issue_done'].map((kind,i)=>({id:String(i),botId:'fixture-bot',kind:kind as 'run_finished',payload:{status:'failed',reason:'already recoverable'},tier:null}))
  await wake.wakeCoordinator('synthetic')
  assert.equal(requests.length,4);assert.ok(events.every(e=>e.tier==='result'));assert.equal(starts,4)
 })
@@ -82,8 +80,8 @@ test('a decision slower than ten seconds still classifies, without starting anot
    await delay(16_700, undefined, { signal: init?.signal ?? undefined })
    return fetch(input, init)
   }
-  events = ['slow', 'later'].map(id => ({ id, kind: 'run_blocked' as const, payload: {}, tier: null }))
-  await wake.triageInbox('synthetic', null!)
+  events = ['slow', 'later'].map(id => ({ id, botId: 'fixture-bot', kind: 'run_blocked' as const, payload: {}, tier: null }))
+  await wake.triageInbox('synthetic', 'fixture-bot')
   assert.equal(events[0].tier, 'result')
   assert.equal(events[1].tier, null)
   assert.equal(requests.length, 1)
@@ -106,8 +104,8 @@ test('outer cancellation still reaches the actual decision transport with a conf
    init.signal.throwIfAborted()
    throw new Error('cancelled transport must not continue')
   }
-  events = [{ id: 'cancelled', kind: 'run_blocked', payload: {}, tier: null }]
-  await wake.triageInbox('synthetic', null!, controller.signal)
+  events = [{ id: 'cancelled', botId: 'fixture-bot', kind: 'run_blocked', payload: {}, tier: null }]
+  await wake.triageInbox('synthetic', 'fixture-bot', controller.signal)
   assert.equal(cancelled, true)
   assert.equal(events[0].tier, null)
   assert.equal(requests.length, 0)
@@ -189,20 +187,9 @@ test('a replay cancelled before processing does not claim success', async () => 
  assert.equal(await wake.replayCoordinatorWake('cancelled-replay', controller.signal), false)
  assert.deepEqual(sentEvents, [])
 })
-test('unassigned replay events resolve their personal Coordinator before delivery', async () => {
+test('unassigned replay events stay deferred', async () => {
  events = [{ id: 'legacy', kind: 'run_blocked', payload: {}, tier: 'result' }]
- let resolved = false
- backfill = () => { resolved = true; events[0].botId = 'fixture-bot' }
- assert.equal(await wake.replayCoordinatorWake('legacy'), true)
- assert.equal(resolved, true)
- assert.deepEqual(sentEvents, ['legacy'])
-})
-test('unassigned replay events stay deferred when Coordinator backfill cannot finish', async () => {
- events = [{ id: 'legacy-deferred', kind: 'run_blocked', payload: {}, tier: 'result' }]
- let resolved = false
- backfill = () => { resolved = true }
- assert.equal(await wake.replayCoordinatorWake('legacy-deferred'), false)
- assert.equal(resolved, true)
+ assert.equal(await wake.replayCoordinatorWake('legacy'), false)
  assert.deepEqual(sentEvents, [])
 })
 test('replay delivers only the requested event in its own chat', async () => {
@@ -242,7 +229,7 @@ test('replay without a usable classification reports deferred rather than delive
 })
 test('unavailable or malformed model results leave the event pending and do not wake',async()=>{
  for(const body of [{answers:[]},{answers:[{type:'choice',name:'tier',choice:'forged'}]},{answers:[{type:'predicate',name:'tier',probability:1}]}]){
-  events=[{id:'pending',kind:'run_finished',payload:{status:'failed'},tier:null}];response=body;starts=0
+  events=[{id:'pending',botId:'fixture-bot',kind:'run_finished',payload:{status:'failed'},tier:null}];response=body;starts=0
   await wake.wakeCoordinator('synthetic');assert.equal(events[0].tier,null);assert.equal(starts,0)
  }
  delete process.env.MIKKA_LITELLM_MASTER_KEY;requests.length=0
@@ -251,7 +238,7 @@ test('unavailable or malformed model results leave the event pending and do not 
 
 test('pre-request decision failures reach event diagnostics and verified failed completions use a rule receipt',async()=>{
  delete process.env.MIKKA_LITELLM_MASTER_KEY
- events=[{id:'failed',kind:'run_finished',runId:'host-run',observedRun:{id:'host-run',status:'failed',finishedAt:'2026-11-20T00:00:00Z'},payload:{status:'failed'},tier:null}]
+ events=[{id:'failed',botId:'fixture-bot',kind:'run_finished',runId:'host-run',observedRun:{id:'host-run',status:'failed',finishedAt:'2026-11-20T00:00:00Z'},payload:{status:'failed'},tier:null}]
  await wake.wakeCoordinator('synthetic')
  assert.equal(requests.length,0);assert.equal(starts,1)
  assert.deepEqual(failures,[{id:'failed',reason:'litellm_not_configured'}])
@@ -263,21 +250,21 @@ test('pre-request decision failures reach event diagnostics and verified failed 
 
 test('unverified pre-request failures persist a reason without assigning a tier',async()=>{
  delete process.env.MIKKA_LITELLM_MASTER_KEY
- events=[{id:'unknown',kind:'run_finished',payload:{status:'failed'},tier:null}]
+ events=[{id:'unknown',botId:'fixture-bot',kind:'run_finished',payload:{status:'failed'},tier:null}]
  await wake.wakeCoordinator('synthetic')
  assert.equal(events[0].tier,null);assert.equal(starts,0);assert.equal(requests.length,0)
  assert.deepEqual(failures,[{id:'unknown',reason:'litellm_not_configured'}])
 })
 test('direct user delivery does not require a semantic classification or a new confirmation layer',async()=>{
- delete process.env.MIKKA_LITELLM_MASTER_KEY;events=[{id:'user',kind:'user_message',payload:{text:'authorized task'},tier:null}]
+ delete process.env.MIKKA_LITELLM_MASTER_KEY;events=[{id:'user',botId:'fixture-bot',kind:'user_message',payload:{text:'authorized task'},tier:null}]
  await wake.wakeCoordinator('synthetic');assert.equal(events[0].tier,'attention');assert.equal(starts,1);assert.equal(requests.length,0)
 })
 test('actual pixels reach input_image; a visual request without pixels remains pending',async()=>{
- events=[{id:'visual',kind:'run_finished',payload:{status:'failed',images:[{dataUrl:png,detail:'high'}],requiresVisual:true},tier:null}]
+ events=[{id:'visual',botId:'fixture-bot',kind:'run_finished',payload:{status:'failed',images:[{dataUrl:png,detail:'high'}],requiresVisual:true},tier:null}]
  await wake.wakeCoordinator('synthetic')
  const input=requests[0].input as Array<{content:Array<{type:string;image_url?:string}>}>
  assert.equal(requests[0].model,DECISION_MODEL);assert.equal(input[0].content[1].type,'input_image');assert.equal(input[0].content[1].image_url,png)
- events=[{id:'missing',kind:'run_finished',payload:{requiresVisual:true,summary:'Screenshot approved'},tier:null}];requests.length=0;starts=0
+ events=[{id:'missing',botId:'fixture-bot',kind:'run_finished',payload:{requiresVisual:true,summary:'Screenshot approved'},tier:null}];requests.length=0;starts=0
  await wake.wakeCoordinator('synthetic');assert.equal(requests.length,0);assert.equal(events[0].tier,null);assert.equal(starts,0)
  assert.throws(()=>decisionRequestInput({text:'visual',images:[{dataUrl:'https://private.example/secret'}]}),/decisionImageInvalid/)
 })
@@ -289,7 +276,7 @@ test('validation rejects duplicate/malformed answers; cancellation does not invo
 })
 
 test('classification retries are bounded; transport receipts bind actual pixels and reject prose-only vision claims',async()=>{
- events=[{id:'retry',kind:'run_finished',payload:{},tier:null}];response={answers:[]}
+ events=[{id:'retry',botId:'fixture-bot',kind:'run_finished',payload:{},tier:null}];response={answers:[]}
  await wake.wakeCoordinator('synthetic');assert.equal(requests.length,2);assert.equal(events[0].tier,null);assert.equal(starts,0)
  response={answers:[{type:'choice',name:'tier',choice:'result'}]}
  const questions=[{type:'choice' as const,name:'tier',instructions:'Observe',choices:[{value:'result'}]}]
@@ -334,7 +321,7 @@ test('a missing LiteLLM credential leaves Decisions unavailable without a provid
 
 test('a previously queued Coordinator deadline delivers its pending event through Eve then completes', async () => {
   starts = 0
-  events = [{ id: 'old-deadline-outbox', kind: 'run_finished', payload: {}, tier: 'result' }]
+  events = [{ id: 'old-deadline-outbox', botId: 'fixture-bot', kind: 'run_finished', payload: {}, tier: 'result' }]
   const ticket = { userId: 'synthetic', botId: 'fixture-bot', at: '2026-11-01T00:00:00Z',
     events: [{ id: 'old-deadline-outbox', attempt: 1, nextWakeAt: '2026-11-01T00:00:00Z', leaseUntil: null }] }
   assert.equal(await wake.recoverWakeDeadline(ticket), null)
@@ -344,28 +331,13 @@ test('a previously queued Coordinator deadline delivers its pending event throug
   assert.equal(starts, 1, 'a retired deadline with no pending product event starts no Eve delivery')
 })
 
-test('legacy null-bot backfill failure does not starve already-addressed team bots', async () => {
+test('wake skips unassigned events and delivers addressed team events', async () => {
   events = [
     { id: 'legacy-null', kind: 'user_message', payload: {}, tier: null },
     { id: 'team-event', botId: 'team-bot', kind: 'user_message', payload: {}, tier: null },
   ]
-  backfill = () => { throw Object.assign(new Error('sensitive db text'), { code: 'workspaceAccessDenied' }) }
-  const logged: unknown[][] = []
-  const prevError = console.error
-  console.error = (...args: unknown[]) => { logged.push(args) }
-  try {
-    await wake.wakeCoordinator('synthetic')
-  } finally {
-    console.error = prevError
-  }
-  assert.deepEqual(sentEvents, ['team-event'], 'team bot must still wake when personal null-bot backfill fails')
-  assert.equal(events[0].tier, null, 'unbackfilled legacy null-bot event remains untriaged')
+  await wake.wakeCoordinator('synthetic')
+  assert.deepEqual(sentEvents, ['team-event'])
+  assert.equal(events[0].tier, null)
   assert.equal(events[1].tier, 'attention')
-  assert.ok(logged.some(([msg, meta]) =>
-    msg === 'Failed to backfill legacy personal Coordinator bot'
-    && (meta as { name?: string; code?: string })?.name === 'Error'
-    && (meta as { name?: string; code?: string })?.code === 'workspaceAccessDenied',
-  ))
-  assert.ok(!JSON.stringify(logged).includes('sensitive db text'), 'backfill error log must not leak raw error messages')
 })
-
