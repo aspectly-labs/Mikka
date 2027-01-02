@@ -354,7 +354,7 @@ test('Rule M2 hard-blocks existing baseline or compat-ledger growth and allows s
   )
   assert.deepEqual(deletedShim, [])
 
-  // Shrinking baselines passes M2; anti-bloat summary only permits numeric growth on filesScanned/totalProductionLines.
+  // Shrinking existing baselines passes M2; re-creating retired anti-bloat-baseline.json is hard-blocked by Rule M1.
   const shrunkKnip = evaluateArchitectureApprovalGate({
     files: [{ path: 'scripts/knip-baseline.json', status: 'M' }],
     jsonDiffsByFile: {
@@ -367,28 +367,14 @@ test('Rule M2 hard-blocks existing baseline or compat-ledger growth and allows s
   assert.equal(shrunkKnip.ok, true)
   assert.equal(shrunkKnip.hardBlocked, false)
 
-  assert.deepEqual(
-    detectBaselineJsonGrowth(
-      'scripts/anti-bloat-baseline.json',
-      { version: 1, summary: { filesScanned: 2200, totalProductionLines: 190000 }, fileLines: { 'lib/a.ts': 490 } },
-      { version: 1, summary: { filesScanned: 2210, totalProductionLines: 191000 }, fileLines: { 'lib/a.ts': 470 } },
-    ),
-    [],
-  )
-  assert.ok(
-    detectBaselineJsonGrowth(
-      'scripts/anti-bloat-baseline.json',
-      { version: 1, summary: { filesScanned: 2200, totalProductionLines: 190000 }, fileLines: { 'lib/a.ts': 490 } },
-      { version: 1, summary: { filesScanned: 2210, totalProductionLines: 191000, smuggled: 1 }, fileLines: { 'lib/a.ts': 470 } },
-    ).some(line => line.includes('summary.smuggled added new key')),
-  )
-  assert.ok(
-    detectBaselineJsonGrowth(
-      'scripts/anti-bloat-baseline.json',
-      { version: 1, summary: { filesScanned: 2200, totalProductionLines: 190000 }, fileLines: { 'lib/a.ts': 490 } },
-      { version: 1, summary: { filesScanned: '2210', totalProductionLines: 191000 }, fileLines: { 'lib/a.ts': 470 } },
-    ).some(line => line.includes('summary.filesScanned must remain a number')),
-  )
+  const recreatedAntiBloatBaseline = evaluateArchitectureApprovalGate({
+    files: [{ path: 'scripts/anti-bloat-baseline.json', status: 'A' }],
+    prBody: 'Refs #5313\nArchitecture-Approval: orchestrator',
+  })
+  assert.equal(recreatedAntiBloatBaseline.ok, false)
+  assert.equal(recreatedAntiBloatBaseline.hardBlocked, true)
+  assert.equal(recreatedAntiBloatBaseline.hardBlocks[0]?.rule, 'M1')
+  assert.equal(recreatedAntiBloatBaseline.hardBlocks[0]?.path, 'scripts/anti-bloat-baseline.json')
 
   // desktop-output-schema-baseline.json frozenActions is grow-only (cannot lose entries or change type).
   assert.deepEqual(
