@@ -141,6 +141,8 @@ export async function removeOwnedDevice(userId: string, id: unknown): Promise<{ 
       SELECT id,$2,$2,"revokedAt" FROM changed WHERE "revokedAt" IS NOT NULL
       RETURNING "tokenId"
     ) SELECT id FROM changed`, [target, userId, Boolean(online), new Date(Date.now() + DEVICE_UNINSTALL_GRACE_MS)])
+    await client.query(`UPDATE thread_checkout_attempts SET state='cancelled',settled_at=clock_timestamp()
+      WHERE device_id=$1 AND owner_id=$2 AND state='pending'`, [target, userId])
     await client.query(`UPDATE agents SET "deviceId"=NULL,"updatedAt"=now() WHERE "deviceId"=$1 AND "userId"=$2`, [target, userId])
     await client.query(`UPDATE devices SET "removedAt"=now(),enabled=false,"updatedAt"=now() WHERE id=$1`, [target])
     await ownerListChanged(client, userId, ['thread_list', 'device_list'])

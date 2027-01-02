@@ -33,6 +33,7 @@ export async function lockFactoryHostDispatch(tx: PoolClient, userId: string, is
 }
 
 export type FactoryTaskTransaction = { client: PoolClient;
+  threadRepositories?: import('../project-resources/contracts').ThreadRepository[]
   /** Host-only attachment, after the exact attempt exists and before queue/configure/freeze. */
   prepareAttempt?: (tx: PoolClient, task: FactoryTask) => Promise<void> }
 

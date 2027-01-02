@@ -1,8 +1,7 @@
 import 'server-only'
-import type { agentRuns } from '@/lib/db/schema'
 import { startupRepositories } from '@/lib/project-resources/startup-repositories'
 import { pool } from '@/lib/db'
-import { authenticateDevice } from '@/lib/device-link'
+import { authenticateDevice, tokenActsAsDevice } from '@/lib/device-link'
 import type { RunGitHubScope } from './run-token-exchange'
 import { z } from 'zod'
 
@@ -44,11 +43,32 @@ export async function authorizeDeviceRunGitHubToken(request: Request, deviceId: 
 export async function authorizeEnvironmentRepositoryToken(request: Request, deviceId: string, runId: string, key: string) {
   const primary = await authorizeDeviceRunGitHubToken(request, deviceId, runId)
   if (!primary || !key.startsWith('v2/github.com/')) return null
-  const { rows: [run] } = await pool.query<Pick<typeof agentRuns.$inferSelect,
-    'userId' | 'workspaceId' | 'issueId' | 'deviceId' | 'deviceRepoId' | 'agentId' | 'botId' | 'baseBranch' | 'agentDefinition'>>(
-    `SELECT "userId","workspaceId","issueId","deviceId","deviceRepoId","agentId","botId","baseBranch","agentDefinition"
-      FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3`, [runId, primary.userId, deviceId])
+  const { readDeviceRunScopeForToken } = await import('@/lib/tenant-data/thread-checkout')
+  const run = await readDeviceRunScopeForToken(pool, { runId, userId: primary.userId, deviceId })
   if (!run || !startupRepositories(run.agentDefinition?.projectExecution?.environment, primary.remoteKey ?? null).some(repo => repo.key === key)) return null
   const { withRunProjectResources } = await import('@/lib/project-resources/run-lease')
   return withRunProjectResources(pool, run, async () => ({ ...primary, remoteKey: key }))
+}
+
+/** First-send local thread checkout token authorization. Strictly distinct from
+ * execution authority: requires a paired local credential, pending checkout
+ * attempt, explicit repository membership, and live workspace policy. */
+export async function authorizeThreadCheckoutRepositoryToken(
+  request: Request,
+  deviceId: string,
+  attemptId: string,
+  key: string,
+): Promise<RunGitHubScope | null> {
+  if (!z.uuid().safeParse(deviceId).success || !z.uuid().safeParse(attemptId).success) return null
+  const caller = await authenticateDevice(request)
+  if (!caller || caller.scopeDeviceId || caller.removingDeviceId) return null
+  if (!await tokenActsAsDevice(caller, deviceId)) return null
+  const { authorizeThreadCheckoutRepository } = await import('@/lib/threads/thread-checkout')
+  const allowed = await authorizeThreadCheckoutRepository(pool, {
+    ownerId: caller.userId,
+    deviceId,
+    attemptId,
+    key,
+  })
+  return allowed ? { runId: attemptId, userId: caller.userId, remoteKey: key } : null
 }

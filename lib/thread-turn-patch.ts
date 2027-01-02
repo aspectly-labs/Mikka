@@ -2,6 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { visibleWorkspacePath } from '@mikka/protocol/coding-workspace-common'
 import { RUN_CHECKPOINT_TURN_MAX_BYTES, RUN_CHECKPOINT_TURN_MAX_INFLATED, type RunCheckpoint } from '@mikka/protocol/device'
+import { runRepositoryChanges, type RunRepositoryFileStatus } from '@mikka/protocol/run'
 import type { Masker } from './secrets/mask'
 import { parseUnifiedDiff, type ThreadChangesResult } from './thread-changes'
 
@@ -73,4 +74,78 @@ export function turnFiles(summary: TurnSummary | null, reported: string[]) {
   }
   const filesChanged = summary?.state === 'none' ? [] : [...new Set(reported.filter(canDisplay))]
   return { filesChanged, turnSummary: filesChanged.length ? { state: summary?.state ?? 'reported' } : undefined }
+}
+
+type ScopedTouchedFile = {
+  repositoryKey: string
+  path: string
+  status: RunRepositoryFileStatus
+  committed: false
+}
+
+type ScopedRepositoryChanges = {
+  files: ScopedTouchedFile[]
+  unavailable: string[]
+}
+
+function normalizeUnavailableRepository(keys: readonly string[], name: string): string | null {
+  if (keys.includes(name)) return name
+  const githubKey = 'v2/github.com/' + name
+  if (keys.includes(githubKey)) return githubKey
+  if (name === 'thread repositories') return name
+  return null
+}
+
+/** A bare path must never become a file in a different repository. Match
+ * only complete owner/repo prefixes from the execution's frozen selection. */
+function scopedTurnFiles(keys: string[], reported: unknown): ScopedTouchedFile[] | null {
+  if (!Array.isArray(reported)) return null
+  const files: ScopedTouchedFile[] = []
+  for (const name of reported) {
+    if (typeof name !== 'string' || !canDisplay(name)) return null
+    const [owner, repo, ...parts] = name.split('/')
+    const repositoryKey = 'v2/github.com/' + owner + '/' + repo
+    const path = parts.join('/')
+    if (!keys.includes(repositoryKey) || !canDisplay(path)) return null
+    files.push({ repositoryKey, path, status: 'modified', committed: false })
+  }
+  return files
+}
+
+/** Reads structured per-repository changes preserving exact git statuses and
+ * partial read failures. Falls back to legacy filesChanged + knownIssues only
+ * when repositoryChanges is absent. */
+export function scopedRepositoryChanges(
+  keys: string[],
+  repositoryChanges: unknown,
+  legacyFilesChanged: unknown,
+  knownIssues?: unknown,
+): ScopedRepositoryChanges | null {
+  if (repositoryChanges !== null && repositoryChanges !== undefined) {
+    const parsed = runRepositoryChanges.safeParse(repositoryChanges)
+    if (!parsed.success) return null
+    const files: ScopedTouchedFile[] = []
+    for (const file of parsed.data.files) {
+      if (!keys.includes(file.repositoryKey) || !canDisplay(file.path)) return null
+      files.push({ repositoryKey: file.repositoryKey, path: file.path, status: file.status, committed: false })
+    }
+    const unavailableRepos: string[] = []
+    for (const name of parsed.data.unavailable ?? []) {
+      const normalized = normalizeUnavailableRepository(keys, name)
+      if (!normalized) return null
+      if (!unavailableRepos.includes(normalized)) unavailableRepos.push(normalized)
+    }
+    return { files, unavailable: unavailableRepos }
+  }
+  const files = scopedTurnFiles(keys, legacyFilesChanged)
+  if (!files) return null
+  const unavailableRepos: string[] = []
+  if (Array.isArray(knownIssues)) {
+    for (const issue of knownIssues) {
+      if (typeof issue !== 'string' || !issue.startsWith('File changes unavailable for ')) continue
+      const normalized = normalizeUnavailableRepository(keys, issue.slice('File changes unavailable for '.length))
+      if (normalized && !unavailableRepos.includes(normalized)) unavailableRepos.push(normalized)
+    }
+  }
+  return { files, unavailable: unavailableRepos }
 }

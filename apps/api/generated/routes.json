@@ -3783,7 +3783,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "5ce59a611a43b5acba69c856ad0eef98ec6e6ba9ceb12cf7189c8b0fe2e85a7c"
+      "sourceHash": "db67d97230e9734e3fbfe7c1553db93bc87f365ee4b40db1f70d960449286422"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/commands/ack",
@@ -3792,7 +3792,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "3aebafe7b2f723c40d5ea9c86f02a5334797bcf9ef642df82fc4d61b912f2eb7"
+      "sourceHash": "982cd532c2a8b8304e717d0a65feead119c78d8c0718249d1fdc92c5f05a89fe"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/coordinator",
@@ -3846,7 +3846,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "90f757f6ca4e4b4a7ea1acca41943c51d7d80160bc382bf4aee7bab0fe06a76a"
+      "sourceHash": "3f3f1abf4a6861cb4c3b88298e163e3bf895067392704d5cd8b4de549a5fbc96"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/report",
@@ -3891,7 +3891,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "0363541e7d71987de56ee7643a2932f9806405519f6f2b0bb35da3e8ccd347bb"
+      "sourceHash": "582b69891c8b1626c81ed77ad754aed671c9b736c3c88e17f14bf5327439a263"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",

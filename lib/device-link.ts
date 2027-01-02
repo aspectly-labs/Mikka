@@ -196,16 +196,16 @@ export async function tokenActsAsDevice(caller: Pick<DeviceCaller, 'userId' | 't
  * statement also returns the oldest pending device command outside that list:
  * only its id and kind, which the report hands over too.
  */
-export async function deviceMayHaveWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; goalTokenId?: string; inputTokenId?: string; queued?: boolean; skipDeviceCommands?: readonly string[] } = {}): Promise<{ work: boolean; foreman: boolean; deviceCommand: { id: string; kind: DeviceCommandKind } | null }> {
+export async function deviceMayHaveWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; goalTokenId?: string; inputTokenId?: string; queued?: boolean; threadWorktrees?: boolean; skipDeviceCommands?: readonly string[] } = {}): Promise<{ work: boolean; foreman: boolean; threadCheckout: boolean; deviceCommand: { id: string; kind: DeviceCommandKind } | null }> {
   const uuid = (id: string) => z.uuid().safeParse(id).success
   const { readUnderDeviceAuthority } = await import('@/lib/db')
-  const [work, deviceCommand, foreman] = await readUnderDeviceAuthority<[boolean, { id: string; kind: DeviceCommandKind } | null, boolean]>(`json_build_array(EXISTS (SELECT 1 FROM agent_runs r WHERE r."deviceId"=$1 AND NOT (r.id = ANY($3::uuid[]))
+  const [work, deviceCommand, foreman, threadCheckout] = await readUnderDeviceAuthority<[boolean, { id: string; kind: DeviceCommandKind } | null, boolean, boolean]>(`json_build_array(EXISTS (SELECT 1 FROM agent_runs r WHERE r."deviceId"=$1 AND NOT (r.id = ANY($3::uuid[]))
     AND (r.status = ANY($2::text[]) OR ${takenBackSql('r')})
     AND (r.status <> 'queued' OR r."deletedAt" IS NULL)
     AND (r."stopRequestedAt" IS NOT NULL OR ${takenBackSql('r')} OR ($4 AND r.status='queued' AND r."deletedAt" IS NULL)
       OR ($5 AND r.status IN ('preparing','running','waiting_input'))
       OR (r.status IN ('running','waiting_input') AND r.input_requests IS NOT NULL AND jsonb_path_exists(r.input_requests, '$.*.answer'))
-      ${options.goalTokenId ? `OR (r."deviceTokenId"=$11 AND r.status='running' AND r."leaseExpiresAt">now() AND EXISTS (SELECT 1 FROM run_goal_progress p
+      ${options.goalTokenId ? `OR (r."deviceTokenId"=$12 AND r.status='running' AND r."leaseExpiresAt">now() AND EXISTS (SELECT 1 FROM run_goal_progress p
         WHERE p.run_id=r.id AND p.pause_requested_at IS NOT NULL AND p.data->>'status' IN ('active','paused') AND p.data->>'sessionId'=r."sessionId"))` : ''}
       OR EXISTS (SELECT 1 FROM run_messages m WHERE m."runId"=r.id AND m."deliveredAt" IS NULL AND m.failure IS NULL
         AND ($8 OR NOT EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=m.id AND e."userId"=m."userId" AND e.payload#>>'{threadSubmission,delivery}'='steer'))
@@ -215,11 +215,12 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
     EXISTS (SELECT 1 FROM device_foremen f
       JOIN device_token_devices d ON d."tokenId"=f.token_id AND d."deviceId"=f.device_id AND d."userId"=f.owner_id
       JOIN factory_thread_turns t ON t.execution_device_id=f.device_id AND t.execution_token_id=f.token_id AND t.outcome IS NULL
-      WHERE f.device_id=$1 AND f.token_id=$10))`,
+      WHERE f.device_id=$1 AND f.token_id=$10),
+    ($11 AND EXISTS (SELECT 1 FROM thread_checkout_attempts c WHERE c.device_id=$1 AND c.state='pending')))`,
   [deviceId, [...UNFINISHED_RUN_STATUSES], skip.filter(uuid), Boolean(options.queued), Boolean(options.mailboxNotices), Boolean(options.skipDeviceCommands),
     (options.skipDeviceCommands ?? []).filter(uuid), Boolean(options.activeTurnSteer), Boolean(options.runControlCommands),
-    options.inputTokenId ?? null, ...(options.goalTokenId ? [options.goalTokenId] : [])])
-  return { work, deviceCommand, foreman }
+    options.inputTokenId ?? null, Boolean(options.threadWorktrees), ...(options.goalTokenId ? [options.goalTokenId] : [])])
+  return { work, deviceCommand, foreman, threadCheckout }
 }
 
 /**

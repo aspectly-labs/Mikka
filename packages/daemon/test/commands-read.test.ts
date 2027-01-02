@@ -21,22 +21,22 @@ import { join } from 'node:path'
 
 const daemons: Daemon[] = []
 
-function readsCommands(fetchCommands: ServerLink['fetchCommands']) {
+function readsCommands(fetchCommands: ServerLink['fetchCommands'], overrides: Partial<ServerLink> = {}) {
   const ackCommands = vi.fn(async () => {})
   const send = vi.fn(async () => {})
   const notifyMailbox = vi.fn(async () => {})
   const daemon = new Daemon({ dataDir: '/unused-commands-read-test', flavor: 'dev',
-    link: { ...new MemoryServer('device-1').link(), fetchCommands, ackCommands },
+    link: { ...new MemoryServer('device-1').link(), fetchCommands, ackCommands, ...overrides },
     log: createLogger({ level: 'silent' }) })
   // Isolate the read from RPC, filesystem and agent processes.
   Reflect.set(daemon, 'device', { deviceId: 'device-1', credential: 'fixture' })
   Reflect.set(daemon, 'registered', true)
   const entry = { state: 'running' }
   Reflect.set(daemon, 'journal', { get: () => entry, update: (_runId: string, patch: object) => Object.assign(entry, patch) })
-  Reflect.set(daemon, 'supervisor', { send, notifyMailbox, stop: async () => {}, activeRunIds: () => [] })
+  Reflect.set(daemon, 'supervisor', { send, notifyMailbox, stop: async () => {}, activeRunIds: () => [], list: () => [] })
   daemons.push(daemon)
   /** What the session does on a push: one read. */
-  const read = (): Promise<void> => Reflect.get(daemon, 'pullSignaledWork').call(daemon, 'device-1', new AbortController().signal)
+  const read = (signal = new AbortController().signal): Promise<void> => Reflect.get(daemon, 'pullSignaledWork').call(daemon, 'device-1', signal)
   return { daemon, ackCommands, send, notifyMailbox, read }
 }
 
@@ -57,6 +57,106 @@ it('reads with wait 0 and the release this daemon knows: it never long-polls', a
   expect(urls).toHaveLength(1)
   expect(urls[0]!.searchParams.get('wait')).toBe('0')
   expect(urls[0]!.searchParams.get('daemonLatest')).toBe(DAEMON_VERSION)
+})
+
+const threadCheckout = {
+  attemptId: '10000000-0000-4000-8000-000000000001', threadId: 'thread-1',
+  repositories: [{ key: 'v2/github.com/owner/project', baseBranch: null }],
+}
+
+it('binds thread checkout credentials and receipts to the attempt without a run or message', async () => {
+  const requests: Array<[string | undefined, string, unknown]> = []
+  const link = new HttpServerLink('http://server.test', async (input, init) => {
+    requests.push([init?.method, String(input), init?.body ? JSON.parse(String(init.body)) : null])
+    return Response.json({ token: 'fixture', expiresAt: null, other: true })
+  })
+  const { attemptId } = threadCheckout
+  await expect(link.threadCheckoutLease('device-1', attemptId, 'v2/github.com/owner/project', new AbortController().signal))
+    .resolves.toEqual({ token: 'fixture', expiresAt: null })
+  await link.ackCommands('device-1', [], [], { attemptId, state: 'ready' })
+  expect(requests).toEqual([
+    ['POST', `http://server.test/v1/devices/device-1/github-token?checkoutAttempt=${attemptId}&startupRepository=v2%2Fgithub.com%2Fowner%2Fproject`, null],
+    ['POST', 'http://server.test/v1/devices/device-1/commands/ack', { delivered: [], threadCheckout: { attemptId, state: 'ready' } }],
+  ])
+})
+
+function checkoutFixture(runs: Array<{ threadId?: string; state: string }> = []) {
+  const lease = vi.fn<NonNullable<ServerLink['threadCheckoutLease']>>().mockResolvedValue({ token: 'fixture', expiresAt: null })
+  const fetch = vi.fn<ServerLink['fetchCommands']>().mockResolvedValue({ commands: [], threadCheckout })
+  const fixture = readsCommands(fetch, {
+    threadCheckoutLease: lease,
+    claimRun: async (_, runId) => ({ runId, threadId: runId === 'other' ? 'thread-2' : threadCheckout.threadId } as RunAssignment),
+  })
+  const start = vi.fn(async () => ({}))
+  const prepare = vi.fn(async () => {})
+  Reflect.set(fixture.daemon, 'supervisor', { start, send: fixture.send, stop: async () => {}, list: () => runs })
+  Reflect.set(fixture.daemon, 'journal', { get: () => undefined })
+  Reflect.set(fixture.daemon, 'repositories', { prepare: async () => {}, baseRef: async () => 'HEAD', pathFor: () => '/cache' })
+  Reflect.set(fixture.daemon, 'worktrees', { prepareThreadWorktree: prepare })
+  return { ...fixture, fetch, start, prepare, lease }
+}
+
+it('skips thread checkout when the same thread already has a non-terminal run active', async () => {
+  const { read, lease, prepare, ackCommands } = checkoutFixture([{ threadId: threadCheckout.threadId, state: 'running' }])
+  await read()
+  await Promise.resolve()
+  expect(lease).not.toHaveBeenCalled()
+  expect(prepare).not.toHaveBeenCalled()
+  expect(ackCommands).not.toHaveBeenCalled()
+})
+
+it('prepares once across pushes, lets other threads start, then releases the waiting worker', async () => {
+  const { read, fetch, start, prepare, lease, ackCommands, send } = checkoutFixture()
+  let finish!: () => void
+  prepare.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+  fetch.mockResolvedValueOnce({ commands: [], threadCheckout, queuedRuns: ['worker', 'other'] })
+  await read()
+  await read()
+  await vi.waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({ runId: 'other', threadId: 'thread-2' }))
+  expect(ackCommands).not.toHaveBeenCalled()
+  finish()
+  await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2))
+  await read()
+  expect(lease).toHaveBeenCalledExactlyOnceWith('device-1', threadCheckout.attemptId, 'v2/github.com/owner/project', expect.any(AbortSignal))
+  expect(prepare).toHaveBeenCalledOnce()
+  expect(ackCommands).toHaveBeenCalledExactlyOnceWith('device-1', [], [], { attemptId: threadCheckout.attemptId, state: 'ready' }, expect.any(AbortSignal))
+  expect(send).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+it('retries an interrupted checkout on the next session without reporting cancellation as failure', async () => {
+  const { read, lease, ackCommands, prepare } = checkoutFixture()
+  lease.mockImplementationOnce((_, __, ___, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  }))
+  const session = new AbortController()
+  await read(session.signal)
+  await vi.waitFor(() => expect(lease).toHaveBeenCalledOnce())
+  session.abort()
+  await read()
+  await vi.waitFor(() => expect(ackCommands).toHaveBeenCalledExactlyOnceWith('device-1', [], [],
+    { attemptId: threadCheckout.attemptId, state: 'ready' }, expect.any(AbortSignal)))
+  expect(prepare).toHaveBeenCalledOnce()
+})
+
+it('stops an in-flight checkout without sending a failed receipt', async () => {
+  const { daemon, read, lease, ackCommands } = checkoutFixture()
+  lease.mockImplementationOnce((_, __, ___, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  }))
+  await read()
+  await vi.waitFor(() => expect(lease).toHaveBeenCalledOnce())
+  await daemon.stop()
+  expect(lease.mock.calls[0]![3].aborted).toBe(true)
+  expect(ackCommands).not.toHaveBeenCalled()
+})
+
+it('acknowledges a checkout failure without forwarding credential diagnostics', async () => {
+  const { read, lease, ackCommands } = checkoutFixture()
+  lease.mockRejectedValueOnce(new Error('private diagnostic'))
+  await read()
+  await vi.waitFor(() => expect(ackCommands).toHaveBeenCalledExactlyOnceWith('device-1', [], [],
+    { attemptId: threadCheckout.attemptId, state: 'failed' }, expect.any(AbortSignal)))
 })
 
 it.each(['input', 'steer'] as const)('delivers %s and its context once even after a lost acknowledgement', async kind => {

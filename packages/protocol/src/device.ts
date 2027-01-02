@@ -17,21 +17,20 @@
 // Naming (firm): the machine is a `device`; agents are named by `harness`.
 import { z } from "zod"
 import {
-  DEVICE_SESSION_HEADER as deviceSessionHeader,
-  DEVICE_SESSION_VERSION as deviceSessionVersion,
-  MIN_DAEMON_VERSION as minDaemonVersion,
-  SOURCE_DAEMON_VERSION as sourceDaemonVersion,
+  DEVICE_SESSION_HEADER as deviceSessionHeader, DEVICE_SESSION_VERSION as deviceSessionVersion,
+  MIN_DAEMON_VERSION as minDaemonVersion, SOURCE_DAEMON_VERSION as sourceDaemonVersion,
 } from './version-constants.mjs'
 import { taskMcpServerSchema } from './task-mcp'
 import { mcpDeviceCheckCommandSchema, mcpDeviceCheckReceiptSchema } from './mcp-check'
 import { workspaceReadCommand } from './coding-workspace'
-
 import { isNoLooserThan, modelNameSchema, readOnlyRunPolicy, runPolicySchema } from "./agent-policy"
 import { signedPolicySnapshotSchema } from "./policy-snapshot"
 import { harnessInfoSchema, harnessSchema, type Harness } from "./harness"
 import { quotaSnapshotSchema } from "./quota"
 import { nativeAnswer } from "./run-patch"
 export { nativeAnswer, nativeQuestion, answersNativeQuestion, runPatchSchema, type NativeAnswer, type NativeQuestion, type RunPatch } from "./run-patch"
+import { threadCheckoutCommandSchema, threadCheckoutReceiptSchema, threadCheckoutRepositorySchema } from "./thread-checkout"
+export * from "./thread-checkout"
 import { RUN_KINDS, codexGoalBindingSchema, runBenchmarkContext } from "./run"
 import { runRecoveryCheckpointSchema } from "./run-checkpoint"
 import { MAX_PROFILE_SKILLS_PER_RUN, MAX_SKILLS_PER_RUN, profileRunSkillSchema, runSkillSchema } from "./skill"
@@ -478,7 +477,6 @@ export const deviceReposResponse = z.object({
 
 /** `GET /v1/devices/:deviceId/runs?state=queued` */
 export const pendingRunsResponse = z.object({ runIds: z.array(id) })
-
 /** `POST /v1/devices/:deviceId/runs/:runId/claim`: what the daemon gets. */
 export const runAssignmentSchema = z.object({
   blueprint: blueprintWorkerGrantSchema.optional(),
@@ -500,8 +498,10 @@ export const runAssignmentSchema = z.object({
   /** Absent means origin/HEAD after fetch. */
   baseBranch: z.string().min(1).max(500).optional(),
   /** Frozen configuration, not a VM or a credential. Requires PROJECT_ENVIRONMENT_HEADER. */
-  projectEnvironment: z.object({ id: z.uuid(), revision: z.number().int().positive(), fromSnapshot: z.literal(true).optional(), setup: setupRecipeSchema.optional(),
-    startupRepositories: z.array(z.object({ key: z.string().max(1000), baseBranch: z.string().min(1).max(250).nullable() }).strict()).max(100).optional(),
+  projectEnvironment: z.object({
+    id: z.uuid(), revision: z.number().int().positive(), fromSnapshot: z.literal(true).optional(), setup: setupRecipeSchema.optional(),
+    threadScoped: z.literal(true).optional(), checkoutReady: z.literal(true).optional(),
+    startupRepositories: z.array(threadCheckoutRepositorySchema).max(100).optional(),
   }).strict().optional(),
   expectedRepoRemote: z.string().max(2_000).optional(),
   harness: harnessSchema,
@@ -717,8 +717,8 @@ export const runAssignmentSchema = z.object({
   .refine(value => !value.codexGoal || (value.codexGoal.runId === value.runId && value.harness === 'codex'
     && !value.followUpControl && !value.requireSessionResume && !value.factoryCheck),
   { message: 'A Codex Goal requires its own assignment', path: ['codexGoal'] })
-  .refine(value => value.issueId !== null || Boolean(value.threadId),
-    { message: 'A task-free assignment requires a thread', path: ['threadId'] })
+  .refine(value => (value.issueId !== null && !value.projectEnvironment?.threadScoped) || Boolean(value.threadId),
+    { message: 'A task-free or thread-scoped assignment requires a thread', path: ['threadId'] })
   .refine(value => !value.acceptsPrelaunchCancellation || value.issueId === null,
     { message: 'Pre-launch cancellation evidence is standalone only', path: ['acceptsPrelaunchCancellation'] })
   .refine(value => value.issueId !== null || value.harness === 'mock' || Boolean(value.model && value.model !== 'auto'),
@@ -847,12 +847,10 @@ export const runCommandsResponse = z.object({
   commands: z.array(runCommandSchema).max(500),
   /** A local Bot uses the same open/work signal as a Worker. Null withdraws its assignment. */
   foreman: deviceForemanCommand.nullable().optional(),
+  threadCheckout: threadCheckoutCommandSchema.optional(),
   /** Owner-scoped reads, delivered only to a daemon advertising protocol v1. */
   workspaceRequests: z.array(workspaceReadCommand).max(4).optional(),
-  /**
-   * Runs queued for this device (outside `skip`), so it claims them as soon
-   * as the gateway signals work.
-   */
+  /** Runs queued for this device (outside `skip`), claimed as soon as the gateway signals work. */
   queuedRuns: z.array(id).max(100).optional(),
   /** Only for a daemon that sent `COMMANDS_DAEMON_LATEST_PARAM`; a malformed value is dropped. */
   daemonVersions: daemonVersionsSchema.optional().catch(undefined),
@@ -866,5 +864,6 @@ export type RunCommandsResponse = z.infer<typeof runCommandsResponse>
 export const runCommandsAck = z.object({
   delivered: z.array(z.uuid()).max(500),
   refusedSteers: z.array(z.uuid()).max(500).optional(),
+  threadCheckout: threadCheckoutReceiptSchema.optional(),
 })
 export type RunCommandsAck = z.infer<typeof runCommandsAck>
