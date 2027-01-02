@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { coordinatorMessages } from '../db/schema'
 import { commandSchema, ScheduleError, type Actor, type Command, type Definition, type ScheduledRead } from './contract'
 import type { ComposioAutomationEvent } from './composio-events'
 import type { GitHubAutomationEvent } from './github-events'
@@ -220,7 +223,10 @@ export class ScheduleStore {
     }
     const message = scheduleChatMessage(o.definition.title, status, result)
     await this.safeMessage(tx, row.owner_id, message)
-    const inserted = await tx.query(`INSERT INTO coordinator_messages(id,"userId","botId",position,message) SELECT $1,$2,$3,COALESCE(MAX(position),0)+1,$4 FROM coordinator_messages WHERE "userId"=$2 AND "botId"=$3::uuid ON CONFLICT(id) DO NOTHING`, [o.operation_id, row.owner_id, row.bot_id, { ...message, ...(streamId ? { mikkaStreamId: streamId } : {}) }])
+    const messagePayload = JSON.stringify({ ...message, ...(streamId ? { mikkaStreamId: streamId } : {}) })
+    const inserted = await drizzle(tx).execute(sql`INSERT INTO ${coordinatorMessages}(id,"userId","botId",position,message)
+      SELECT ${o.operation_id},${row.owner_id},${row.bot_id},COALESCE(MAX(position),0)+1,${messagePayload}::jsonb
+      FROM ${coordinatorMessages} WHERE "userId"=${row.owner_id} AND "botId"=${row.bot_id}::uuid ON CONFLICT(id) DO NOTHING`)
     if (inserted.rowCount) await botChatChanged(tx, row.owner_id, row.bot_id)
     if (inserted.rowCount) await coordinatorSessionChanged(tx, row.owner_id, row.bot_id)
     // A private instruction is already in its Factory. A second hosted
