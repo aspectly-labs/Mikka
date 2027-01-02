@@ -1067,9 +1067,15 @@ test('wave 1 agents device, env, quota, goal, queue, machine, pull, and git outp
   assert.equal(schema('agents.pauseThreadGoal').safeParse({ error: 'threadDeliveryUnavailable', params: undefined }).success, true)
   assert.equal(schema('agents.resumeThreadGoal').safeParse({ runId: run, continued: true }).success, true)
   assert.equal(schema('agents.resumeThreadGoal').safeParse({ error: 'threadModelUnavailable', params: { reason: 'points_exhausted' } }).success, true)
+  for (const code of ['botNotFound', 'botEnvironmentUnavailable', 'executionPlaceInvalid', 'runModelMissing', 'repoPathInvalid'] as const) {
+    assert.equal(schema('agents.resumeThreadGoal').safeParse({ error: code, params: undefined }).success, true)
+  }
   assert.equal(schema('agents.clearThreadGoal').safeParse({ cleared: true }).success, true)
   assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ status: 'moved' }).success, true)
   assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ status: 'invalid' }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ error: 'messageRequired', params: undefined }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ error: 'runInvalid', params: { reason: 'botUnavailable' } }).success, true)
+  assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ error: 'threadModelUnavailable', params: undefined }).success, true)
   assert.equal(schema('agents.changeQueuedThreadReply').safeParse({ status: 'unknown' }).success, false)
 
   const machineDetail = {
@@ -1081,6 +1087,7 @@ test('wave 1 agents device, env, quota, goal, queue, machine, pull, and git outp
     worktreePath: '/workspace/wt',
   }
   assert.equal(schema('agents.getThreadMachineDetail').safeParse(machineDetail).success, true)
+  assert.equal(schema('agents.getThreadMachineDetail').safeParse({ ...machineDetail, state: 'restore' }).success, true)
   assert.equal(schema('agents.getThreadMachineDetail').safeParse(null).success, true)
   assert.equal(schema('agents.getThreadMachineDetail').safeParse({ ...machineDetail, extra: true }).success, false)
   assert.equal(schema('agents.pauseOrResumeThreadMachine').safeParse({ runId: run, state: 'paused' }).success, true)
@@ -1262,11 +1269,17 @@ test('wave 1 coordinator output schemas (all 8 actions) accept real payloads and
   assert.equal(schema('coordinator.sendSuggestion').safeParse({ error: 'suggestionNotFound', params: undefined }).success, true)
   assert.equal(schema('coordinator.sendSuggestion').safeParse({ queued: false }).success, false)
 
+  const botCommand = { name: 'plan', description: 'Toggle plan mode', _meta: { source: 'mikka' as const } }
   assert.equal(schema('coordinator.getBotCommands').safeParse({
     harness: 'eve',
-    commands: [{ name: 'plan', description: 'Toggle plan mode', _meta: { source: 'mikka' } }],
+    commands: Array.from({ length: 105 }, (_, index) => ({ ...botCommand, name: `cmd-${index}` })),
     discovering: false,
   }).success, true)
+  assert.equal(schema('coordinator.getBotCommands').safeParse({
+    harness: 'eve',
+    commands: Array.from({ length: 106 }, (_, index) => ({ ...botCommand, name: `cmd-${index}` })),
+    discovering: false,
+  }).success, false)
   assert.equal(schema('coordinator.getBotCommands').safeParse({ harness: 'codex', commands: [], discovering: false }).success, false)
 })
 

@@ -9,7 +9,7 @@
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
   "frozenActionCount": 110,
-  "schemaDigest": "5d723d951e306d113023923784ffb26f39eaaf613f118d09b27cdb331bacfe03",
+  "schemaDigest": "6b9e615a541bd4696235ffbd266ec848be623bb448fcaeefb149e52565d1eac9",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -195,7 +195,7 @@
       }
     },
     "agents.changeQueuedThreadReply": {
-      "schemaDigest": "86dbaa137f66b4f3d3ed9e1f3555f07b8e1b14ded96494083ae930578de63550",
+      "schemaDigest": "d3dff4408fed0583f4e6404a8b2677fa92749e4d508f2c2934647f4c9a54b24c",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -224,25 +224,48 @@
             "properties": {
               "error": {
                 "enum": [
+                  "agentHarnessMissing",
+                  "agentNoDevice",
+                  "agentRepoMissing",
                   "authRequired",
+                  "botEnvironmentUnavailable",
+                  "botNotFound",
+                  "executionAccountUnavailable",
+                  "executionPlaceInvalid",
+                  "factoryQuestionNeedsAnswerTool",
                   "issueNotFound",
+                  "messageRequired",
+                  "planTaskRequired",
+                  "referenceBroken",
+                  "repoPathInvalid",
+                  "runInvalid",
+                  "runModelMissing",
+                  "runNotActive",
                   "runNotFound",
+                  "submissionConflict",
+                  "threadCannotContinue",
                   "threadDeliveryUnavailable",
+                  "threadModelUnavailable",
+                  "threadPlanChanged",
+                  "threadRecoveryUnavailable",
+                  "threadReplaced",
+                  "threadStopping",
+                  "threadSubmissionOutcomeUnconfirmed",
                   "validationGeneric",
                   "workspaceAccessDenied"
                 ],
                 "type": "string"
               },
               "params": {
-                "additionalProperties": false,
-                "properties": {
-                  "$mikka": {
-                    "const": "undefined"
-                  }
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
                 },
-                "required": [
-                  "$mikka"
-                ],
+                "propertyNames": {
+                  "type": "string"
+                },
                 "type": "object"
               }
             },
@@ -9385,7 +9408,7 @@
       }
     },
     "agents.getThreadMachineDetail": {
-      "schemaDigest": "cc112b5e1cd5d8e3c4b4cb7292e0d73034a0957d93b2ba33928a9793a0f77566",
+      "schemaDigest": "606bee347d9f8e954cf9b5c26ec24175c06914e220a9dff21b3aac82ff7b2bd1",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -9551,6 +9574,7 @@
                   "starting",
                   "running",
                   "paused",
+                  "restore",
                   "ended",
                   "error"
                 ],
@@ -13551,7 +13575,7 @@
       }
     },
     "agents.resumeThreadGoal": {
-      "schemaDigest": "9d4760d9a48698ff831808bfb2290b22ea4f5ea04583f0e23c47929729e70a49",
+      "schemaDigest": "4693458817e227a0a55036a18b93519c5735f6f953a173df1cd5f46b09601dbe",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -13582,12 +13606,18 @@
                   "agentNoDevice",
                   "agentRepoMissing",
                   "authRequired",
+                  "botEnvironmentUnavailable",
+                  "botNotFound",
                   "executionAccountUnavailable",
+                  "executionPlaceInvalid",
                   "factoryQuestionNeedsAnswerTool",
                   "issueNotFound",
                   "messageRequired",
                   "planTaskRequired",
+                  "referenceBroken",
+                  "repoPathInvalid",
                   "runInvalid",
+                  "runModelMissing",
                   "runNotActive",
                   "runNotFound",
                   "submissionConflict",
@@ -21918,7 +21948,7 @@
       }
     },
     "coordinator.getBotCommands": {
-      "schemaDigest": "23bcbd413c938c5c0a5472fa57df44cdc8729b30d178b80cae330392d703f400",
+      "schemaDigest": "5be3b60c5df8d75d78c3b088324d529361e0356eeee0f0c099745e5bf8065263",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -22006,7 +22036,7 @@
               ],
               "type": "object"
             },
-            "maxItems": 104,
+            "maxItems": 105,
             "type": "array"
           },
           "discovering": {

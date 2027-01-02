@@ -217,57 +217,55 @@ export const clearThreadGoalOutput = z.union([
   goalFailureOutput,
 ])
 
-const resumeGoalFailureOutput = object({
-  error: z.enum([
-    'agentHarnessMissing',
-    'agentNoDevice',
-    'agentRepoMissing',
-    'authRequired',
-    'executionAccountUnavailable',
-    'factoryQuestionNeedsAnswerTool',
-    'issueNotFound',
-    'messageRequired',
-    'planTaskRequired',
-    'runInvalid',
-    'runNotActive',
-    'runNotFound',
-    'submissionConflict',
-    'threadCannotContinue',
-    'threadDeliveryUnavailable',
-    'threadModelUnavailable',
-    'threadPlanChanged',
-    'threadRecoveryUnavailable',
-    'threadReplaced',
-    'threadStopping',
-    'threadSubmissionOutcomeUnconfirmed',
-    'validationGeneric',
-    'workspaceAccessDenied',
-  ]),
+const threadContinuationErrorCode = z.enum([
+  'agentHarnessMissing',
+  'agentNoDevice',
+  'agentRepoMissing',
+  'authRequired',
+  'botEnvironmentUnavailable',
+  'botNotFound',
+  'executionAccountUnavailable',
+  'executionPlaceInvalid',
+  'factoryQuestionNeedsAnswerTool',
+  'issueNotFound',
+  'messageRequired',
+  'planTaskRequired',
+  'referenceBroken',
+  'repoPathInvalid',
+  'runInvalid',
+  'runModelMissing',
+  'runNotActive',
+  'runNotFound',
+  'submissionConflict',
+  'threadCannotContinue',
+  'threadDeliveryUnavailable',
+  'threadModelUnavailable',
+  'threadPlanChanged',
+  'threadRecoveryUnavailable',
+  'threadReplaced',
+  'threadStopping',
+  'threadSubmissionOutcomeUnconfirmed',
+  'validationGeneric',
+  'workspaceAccessDenied',
+])
+
+const threadContinuationFailureOutput = object({
+  error: threadContinuationErrorCode,
   params: actionErrorParams.optional(),
 })
 
 export const resumeThreadGoalOutput = z.union([
   object({ runId: uuid, continued: z.boolean() }),
-  resumeGoalFailureOutput,
+  threadContinuationFailureOutput,
 ])
 
 export const changeQueuedThreadReplyOutput = z.union([
   object({ status: z.enum(['moved', 'cancelled', 'edited', 'sent', 'tooLate', 'invalid']) }),
-  object({
-    error: z.enum([
-      'authRequired',
-      'issueNotFound',
-      'runNotFound',
-      'threadDeliveryUnavailable',
-      'validationGeneric',
-      'workspaceAccessDenied',
-    ]),
-    params: z.undefined().optional(),
-  }),
+  threadContinuationFailureOutput,
 ])
 
 export const getThreadMachineDetailOutput = object({
-  state: z.enum(['starting', 'running', 'paused', 'ended', 'error']),
+  state: z.enum(['starting', 'running', 'paused', 'restore', 'ended', 'error']),
   spec: object({
     sandboxId: z.string().nullable(),
     snapshotId: z.string(),

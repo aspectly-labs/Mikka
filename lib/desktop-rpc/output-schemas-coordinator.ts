@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { runFailureSchema } from '@mikka/protocol/run-failure'
-import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
+import { EVE_AVAILABLE_COMMANDS, mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { artifactQuoteSchema } from '@/lib/artifacts/quote'
 import { browserNotesSchema } from '@/lib/browser/note'
 import { CLOUD_ERROR_STATUS, type CloudErrorCode } from '@/lib/cloud-services/errors'
@@ -376,6 +376,6 @@ const botHostCommandCount = mikkaHostCommands({ threadSurface: 'bot', canStop: t
 
 export const getBotCommandsOutput = object({
   harness: z.literal('eve'),
-  commands: z.array(availableCommandOutput).max(100 + botHostCommandCount),
+  commands: z.array(availableCommandOutput).max(100 + botHostCommandCount + EVE_AVAILABLE_COMMANDS.length),
   discovering: z.literal(false),
 })
