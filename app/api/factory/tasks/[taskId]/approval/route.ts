@@ -7,6 +7,7 @@ import { handleFactoryApproval } from "@/lib/factory/approval-http";
 import { FactoryMergeRefused } from "@/lib/factory/merge";
 import { factoryBrowserSession } from "@/lib/factory/browser-human";
 import { defineRoute } from '@/lib/primitives/define-route'
+import { readJsonBodyResult } from '@/lib/primitives/http-body'
 
 async function respond(
   request: Request,
@@ -21,6 +22,7 @@ async function respond(
   if (expectedOwner && expectedOwner !== session?.user.id) return RouteResponse.json({ error: 'authRequired' }, { status: 401 });
   const actor = session ? { userId: session.user.id, sessionId: session.session.id } : null;
   return factoryHumanWorkspaceResponse(session?.user, async () => {
+    const rawBody = request.method === "POST" ? await readJsonBodyResult(request) : null;
     const result = await handleFactoryApproval(factoryApprovals, {
       actor,
       // A real native session was checked above; delegated tokens never yield actor.
@@ -29,10 +31,7 @@ async function respond(
       taskId,
       origin: request.headers.get("origin"),
       url: request.url,
-      body:
-        request.method === "POST"
-          ? await request.json().catch(() => null)
-          : undefined,
+      body: rawBody ? (rawBody.ok ? rawBody.value : null) : undefined,
       // Only the explicit merge and its status check need this person's GitHub authorization.
       githubToken: async () => {
         try {

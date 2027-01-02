@@ -7,6 +7,7 @@ import { pool } from '@/lib/db';
 import { workspacePool } from '@/lib/workspace-db';
 import { factoryLiveScopes } from '@/lib/live/factory';
 import { defineRoute } from '@/lib/primitives/define-route'
+import { readJsonBodyResult } from '@/lib/primitives/http-body'
 
 async function respond(
   request: Request,
@@ -14,16 +15,14 @@ async function respond(
   session: ApiSession,
 ) {
   return factoryHumanWorkspaceResponse(session.user, async () => {
+    const rawBody = request.method === "POST" ? await readJsonBodyResult(request) : null;
     const result = await handleFactory(factoryHumanStore, {
       userId: session.user.id,
       method: request.method,
       taskId,
       origin: request.headers.get("origin"),
       url: request.url,
-      body:
-        request.method === "POST"
-          ? await request.json().catch(() => null)
-          : undefined,
+      body: rawBody ? (rawBody.ok ? rawBody.value : null) : undefined,
     });
     let liveWorkspaceId: string | null = null;
     if (result.status === 200) {

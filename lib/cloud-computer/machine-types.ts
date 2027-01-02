@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { AuthenticationError, GuestUnresponsiveError, NotFoundError, Sandbox, SandboxNotFoundError, type SandboxApiOpts, type SandboxInfo } from 'e2b'
 import { readEnv } from '@/lib/env/server'
 import { E2BKeyError } from '@/lib/secrets/flag'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 import { isMachineSize, type MachineSize } from './machine-pricing'
 
 export type InstantValue = Date | string | number | null
@@ -160,6 +161,5 @@ export function validateHttpsWorkerOrigin(rawUrl: string | undefined, rejectQuer
 }
 
 /** Teardown-only helper: cancel a stream or reader whose lock/error state must not mask a primary outcome. */
-export const cancelQuietly = (target?: { cancel(): Promise<unknown> } | null) =>
-  // boundary-fallback: stream or reader may already be consumed, closed, or errored during teardown
-  target?.cancel().catch(() => undefined)
+export const cancelQuietly = (target?: { cancel(): Promise<unknown> } | null): Promise<void> =>
+  target ? bestEffortCleanup('cloud-computer.stream.cancel', () => target.cancel()) : Promise.resolve()

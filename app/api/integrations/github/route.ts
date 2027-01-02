@@ -14,6 +14,7 @@ import {
   routeJson,
 } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 const optionalEmptyDeleteBodySchema = z.object({}).strict()
 
@@ -72,7 +73,17 @@ export const GET = defineRoute(
       }
       if (error instanceof GitHubAccessError) {
         if (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured') {
-          const connection = personalConnectionView ? await githubConnection(viewerId).catch(() => undefined) : undefined
+          let connection: Awaited<ReturnType<typeof githubConnection>> | undefined
+          if (personalConnectionView) {
+            try {
+              connection = await githubConnection(viewerId)
+            } catch (lookupError) {
+              console.warn('[integrations/github] Personal connection lookup failed after access error', {
+                code: error.code,
+                ...safeErrorSummary(lookupError),
+              })
+            }
+          }
           return Response.json(
             {
               viewerId,

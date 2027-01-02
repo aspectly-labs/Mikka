@@ -7,6 +7,7 @@ import { handoffSessionCookie, openHandoff, sealHandoff } from '@/lib/mobile-han
 import en from '@/messages/en.json'
 import zh from '@/messages/zh-CN.json'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { readFormDataResult } from '@/lib/primitives/http-body'
 
 type HandoffSession = { session: { id: string }; user: { id: string; email: string } }
 const pendingCookie = 'mikka-mobile-handoff'
@@ -63,8 +64,8 @@ async function handlePOST(request: Request) {
   if (request.headers.get('content-type')?.split(';')[0].toLowerCase() !== 'application/x-www-form-urlencoded') return new RouteResponse(null, { status: 403, headers: safeHeaders })
   const cookie = request.headers.get('cookie')?.split(';').map(value => value.trim()).find(value => value.startsWith(`${pendingCookie}=`))?.slice(pendingCookie.length + 1)
   const state = cookie ? openHandoff(cookie, (await auth.$context).secret) : null
-  const form = await request.formData().catch(() => null)
-  const csrf = form?.get('csrf')
+  const formResult = await readFormDataResult(request)
+  const csrf = formResult.ok ? formResult.value.get('csrf') : null
   if (!state || state.origin !== url.origin || typeof csrf !== 'string' || !same(state.csrf, csrf)) return new RouteResponse(null, { status: 403, headers: safeHeaders })
   const target = desktopWebTarget(state.target)
   if (!target) return new RouteResponse(null, { status: 403, headers: safeHeaders })

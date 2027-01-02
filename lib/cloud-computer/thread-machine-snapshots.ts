@@ -19,6 +19,7 @@ import {
   THREAD_MACHINE_SQL,
   threadMachineArchiveProvider,
 } from './thread-machines'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 export type ThreadSnapshotRow = {
   sandboxId: string; epoch: number; issueId: string | null
@@ -29,8 +30,12 @@ async function tryDeleteSnapshot(ownerId: string, snapshotId: string): Promise<b
   try {
     await threadLifecycleProvider.deleteSnapshot(snapshotId, ownerId)
     return true
-  } catch {
-    // boundary-fallback: E2B deleteSnapshot failure keeps DB reference so account cleanup can retry snapshot deletion
+  } catch (error) {
+    // Keep DB reference so account cleanup can retry snapshot deletion.
+    console.warn('[cloud-computer] Failed to delete E2B snapshot; retaining DB reference for retry', {
+      snapshotId,
+      ...safeErrorSummary(error),
+    })
     return false
   }
 }
@@ -115,8 +120,13 @@ async function reconcileSnapshotByName(
 ): Promise<'adopted' | 'failed' | 'missing' | 'unavailable'> {
   let found
   try { found = await threadLifecycleProvider.listSnapshots(machine.sandboxId, actor.userId, threadSnapshotName(runId)) }
-  catch {
-    // boundary-fallback: E2B listSnapshots failure leaves creating state for later reconciliation instead of taking a duplicate snapshot
+  catch (error) {
+    // Leave creating state for later reconciliation instead of taking a duplicate snapshot.
+    console.warn('[cloud-computer] Failed to list E2B snapshots during reconciliation', {
+      runId,
+      sandboxId: machine.sandboxId,
+      ...safeErrorSummary(error),
+    })
     return 'unavailable'
   }
   if (found.length === 1) return (await adoptThreadSnapshot(client, actor, runId, machine, found[0].snapshotId)) ? 'adopted' : 'missing'

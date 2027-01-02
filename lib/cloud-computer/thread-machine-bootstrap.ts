@@ -33,6 +33,7 @@ import { settleE2BAwakeInterval } from './e2b-compute-billing'
 import { recordCancelledThreadSessionEnd } from './thread-machine-sessions'
 import type { loadTaskWorkspaceArchive } from './task-workspace-archive-store'
 import { vercelPreviewProtectionBypass } from '../computer/preview-transport'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 import { factoryEventId } from '../factory/event-id'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
@@ -410,8 +411,11 @@ export async function publishAndRegisterThreadWorker(
   } catch (error) {
     if (!ctx.registrationWaiting) throw error
     const mask = await secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId })
-    // boundary-fallback: saving diagnostic worker log tail must not mask the worker registration timeout error
-    await saveWorkerTail(pool, runId, await readWorkerTail(sandbox!), mask, ctx.refreshRuntime ? undefined : 'Thread worker did not register').catch(() => undefined)
+    await bestEffortCleanup(
+      'cloud-computer.bootstrap.saveWorkerTail',
+      async () => saveWorkerTail(pool, runId, await readWorkerTail(sandbox!), mask, ctx.refreshRuntime ? undefined : 'Thread worker did not register'),
+      { runId },
+    )
     throw new Error('Thread worker did not register', { cause: error })
   }
   await ctx.workerBroker?.close()
