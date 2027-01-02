@@ -1,4 +1,5 @@
 import "server-only";
+import { readJsonBodyResult } from "@/lib/primitives/http-body";
 import { GitHubAccessError } from "./user-access";
 import { githubFetch } from "./http-json";
 import { pullWriteAccess, resolvePullUserToken, type PullWriteAccess } from "./pull-detail";
@@ -82,10 +83,8 @@ export function pullReviewDependencies(budget: RequestBudget): PullReviewDepende
         await response.body?.cancel();
         throw new GitHubAccessError("githubUnavailable", 502);
       }
-      const review = (await response.json().catch(() => {
-        // boundary-fallback: GitHub already accepted the review (2xx); unreadable body omits optional review id instead of reporting false failure
-        return null;
-      })) as {
+      const parsedReview = await readJsonBodyResult(response);
+      const review = (parsedReview.ok ? parsedReview.value : null) as {
         id?: number;
       } | null;
       return typeof review?.id === "number" ? review.id : null;

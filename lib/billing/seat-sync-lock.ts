@@ -1,5 +1,6 @@
 import 'server-only'
 import { pool } from '@/lib/db'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 /** Per-account in-process queue so overlapping seat changes serialize without holding DB locks across Stripe I/O. */
 const inFlightByAccount = new Map<string, Promise<void>>()
@@ -50,8 +51,6 @@ export async function withCrossProcessSeatSyncLock<T>(
     if (client) {
       try { await client.end() } finally { client.release(true) }
     }
-    await sessions.end().catch(() => {
-      // boundary-fallback: temporary advisory-lock pg Pool teardown must not mask primary lock or sync errors
-    })
+    await bestEffortCleanup('billing.seatSyncLock.endPool', () => sessions.end())
   }
 }

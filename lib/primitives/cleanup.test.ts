@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bestEffortCleanup, drainResponseBody, drainStream, safeErrorSummary } from './cleanup'
+import { bestEffortCleanup, drainResponseBody, drainStream, rollbackQuietly, safeErrorSummary } from './cleanup'
 
 test('safeErrorSummary reads own/prototype data properties without invoking throwing getters', () => {
   let nameGetterCalls = 0
@@ -140,5 +140,25 @@ test('drainResponseBody cancels active body cleanly and warns if cancel rejects'
   assert.deepEqual(calls[0], ['[cleanup] locked.response failed', {
     op: 'resize',
     errorName: 'Error',
+  }])
+})
+
+test('rollbackQuietly issues ROLLBACK and warns without throwing if connection is already closed', async t => {
+  const calls: unknown[][] = []
+  t.mock.method(console, 'warn', (...args: unknown[]) => { calls.push(args) })
+
+  const queries: string[] = []
+  await rollbackQuietly({ query: async sql => { queries.push(sql) } }, 'tx.ok')
+  assert.deepEqual(queries, ['ROLLBACK'])
+  assert.equal(calls.length, 0)
+
+  await rollbackQuietly({
+    query: async () => { throw Object.assign(new Error('Connection terminated'), { code: '57P01' }) },
+  }, 'tx.dropped', { runId: 'run-9' })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0], ['[cleanup] tx.dropped failed', {
+    runId: 'run-9',
+    errorName: 'Error',
+    errorCode: '57P01',
   }])
 })

@@ -17,6 +17,7 @@ import { deferStandaloneReplies, factoryReplyTarget, pendingReplyRows, possibleD
 import { StandaloneMachineBusy } from './threads/standalone-input'
 import { validateThreadAttachments } from './thread-continue-runs'
 import { claimQueuedReply, moveQueuedReply, type QueueRow } from './threads/queued-reply'
+import { rollbackQuietly } from '@/lib/primitives/cleanup'
 
 const isActive = (status?: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
 
@@ -273,7 +274,7 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
       await runChanged(pool, runId)
       return 'edited' as const
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => { /* boundary-fallback: preserve primary transaction error if pg connection already dropped */ })
+      await rollbackQuietly(client, 'thread-delivery-queue.rollback')
       throw error
     } finally {
       client.release()

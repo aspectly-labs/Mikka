@@ -12,6 +12,7 @@ import { observeAiRequest, type AiMetadata } from '@/lib/tracing/ai'
 import { DECISION_BILLING_FAILURE_CODES, observeDecisionFailure, recordDecisionFailure, type DecisionBillingFailureCode, type DecisionFailureReason } from './decision-failure'
 import { decisionTimeoutMs } from './decision-timeout'
 import { safeErrorAttributes } from '@mikka/protocol/tracing'
+import { drainResponseBody } from '@/lib/primitives/cleanup'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 /** Issued by this host after a successful, validated provider envelope. Never
@@ -127,9 +128,7 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
         if (!response.ok) {
           const error = new DecisionHttpError(response.status)
           report({ upstreamStatus: error.status, errorMessage: error.message })
-          await response.body?.cancel().catch(() => {
-            // boundary-fallback: HTTP error body stream may already be closed or locked during socket release
-          })
+          await drainResponseBody(response, 'coordinator.decide.errorBody')
           throw error
         }
         const payload: unknown = await response.json()

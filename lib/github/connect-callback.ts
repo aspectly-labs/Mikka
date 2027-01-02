@@ -8,6 +8,7 @@ import { runtimeEnv } from '@/lib/env/server'
 import { completeGitHubConnect, exchangeGitHubCode, GITHUB_CALLBACK_PATH, GITHUB_CONNECT_COOKIE, githubConnectUser, unsealGitHubSecret } from './connection'
 import { finishLoopbackIntent, isLoopbackState } from './connect-intent'
 import { pool } from '@/lib/db'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 /** Plugins → GitHub. */
 export const GITHUB_PLUGIN_PATH = withBasePath('/?section=plugins&app=github')
@@ -29,8 +30,8 @@ function cookieValue(request: Request, name: string) {
     const [key, ...rest] = part.trim().split('=')
     if (key === name) {
       try { return decodeURIComponent(rest.join('=')) }
-      catch {
-        // boundary-fallback: malformed browser Cookie percent-encoding must fail closed to undefined instead of blocking the shared Better Auth callback
+      catch (error) {
+        console.warn('[github/connect-callback] Ignoring malformed cookie percent-encoding', safeErrorSummary(error))
         return undefined
       }
     }

@@ -11,8 +11,9 @@ import { runTestFixture } from '@/lib/run-test-fixture'
 import {
   STANDALONE_PRELAUNCH_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER,
   portableTaskWorkspaceReceiptSchema, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER,
-  NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema,
+  NATIVE_PR_SUBSCRIPTIONS_HEADER, RUN_INPUT_CONTEXT_HEADER, runInputBlockLimit, deviceRepoSchema, runnableSetup, runModelCredentialSchema,
 } from '@mikka/protocol/device'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 import { isClaudeGoalControl } from '@mikka/protocol/slash-commands'
 import { matchesClaudeGoalModel } from '@/lib/thread-goal-device'
 import { issuePolicySnapshot } from '@/lib/agent-tool-approval/policy-distribution'
@@ -25,7 +26,6 @@ import { mcpResourceURL } from '@/lib/mcp/resource'
 import { issueRunToken, revokeRunTokens } from '@/lib/mcp/worker'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { RUN_DECISION_CATALOGUE } from '@/lib/project-map/mcp-tool'
-import { RUN_INPUT_CONTEXT_HEADER, runInputBlockLimit } from '@mikka/protocol/device'
 import { ownerReferences, readFactoryInput } from '@/lib/factory/worker-input'
 import { recoveryNote } from '@/lib/run-retry'
 import { constrainedAssignmentPolicy, intersectRunPolicy } from '@/lib/run-assignment-policy'
@@ -190,11 +190,9 @@ async function provisionRunMcp({ request, caller, run, harness, servers, factory
     const tools = personalMailboxEnabled() ? await (await import('@/lib/personal-mailbox-runtime')).personalWorkerMailboxAdvertised(caller.userId, run.id) : []
     // Connected apps, one MCP entry each on the device; best effort, never blocking the run.
     const apps = harness === 'claude_code' || harness === 'codex'
-      ? await (await import('@/lib/app-tools-server')).runAppToolkits(caller.userId, run.botId ?? null).catch(() => {
-        // boundary-fallback: optional connected-app MCP toolkits fail soft without blocking run claim
-        return []
-      })
-      : []
+      ? await (await import('@/lib/app-tools-server')).runAppToolkits(caller.userId, run.botId ?? null).catch((error: unknown) => {
+        console.warn('[devices/claim] Optional app toolkits unavailable', { runId: run.id, ...safeErrorSummary(error) }); return []
+      }) : []
     return { url: mcpResourceURL ?? new URL(withBasePath('/api/mcp'), request.url).toString(), token,
       decisionCatalogue: RUN_DECISION_CATALOGUE,
       mailboxCatalogue: { version: 1 as const, transport: 'mikka-stateless-2025-06-18' as const, tools },

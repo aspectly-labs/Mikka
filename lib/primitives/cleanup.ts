@@ -85,3 +85,15 @@ export async function drainResponseBody(
   if (!body) return
   await bestEffortCleanup(label, () => body.cancel(), context)
 }
+
+/**
+ * Issues a best-effort PostgreSQL `ROLLBACK` on an error path so a dropped or
+ * already-closed connection never masks the primary transaction error.
+ */
+export async function rollbackQuietly(
+  client: { query: (sql: string) => Promise<unknown> },
+  label = 'pg.rollback',
+  context?: Record<string, unknown>,
+): Promise<void> {
+  await bestEffortCleanup(label, () => client.query('ROLLBACK'), context)
+}

@@ -5,6 +5,7 @@ import { deploymentStage } from '../deployment-stage.mjs'
 import { isProductionEnv } from '@/lib/env/public'
 import { isLoopbackHost } from '@/lib/env/hosts'
 import { envString, readEnv } from '@/lib/env/server'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 // Artifact files use an administrator-owned S3-compatible bucket (including R2).
 // Each version is immutable. Community installations without a bucket retain
@@ -151,15 +152,12 @@ async function putArtifactMultipart(config: ObjectStorageConfig, key: string, bo
     completed = true
   } finally {
     if (!completed) {
-      await writeObject(config, key, { method: 'DELETE', redirect: 'error' }, AbortSignal.timeout(5_000), { uploadId }).catch(() => {
-        // boundary-fallback: best-effort S3 multipart abort on failure must not mask the original upload error
-        return undefined
-      })
+      await bestEffortCleanup(
+        'artifactStorage.abortMultipart',
+        () => writeObject(config, key, { method: 'DELETE', redirect: 'error' }, AbortSignal.timeout(5_000), { uploadId }),
+      )
       // A transport error can leave a source pull pending. Do not await its cleanup.
-      void reader.cancel().catch(() => {
-        // boundary-fallback: cancelling an errored upload source stream can reject during failure cleanup
-        return undefined
-      })
+      void bestEffortCleanup('artifactStorage.cancelReader', () => reader.cancel())
     }
     reader.releaseLock()
   }
