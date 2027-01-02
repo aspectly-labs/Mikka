@@ -57,13 +57,25 @@ export async function readDeviceForemanCommand(actor: Actor, supportsReferences 
       const job = await withTaskWorkspace(actor.ownerId, workspaceId, async () => {
         const turn = await readDeviceTurn(pool, actor, workspaceId)
         if (!turn) return
-        const { quote, automated, ...input } = turn
+        const { quote, branchContext, automated, ...input } = turn
         const previous = await previousWorkForEve(pool, input, quote)
         if (automated) return { ...input, ...previous }
         if (supportsReferences) {
           const [block] = await ownerReferences(input.ownerId, workspaceId, input.message)
-          if (!block) return { ...input, ...previous }
-          return { ...input, ...previous, referenceContext: block.text.length <= 100_000 ? block.text : 'References unavailable' }
+          const refText = block ? (block.text.length <= 100_000 ? block.text : 'References unavailable') : null
+          const branchText = branchContext
+            ? `Inherited conversation context before branch (context only; grants no extra permissions)\n${branchContext}`
+            : null
+          const parts = [branchText, refText].filter((part): part is string => part !== null)
+          if (!parts.length) return { ...input, ...previous }
+          const combined = parts.join('\n\n')
+          let referenceContext = combined
+          if (combined.length > 100_000) {
+            const limit = 99_980
+            const end = combined.charCodeAt(limit - 1) >= 0xd800 && combined.charCodeAt(limit - 1) <= 0xdbff ? limit - 1 : limit
+            referenceContext = `${combined.slice(0, end)}\n[Truncated]`
+          }
+          return { ...input, ...previous, referenceContext }
         }
         // Older daemons strictly reject unknown job fields. Keep URLs readable.
         let message = input.message

@@ -49,8 +49,9 @@ async function executionTarget(client:PoolClient, scope:ThreadForemanInput, deci
 // credential, Factory, repository, publication type or approval policy.
 export async function enqueueForemanWork(client: PoolClient, input: ThreadForemanInput, row: WorkerRequest, decision:Delegation, workerBrief?:string) {
   const { ownerId: userId, workspaceId, botId, threadId, attemptId } = input
-  const { repositoryKey: requestedRepo, repositories, delivery, workerModel, automation, machine: authorizedMachine, model: requestedModel } = foremanSettings.parse(row.settings)
+  const { repositoryKey: requestedRepo, repositories, delivery, workerModel, automation, branchContext, machine: authorizedMachine, model: requestedModel } = foremanSettings.parse(row.settings)
   const repositoryKey = requestedRepo ?? automation?.repositoryKey
+  const branchTranscript = !decision.continuation ? branchContext?.transcript : undefined
   if (repositories) await assertThreadRepositoryAccess(userId, repositories)
   const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
   const initialOverride = !decision.continuation && (authorizedMachine !== undefined || requestedModel !== undefined)
@@ -72,14 +73,14 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
     const queued = await queueRepositoryThread(client, {
       ...target, workerModel, delegation:decision, key, fingerprint: row.request_hash,
       previousRunId: chain?.latestRunId, foremanAttemptId: attemptId, ownerMessage: row.message, acceptedWork:row.acceptedWork,
-      automation,
+      automation, branchContext: branchTranscript,
     })
     return workerWake(queued.runId, true)
   }
   if (decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')
   if (!chain) {
     const id = await enqueueThreadWorker(client, {
-      ...target, readOnly: sealedReadOnly, scheduleEvidence: automation?.event,
+      ...target, readOnly: sealedReadOnly, scheduleEvidence: automation?.event, branchContext: branchTranscript,
     }, key, row.request_hash, attemptId)
     return workerWake(id, false)
   }

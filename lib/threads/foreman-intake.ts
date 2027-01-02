@@ -24,7 +24,15 @@ import { authorizeSubscriptionWorkspace, subscriptionRuntime } from '../subscrip
 import { readOwnedBotEnvironment } from '../tenant-data/bot-ownership'
 import { validateThreadAttachments } from '../thread-continue-runs'
 import { readOwnedThread } from '../thread-lifecycle-owner'
-import { factoryThreadStart, foremanAutomation, foremanReply, foremanSettings, type ForemanSettings } from './foreman-input'
+import {
+  factoryThreadStart,
+  foremanAutomation,
+  foremanBranchContext,
+  foremanReply,
+  foremanSettings,
+  type ForemanBranchContext,
+  type ForemanSettings,
+} from './foreman-input'
 import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import { assertHostedStart, deviceModelForTurn, type ForemanHost } from './device-models'
@@ -251,6 +259,7 @@ export async function startFactoryThreadWithAttempt(
   input: unknown,
   options?: {
     reference?: NonNullable<ForemanSettings['reference']> & { sourceRunId: string; messageId: string | null }
+    branchContext?: ForemanBranchContext
     machine?: ForemanSettings['machine']
     model?: ForemanSettings['model']
     automation?: ForemanSettings['automation']
@@ -261,27 +270,32 @@ export async function startFactoryThreadWithAttempt(
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { message, botId, environmentId, delivery, needsSpec, repositoryKey, foremanModel } = parsed.data
   const source = options?.reference
+  const parsedBranchContext = options?.branchContext !== undefined ? foremanBranchContext.safeParse(options.branchContext) : undefined
   const parsedMachine = options?.machine !== undefined ? foremanSettings.shape.machine.safeParse(options.machine) : undefined
   const parsedModel = options?.model !== undefined ? foremanSettings.shape.model.safeParse(options.model) : undefined
-  if ((parsedMachine && !parsedMachine.success) || (parsedModel && !parsedModel.success))
+  if ((parsedBranchContext && !parsedBranchContext.success) || (source && parsedBranchContext?.data) ||
+      (parsedMachine && !parsedMachine.success) || (parsedModel && !parsedModel.success))
     throw new ActionFailureError('validationGeneric')
+  const branchContext = parsedBranchContext?.data
   const machine = parsedMachine?.data
   const model = parsedModel?.data
   const parsedAutomation = options?.automation ? foremanAutomation.parse(options.automation) : undefined
-  // Replay binds to the chosen source, automation trigger, and authorized overrides, even when two messages have the same text.
+  // Replay binds to the chosen source, branch anchor, automation trigger, and authorized overrides, even when two messages have the same text.
   const data = {
     ...parsed.data,
     ...(source ? { sourceRunId: source.sourceRunId, messageId: source.messageId, threadId: source.threadId } : {}),
+    ...(branchContext ? { branchSourceThreadId: branchContext.sourceThreadId, branchAnchor: branchContext.anchor } : {}),
     ...(machine ? { machine } : {}),
     ...(model ? { model } : {}),
     ...(parsedAutomation ? { automation: parsedAutomation } : {}),
   }
   const req = { ...request(owner, data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
-  if (req.attachmentDraftId && (source || parsedAutomation)) throw new ActionFailureError('messageRequired')
+  if (req.attachmentDraftId && (source || branchContext || parsedAutomation)) throw new ActionFailureError('messageRequired')
   const existing = await replay(pool, req)
   const reference = source && { threadId: source.threadId, quote: source.quote }
   const settings: ForemanSettings = {
     delivery, needsSpec, repositoryKey, foremanModel, reference,
+    ...(branchContext ? { branchContext } : {}),
     ...(machine ? { machine } : {}),
     ...(model ? { model } : {}),
     ...(parsedAutomation ? { automation: parsedAutomation } : {}),
@@ -338,6 +352,7 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
   if (prior.attemptId && (!prior.outcome || prior.outcome === 'question')) return null
   const settings = foremanSettings.parse(prior.settings)
   delete settings.workerModel
+  delete settings.branchContext
   carryAutomationPolicy(settings)
   delete settings.machine
   delete settings.model
@@ -372,6 +387,7 @@ export async function replyFactoryThread(owner: Owner, input: unknown) {
   if (previous.attemptId !== expectedTurnId) throw new ActionFailureError('threadReplaced')
   const settings = foremanSettings.parse(previous.settings)
   delete settings.reference
+  delete settings.branchContext
   carryAutomationPolicy(settings)
   if (previous.outcome !== 'question') {
     delete settings.machine

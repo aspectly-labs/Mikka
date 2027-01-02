@@ -3004,6 +3004,16 @@
       "sourceHash": "121520dbacfdfd27f0516de67adf91585abdee7079e3ccb341ce6c02882fafe0"
     },
     {
+      "path": "/mikka/api/threads/[runId]/branch",
+      "template": "/api/threads/[runId]/branch",
+      "source": "app/api/threads/[runId]/branch/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "maxDuration": 60,
+      "sourceHash": "dc62acd35c4bb18a093a123885effe80953769f7c6e14af5fae00dc92ae5d501"
+    },
+    {
       "path": "/mikka/api/threads/[runId]/browser",
       "template": "/api/threads/[runId]/browser",
       "source": "app/api/threads/[runId]/browser/route.ts",
@@ -3120,7 +3130,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "b21cfd5fe611ea51c031adf879e3b0c985f5262a886b5df0a742ef9c48862e26"
+      "sourceHash": "ff03dddf5d5853426618a9da1936610dac66cab19f8e0e2110ed45e4ea6e4c0b"
     },
     {
       "path": "/mikka/api/threads/[runId]/slack-bind",
