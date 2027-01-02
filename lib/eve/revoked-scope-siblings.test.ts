@@ -57,9 +57,6 @@ mock.module(new URL('../computer/auto-runtime.ts', import.meta.url).href, {
     },
   },
 })
-mock.module(new URL('../coordinator/coordinator-bot.ts', import.meta.url).href, {
-  namedExports: { backfillPersonalChatIfDue: async () => {} },
-})
 mock.module(new URL('../db/index.ts', import.meta.url).href, {
   namedExports: {
     pool: {},

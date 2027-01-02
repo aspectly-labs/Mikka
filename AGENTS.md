@@ -2,7 +2,7 @@
 
 Apply the universal invariants below on every task, then load the matching Tier 1 standard or skill from the branch table before acting.
 
-## Standing rules (Alex, 2026-11-25 / 2026-11-28 / 2026-12-26 / 2026-12-27)
+## Standing rules (Alex, 2026-11-25 / 2026-11-28 / 2026-12-26 / 2026-12-27 / 2027-01-02)
 
 Every session and every agent follows these across this repository and the sole active frontend `aspectly-labs/Mikka-frontend`. Do not ask Alex about them again.
 
@@ -15,6 +15,7 @@ Every session and every agent follows these across this repository and the sole 
 7. **Decision log on delivery (Alex, 2026-12-26).** Record unspecified taste and design decisions made during implementation — with alternatives considered and rationale — and present that list on delivery.
 8. **Subagent role separation & zero-cold-start handoffs (Alex, 2026-12-27).** Delegate subsystem discovery to read-only research subagents, pass verified blueprints (exact files, callers, invariants, verification commands) to parallel write subagents in isolated git worktrees, and run read-only diff-only (`origin/main...HEAD`) blind review before push/merge.
 9. **Top-down, business-first subtraction (Alex, updated 2026-12-28).** Start from product need, real callers, and data ownership. Delete proven duplicate or retired code even when small; rewrite hard-to-maintain owning modules cleanly, move real callers, and delete the old path. Verify callers and open-PR overlap with `knip`, `rg`, and paginated PR checks without letting syntax metrics replace architecture judgment. Reject wrappers that move complexity, cosmetic churn, and unrelated file splitting. For #4626, report line counts without treating them as a Ready gate. See the [Architecture Subtraction Playbook](docs/architecture/anti-bloat-and-boundaries.md#7-architecture-subtraction-playbook).
+10. **First-principles root-cause elimination — no patching in code or gates (Alex, 2027-01-02).** Every bug, failure, flake, or recurring defect MUST be eliminated from first principles at its architectural root cause; **patching symptoms is forbidden — including patch-style lint rules, frozen baselines, or allowlist gates.** Before editing code or adding a check, prove the true root cause from evidence (never guess), identify the underlying structural defect (split execution/read paths, duplicated guards, leaked state boundaries, raw bypasses, or missing single-source contracts), and solve it at the **unified underlying abstraction / primitive layer** so the entire error class is structurally impossible. Never stack workarounds, timing band-aids, retries, per-caller special cases, or brittle regex/baseline patch-gates on top of a broken abstraction.
 
 ## Authority and boundaries
 

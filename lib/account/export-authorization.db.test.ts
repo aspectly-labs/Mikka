@@ -163,7 +163,7 @@ test('the export epoch distinguishes an ACL restriction from wider access before
   assert.ok(expanded.json.threads.some((row: { id: string }) => row.id === sharedThread))
 })
 
-test('historical NULL-bot coordinator history is bound through the canonical migration instead of silently omitted', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('unassigned history blocks incomplete export without creating a Bot or moving messages', { skip: !dbUrl, timeout: 120_000 }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
   const owner = await seedUser(database, 'export-nullbot-owner')
   const personal = await seedPersonalWorkspace(database, owner)
@@ -173,10 +173,11 @@ test('historical NULL-bot coordinator history is bound through the canonical mig
     [randomUUID(), owner, JSON.stringify({ role: 'user', content: sentinel })])
 
   const result = await exportOutcome(database, owner)
-  assert.equal(result.error, undefined)
-  assert.equal(JSON.stringify(result.json.botMessages).includes(sentinel), true, 'legacy personal Coordinator history must remain in the export')
-  assert.equal((await database.query('SELECT count(*)::text AS n FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL', [owner])).rows[0].n, '0',
-    'the canonical Coordinator binding migration must complete before export')
+  assert.match(String(result.error), /unassigned chat history/i)
+  assert.equal(result.json, null)
+  assert.ok(!result.text.includes(sentinel))
+  assert.deepEqual((await database.query('SELECT "botId" FROM coordinator_messages WHERE "userId"=$1', [owner])).rows, [{ botId: null }])
+  assert.equal((await database.query('SELECT 1 FROM bots WHERE "ownerId"=$1', [owner])).rowCount, 0)
 })
 
 

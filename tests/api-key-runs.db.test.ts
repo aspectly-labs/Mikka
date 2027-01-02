@@ -516,7 +516,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     }
   })
 
-  await t.test('bot-less shared tasks freeze their own tenant and survive personal Coordinator backfill', async () => {
+  await t.test('bot-less shared tasks freeze their own tenant and survive personal Coordinator resolution', async () => {
     const p = await person('task-tenant')
     const key = await addKey(p.id, 'anthropic', randomUUID(), ['fixture-model'])
     const personal = await seedPersonalWorkspace(pool, p.id)
@@ -531,12 +531,11 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       model: 'fixture-model', apiKeyId: key.id, modelDispatch: { mode: 'picked', location: 'local' } })
     const personalFrozen = await definition(personalRun)
     const coordinator = await import('../lib/coordinator/coordinator-bot')
-    const personalBot = await coordinator.coordinatorBot(p.id, personal, { backfill: false })
-    await coordinator.backfillCoordinatorChat(pool, p.id, personalBot)
+    await coordinator.coordinatorBot(p.id, personal)
     assert.deepEqual(await definition(runId), frozen)
     assert.deepEqual(await definition(personalRun), personalFrozen)
     const rows = (await pool.query('select "botId","workspaceId" from agent_runs where id=any($1::uuid[])', [[runId, personalRun]])).rows
-    assert.ok(rows.every(row => row.botId === null), 'backfill never rewrites a frozen execution identity, even in its own tenant')
+    assert.ok(rows.every(row => row.botId === null), 'Coordinator resolution never rewrites a frozen execution identity, even in its own tenant')
     assert.deepEqual(new Set(rows.map(row => row.workspaceId)), new Set([p.workspaceId, personal]))
     await assert.rejects(pool.query(`update agent_runs set "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,workspaceId}',to_jsonb($2::text)) where id=$1`, [runId, personal]), /taskWorkspaceMismatch/)
     const foreignBot = await seedBoundBot(pool, personal, p.id)

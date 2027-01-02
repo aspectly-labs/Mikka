@@ -2,6 +2,8 @@ import 'server-only'
 import type { DeviceForemanCommand, DeviceForemanRequest } from '@mikka/protocol/device'
 import type { ThreadForemanInput } from '@mikka/protocol/eve-foreman'
 import { ActionFailureError } from '../action-error'
+import { ownerReferences } from '../factory/worker-input'
+import { messageReferences } from '../composer-references'
 import { pool } from '../db'
 import { pendingDeviceWorkspaces, readDeviceTurn } from '../tenant-data/device-turns'
 import { notifyDeviceWork } from '../device-gateway-notify'
@@ -49,14 +51,26 @@ async function configure({ ownerId,deviceId,tokenId }:Actor, { model,models }:Re
 }
 
 /** A command read is a snapshot. It never claims a job or extends a lease. */
-export async function readDeviceForemanCommand(actor: Actor): Promise<DeviceForemanCommand | null> {
+export async function readDeviceForemanCommand(actor: Actor, supportsReferences = false): Promise<DeviceForemanCommand | null> {
   for (const { workspaceId } of await pendingDeviceWorkspaces(pool, actor)) {
     try {
       const job = await withTaskWorkspace(actor.ownerId, workspaceId, async () => {
         const turn = await readDeviceTurn(pool, actor, workspaceId)
         if (!turn) return
-        const { quote, ...input } = turn
-        return { ...input, ...await previousWorkForEve(pool, input, quote) }
+        const { quote, automated, ...input } = turn
+        const previous = await previousWorkForEve(pool, input, quote)
+        if (automated) return { ...input, ...previous }
+        if (supportsReferences) {
+          const [block] = await ownerReferences(input.ownerId, workspaceId, input.message)
+          if (!block) return { ...input, ...previous }
+          return { ...input, ...previous, referenceContext: block.text.length <= 100_000 ? block.text : 'References unavailable' }
+        }
+        // Older daemons strictly reject unknown job fields. Keep URLs readable.
+        let message = input.message
+        for (const ref of messageReferences(message).reverse()) {
+          if (ref.type !== 'pr') message = message.slice(0, ref.offset) + '[' + ref.type + ' unavailable on this device]' + message.slice(ref.offset + ref.length)
+        }
+        return { ...input, ...previous, message }
       })
       if (job) return job
     } catch (error) {

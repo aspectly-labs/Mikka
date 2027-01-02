@@ -33,9 +33,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
   const priorByos = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'
   t.after(() => { if (priorByos === undefined) delete process.env.MIKKA_BYOS_ENABLED; else process.env.MIKKA_BYOS_ENABLED = priorByos })
-  // Admission owns these deliberately bot-less historical fixtures. Its inbox
-  // writes still commit, but a separate Coordinator runtime must not backfill
-  // their Bot identity or acquire Factory locks while this suite measures them.
+  // Isolate admission from after-commit Coordinator work.
   // wake-event-driven.db.test.ts covers the real after-COMMIT wake contract.
   const coordinator = await isolateCoordinatorWakes(t)
   const { pool } = await import('../lib/db')

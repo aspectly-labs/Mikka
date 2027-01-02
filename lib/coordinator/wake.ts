@@ -9,7 +9,6 @@ import { runTestFixture } from '@/lib/run-test-fixture'
 import { runTriageBatch, TRIAGE_BATCH_BUDGET_MS } from './triage-batch'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
-import { coordinatorBot } from './coordinator-bot'
 import { COORDINATOR_WAKE_SCOPES_SQL } from './wake-recovery'
 import { deliverRunCompletion } from './run-completion-delivery'
 import { verifiedCiSuiteTransport } from './ci-suite-transport'
@@ -71,25 +70,7 @@ export async function triageInbox(userId: string, botId: string, signal = new Ab
 export async function wakeCoordinator(userId: string, signal?: AbortSignal): Promise<void> {
   try {
     await releaseAttention(userId)
-    let chats = await wakingChats(userId)
-    if (chats.includes(null)) {
-      // Only unassigned legacy work needs the original personal Bot. A wake for
-      // an already-addressed team Bot must not create a personal Bot or Environment.
-      let backfilled = false
-      try {
-        await coordinatorBot(userId, null)
-        backfilled = true
-      } catch (error) {
-        // Legacy null-bot personal backfill failure must not prevent waking already-addressed team bots.
-        // Name and code only: messages can carry chat or database content.
-        console.error('Failed to backfill legacy personal Coordinator bot', {
-          name: error instanceof Error ? error.name : typeof error,
-          code: (error as { code?: unknown } | null)?.code,
-        })
-      }
-      if (backfilled) chats = await wakingChats(userId)
-    }
-    for (const botId of chats) {
+    for (const botId of await wakingChats(userId)) {
       if (signal?.aborted) break
       if (!botId) continue
       if (await coordinatorEnabled(userId, botId)) await wakeChat({ userId, botId }, signal)
@@ -154,12 +135,7 @@ export async function retryCoordinatorWakes(deadline = Date.now()+45_000) {
 
 export async function replayCoordinatorWake(eventId:string, signal?: AbortSignal) {
   if (signal?.aborted) return false
-  const eventScope = async () => (await pool.query<{userId:string;botId:string|null}>('SELECT "userId","botId" FROM coordinator_events WHERE id=$1 AND "deliveredAt" IS NULL',[eventId])).rows[0]
-  let row = await eventScope()
-  if (row && !row.botId) {
-    await coordinatorBot(row.userId, null)
-    row = await eventScope()
-  }
+  const row = (await pool.query<{userId:string;botId:string|null}>('SELECT "userId","botId" FROM coordinator_events WHERE id=$1 AND "deliveredAt" IS NULL',[eventId])).rows[0]
   if (!row?.botId || signal?.aborted || !await coordinatorEnabled(row.userId, row.botId)) return false
   return await wakeChat({ userId: row.userId, botId: row.botId }, signal, Infinity, eventId) === 'started'
 }

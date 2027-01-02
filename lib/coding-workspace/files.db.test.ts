@@ -842,8 +842,9 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
     await t.test('the submit route keeps the full message in chat and delivers only the selected ranges as separate evidence', async () => {
       const { POST } = await import('../../app/api/runs/[runId]/workspace/mentions/route')
       const { readRunMessages } = await import('../agent-runs-messages')
-      const { deviceWork } = await import('../device-link')
-      const { f, session, submitActor, resolved } = await submissionFixture()
+      const { deviceWork, ackCommands } = await import('../device-link')
+      const { threadDeliveryView } = await import('../thread-delivery-queue')
+      const { f, session, submitActor, resolved, issueId } = await submissionFixture()
       const content = `[mikka-file:${randomUUID()}:code.ts] [[issue:${randomUUID()}]] ${'selected '.repeat(1500)}end`
       const readme = `unselected first line\n${content}\nunselected last line\n`
       await writeFile(join(f.worktree, 'README.md'), readme)
@@ -851,7 +852,9 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         { kind: 'file', path: 'README.md', range: { startLine: 2, endLine: 2 } }, signal))
       const origin = 'http://127.0.0.1:3199'
       const text = '  Explain the two selections.\n'.padEnd(9999, 'a') + '\n', requestId = randomUUID()
-      const body = { action: 'submit', workspaceId, repoId: f.repoId, ids: [...resolved.ids, mention.id], text, requestId }
+      const body = { action: 'submit', delivery: 'steer', workspaceId, repoId: f.repoId, ids: [...resolved.ids, mention.id], text, requestId }
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition" || '{"harness":"codex"}'::jsonb WHERE id=$1`, [f.runId])
+      await pool.query(`UPDATE devices SET harnesses='[{"harness":"codex","installed":true,"activeTurnSteer":true}]' WHERE id=$1`, [f.deviceId])
       const { value: response } = await exchange(f, signal => POST(new Request(`${origin}/api/runs/${f.runId}/workspace/mentions`, {
         method: 'POST', signal, headers: { authorization: `Bearer ${session.token}`, origin, 'content-type': 'application/json' },
         body: JSON.stringify(body),
@@ -865,10 +868,12 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       const history = await readRunMessages(owner, [f.runId])
       assert.deepEqual(history.map(row => row.text), [text])
       assert.equal(JSON.stringify(history).includes('selected selected'), false)
-      const { commands } = await deviceWork(f.deviceId, [])
+      assert.equal(history[0]?.submissionId, requestId)
+      assert.equal((await deviceWork(f.deviceId, [])).commands.length, 0)
+      const { commands } = await deviceWork(f.deviceId, [], { activeTurnSteer: true })
       assert.equal(commands.length, 1)
       const command = runCommandSchema.parse(commands[0])
-      assert.ok(command.kind === 'input' && command.inputContext)
+      assert.ok(command.kind === 'steer' && command.inputContext)
       assert.equal(command.runId, f.runId)
       assert.equal(command.messageId, receipt.messageId)
       assert.equal(command.text, text)
@@ -881,6 +886,28 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         { ...identity, path: 'src/example.ts', sha256: resolved.files[0]!.contentSha256, startLine: 1, endLine: 1, content: 'export const answer = 42' },
         { ...identity, path: 'README.md', sha256: hash(readme), startLine: 2, endLine: 2, content },
       ])
+      const pending = async () => (await threadDeliveryView(pool, owner, f.runId, f.runId)).queued.find(row => row.id === receipt.messageId)
+      assert.equal((await pending())?.text, text)
+      await ackCommands(f.deviceId, [], [receipt.messageId])
+      assert.equal((await pending())?.status, 'failed')
+      assert.equal((await deviceWork(f.deviceId, [], { activeTurnSteer: true })).commands.length, 0)
+      await pool.query("UPDATE devices SET harnesses='[]' WHERE id=$1", [f.deviceId])
+      await assert.rejects(() => submitFileMentions(pool, pool, submitActor, {
+        runId: f.runId, repoId: f.repoId, text, requestId: randomUUID(), delivery: 'steer',
+      }, resolved), (error: unknown) => error instanceof ActionFailureError && error.code === 'threadDeliveryUnavailable')
+      await pool.query('DELETE FROM coding_workspace_mentions WHERE id=ANY($1::uuid[])', [body.ids])
+      const retry = (payload: Partial<typeof body>) => POST(new Request(`${origin}/api/runs/${f.runId}/workspace/mentions`, {
+        method: 'POST', headers: { authorization: `Bearer ${session.token}`, origin, 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }), { params: Promise.resolve({ runId: f.runId }) })
+      await pool.query('UPDATE agent_runs SET "worktreePath"=NULL,"stopRequestedAt"=now() WHERE id=$1', [f.runId])
+      assert.deepEqual(await (await retry(body)).json(), receipt)
+      for (const change of [{ ids: resolved.ids }, { text: 'changed' }, { delivery: undefined }]) {
+        assert.deepEqual(await (await retry({ ...body, ...change })).json(), { ok: false, code: 'submissionConflict' })
+      }
+      assert.equal((await readRunMessages(owner, [f.runId])).length, 1)
+      await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId, { type: 'doc', attrs: { mikka: { deletedAt: new Date().toISOString() } } }])
+      assert.equal((await retry(body)).status, 404)
     })
 
     await t.test('context observed on Run A never follows its successor or becomes a message to Run B', async () => {

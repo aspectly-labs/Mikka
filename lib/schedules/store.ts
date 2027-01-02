@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { coordinatorMessages } from '../db/schema'
 import { commandSchema, ScheduleError, type Actor, type Command, type Definition, type ScheduledRead } from './contract'
 import type { ComposioAutomationEvent } from './composio-events'
 import type { GitHubAutomationEvent } from './github-events'
@@ -207,13 +210,23 @@ export class ScheduleStore {
       return rows[0] ?? null
     })
   }
-  private async lockChat(tx: PoolClient, row: Schedule) { await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`bot-chat:${row.owner_id}:${row.bot_id ?? 'coordinator'}`]) }
+  private async lockChat(tx: PoolClient, row: Schedule) {
+    if (row.bot_id) await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`bot-chat:${row.owner_id}:${row.bot_id}`])
+  }
   private async retireEvent(tx: PoolClient, id: string | null) { if (id) await tx.query(`UPDATE coordinator_events SET "deliveredAt"=COALESCE("deliveredAt",$2),tier='background' WHERE id=$1`, [id, this.clock()]) }
   /** Called with the original chat locked through the occurrence's event and report writes. */
   private async report(tx: PoolClient, row: Schedule, o: Occurrence, status: string, result: unknown, error: string | null, streamId?: string) {
+    if (!row.bot_id || error === 'scheduleConversationUnavailable') {
+      // History is the only destination left. Close the report so a later Bot cannot receive it.
+      await tx.query('UPDATE schedule_occurrences SET reported_at=$2 WHERE id=$1', [o.id, this.clock()])
+      return this.listChanged(tx, row.workspace_id)
+    }
     const message = scheduleChatMessage(o.definition.title, status, result)
     await this.safeMessage(tx, row.owner_id, message)
-    const inserted = await tx.query(`INSERT INTO coordinator_messages(id,"userId","botId",position,message) SELECT $1,$2,$3,COALESCE(MAX(position),0)+1,$4 FROM coordinator_messages WHERE "userId"=$2 AND "botId" IS NOT DISTINCT FROM $3::uuid ON CONFLICT(id) DO NOTHING`, [o.operation_id, row.owner_id, row.bot_id, { ...message, ...(streamId ? { mikkaStreamId: streamId } : {}) }])
+    const messagePayload = JSON.stringify({ ...message, ...(streamId ? { mikkaStreamId: streamId } : {}) })
+    const inserted = await drizzle(tx).execute(sql`INSERT INTO ${coordinatorMessages}(id,"userId","botId",position,message)
+      SELECT ${o.operation_id},${row.owner_id},${row.bot_id},COALESCE(MAX(position),0)+1,${messagePayload}::jsonb
+      FROM ${coordinatorMessages} WHERE "userId"=${row.owner_id} AND "botId"=${row.bot_id}::uuid ON CONFLICT(id) DO NOTHING`)
     if (inserted.rowCount) await botChatChanged(tx, row.owner_id, row.bot_id)
     if (inserted.rowCount) await coordinatorSessionChanged(tx, row.owner_id, row.bot_id)
     // A private instruction is already in its Factory. A second hosted
@@ -244,6 +257,7 @@ export class ScheduleStore {
         const o = (await tx.query<Occurrence>(`SELECT * FROM schedule_occurrences WHERE id=$1 AND status='running' AND lease_token=$2 AND lease_until>$3 FOR UPDATE`, [claim.id, claim.lease_token, this.clock()])).rows[0]
         if (!o) return
         if (current.version !== o.version || ['paused', 'cancelled'].includes(current.status)) return
+        if (!current.bot_id || current.bot_id !== row.bot_id) throw new ScheduleError('scheduleConversationUnavailable', 403)
         await this.lockChat(tx, row)
         await this.retireEvent(tx, o.event_id)
         await this.conversation(tx, { ownerId: row.owner_id, workspaceId: row.workspace_id, botId: row.bot_id })
@@ -396,7 +410,7 @@ export class ScheduleStore {
   }
   async assertRead(owner: string, botId: string | null, scope: ScheduledRead) {
     const row = (await this.pool.query<Schedule & { occurrence_version: number; lease_token: string; lease_until: Date; occurrence_status: string; task: Definition['task'] }>(`SELECT s.*,o.version occurrence_version,o.lease_token,o.lease_until,o.status occurrence_status,o.definition->'task' task FROM schedule_occurrences o JOIN user_schedules s ON s.id=o.schedule_id WHERE o.id=$1 AND s.owner_id=$2 AND s.bot_id IS NOT DISTINCT FROM $3::uuid`, [scope.occurrenceId, owner, botId])).rows[0]
-    if (!row || row.occurrence_status !== 'running' || row.lease_token !== scope.leaseToken || row.lease_until <= this.clock() || row.version !== row.occurrence_version || ['paused', 'cancelled'].includes(row.status) || row.task.kind !== 'agent_read' || !isDeepStrictEqual(row.task.allowedActions, scope.allowedActions) || row.task.prompt !== scope.prompt) throw new ScheduleError('scheduleReadAuthorityLost', 403)
+    if (!botId || !row || row.occurrence_status !== 'running' || row.lease_token !== scope.leaseToken || row.lease_until <= this.clock() || row.version !== row.occurrence_version || ['paused', 'cancelled'].includes(row.status) || row.task.kind !== 'agent_read' || !isDeepStrictEqual(row.task.allowedActions, scope.allowedActions) || row.task.prompt !== scope.prompt) throw new ScheduleError('scheduleReadAuthorityLost', 403)
     await this.workspace(owner, row.workspace_id, () => this.transaction(tx => this.conversation(tx, { ownerId: owner, workspaceId: row.workspace_id, botId })))
   }
   async completeRead(owner: string, botId: string | null, scope: ScheduledRead, text: string, streamId?: string) {

@@ -29,7 +29,7 @@ import { factoryClaimTask } from '../lib/factory/claim'
 import { pendingFactoryReconciliation } from '../lib/factory/reconcile-pending'
 import { lockFactoryCompletionTasks, reconcileFactoryAfterCompletion } from '../lib/run-completion-effects'
 import { sweepFactoryWatchdog } from '../lib/factory/watchdog'
-import { backfillCoordinatorChat } from '../lib/coordinator/coordinator-bot'
+import { coordinatorBot } from '../lib/coordinator/coordinator-bot'
 
 after(async () => {
   if (!dbUrl) return
@@ -147,17 +147,17 @@ test('thread-first factory_tasks schema invariants, triggers, flow readers, and 
     assert.equal(createdBotless.workspaceId, wsA.id)
     assert.equal(createdBotless.botId, null)
 
-    // Coordinator-bot legacy backfill must NOT overwrite botId=NULL on thread-only factory_tasks rows.
+    // Looking up a Bot leaves thread-only tasks unassigned.
     await pool.query(
       'INSERT INTO coordinator_bots ("ownerId", "workspaceId", "botId") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
       [ownerId, wsA.id, botA],
     )
-    await backfillCoordinatorChat(pool, ownerId, { botId: botA, workspaceId: wsA.id })
-    const { rows: [afterBackfill] } = await pool.query<{ botId: string | null }>(
+    await coordinatorBot(ownerId, wsA.id)
+    const { rows: [afterRead] } = await pool.query<{ botId: string | null }>(
       'SELECT "botId" FROM factory_tasks WHERE id = $1',
       [createdBotless.id],
     )
-    assert.equal(afterBackfill.botId, null)
+    assert.equal(afterRead.botId, null)
   })
 
   await t.test('2. INSERT with both issueId=NULL and threadId=NULL fails factory_tasks_subject_check', async () => {

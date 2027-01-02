@@ -48,7 +48,6 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
 
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','Fixture','runend@example.invalid',true,now(),now())`);
     const deviceId = randomUUID(), agentId = randomUUID(), repoId = randomUUID(), workspaceId = await seedFixtureWorkspace(pool, 'owner', 'team');
-    // Keep fixture sources out of the Coordinator's legacy null-Bot backfill.
     const cloudBotId = await seedBoundBot(pool, workspaceId, "owner", { name: "Startup fixture" });
     const { admitWorkThread } = await import("../threads/store");
     await pool.query(`INSERT INTO devices (id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Disposable',now(),'[{"harness":"codex","installed":true}]',now())`, [deviceId]);

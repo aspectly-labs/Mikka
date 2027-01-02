@@ -1,7 +1,12 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
+import { bots, issues, runPublications } from '@/lib/db/schema'
 import { readEnv } from '@/lib/env/server'
+
+const dialect = new PgDialect()
 
 /** #2941 item 2: a typed reference the composer attaches to a message. `id` is
  * the type's natural key — task: issue uuid, pr: the pull url, thread: thread
@@ -42,9 +47,10 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
           return row ? { ...ref, state: 'ok', title: row.title, detail: `${row.identifier ?? ''} ${row.status}`.trim() } : broken(ref)
         }
         case 'pr': {
-          const { rows: [row] } = await database.query<{ title: string | null; state: string | null }>(
-            `SELECT "pullRequest"->>'title' AS title,"pullRequest"->>'state' AS state FROM run_publications
-              WHERE "userId"=$1 AND "pullRequest"->>'url'=$2 LIMIT 1`, [ownerId, ref.id])
+          const stmt = dialect.sqlToQuery(sql`SELECT p."pullRequest"->>'title' AS title,p."pullRequest"->>'state' AS state FROM ${runPublications} p
+            JOIN ${issues} i ON i.id=p."issueId"
+            WHERE p."userId"=${ownerId} AND p."pullRequest"->>'url'=${ref.id} AND i."workspaceId"=${workspaceId} LIMIT 1`)
+          const { rows: [row] } = await database.query<{ title: string | null; state: string | null }>(stmt.sql, stmt.params)
           return row ? { ...ref, state: 'ok', title: row.title, detail: row.state } : broken(ref)
         }
         case 'thread': {
@@ -52,10 +58,12 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
           return row ? { ...ref, state: 'ok', title: row.title, detail: row.status } : broken(ref)
         }
         case 'bot': {
-          if (!workspaceId) return broken(ref)
-          const { rows: [row] } = await database.query<{ name: string; archivedAt: Date | null }>(
-            `SELECT name,"archivedAt" FROM bots WHERE id=$1 AND "workspaceId"=$2`, [ref.id, workspaceId])
-          return row ? { ...ref, state: 'ok', title: row.name, detail: row.archivedAt ? 'archived' : 'active' } : broken(ref)
+          if (!workspaceId || !z.guid().safeParse(ref.id).success) return broken(ref)
+          const { withConversationWorkspace } = await import('./conversation-workspace')
+          const stmt = dialect.sqlToQuery(sql`SELECT name,"archivedAt" FROM ${bots} WHERE id=${ref.id} AND "workspaceId"=${workspaceId} AND "ownerId"=${ownerId}`)
+          const result = await withConversationWorkspace(ownerId, workspaceId, () => database.query<{ name: string; archivedAt: Date | null }>(stmt.sql, stmt.params))
+          const bot = result?.rows[0]
+          return bot ? { ...ref, state: 'ok', title: bot.name, detail: bot.archivedAt ? 'archived' : 'active' } : broken(ref)
         }
         case 'file': {
           const { rows: [row] } = await database.query<{ files: { path?: string; range?: { startLine?: number; endLine?: number } }[] }>(
@@ -80,6 +88,21 @@ export type ResolvedStructuredMention = {
   state: 'ok' | 'broken'
   title: string | null
   detail: string | null
+}
+
+async function resolvePathMention(
+  database: Pick<Pool, 'query'>,
+  ownerId: string,
+  workspaceId: string | null,
+  { kind, id, label }: { kind: 'file' | 'folder'; id: string; label?: string },
+): Promise<ResolvedStructuredMention | null> {
+  const clean = id.trim()
+  if (kind === 'file' && z.guid().safeParse(clean).success) {
+    const [res] = await resolveThreadReferences(database, ownerId, workspaceId, [{ type: 'file', id }])
+    return res?.state === 'ok' ? { kind, id, state: 'ok', title: res.title, detail: res.detail } : null
+  }
+  if (!clean || clean.startsWith('/') || clean.includes('..') || clean.includes('\0')) return null
+  return { kind, id: clean, state: 'ok', title: label ?? clean, detail: kind }
 }
 
 /**
@@ -138,24 +161,12 @@ export async function resolveStructuredMentions(
         case 'thread':
         case 'bot': {
           const [res] = await resolveThreadReferences(database, ownerId, workspaceId, [{ type: m.kind, id: m.id }])
+          if (m.kind === 'bot' && res?.detail !== 'active') return fail
           return res ? { kind: m.kind, id: m.id, state: res.state, title: res.title, detail: res.detail } : fail
         }
-        case 'file': {
-          const [res] = await resolveThreadReferences(database, ownerId, workspaceId, [{ type: 'file', id: m.id }])
-          if (res?.state === 'ok') return { kind: 'file', id: m.id, state: 'ok', title: res.title, detail: res.detail }
-          const clean = m.id.trim()
-          if (clean && !clean.startsWith('/') && !clean.includes('..') && !clean.includes('\0')) {
-            return { kind: 'file', id: clean, state: 'ok', title: m.label ?? clean, detail: 'file' }
-          }
-          return fail
-        }
-        case 'folder': {
-          const clean = m.id.trim()
-          if (clean && !clean.startsWith('/') && !clean.includes('..') && !clean.includes('\0')) {
-            return { kind: 'folder', id: clean, state: 'ok', title: m.label ?? clean, detail: 'folder' }
-          }
-          return fail
-        }
+        case 'file':
+        case 'folder':
+          return await resolvePathMention(database, ownerId, workspaceId, { kind: m.kind, id: m.id, label: m.label }) ?? fail
         case 'chat': {
           if (!workspaceId) return fail
           const { rows: [row] } = await database.query<{ title: string | null }>(

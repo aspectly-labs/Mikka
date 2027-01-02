@@ -21,6 +21,14 @@ export function modelOrderSeedAction(order: { customized: boolean; preferredHarn
   return { kind: 'reorder', ids: [existing.id, ...order.entries.filter(entry => entry.id !== existing.id).map(entry => entry.id)] }
 }
 
+/** Close DB pools and the global undici dispatcher so keepalive sockets do not keep the CLI alive. */
+export async function closeSetupResources(closers: readonly (() => Promise<unknown>)[]) {
+  await Promise.allSettled([
+    ...closers.map(close => Promise.resolve().then(close)),
+    import('undici').then(({ getGlobalDispatcher }) => getGlobalDispatcher().close()),
+  ])
+}
+
 async function setup(ownerId: string, workspaceId: string) {
   Object.assign(process.env, devLocalDatabaseEnv(process.env))
   installDevLocalTransport()
@@ -63,10 +71,11 @@ async function setup(ownerId: string, workspaceId: string) {
       await grantLocalCredits(pool, workspaceId)
     })
   } finally {
-    await Promise.all([workspacePool.end(), pool.end()])
+    await closeSetupResources([() => workspacePool.end(), () => pool.end()])
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await setup(process.argv[2], process.argv[3])
+  process.exit(0)
 }
