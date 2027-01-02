@@ -348,10 +348,12 @@ export async function takeOverSchedule(host: StoreHost, tx: PoolClient, actor: A
  * creator's authority and the report apply unchanged). Its operation ID derives from the request, so a repeated
  * request returns the first occurrence instead of adding another.
  */
-export async function runNowSchedule(host: StoreHost, tx: PoolClient, row: Schedule, requestId: string, access: WorkspaceAccess) {
+export async function runNowSchedule(host: StoreHost, tx: PoolClient, row: Schedule & { request_id: string }, requestId: string, access: WorkspaceAccess) {
   const operation = scheduleOperationId(row.id, requestId)
   const prior = (await tx.query<Pick<Occurrence,'id'|'status'>>('SELECT id,status FROM schedule_occurrences WHERE operation_id=$1 AND schedule_id=$2', [operation, row.id])).rows[0]
   if (prior) return { schedule: scheduleView(row), occurrence: prior, replayed: true }
+  // Managed reviews require a GitHub event, even after the repository setting is removed.
+  if (row.request_id.startsWith('code-review:')) throw new ScheduleError('scheduleDispatchUnavailable', 403)
   if (row.status !== 'active') throw new ScheduleError('scheduleNotActive')
   await host.permission(tx, await host.runner(access, row, row.definition), row.bot_id, row.workspace_id, row.definition)
   const { rows: [busy] } = await tx.query<{ n: number }>(`SELECT count(*)::int n FROM schedule_occurrences WHERE schedule_id=$1 AND status IN ('pending','running')`, [row.id])

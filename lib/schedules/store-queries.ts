@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import type { WebhookBatch } from './automation-view'
+import type { AutomationView, WebhookBatch } from './automation-view'
 import { issues } from '../db/schema'
 import { issueVisibilityPredicate } from '../issue-visibility-policy'
 import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
@@ -35,8 +35,12 @@ export async function listSchedules(
       AND ($7::uuid IS NULL OR (definition#>>'{task,kind}'='dispatch_task'
         AND lower(definition#>>'{task,botId}')=$7::uuid::text))`
   const scope = [actor.workspaceId, actor.ownerId, actor.botId, cmd.owner === 'me', cmd.trigger === 'schedule', cmd.deleted ?? false, cmd.botId ?? null]
-  const { rows } = await tx.query<Schedule & { page_cursor: string; last_run_at: Date | null }>(`
+  const { rows } = await tx.query<Schedule & Pick<AutomationView, 'code_review'> & { page_cursor: string; last_run_at: Date | null }>(`
     SELECT ${SCHEDULE_COLUMNS},
+      COALESCE((SELECT jsonb_build_object('repository',r.repository,'enabled',r.enabled)
+        FROM workspace_code_review_repositories r
+        WHERE r."scheduleId"=user_schedules.id AND r."workspaceId"=user_schedules.workspace_id),
+        CASE WHEN request_id LIKE 'code-review:%' THEN to_jsonb('unavailable'::text) END) AS code_review,
       (SELECT max(o.started_at) FROM schedule_occurrences o WHERE o.schedule_id=user_schedules.id) AS last_run_at,
       EXISTS(SELECT 1 FROM schedule_pins p WHERE p.schedule_id=user_schedules.id AND p.user_id=$2) AS pinned, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '/' || id AS page_cursor
     FROM user_schedules

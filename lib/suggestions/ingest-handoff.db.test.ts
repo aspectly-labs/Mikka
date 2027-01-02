@@ -167,6 +167,64 @@ test('a failed attention write must leave a GitHub notification retryable', { sk
     try { await ingestNotifications([quiet]) } finally { handOver = true }
     for (const item of [bootstrap, disabled, quiet]) assert.deepEqual(await counts(item.userId), { suggestions: 1, matters: 0 })
   })
+  await t.test('notice selection reads the switch and winning same-owner matter once under the owner lock', async t => {
+    const item = await notification(), other = await notification()
+    await ingestNotifications([item], { route: false })
+    const { rows: [suggestion] } = await pool.query('SELECT id FROM suggestions WHERE "userId"=$1 AND "externalId"=$2', [item.userId, item.externalId])
+    const sameId = randomUUID(), linkedId = randomUUID(), otherId = randomUUID()
+    // An existing thread alias wins over an explicitly linked earlier matter.
+    const latest = { source: 'github', title: 'Existing', actor: null, occurredAt: new Date().toISOString(), url: null, excerpt: 'Existing evidence' }
+    for (const [id, userId, key, keys] of [
+      [sameId, item.userId, 'earlier-thread', ['earlier-thread', item.matterKey]],
+      [linkedId, item.userId, 'other-thread', ['other-thread']],
+      [otherId, other.userId, item.matterKey, [item.matterKey]],
+    ] as const) await pool.query(`INSERT INTO attention_matters(id,"userId","matterKey",source,title,level,assessment,evidence,state)
+      VALUES($1,$2,$3,'github','Existing','normal','{}',$4,'quiet')`, [id, userId, key, { keys, latest, earlier: [] }])
+    const [{ db }, { recordNotice, setAttentionEnabled }] = await Promise.all([import('../../lib/db'), import('../../lib/attention/store')])
+    const score = { level: 'high', handOver: false, decidedBy: 'model', assessment: null, continues: null } as const
+    const client = await pool.connect()
+    const reads = t.mock.method(client, 'query')
+    async function record(label: string, matterKey: string, continuesId: string | null, handOver = false) {
+      reads.mock.resetCalls()
+      const result = await withDatabaseClient(client, () => db.transaction(tx => recordNotice({ ...item, matterKey }, suggestion.id, { ...score, handOver }, continuesId, tx)))
+      const statements = reads.mock.calls.map(call => call.arguments[0]).map(arg => typeof arg === 'string' ? arg : (arg as { text?: string })?.text ?? '')
+      const selection = statements.filter(statement => /^select\b/i.test(statement) && /attention_(settings|matters)/.test(statement))
+      const lock = statements.findIndex(statement => /pg_advisory_xact_lock/.test(statement))
+      assert.ok(lock >= 0 && lock < statements.indexOf(selection[0]), 'the owner lock precedes selection')
+      t.diagnostic(label + ': ' + selection.length + ' selection reads')
+      assert.equal(selection.length, 1, 'one snapshot under the established transaction lock')
+      assert.ok(selection[0].includes('attention_settings') && selection[0].includes('attention_matters'))
+      return result
+    }
+    async function ownerMatters() {
+      return (await pool.query('SELECT id,"userId","suggestionId",evidence FROM attention_matters WHERE id=ANY($1::uuid[]) ORDER BY id', [[sameId, linkedId, otherId]])).rows
+    }
+    try {
+      assert.equal(await record('default enabled, same wins', item.matterKey, linkedId), false)
+      let rows = await ownerMatters()
+      assert.equal(rows.find(row => row.id === sameId)?.suggestionId, suggestion.id)
+      assert.equal(rows.find(row => row.id === linkedId)?.suggestionId, null)
+      assert.equal(rows.find(row => row.id === otherId)?.suggestionId, null)
+      await setAttentionEnabled(item.userId, true)
+      const miss = 'new-' + randomUUID()
+      assert.equal(await record('explicitly enabled, linked fallback', miss, linkedId), false)
+      rows = await ownerMatters()
+      assert.equal(rows.find(row => row.id === linkedId)?.suggestionId, suggestion.id)
+      assert.ok(rows.find(row => row.id === linkedId)?.evidence.keys.includes(miss))
+      // No fallback to a foreign ID or a new matter when handOver is false.
+      assert.equal(await record('foreign target, no handoff', 'unmatched-' + randomUUID(), otherId), false)
+      assert.deepEqual(await ownerMatters(), rows)
+      assert.deepEqual(await counts(item.userId), { suggestions: 1, matters: 2 })
+      const novel = 'handoff-' + randomUUID()
+      assert.equal(await record('no target, handoff', novel, null, true), true)
+      assert.deepEqual(await counts(item.userId), { suggestions: 1, matters: 3 })
+      const { rows: created } = await pool.query('SELECT "userId","suggestionId",state FROM attention_matters WHERE "userId"=$1 AND "matterKey"=$2', [item.userId, novel])
+      assert.deepEqual(created, [{ userId: item.userId, suggestionId: suggestion.id, state: 'waiting' }])
+      await setAttentionEnabled(item.userId, false)
+      assert.equal(await record('disabled with existing target', item.matterKey, null), false)
+      assert.deepEqual(await ownerMatters(), rows)
+    } finally { reads.mock.restore(); client.release() }
+  })
   await t.test('a failed update preserves the original matter and retry updates it without creating a second matter', async () => {
     const first = await notification()
     await ingestNotifications([first])

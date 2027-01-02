@@ -7,6 +7,7 @@ import { messageReferences } from '../composer-references'
 import { pool } from '../db'
 import { pendingDeviceWorkspaces, readDeviceTurn } from '../tenant-data/device-turns'
 import { notifyDeviceWork } from '../device-gateway-notify'
+import { ownerListChanged } from '../live/lists'
 import { writeTransaction } from '../operations/write-transaction'
 import { requireTaskWorkspace, withTaskWorkspace } from '../task-workspace'
 import { cancelPendingTurn, finishForemanTurn, previousWorkForEve } from './foreman-runtime'
@@ -29,7 +30,8 @@ async function configure({ ownerId,deviceId,tokenId }:Actor, { model,models }:Re
     for (const turn of pending.rows)
       await cancelPendingTurn(client,ownerId,turn.workspaceId,turn.threadId,turn.attemptId)
     if(!model) {
-      await client.query('DELETE FROM device_foremen WHERE device_id=$1 AND owner_id=$2',[deviceId,ownerId])
+      const removed = await client.query('DELETE FROM device_foremen WHERE device_id=$1 AND owner_id=$2',[deviceId,ownerId])
+      if (removed.rowCount) await ownerListChanged(client, ownerId, ['device_list'])
       return {configured:false}
     }
     const changed=await client.query(`INSERT INTO device_foremen(device_id,owner_id,model,models,token_id,configured_at)
@@ -38,6 +40,8 @@ async function configure({ ownerId,deviceId,tokenId }:Actor, { model,models }:Re
         configured_at=EXCLUDED.configured_at,token_id=EXCLUDED.token_id WHERE device_foremen.owner_id=EXCLUDED.owner_id`,
       [deviceId,ownerId,model,allowed,tokenId])
     if(!changed.rowCount) throw new ActionFailureError('executionPlaceInvalid')
+    // The composer may have read the device before this session restored its model.
+    await ownerListChanged(client, ownerId, ['device_list'])
     // A delisted model remains selected and unavailable until its owner chooses another.
     return {configured:true}
   })
