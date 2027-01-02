@@ -48,7 +48,7 @@ test('referencedFilesSchema enforces 1..5 unique visible workspace paths and can
   assert.equal(ok.data[0]?.repositoryKey, REPO_A)
 })
 
-test('factoryThreadStart allows referencedFiles on work threads and strictly forbids them on surface=bot', () => {
+test('factoryThreadStart allows referencedFiles and repositories on both work threads and surface=bot while keeping delivery/needsSpec restricted on bot', () => {
   const base = {
     expectedOwnerId: 'owner-1',
     expectedWorkspaceId: randomUUID(),
@@ -59,7 +59,10 @@ test('factoryThreadStart allows referencedFiles on work threads and strictly for
     referencedFiles: [{ repositoryKey: REPO_A, path: 'README.md' }],
   }
   assert.equal(factoryThreadStart.safeParse(base).success, true)
-  assert.equal(factoryThreadStart.safeParse({ ...base, surface: 'bot' }).success, false)
+  assert.equal(factoryThreadStart.safeParse({ ...base, surface: 'bot' }).success, true)
+  assert.equal(factoryThreadStart.safeParse({ ...base, surface: 'bot', repositoryKeys: [REPO_A, REPO_B], repositoryKey: REPO_A, attachmentDraftId: randomUUID() }).success, true)
+  assert.equal(factoryThreadStart.safeParse({ ...base, surface: 'bot', delivery: 'pull_request', repositoryKey: REPO_A }).success, false)
+  assert.equal(factoryThreadStart.safeParse({ ...base, surface: 'bot', needsSpec: true, repositoryKey: REPO_A }).success, false)
 
   const reply = foremanReply.safeParse({
     expectedOwnerId: 'owner-1',

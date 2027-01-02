@@ -964,4 +964,92 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
     await planner(account.id)
     await checkAccount((await startPlan()).runId, account.id)
   })
+  await t.test('mixed Cloud and local Device Bots keep Cloud Web delegation working while blocking local-device Bot spoofs', async t => {
+    const { seedIssue } = await import('./support/workspace-admin-db')
+    const { pairForeman } = await import('./support/native-thread')
+    const { relayForeman } = await import('../lib/threads/device-relay')
+    const { saveDeviceModel } = await import('../lib/tenant-data/device-turns')
+    const { startFactoryThreadWithAttempt } = await import('../lib/threads/foreman-intake')
+    const { deviceModelMenu } = await import('../lib/threads/device-models')
+    const { admitHostedBotMessage, lockBotChat } = await import('../lib/threads/foreman-home')
+    const { recordPersonalSubmission } = await import('../lib/coordinator/record-submission')
+    const { db } = await import('../lib/db')
+
+    const deviceBotId = await seedBoundBot(pool, workspaceId, ownerId, { name: 'Local Device Bot' })
+    const deviceScope = { ownerId, workspaceId, botId: deviceBotId, surface: 'web' as const }
+    const deviceSessionId = 'wrun_' + randomUUID()
+    await registerSession(deviceScope, deviceSessionId)
+
+    // Admit a Cloud Bot Web turn BEFORE pairing the local device Foreman on the account.
+    const cloudTurn = await admit()
+    const cloudIssueId = await seedIssue(pool, ownerId, workspaceId)
+
+    // Pair an enabled local device Foreman on the same owner account AND bind deviceBotId to it.
+    const deviceActor = await pairForeman(ownerId, deviceId, 'device-eve')
+    t.after(async () => {
+      await pool.query('DELETE FROM bot_device_models WHERE owner_id=$1 AND bot_id=$2', [ownerId, deviceBotId])
+      await relayForeman(deviceActor, { action: 'configure', model: null })
+    })
+    await saveDeviceModel(pool, { ownerId, workspaceId }, deviceBotId, deviceId, 'device-eve')
+
+    // 1. Cloud Bot (not in bot_device_models, hosted turn with execution_device_id IS NULL) MUST delegate cleanly on Web even while device_foremen is active on the account!
+    const cloudIntake = await cloudTurn.invoke('intake_factory_request', { ...cloudTurn.intake, needsSpec: false })
+    const cloudIntakeBody = await cloudIntake.json()
+    assert.equal(cloudIntake.status, 200, JSON.stringify(cloudIntakeBody))
+    assert.ok(cloudIntakeBody.output?.binding, JSON.stringify(cloudIntakeBody))
+    await withAuthorizedBotTool(scope, {
+      sessionId, turnId: cloudTurn.turnId, sourceEventId: cloudTurn.eventId,
+      name: 'dispatch_run', input: { issueId: cloudIssueId },
+    }, async () => {
+      await writeTransaction(pool, tx => assertBotWorkerDelegation(tx, ownerId, botId, cloudIssueId, 'execute'))
+    })
+
+    // 2. Local-device-bound Bot (bound in bot_device_models AND admitted on device) spoofed via Web eve_sessions MUST fail closed with factorySourceMismatch!
+    const localModel = (await deviceModelMenu({ ownerId, workspaceId }, deviceBotId))!.current.id
+    const localTurn = await startFactoryThreadWithAttempt({ ownerId, workspaceId }, {
+      expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: randomUUID(),
+      botId: deviceBotId, surface: 'bot', message: 'Run on local device', foremanModel: { id: localModel },
+    })
+    const spoofTurnId = randomUUID()
+    await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) VALUES($1,$2,$3)',
+      [deviceSessionId, spoofTurnId, localTurn.attemptId])
+    const spoofIssueId = await seedIssue(pool, ownerId, workspaceId)
+    await assert.rejects(
+      withAuthorizedBotTool(deviceScope, {
+        sessionId: deviceSessionId, turnId: spoofTurnId, sourceEventId: localTurn.attemptId,
+        name: 'dispatch_run', input: { issueId: spoofIssueId },
+      }, async () => undefined),
+      { code: 'factorySourceMismatch' },
+    )
+
+    // 3. Even if bot_device_models were removed, a turn admitted with execution_device_id IS NOT NULL MUST still fail closed on Web!
+    await pool.query('DELETE FROM bot_device_models WHERE owner_id=$1 AND bot_id=$2', [ownerId, deviceBotId])
+    await assert.rejects(
+      withAuthorizedBotTool(deviceScope, {
+        sessionId: deviceSessionId, turnId: spoofTurnId, sourceEventId: localTurn.attemptId,
+        name: 'dispatch_run', input: { issueId: spoofIssueId },
+      }, async () => undefined),
+      { code: 'factorySourceMismatch' },
+    )
+
+    // 4. Conversely, if bot_device_models binds a Bot even after device_foremen is unconfigured (offline/removed device), a Web session MUST still fail closed!
+    await saveDeviceModel(pool, { ownerId, workspaceId }, deviceBotId, deviceId, 'device-eve')
+    await relayForeman(deviceActor, { action: 'configure', model: null })
+    const hostedEventId = await db.transaction(async tx => {
+      await lockBotChat(tx, { ownerId, botId: deviceBotId })
+      const rec = await recordPersonalSubmission(tx, ownerId, 'Spoof after device removal', { botId: deviceBotId, submissionId: randomUUID() }, async () => {})
+      await admitHostedBotMessage(tx, { ownerId, workspaceId, botId: deviceBotId }, rec.eventId, undefined, { message: 'Spoof after device removal', sessionId: deviceSessionId })
+      return rec.eventId
+    })
+    const spoofTurnId2 = randomUUID()
+    await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) VALUES($1,$2,$3)',
+      [deviceSessionId, spoofTurnId2, hostedEventId])
+    await assert.rejects(
+      withAuthorizedBotTool(deviceScope, {
+        sessionId: deviceSessionId, turnId: spoofTurnId2, sourceEventId: hostedEventId,
+        name: 'dispatch_run', input: { issueId: spoofIssueId },
+      }, async () => undefined),
+      { code: 'factorySourceMismatch' },
+    )
+  })
 })
