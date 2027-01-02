@@ -60,6 +60,7 @@ const backend = createMikkaMcpBackend({
   artifactRoot: value('--factory-artifacts'), repositoryRoot: value('--repository-selection'),
   decisionUrl: process.env.MIKKA_DECISION_MCP_URL, decisionToken: process.env.MIKKA_DECISION_MCP_TOKEN,
   decisionCatalogue: process.env.MIKKA_DECISION_MCP_CATALOGUE,
+  preparedOnly: process.env.MIKKA_DECISION_MCP_PREPARED_ONLY === '1',
   decisionTraceparent: process.env.MIKKA_DECISION_MCP_TRACEPARENT,
   observationUrl: process.env.MIKKA_MCP_HTTP_OBSERVATION_URL, env: process.env,
 })

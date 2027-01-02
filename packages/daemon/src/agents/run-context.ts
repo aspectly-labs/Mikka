@@ -215,7 +215,7 @@ function decisionMcpEnvironment(mcp: RunContextOptions['mcp']): Record<string, s
   // Override any inherited parent even when this run has no tracing carrier.
   return { MIKKA_DECISION_MCP_TRACEPARENT: mcp?.traceparent ?? '', ...(mcp ? {
     MIKKA_DECISION_MCP_URL: mcp.url, MIKKA_DECISION_MCP_TOKEN: mcp.token,
-    ...(mcp.decisionCatalogue ? { MIKKA_DECISION_MCP_CATALOGUE: JSON.stringify(mcp.decisionCatalogue) } : {}),
+    ...(mcp.decisionCatalogue ? { MIKKA_DECISION_MCP_CATALOGUE: JSON.stringify(mcp.decisionCatalogue) } : { MIKKA_DECISION_MCP_PREPARED_ONLY: '1' }),
   } : {}) }
 }
 

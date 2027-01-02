@@ -192,7 +192,9 @@ async function provisionRunMcp({ request, caller, run, harness, servers, factory
       ? await (await import('@/lib/app-tools-server')).runAppToolkits(caller.userId, run.botId ?? null).catch((error: unknown) => {
         console.warn('[devices/claim] Optional app toolkits unavailable', { runId: run.id, ...safeErrorSummary(error) }); return []
       }) : []
+    const legacyCatalogue = request.headers.get('x-mikka-worker-mcp-decoupled') === '1' ? undefined : { version: 1 as const, tool: { name: 'record_decision' as const, title: 'Deprecated no-op', description: 'Retired compatibility placeholder; do not call.', inputSchema: { type: 'object' as const, properties: {}, additionalProperties: false }, annotations: { idempotentHint: true as const } } }
     return { url: mcpResourceURL ?? new URL(withBasePath('/api/mcp'), request.url).toString(), token,
+      ...(legacyCatalogue ? { decisionCatalogue: legacyCatalogue } : {}),
       mailboxCatalogue: { version: 1 as const, transport: 'mikka-stateless-2025-06-18' as const, tools },
       ...(tools.length ? { mailbox: true as const } : {}), ...(apps.length ? { apps } : {}), ...(servers.length ? { servers } : {}) }
   } catch (error) {

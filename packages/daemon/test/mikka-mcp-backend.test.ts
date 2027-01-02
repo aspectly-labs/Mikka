@@ -51,7 +51,7 @@ type Reply = { result?: { tools?: { name: string }[]; content?: { type: string; 
 function call(name: string, args: unknown = {}) {
   return { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }
 }
-async function stdio(config: ReturnType<typeof fixture>['config']) {
+async function stdio(config: Omit<ReturnType<typeof fixture>['config'], 'decisionCatalogue'> & { decisionCatalogue?: string; preparedOnly?: boolean }) {
   const child = spawn(process.execPath, [resolve(import.meta.dirname, '../src/agents/mikka-mcp.mjs'),
     '--handoff', config.handoffFile, '--captures', config.capturesDir, '--capture-root', config.captureRoots[0],
     ...(config.profileSkillsDir ? ['--profile-skills', config.profileSkillsDir] : []),
@@ -59,6 +59,7 @@ async function stdio(config: ReturnType<typeof fixture>['config']) {
     '--repository-selection', config.repositoryRoot], { stdio: ['pipe', 'pipe', 'pipe'], env: {
       PATH: process.env.PATH, MIKKA_DECISION_MCP_URL: config.decisionUrl, MIKKA_DECISION_MCP_TOKEN: config.decisionToken,
       MIKKA_DECISION_MCP_CATALOGUE: config.decisionCatalogue,
+      ...(config.preparedOnly ? { MIKKA_DECISION_MCP_PREPARED_ONLY: '1' } : {}),
     } })
   child.stderr.resume()
   const ended = once(child, 'close')
@@ -339,7 +340,7 @@ it('advertises worker PR tools without record_decision across stdio and prewarme
     jsonrpc: '2.0', id, result: { tools: [] },
   })))
   const f = fixture()
-  const config = { ...f.config, decisionUrl: api.url, decisionCatalogue: undefined, workerTools: true }
+  const config = { ...f.config, decisionUrl: api.url, decisionCatalogue: undefined, workerTools: true, preparedOnly: true }
   const profile = { ...f.profile, decisionCatalogue: undefined, workerTools: true }
   const pipe = await stdio(config), { bridge, client } = await sdk(profile)
   const sdkBeforeBind = (await client.listTools()).tools.map((tool: { name: string }) => tool.name)
@@ -348,7 +349,7 @@ it('advertises worker PR tools without record_decision across stdio and prewarme
   expect(sdkBeforeBind).toContain('stop_pr_watch')
   expect(sdkBeforeBind).not.toContain('record_decision')
   await bridge.bind(config, authority())
-  expect(api.calls).toEqual([])
   const stdioListed = (await pipe.request('tools/list')).result!.tools!.map((tool: { name: string }) => tool.name)
   expect(stdioListed).toEqual(sdkBeforeBind)
+  expect(api.calls).toEqual([])
 })

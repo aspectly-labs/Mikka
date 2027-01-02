@@ -126,7 +126,8 @@ test("human replies and their source arrive separately, even for long or metadat
       assert.deepEqual(metadata.source, { type: "answer", id: questionId, answerId });
       assert.equal(metadata.answerSource, answerSource);
       assert.equal(metadata.authorKind, "human");
-      assert.match(metadata.instruction, /record_decision/);
+      assert.doesNotMatch(metadata.instruction, /record_decision/);
+      assert.match(metadata.instruction, /Only authorKind human represents a human decision/);
       assert.deepEqual(Object.keys(metadata).sort(), ["answerSource", "authorKind", "instruction", "kind", "source"]);
       assert.ok(!context[0].text.includes(text));
     }
