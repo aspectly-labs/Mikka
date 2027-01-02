@@ -1,7 +1,10 @@
 import 'server-only'
+import { sql, type SQL } from 'drizzle-orm'
 import { withConversationWorkspace } from './conversation-workspace'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { pool } from '@/lib/db'
+import { agentRuns } from '@/lib/db/schema'
+import { compileSql } from '@/lib/primitives/pg-sql'
 import { defaultModelAvailable } from '@/lib/default-model'
 import { threadTitleChanged } from '@/lib/live/panels'
 import { readRuntimeSettings, readTitleSettings } from '@/lib/settings/runtime'
@@ -11,15 +14,20 @@ import { threadTitlePlan, manualThreadTitle, READ_CHAIN_TITLE, titleTriggerAllow
 type Query = { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
 type Generate = (ownerId: string, text: { title: string; body: string }, workspaceId: string, naming?: readonly string[]) => Promise<string | null>
 
+function runSql(database: Query, statement: SQL) {
+  const { sql: text, params } = compileSql(statement)
+  return database.query(text, params)
+}
+
 /**
  * What the model names a thread from: only the recorded task range of its prompt (lib/run-bot-name.ts; never
- * the execution instructions around it), what the run reported, and the title of a PR it delivered. $1 run, $2 owner.
+ * the execution instructions around it), what the run reported, and the title of a PR it delivered.
  */
-const READ_RUN = `SELECT r."userId", r."workspaceId", r.title, r."titleSource",
+const readRunStatement = (runId: string, ownerId: string, workspaceId: string) => sql`SELECT r."userId", r."workspaceId", r.title, r."titleSource",
     left(ltrim(case when r."promptTaskStart">=0 and r."promptTaskLength" between 0 and length(r.prompt)-r."promptTaskStart"::int8 then substr(r.prompt,r."promptTaskStart"+1,r."promptTaskLength") else '' end, E' \\t\\r\\n'), 1200) AS asked,
     left(coalesce(r.report->>'summary',''), 800) AS summary
-  FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2
-    AND r."workspaceId"=$3`
+  FROM ${agentRuns} r WHERE r.id=${runId} AND r."userId"=${ownerId}
+    AND r."workspaceId"=${workspaceId}`
 const READ_PULL_REQUEST = `SELECT p."pullRequest"->>'title' AS title FROM run_publications p WHERE p."runId"=ANY($1::uuid[]) AND p."pullRequest"->>'title' IS NOT NULL ORDER BY p."updatedAt" DESC LIMIT 1`
 
 type Target = { ownerId: string; workspaceId: string; runId: string; runIds: string[] }
@@ -39,10 +47,10 @@ async function write(database: Query, { ownerId, workspaceId, runId, runIds }: T
  */
 export async function nameThread(database: Query, runId: string, ownerId: string, trigger: ThreadTitleTrigger, generate: Generate): Promise<string | null> {
   // Discover only the immutable tenant before reading the prompt or publication.
-  const tenant = (await database.query('SELECT "workspaceId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, ownerId])).rows[0]?.workspaceId
+  const tenant = (await runSql(database, sql`SELECT "workspaceId" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${ownerId}`)).rows[0]?.workspaceId
   if (typeof tenant !== 'string') return null
   const input = await withConversationWorkspace(ownerId, tenant, async () => {
-    const run = (await database.query(READ_RUN, [runId, ownerId, tenant])).rows[0] as { title: string | null; titleSource: ThreadTitleSource | null; asked: string; summary: string } | undefined
+    const run = (await runSql(database, readRunStatement(runId, ownerId, tenant))).rows[0] as { title: string | null; titleSource: ThreadTitleSource | null; asked: string; summary: string } | undefined
     if (!run) return null
     const { workspace, mine, protectManual } = await readTitleSettings(database, { workspaceId: tenant, userId: ownerId })
     if (!titleTriggerAllows(trigger, mine.triggers ?? workspace.triggers)) return null
@@ -95,13 +103,12 @@ export async function renameThreadTitle(database: Query, runId: string, ownerId:
   const title = manualThreadTitle(raw)
   if (!title) return null
   return withConversationWorkspace(ownerId, workspaceId, async () => {
-    const keys = [runId, ownerId, workspaceId]
-    const authorized = 'SELECT title,"titleSource" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3'
-    if (!(await database.query(authorized, keys)).rows.length) return null
+    const authorized = sql`SELECT title,"titleSource" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${ownerId} AND "workspaceId"=${workspaceId}`
+    if (!(await runSql(database, authorized)).rows.length) return null
     const runIds = (await readThreadRunIds(database, ownerId, runId))?.runIds
     if (!runIds) return null
     if (await write(database, { ownerId, workspaceId, runId, runIds }, title, 'manual', true)) return title
-    const current = (await database.query(authorized, keys)).rows[0]
+    const current = (await runSql(database, authorized)).rows[0]
     return current?.title === title && current.titleSource === 'manual' ? title : null
   })
 }
