@@ -1,5 +1,8 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, bots, issues } from '../db/schema'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { authorizeBlueprintWorker, type BlueprintGrant } from '../factory/blueprint-authority'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
@@ -8,6 +11,8 @@ import type { TaskMachineGrant } from '@/lib/eve/cloudflare-task-connection'
 import { isMachineSize, provisionableMachineSize } from './machine-pricing'
 import { jsonbFlagIsTrueSql } from '../primitives/jsonb-predicates'
 import { readEnv, runtimeEnv, type EnvMap } from '@/lib/env/server'
+
+const pgDialect = new PgDialect()
 
 export type SponsoredTaskPlacement = Readonly<{
   provider: 'cloudflare'
@@ -66,30 +71,30 @@ export function verifiedMachineQuota(env: EnvMap = runtimeEnv()) {
 
 export async function verifySponsoredChoice(query: Query, placement: SponsoredTaskPlacement) {
   if (!hostedTaskEnabled(placement.workspaceId)) throw denied()
-  const result = await query.query(
-    `SELECT 1 FROM issues i JOIN bots b ON b.id=$5 AND b."ownerId"=$2 AND b."workspaceId"=i."workspaceId"
-    WHERE i.id=$3 AND i."workspaceId"=$4 AND i."userId"=$2 AND i."ownershipState"='bound' AND b."archivedAt" IS NULL
-      AND ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=$1 AND e."botId"=b.id
-        AND e."userId"=$2 AND e."issueId"=i.id AND e.kind='user_message' AND e."deliveredAt" IS NOT NULL
-        AND e.payload->'taskDestination'='{"kind":"cloud","provider":"cloudflare"}'::jsonb))`,
-    [placement.requestEventId, placement.ownerId, placement.taskId, placement.workspaceId, placement.botId],
-  )
+  const statement = pgDialect.sqlToQuery(sql`
+    SELECT 1 FROM ${issues} i JOIN ${bots} b ON b.id=${placement.botId} AND b."ownerId"=${placement.ownerId} AND b."workspaceId"=i."workspaceId"
+    WHERE i.id=${placement.taskId} AND i."workspaceId"=${placement.workspaceId} AND i."userId"=${placement.ownerId} AND i."ownershipState"='bound' AND b."archivedAt" IS NULL
+      AND (${placement.requestEventId}::uuid IS NULL OR EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=${placement.requestEventId}::uuid AND e."botId"=b.id
+        AND e."userId"=${placement.ownerId} AND e."issueId"=i.id AND e.kind='user_message' AND e."deliveredAt" IS NOT NULL
+        AND e.payload->'taskDestination'='{"kind":"cloud","provider":"cloudflare"}'::jsonb))`)
+  const result = await query.query(statement.sql, statement.params)
   if (result.rowCount !== 1) throw denied()
 }
 
 const strictSponsoredUntil = `(m.lifecycle->>'sponsoredUntil')::timestamptz`
-const sponsoredDeadline = `CASE WHEN r."agentDefinition"#>>'{taskCompute,provider}'='cloudflare' THEN ${strictSponsoredUntil}
-  ELSE COALESCE(${strictSponsoredUntil}+CASE WHEN ${jsonbFlagIsTrueSql('m.lifecycle', 'sponsoredUnfunded')} THEN interval '0' ELSE interval '10 minutes' END,m."workerLeaseUntil") END`
-const bindingSql = `SELECT r.id,r."userId",r."workspaceId",r."issueId",b."botId",r."agentId",r."deviceId",
+const sponsoredDeadline = sql.raw(`CASE WHEN r."agentDefinition"#>>'{taskCompute,provider}'='cloudflare' THEN ${strictSponsoredUntil}
+  ELSE COALESCE(${strictSponsoredUntil}+CASE WHEN ${jsonbFlagIsTrueSql('m.lifecycle', 'sponsoredUnfunded')} THEN interval '0' ELSE interval '10 minutes' END,m."workerLeaseUntil") END`)
+const bindingQuery = (actor: TaskMachineActor, runId: string, extra: SQL) => pgDialect.sqlToQuery(sql`
+    SELECT r.id,r."userId",r."workspaceId",r."issueId",b."botId",r."agentId",r."deviceId",
       r."deviceRepoId",r."baseBranch",r."agentDefinition",m."operationId",m.lifecycle->'sponsoredRestore' AS "requiredCheckpoint",
       m.lifecycle->>'sponsoredSize' AS "sponsoredSize",
       ${sponsoredDeadline} AS until,repo."repoPath",repo."remoteUrl"
-    FROM agent_runs r
+    FROM ${agentRuns} r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId" AND (r."botId" IS NULL OR b."botId"=r."botId")
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId" AND m."issueId"=r."issueId"
     JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
-    WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND m."snapshotId"=$4`
-const activeSql = ` AND m.state IN ('starting','running')
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId} AND m."snapshotId"=${hostedSnapshot}${extra}`)
+const activeClause = sql` AND m.state IN ('starting','running')
     AND ${sponsoredDeadline}>clock_timestamp()
     AND r.status IN ('queued','preparing','running','waiting_input') AND r."stopRequestedAt" IS NULL
     AND (r.status='queued' OR r."leaseExpiresAt">clock_timestamp())`
@@ -135,21 +140,16 @@ function frozenGrant(run: BoundRun | undefined, actor: TaskMachineActor): TaskMa
  * mint the former CLI grant or bypass owner/workspace/repository admission. */
 export async function sponsoredReviewPlacement(query: Query, actor: TaskMachineActor, runId: string) {
   if (!hostedTaskEnabled(actor.workspaceId)) throw denied()
-  const result = await query.query<BoundRun>(bindingSql + ' FOR SHARE OF r,b,m,repo', [
-    runId, actor.userId, actor.workspaceId, hostedSnapshot,
-  ])
+  const statement = bindingQuery(actor, runId, sql` FOR SHARE OF r,b,m,repo`)
+  const result = await query.query<BoundRun>(statement.sql, statement.params)
   const grant = frozenGrant(result.rows[0], actor)
   return { operationId:grant.operationId, repositoryKey:grant.repositoryKey }
 }
 
 export async function readSponsoredTaskGrant(query: Query, actor: TaskMachineActor, runId: string, lock = false) {
   if (!hostedTaskEnabled(actor.workspaceId)) throw denied()
-  const result = await query.query<BoundRun>(bindingSql + activeSql + (lock ? ' FOR SHARE OF r,b,m,repo' : ''), [
-    runId,
-    actor.userId,
-    actor.workspaceId,
-    hostedSnapshot,
-  ])
+  const statement = bindingQuery(actor, runId, lock ? sql`${activeClause} FOR SHARE OF r,b,m,repo` : activeClause)
+  const result = await query.query<BoundRun>(statement.sql, statement.params)
   const run = result.rows[0]
   return { run, grant: frozenGrant(run, actor) }
 }
@@ -176,9 +176,8 @@ export async function releaseGrant(query: Query, actor: TaskMachineActor, runId:
       ...(target.metered ? { metered: true as const } : {})}
   }
   // In-flight rows created by the earlier provider still use their frozen Run.
-  const previous = await query.query<BoundRun>(bindingSql + ' AND m."operationId"=$5', [
-    runId, actor.userId, actor.workspaceId, hostedSnapshot, operationId,
-  ])
+  const statement = bindingQuery(actor, runId, sql` AND m."operationId"=${operationId}`)
+  const previous = await query.query<BoundRun>(statement.sql, statement.params)
   return { ...frozenGrant(previous.rows[0], actor), expiresAt: 0 }
 }
 

@@ -131,7 +131,7 @@ async function lockMachineForPark(
   expectedFence: ThreadMachineFence | undefined,
   fenceOverride?: { epoch: number; sandboxId: string; operationId?: string },
 ): Promise<LockedParkState> {
-  const run = (await client.query(THREAD_MACHINE_SQL.lockParkRun, [runId, actor.userId])).rows[0]
+  const run = (await THREAD_MACHINE_SQL.lockParkRun(client, runId, actor.userId)).rows[0]
   const machine = (await client.query<ThreadMachineRecord>(`SELECT "sandboxId","snapshotId","operationId","deviceId","issueId","repoId","computeSeconds","runningSince",state,epoch,"workerLeaseUntil",lifecycle,"snapshotState","snapshotOperationId","filesystemSnapshotId","workerLeaseId" FROM thread_machines
     WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
   const fence = fenceOverride ?? expectedFence
@@ -147,8 +147,8 @@ async function lockMachineForPark(
     .fenceReviewSessions(client, { runIds: [runId] }, 'machine_changed')
   else if ((run?.status === 'succeeded' || run?.status === 'failed') && !run.stopRequestedAt && run.stopReason !== 'device_lost'
     && isSafePointSettled({ session: run.report?.safePoint?.session, stopRequestedAt: run.stopRequestedAt, pauseReason: run.pauseReason, stopReason: run.stopReason })) {
-    const held = (await client.query<{ until: Date | null }>(THREAD_MACHINE_SQL.activeReviewHold,
-      [runId, actor.userId, actor.workspaceId, machine.sandboxId, machine.epoch, machine.operationId])).rows[0]?.until
+    const held = (await THREAD_MACHINE_SQL.activeReviewHold(
+      client, runId, actor.userId, actor.workspaceId, machine.sandboxId, machine.epoch, machine.operationId)).rows[0]?.until
     if (held) return { reviewHeldUntil: held.getTime() }
   }
   // A status alone is not a safe point. A live claim or bootstrap remains

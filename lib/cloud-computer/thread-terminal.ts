@@ -1,6 +1,9 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { z } from 'zod'
 import { TerminalError } from '@mikka/protocol/coding-terminal'
 import { getApiSession, apiWorkspaceAllowed, type ApiSession } from '@/lib/api-auth'
@@ -13,6 +16,8 @@ import { terminalGrant } from '@/lib/coding-workspace/terminal/wire'
 import { HEADERS, origin, body, failure, relayTerminal } from '@/lib/coding-workspace/terminal/http'
 import { bestEffortCleanup, drainResponseBody } from '@/lib/primitives/cleanup'
 import { hostedSnapshot } from './sponsored-task'
+
+const pgDialect = new PgDialect()
 
 /** #2940: an owner's terminal on the thread's own machine. Unlike a task-review
  * terminal it runs beside the executor — the ticket carries control:'thread',
@@ -39,14 +44,14 @@ async function authenticated(request: Request): Promise<{ session: ApiSession; w
 async function loadScope(client: PoolClient, session: ApiSession, workspaceId: string, runId: string): Promise<ThreadTerminalScope> {
   const credential = credentialOf(session)
   const credentialExpiresAt = await lockCredential(client, session, credential)
-  const { rows: [row] } = await client.query<MachineRow>(
-    `SELECT r."issueId",r."worktreePath",r.status AS "runStatus",r."startedAt",r."pauseReason",r."leaseExpiresAt",r."deviceTokenId",
+  const statement = pgDialect.sqlToQuery(sql`
+    SELECT r."issueId",r."worktreePath",r.status AS "runStatus",r."startedAt",r."pauseReason",r."leaseExpiresAt",r."deviceTokenId",
       m."sandboxId",m."snapshotId",m."deviceId",m."repoId",m.epoch,m."operationId",m.state,repo."repoPath"
     FROM thread_machines m
-    JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId"
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId"
     LEFT JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
-    WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 FOR SHARE OF m`,
-    [runId, session.user.id, workspaceId])
+    WHERE m."runId"=${runId} AND m."ownerId"=${session.user.id} AND m."workspaceId"=${workspaceId} FOR SHARE OF m`)
+  const { rows: [row] } = await client.query<MachineRow>(statement.sql, statement.params)
   if (!row) throw new ReviewAuthorityError('review_not_found')
   if (row.runStatus === 'stopped' || row.runStatus === 'cancelled') throw new ReviewAuthorityError('review_machine_gone')
   // Never wake billable compute: a thread terminal only attaches to a running machine.

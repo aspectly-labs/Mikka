@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import type { Sandbox } from 'e2b'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { bots } from '@/lib/db/schema'
 import { initializeBotWorkspace } from './bot-workspace'
 
 /** Provision the Bot's private working tree and hidden execution identities.
@@ -13,12 +16,12 @@ export async function ensureBotRuntime(pool: Pool, actor: { userId: string; work
   try {
     await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`bot-runtime:${botId}`])
-    const machine = (await client.query(`SELECT d.harnesses FROM bots b
+    const machineStmt = new PgDialect().sqlToQuery(sql`SELECT d.harnesses FROM ${bots} b
       JOIN bot_desktops desk ON desk."botId"=b.id AND desk."ownerId"=b."ownerId" AND desk."workspaceId"=b."workspaceId"
       JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId"
       JOIN devices d ON d.id=m."deviceId" AND d."ownerId"=b."ownerId" AND d.kind='cloud' AND d.enabled=true
-      WHERE b.id=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3 AND m."sandboxId"=$4 AND d.id=$5 FOR UPDATE OF m`,
-    [botId, actor.userId, actor.workspaceId, sandbox.sandboxId, deviceId])).rows[0]
+      WHERE b.id=${botId} AND b."ownerId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND m."sandboxId"=${sandbox.sandboxId} AND d.id=${deviceId} FOR UPDATE OF m`)
+    const machine = (await client.query<{ harnesses: unknown }>(machineStmt.sql, machineStmt.params)).rows[0]
     if (!machine) throw new Error('Bot runtime unavailable')
     const harnesses = (Array.isArray(machine.harnesses) ? machine.harnesses : []).filter((h: { harness?: string; installed?: boolean; subscriptionBroker?: boolean; computerBroker?: boolean; subscriptionPreflight?: unknown }) =>
       (h.harness === 'codex' || h.harness === 'claude_code') && h.installed === true && h.subscriptionBroker === true && h.computerBroker === true && !h.subscriptionPreflight)

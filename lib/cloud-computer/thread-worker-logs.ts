@@ -8,6 +8,9 @@ import { runChanged } from '../live/panels'
 // sandbox. Parking never reconnects a machine just to read its logs.
 import { channel } from 'node:diagnostics_channel'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { THREAD_WORKER_LOG } from '../computer/registration-command'
 import { runListChanged } from '../live/lists'
 import { isRuntimeGuardPhase, isRuntimeRefreshCode } from '../computer/runtime-refresh-refusal'
@@ -98,7 +101,8 @@ export async function saveWorkerTail(query: Pick<Pool, 'query'>, runId: string, 
   const masked = mask(tail).slice(-TAIL_MAX)
   await query.query('UPDATE thread_machines SET "logTail"=$2 WHERE "runId"=$1', [runId, masked])
   if (asError) {
-    const updated = await query.query('UPDATE agent_runs SET error=$2 WHERE id=$1 AND error IS NULL RETURNING id', [runId, `${asError}\n${masked}`.slice(-TAIL_MAX)])
+    const stmt = new PgDialect().sqlToQuery(sql`UPDATE ${agentRuns} SET error=${`${asError}\n${masked}`.slice(-TAIL_MAX)} WHERE id=${runId} AND error IS NULL RETURNING id`)
+    const updated = await query.query(stmt.sql, stmt.params)
     if (updated.rowCount) { await runListChanged(query, runId); await runChanged(query, runId) }
   }
 }
