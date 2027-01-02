@@ -9,7 +9,7 @@ const now = '2026-12-28T22:00:00.000Z'
 
 function row(stage: string, status: string, outcome = 'pull_request') {
   return {
-    id: randomUUID(), issueId: randomUUID(), threadId: randomUUID(), title: 'A task',
+    id: randomUUID(), issueId: randomUUID(), threadId: randomUUID(), homeBotId: null, title: 'A task',
     stage, status, outcome, threadOnly: false, delegated: false, entrypoint: null, workerId: null,
     transitionIds: [] as string[], merged: false, mergeIssue: null, accepted: false, questionSince: null, turnKind: null, turnSince: null, updatedAt: now,
   }
