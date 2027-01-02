@@ -150,6 +150,7 @@ function fixture({ candidate = false, badEvidence = false, badBot = false, failD
             { headers: { 'set-cookie': `mikka-workspace=${args[0]}; Path=/` } })
         }
         if (action === 'bots.listBots') return rpc([])
+        if (action === 'project-resources.saveEnvironment') return rpc({ id: id(910) })
         if (action === 'bots.createBot') return rpc({ id: botId, name: args[0].name })
         if (action === 'workspace-secrets.listSecrets') return rpc({ secrets: timingSecret ? [{ id: id(701), name: 'CLOUD_STARTUP_TIMING' }] : [], role: workspaceRole })
         if (action === 'workspace-secrets.createSecret') {

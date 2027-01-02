@@ -5,7 +5,6 @@ import test from 'node:test'
 import { ActionFailureError } from '@/lib/action-error'
 import {
   assertCaptainOnlyBotInput,
-  projectBotDispatchEnvironment,
   projectOwnedBotSettings,
   projectOwnerBotRow,
   projectWorkspaceBotRow,
@@ -104,17 +103,6 @@ test('projectOwnedBotSettings preserves the saved Environment for every Bot', ()
   assert.equal('coordinator' in standardSettings, false)
 })
 
-test('projectBotDispatchEnvironment preserves the same dispatch Environment for every Bot', () => {
-  assert.deepEqual(
-    projectBotDispatchEnvironment({ coordinator: true, environmentId: ENV_A, repository: 'acme/legacy' }),
-    { environmentId: ENV_A, repository: 'acme/legacy' },
-  )
-  assert.deepEqual(
-    projectBotDispatchEnvironment({ coordinator: false, environmentId: ENV_A, repository: 'acme/legacy' }),
-    { environmentId: ENV_A, repository: 'acme/legacy' },
-  )
-})
-
 test('projectWorkspaceBotRow resolves the live Environment repository for all Bots', () => {
   const coordinator = projectWorkspaceBotRow({
     id: BOT_ID,
@@ -126,9 +114,7 @@ test('projectWorkspaceBotRow resolves the live Environment repository for all Bo
     model: 'mikka',
     coordinator: true,
     environmentId: ENV_A,
-    hasLiveEnvironment: true,
     environmentRepository: 'v2/github.com/acme/web',
-    legacyRepository: 'acme/legacy',
     runningThreads: 2,
   })
   assert.deepEqual(coordinator, {
@@ -156,9 +142,7 @@ test('projectWorkspaceBotRow resolves the live Environment repository for all Bo
     model: 'codex',
     coordinator: false,
     environmentId: ENV_A,
-    hasLiveEnvironment: true,
     environmentRepository: 'v2/github.com/acme/api',
-    legacyRepository: 'acme/legacy',
     runningThreads: 0,
   })
   assert.equal(liveStandard.repository, 'v2/github.com/acme/api')
@@ -174,12 +158,10 @@ test('projectWorkspaceBotRow resolves the live Environment repository for all Bo
     model: null,
     coordinator: false,
     environmentId: ENV_A,
-    hasLiveEnvironment: false,
     environmentRepository: null,
-    legacyRepository: 'acme/legacy',
     runningThreads: -3,
   })
-  assert.equal(archivedEnvStandard.repository, 'acme/legacy')
+  assert.equal(archivedEnvStandard.repository, null)
   assert.equal(archivedEnvStandard.ownerName, null)
   assert.equal(archivedEnvStandard.runningThreads, 0)
   assert.equal(archivedEnvStandard.status, 'idle')

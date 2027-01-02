@@ -208,6 +208,7 @@ async function normalCloudCase(changeDetail = () => {}, releaseAttestation, prod
       if (['task-runs.pollThreads', 'task-runs.pollTaskRuns'].includes(name)) return { items: [] }
       if (name === 'model-api-keys.getApiKeys') { assert.deepEqual(args, [workspaceId]); return { quotaRecovery: 'owner_choice' } }
       if (name === 'model-order.getModelOrder') return { candidates: [{ harness: 'codex', model, source, credentialOwnerId: ownerId }] }
+      if (name === 'project-resources.saveEnvironment') return { id: uuid(910) }
       if (name === 'bots.createBot') { bot = { ...args[0], id: botId }; return bot }
       const selected = { id: connectionId, provider: 'codex', modelId: model, route: { source: 'subscription', connectionId } }
       if (name === 'execution-settings.getBotModelMenu') return { groups: [{ kind: 'subscription', provider: 'codex', options: [selected] }] }

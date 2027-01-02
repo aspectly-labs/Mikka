@@ -78,7 +78,7 @@ export type WorkspaceBotView = ReturnType<typeof projectWorkspaceBotRow>
 /** Every bot in the workspace with its live thread count. Any active member may read it. */
 export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotView[]> {
   const [rows, names] = await Promise.all([
-    db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, ownerId: bots.ownerId, model: bots.model, repository: bots.repository, environmentId: bots.environmentId })
+    db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, ownerId: bots.ownerId, model: bots.model, environmentId: bots.environmentId })
       .from(bots).where(eq(bots.workspaceId, workspaceId)).orderBy(asc(bots.createdAt)),
     workspaceDb.select({ userId: workspaceMembers.userId, name: workspaceMembers.name }).from(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId)),
   ])
@@ -93,9 +93,7 @@ export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotVi
   return rows.map(row => projectWorkspaceBotRow({
     ...row,
     ownerName: row.ownerId === null ? null : owners.get(row.ownerId) ?? null,
-    hasLiveEnvironment: Boolean(row.environmentId && environments.has(row.environmentId)),
     environmentRepository: row.environmentId ? environments.get(row.environmentId) ?? null : null,
-    legacyRepository: row.repository,
     runningThreads: threads.get(row.id) ?? 0,
   }))
 }

@@ -119,7 +119,7 @@ const avatar = z.instanceof(FormData).superRefine((form, context) => {
 })
 
 const createBotInput = tuple(object({
-  name: text(200).trim().min(1), color: text(50).min(1).optional(), shape: text(50).min(1), model: text(1000).nullish(), repository: text(2048).nullish(), ...botSettingFields,
+  name: text(200).trim().min(1), color: text(50).min(1).optional(), shape: text(50).min(1), model: text(1000).nullish(), ...botSettingFields,
   visibility: z.enum(['shared', 'private']).optional(), subscribers: z.array(id).max(200).optional(),
 }), workspace)
 

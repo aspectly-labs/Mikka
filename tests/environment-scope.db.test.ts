@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { assignTaskEnvironment } from './helpers/run-project-resources'
 
 // Alex, 2026-11-25: members create personal 「仅我」 environments and share them with the workspace.
@@ -117,14 +117,14 @@ test('personal environments: creation, visibility, sharing, management and run a
     await rejects(store.setEnvironmentScope(admin, { workspaceId: workspace.id, environmentId: legacy.id }, 'workspace'), 'projectArchived')
   })
 
-  await t.test('a Bot binds and defaults to shared environments only', async () => {
+  await t.test('a Bot binds to shared environments only', async () => {
     const { assertBotEnvironment, botEnvironmentOptions } = await import('../lib/bot-environment')
     const personal = await store.saveEnvironment(admin, { workspaceId: workspace.id, name: 'Admin only', scope: 'personal', configuration: {} })
     await assert.rejects(assertBotEnvironment(admin, workspace.id, personal.id), { code: 'botEnvironmentUnavailable' })
     assert.ok(!(await botEnvironmentOptions(workspace.id)).some(option => option.id === personal.id))
     const lonely = await seedWorkspace(fixture, admin, [{ userId: admin, role: 'admin' }, { userId: member, role: 'member' }])
     const solo = await store.saveEnvironment(member, { workspaceId: lonely.id, name: 'Only personal', scope: 'personal', configuration: {} })
-    const made = await store.ensureBotEnvironment(member, lonely.id, 'Default', [])
+    const { id: made } = await store.saveEnvironment(admin, { workspaceId: lonely.id, name: 'Shared', configuration: {} })
     assert.notEqual(made, solo.id, 'a new Bot never lands in a member\'s personal environment')
     assert.deepEqual(await row(made), { scope: 'workspace', ownerId: null, revision: 1 })
     const botId = randomUUID(), issueId = await seedIssue(fixture, member, lonely.id)
@@ -134,6 +134,8 @@ test('personal environments: creation, visibility, sharing, management and run a
     assert.equal((await run()).environment?.id, made)
     await assignTaskEnvironment(fixture, member, lonely.id, [issueId], solo.id)
     assert.equal((await run()).environment?.id, made, 'the task recommendation cannot redirect a bound Bot')
+    const unbound = await seedBot(fixture, lonely.id, member, 'Unbound')
+    await rejects(run(unbound), 'botEnvironmentUnavailable')
     assert.equal((await run(null)).environment?.id, solo.id, 'a standalone thread can use its owner’s task recommendation')
     assert.equal((await run(botId, null)).environment, null, 'a thread pinned to no environment stays unbound')
     await assignTaskEnvironment(fixture, member, lonely.id, [issueId], made)
