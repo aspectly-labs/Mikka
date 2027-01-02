@@ -1,5 +1,6 @@
 import { Pool, type Notification, type PoolClient, type PoolConfig } from 'pg'
 import { directPoolOptions } from '../../scripts/postgres-connection.mjs'
+import { bestEffortCleanup } from '../primitives/cleanup'
 
 /** Postgres NOTIFY channels: fixed identifiers, payloads are row ids only (#1212). */
 export const GROUP_TURN_STOP_CHANNEL = 'mikka_group_turn_stop'
@@ -81,7 +82,7 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
     closed = true
     if (sharedSessions.get(id) === session) sharedSessions.delete(id)
     client?.release(true)
-    await sessions?.end().catch(() => {})
+    if (sessions) await bestEffortCleanup('db.listen.sessions.end', () => sessions!.end())
   }
   const ready = (async () => {
     sessions = new Pool({ ...directPoolOptions(database.options), max: 1, connectionTimeoutMillis: 5_000, application_name: 'mikka-listen',

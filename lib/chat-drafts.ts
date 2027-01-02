@@ -1,3 +1,5 @@
+import { safeErrorSummary } from './primitives/cleanup'
+
 /**
  * Unsent drafts and scoped browsing state belong to the authenticated person
  * (drafts and prompt history in localStorage, the rest in the window's session). A successful logout clears them without removing browser preferences.
@@ -13,6 +15,8 @@ export function clearChatDrafts() {
       for (const key of Object.keys(store)) {
         if (key.startsWith(CHAT_DRAFT_PREFIX) || key.startsWith(VIEW_STATE_PREFIX)) store.removeItem(key)
       }
-    } catch { /* storage may be unavailable */ }
+    } catch (error) {
+      console.warn('[chat-drafts] storage unavailable', safeErrorSummary(error))
+    }
   }
 }

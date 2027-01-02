@@ -1,7 +1,9 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import { classifyUniversalAuthRejection, type UniversalAuthRejection } from './infisical-auth-diagnostics'
 import { currentSubscriptionWorkerTiming } from './subscription-worker-timing'
+import { drainResponseBody, safeErrorSummary } from './primitives/cleanup'
 
 export type InfisicalWorkloadFailure = { kind: 'http'; status: number } & UniversalAuthRejection
 
@@ -30,10 +32,12 @@ async function loginWorkload(origin: string, clientId: string, clientSecret: str
     if (!response.ok) {
       if (onFailure) {
         const diagnostic = await classifyUniversalAuthRejection(response, [clientId, clientSecret])
-        try { onFailure({ kind: 'http', status: response.status, ...diagnostic }) } catch { /* Observation cannot change denial. */ }
+        try { onFailure({ kind: 'http', status: response.status, ...diagnostic }) } catch (observerError) {
+          channel('mikka:diagnostics:error').publish({ source: 'infisical-workload.onFailure', ...safeErrorSummary(observerError) })
+        }
       } else {
         // Do not retain a possibly sensitive upstream failure body.
-        void response.body?.cancel().catch(() => {})
+        void drainResponseBody(response, 'infisical-workload.failure-body.cancel')
       }
       throw new Error()
     }

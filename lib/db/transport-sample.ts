@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import type { Pool } from 'pg'
 import { deploymentSwitch } from '@/lib/deployment-switches'
+import { safeErrorSummary } from '../primitives/cleanup'
 
 type Scope = 'default' | 'request' | 'device_fence' | 'workspace'
 type Stream = { bytesRead?: number; once: (event: string, callback: () => void) => unknown; removeListener: (event: string, callback: () => void) => unknown }
@@ -89,7 +91,9 @@ export class PgReceiveCollector {
         measurement: 'postgres_protocol_plaintext_received', pgProtocolReceiveBytes: this.unknown ? null : this.bytes, knownPgProtocolReceiveBytes: this.bytes, connections: this.touched.size, scopes,
         unknownReadings: this.unknown, coverage: this.unknown ? 'incomplete' : 'observed_connections', startupExcluded: true,
         excludes: ['TLS', 'TCP', 'startup_before_registration', 'other_runtimes', 'Go_workers', 'supplier_metering'] }))
-    } catch { /* diagnostics must never affect the database */ }
+    } catch (error) {
+      channel('mikka:diagnostics:error').publish({ source: 'db.transport-sample', ...safeErrorSummary(error) })
+    }
     this.reset(); this.start = end
   }
 }

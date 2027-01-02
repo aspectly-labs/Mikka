@@ -1,4 +1,5 @@
 import type { LanguageModel } from 'ai'
+import { bestEffortCleanup } from '../primitives/cleanup'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 type Generated = Awaited<ReturnType<Model['doGenerate']>>
@@ -66,7 +67,7 @@ export function streamingModel(model: Model): Model {
         if (!finish) throw new Error('subscription_generation_failed')
         return { content, warnings, ...finish, request: result.request, response }
       } finally {
-        await reader.cancel().catch(() => undefined)
+        await bestEffortCleanup('eve.streaming-model.reader.cancel', () => reader.cancel())
         reader.releaseLock()
       }
     },

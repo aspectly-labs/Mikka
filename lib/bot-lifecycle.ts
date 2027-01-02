@@ -2,6 +2,7 @@ import { archiveBotInScope, lockOwnedBot } from '@/lib/tenant-data/bot-ownership
 import 'server-only'
 import { ActionFailureError } from '@/lib/action-error'
 import { botListChanged, botRemovedChanged, groupListChanged } from '@/lib/live/lists'
+import { rollbackQuietly } from './primitives/cleanup'
 
 /**
  * A person archives, restores or deletes one of their own bots (decision 2026-11-17-2040, as Capy's Captain).
@@ -58,7 +59,7 @@ export async function deleteOwnedBot(owner: Owner, botId: string) {
     await client.query('COMMIT')
     return { id: botId, deleted: true as const }
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
+    await rollbackQuietly(client, 'bot-lifecycle.deleteBot')
     throw error
   } finally {
     client.release()

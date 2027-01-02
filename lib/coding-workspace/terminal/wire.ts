@@ -4,6 +4,8 @@ import { TerminalError, TERMINAL_STATUS } from '@mikka/protocol/coding-terminal'
 import type { CloudflareReview } from '../cloudflare-review'
 import type { ReviewSessionLease } from '../review-sessions'
 import type { TaskReviewAuthority } from '../review-authority'
+import { safeErrorSummary } from '../../primitives/cleanup'
+import { parseJsonResult } from '../../primitives/json'
 
 type TerminalOperation = 'stream' | 'input' | 'resize' | 'close' | 'revoke' | 'inspect'
 export type TerminalLease = ReviewSessionLease
@@ -49,8 +51,14 @@ export async function terminalResponseError(response: Response): Promise<Termina
   if (response.body) {
     try {
       const bytes = await boundedBytes(response.body, 1024)
-      if (bytes) value = JSON.parse(Buffer.from(bytes).toString('utf8'))
-    } catch { /* A malformed error body never becomes user-visible text. */ }
+      if (bytes) {
+        const parsed = parseJsonResult(Buffer.from(bytes).toString('utf8'))
+        if (parsed.ok) value = parsed.value
+      }
+    } catch (error) {
+      // A malformed error body never becomes user-visible text.
+      console.warn('[terminal-wire] error body read failed', safeErrorSummary(error))
+    }
   }
   const code = value && typeof value === 'object' && 'error' in value ? value.error : undefined
   if (typeof code === 'string' && Object.hasOwn(TERMINAL_STATUS, code)) return new TerminalError(code as keyof typeof TERMINAL_STATUS)

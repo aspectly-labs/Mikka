@@ -12,6 +12,7 @@ import { GovernanceError } from './errors'
 import { deploymentMode } from './edition'
 import { ORGANIZATION_MODEL_PROVIDERS, resolveEntitlements } from './policy'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
+import { safeErrorSummary } from '../primitives/cleanup'
 import { getRuntimeConfig } from '@/lib/runtime-config'
 
 const organizationResourcePolicyInput = z.object({
@@ -105,7 +106,10 @@ export async function retryOrganizationPolicyOutbox(organizationId?: string) {
   const { stopRunsForPolicyChange, notifyStoppedPolicyRuns } = await import('@/lib/run-policy-stop')
   for (const receipt of rows) {
     for (const workspaceId of receipt.workspaceIds) {
-      const policy = await workspaceResourcePolicy(workspaceId).catch(() => null)
+      const policy = await workspaceResourcePolicy(workspaceId).catch(error => {
+        console.warn('[governance] workspaceResourcePolicy failed', { workspaceId, ...safeErrorSummary(error) })
+        return null
+      })
       if (!policy || policy.organizationId !== receipt.organizationId) continue
       if (receipt.changes.mcp) {
         const stopped = await pool.query<{ id: string; deviceId: string; stopped: boolean }>(`update agent_runs r set "stopRequestedAt"=clock_timestamp(),"leaseExpiresAt"=least(r."leaseExpiresAt",clock_timestamp()),"updatedAt"=clock_timestamp()

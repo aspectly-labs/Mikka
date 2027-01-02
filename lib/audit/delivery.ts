@@ -1,6 +1,8 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import { SpanStatusCode, trace } from '@opentelemetry/api'
+import { safeErrorSummary } from '../primitives/cleanup'
 import type { Pool, PoolClient } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { pool } from '@/lib/db'
@@ -87,7 +89,9 @@ export async function deliverWorkspaceAudits(database: Targets = { main: pool, w
               ...(failure.code ? { 'mikka.audit.error_code': failure.code } : {}),
               ...(failure.constraint ? { 'mikka.audit.constraint': failure.constraint } : {}) })
             span?.setStatus({ code: SpanStatusCode.ERROR })
-          } catch { /* diagnostics never change the durable retry outcome */ }
+          } catch (spanError) {
+            channel('mikka:diagnostics:error').publish({ source: 'audit.delivery.span', ...safeErrorSummary(spanError) })
+          }
           console.error('[audit] delivery pending', { workspaceId: receipt.workspaceId, ...failure })
           break
         }

@@ -3,6 +3,7 @@
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
+import { decodeUriComponentResult } from '../primitives/uri'
 
 import type { AuditCategory } from './categories'
 export type { AuditCategory }
@@ -319,7 +320,8 @@ export function auditRequestContext(headers: Pick<Headers, 'get'>, env: EnvMap =
   }
   if (env.VERCEL !== '1') return { ip: null, geoCity: null, geoCountry: null, geoRegion: null }
   const forwarded = headers.get('x-forwarded-for')?.split(',')[0]?.trim() || null
-  let city = headers.get('x-vercel-ip-city')
-  if (city) { try { city = decodeURIComponent(city) } catch { /* keep raw */ } }
+  const rawCity = headers.get('x-vercel-ip-city')
+  const decodedCity = rawCity ? decodeUriComponentResult(rawCity) : null
+  const city = decodedCity ? (decodedCity.ok ? decodedCity.value : rawCity) : null
   return { ip: forwarded && isIP(forwarded) ? forwarded : null, geoCity: clip(city, 120), geoCountry: countryCode(headers.get('x-vercel-ip-country')), geoRegion: regionCode(headers.get('x-vercel-ip-country-region')) }
 }

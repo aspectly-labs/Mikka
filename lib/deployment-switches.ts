@@ -34,6 +34,7 @@ import { publicEnv } from './public-env.mjs'
 import { posthogConfig } from './posthog-config'
 import { isCloudEdition } from './edition'
 import { runtimeEnv } from './env/runtime.mjs'
+import { bestEffortCleanup } from './primitives/cleanup.ts'
 
 export interface Switch {
   /** The PostHog flag. */
@@ -169,7 +170,7 @@ function scheduleRefresh(now: number) {
   const token = publicEnv('MIKKA_PUBLIC_POSTHOG_KEY')
   if (!token || typeof fetch !== 'function') return
   state.at = now
-  state.pending = refreshDeploymentSwitches(token).catch(() => undefined).finally(() => { state.pending = null })
+  state.pending = bestEffortCleanup('deployment-switches.refresh', () => refreshDeploymentSwitches(token)).finally(() => { state.pending = null })
 }
 
 /**

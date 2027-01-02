@@ -2,6 +2,7 @@ import { isDeviceOnline, type DeviceSessionState } from '@mikka/protocol/device'
 import { sql, type SQL } from 'drizzle-orm'
 import { devices } from './db/schema'
 import { deviceGatewayEndpoint } from './device-gateway-client'
+import { safeErrorSummary } from './primitives/cleanup'
 
 /**
  * Presence is the device session (decision 2026-11-17-2215): a device is
@@ -52,5 +53,8 @@ export async function gatewayDeviceOnline(deviceId: string): Promise<boolean | n
     const status: unknown = await response.json()
     if (!status || typeof status !== 'object' || !('online' in status) || typeof status.online !== 'boolean') return null
     return status.online
-  } catch { return null }
+  } catch (error) {
+    console.warn('[device-presence] gateway status check failed', safeErrorSummary(error))
+    return null
+  }
 }
