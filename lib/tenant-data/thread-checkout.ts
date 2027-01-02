@@ -100,6 +100,7 @@ export type ThreadRunFilesRecord = {
   repositoryChanges: unknown
   knownIssues: string[] | null
   execution: ProjectExecutionSnapshot | null
+  threadScoped: boolean
   startupRepositories: unknown
 }
 
@@ -114,6 +115,7 @@ export async function readThreadRunFilesRecord(
       r.report->'filesChanged' AS "filesChanged",
       r.report->'repositoryChanges' AS "repositoryChanges", r.report->'knownIssues' AS "knownIssues",
       r."agentDefinition"->'projectExecution' AS execution,
+      COALESCE((r."agentDefinition"->'projectEnvironment'->>'threadScoped') = 'true', false) AS "threadScoped",
       r."agentDefinition"->'projectEnvironment'->'startupRepositories' AS "startupRepositories"
     FROM ${agentRuns} r
     LEFT JOIN ${deviceRepos} p ON p.id=r."deviceRepoId" AND p."userId"=r."userId"

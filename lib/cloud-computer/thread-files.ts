@@ -3,7 +3,7 @@ import { posix } from 'node:path'
 import { visibleWorkspacePath } from '@mikka/protocol/coding-workspace-common'
 import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { z } from 'zod'
-import { resolveRunRepositories, type RunRepositoryScope } from '@/lib/coding-workspace/repositories'
+import { canonicalRepositoryKey, resolveRunRepositories, type RunRepositoryScope } from '@/lib/coding-workspace/repositories'
 import { scopedRepositoryChanges } from '@/lib/thread-turn-patch'
 import type { Pool } from 'pg'
 import { getApiSession, apiWorkspaceAllowed } from '@/lib/api-auth'
@@ -74,30 +74,41 @@ function parsePorcelain(output: string, repositoryKey?: string): ThreadTouchedFi
   return files
 }
 
-function cloudThreadRoot(worktreePath: string, primaryRemoteKey: string | null): string | null {
+function cloudThreadRoot(worktreePath: string, primaryRemoteKey: string | null, threadId: string | null): string | null {
+  if (!threadId || threadId.includes('/') || threadId.includes('\\') || threadId === '.' || threadId === '..') return null
+  if (worktreePath.includes('\\') || worktreePath.split('/').includes('..')) return null
   const clean = posix.normalize(worktreePath).replace(/\/+$/, '')
   if (!clean.startsWith('/') || clean.split('/').includes('..')) return null
   const base = posix.basename(clean)
-  if (base === '.workspace' || base === '.primary') return posix.dirname(clean)
-  if (primaryRemoteKey?.startsWith('v2/github.com/')) {
-    const [owner, name] = primaryRemoteKey.slice('v2/github.com/'.length).split('/')
-    if (owner && name && base === name && posix.basename(posix.dirname(clean)) === owner) {
-      return posix.dirname(posix.dirname(clean))
+  const canonicalPrimary = primaryRemoteKey ? canonicalRepositoryKey(primaryRemoteKey) : null
+  let root: string | null = null
+  if (base === '.workspace' || base === '.primary') {
+    root = posix.dirname(clean)
+  } else if (canonicalPrimary?.startsWith('v2/github.com/')) {
+    const parts = canonicalPrimary.slice('v2/github.com/'.length).split('/')
+    if (parts.length === 2 && parts[0] && parts[1] && base === parts[1] && posix.basename(posix.dirname(clean)) === parts[0]) {
+      root = posix.dirname(posix.dirname(clean))
     }
   }
-  return null
+  if (!root || root === '/' || posix.basename(root) !== threadId || posix.basename(posix.dirname(root)) !== '.threads') {
+    return null
+  }
+  return root
 }
 
 function liveWorktreePathForRepo(
   primaryWorktreePath: string,
   primaryRemoteKey: string | null,
+  threadId: string | null,
   repo: RunRepositoryScope,
 ): string | null {
   if (repo.isPrimary) return primaryWorktreePath
   if (!repo.repositoryKey.startsWith('v2/github.com/')) return null
-  const root = cloudThreadRoot(primaryWorktreePath, primaryRemoteKey)
+  const root = cloudThreadRoot(primaryWorktreePath, primaryRemoteKey, threadId)
   if (!root) return null
-  const [owner, name] = repo.repositoryKey.slice('v2/github.com/'.length).split('/')
+  const parts = repo.repositoryKey.slice('v2/github.com/'.length).split('/')
+  if (parts.length !== 2) return null
+  const [owner, name] = parts
   if (!owner || !name || owner.startsWith('.') || name === '.' || name === '..' || name === '.git') return null
   if (!/^[a-z0-9_.-]+$/i.test(owner) || !/^[a-z0-9_.-]+$/i.test(name)) return null
   return posix.join(root, owner, name)
@@ -125,6 +136,7 @@ async function readLiveRepositories(
   commands: LiveSandboxCommands,
   worktreePath: string,
   primaryRemoteKey: string | null,
+  threadId: string | null,
   admitted: readonly RunRepositoryScope[],
   signal: AbortSignal,
 ) {
@@ -145,7 +157,7 @@ async function readLiveRepositories(
   const unavailable: string[] = []
   let succeeded = 0
   for (const repo of admitted) {
-    const cwd = liveWorktreePathForRepo(worktreePath, primaryRemoteKey, repo)
+    const cwd = liveWorktreePathForRepo(worktreePath, primaryRemoteKey, threadId, repo)
     if (!cwd) {
       repositories.push({ ...repo, available: false })
       unavailable.push(repo.repositoryKey)
@@ -196,6 +208,7 @@ async function readThreadTouchedFiles(
     remoteKey: run.remoteKey,
     baseBranch: run.baseBranch,
     execution: run.execution,
+    threadScoped: run.threadScoped,
     startupRepositories: run.startupRepositories,
     fallbackScopeSeed: runId,
   })
@@ -210,7 +223,7 @@ async function readThreadTouchedFiles(
     try {
       const commands = await readLive(actor, machine.sandboxId, signal)
       if (commands) {
-        const live = await readLiveRepositories(commands, run.worktreePath, run.remoteKey, admitted, signal)
+        const live = await readLiveRepositories(commands, run.worktreePath, run.remoteKey, run.threadId, admitted, signal)
         if (live) return live
       }
     } catch (error) {

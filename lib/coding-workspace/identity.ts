@@ -10,7 +10,7 @@ import { issueForUser } from '../issue-access'
 import type { ProjectExecutionSnapshot } from '../project-resources/contracts'
 import { pgStatement } from '../tenant-data/pg-statement'
 import { tokenWorkspace } from '../tokens/principal'
-import { findRunRepository, resolveRunRepositories } from './repositories'
+import { canonicalRepositoryKey, findRunRepository, resolveRunRepositories } from './repositories'
 
 export type WorkspaceQuery = Pick<Pool | PoolClient, 'query'>
 export type WorkspaceActor = { userId: string; workspaceId: string }
@@ -29,16 +29,18 @@ export async function discoverRunWorktree(
   }
   const { rows: [run] } = await database.query<{
     deviceRepoId: string | null; remoteKey: string | null; baseBranch: string | null;
-    execution: ProjectExecutionSnapshot | null; startupRepositories: unknown;
+    execution: ProjectExecutionSnapshot | null; threadScoped: boolean; startupRepositories: unknown;
   }>(...pgStatement(sql`SELECT r."deviceRepoId",p."repoPath" AS "remoteKey",p."baseBranch",
     r."agentDefinition"->'projectExecution' AS execution,
+    COALESCE((r."agentDefinition"->'projectEnvironment'->>'threadScoped') = 'true', false) AS "threadScoped",
     r."agentDefinition"->'projectEnvironment'->'startupRepositories' AS "startupRepositories"
     FROM ${agentRuns} r LEFT JOIN device_repos p ON p.id=r."deviceRepoId" AND p."userId"=r."userId" AND p."deviceId"=r."deviceId"
     WHERE r.id=${runId} AND r."userId"=${actor.userId}`))
   if (!run?.deviceRepoId) throw new CodingWorkspaceError('workspace_not_found')
   if (selector?.repositoryKey) {
+    const expectedKey = canonicalRepositoryKey(selector.repositoryKey)
     const repos = resolveRunRepositories(run)
-    const match = repos.find(repo => repo.repositoryKey === selector.repositoryKey)
+    const match = repos.find(repo => repo.repositoryKey === expectedKey)
     if (!match) throw new CodingWorkspaceError('workspace_not_found')
     return resolveRunWorktree(database, membership, actor, runId, match.repoId, match.repositoryKey)
   }
@@ -51,7 +53,7 @@ type RunBinding = {
   worktreePath: string | null; remoteKey: string; remoteUrl: string | null; baseBranch: string | null;
   frozenKey: string | null; projectKey: string | null; frozenWorkspace: string | null;
   admissionWorkspace: string | null; projectWorkspace: string | null;
-  execution: ProjectExecutionSnapshot | null; startupRepositories: unknown;
+  execution: ProjectExecutionSnapshot | null; threadScoped: boolean; startupRepositories: unknown;
   publicationKeys: string[] | null;
   tokenWorkspace: string | null; machineWorkspace: string | null; machineState: string | null;
   kind: string; sandboxId: string | null; epoch: string | null; operationId: string | null;
@@ -94,6 +96,7 @@ export async function resolveRunWorktree(
     r."agentDefinition"#>>'{repositoryAdmission,workspaceId}' AS "admissionWorkspace",
     r."agentDefinition"#>>'{projectExecution,workspaceId}' AS "projectWorkspace",
     r."agentDefinition"->'projectExecution' AS execution,
+    COALESCE((r."agentDefinition"->'projectEnvironment'->>'threadScoped') = 'true', false) AS "threadScoped",
     r."agentDefinition"->'projectEnvironment'->'startupRepositories' AS "startupRepositories",
     ARRAY(SELECT DISTINCT pub."remoteKey" FROM run_publications pub WHERE pub."runId"=r.id AND pub."userId"=r."userId") AS "publicationKeys",
     t."boundWorkspaceId" AS "tokenWorkspace",m."workspaceId" AS "machineWorkspace",m.state AS "machineState",d.kind,

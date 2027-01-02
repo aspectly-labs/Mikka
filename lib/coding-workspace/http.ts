@@ -8,6 +8,7 @@ import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import type { ApiSession } from '../api-auth'
 import { workspaceSession } from '../http-security'
 import { resolveTaskReviewAuthority, ReviewAuthorityError, type ReviewAuthorityExpectation, type ReviewAuthorityWork } from './review-authority'
+import { canonicalRepositoryKey } from './repositories'
 
 export async function workspaceJSON(request: Request, limit = 16 * 1024): Promise<unknown> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) throw new CodingWorkspaceError('workspace_invalid_request')
@@ -65,7 +66,9 @@ export function runWorkspaceHttp(kind: 'git' | 'diff', work: (context: RunWorksp
       const runId = z.uuid().parse(params.runId)
       const snapshotId = kind === 'diff' && params.snapshotId !== undefined ? z.uuid().parse(params.snapshotId) : undefined
       const { input, actor } = await workspaceInput(request, session, gitEnvelope, bodyBytes)
-      return await work({ request, session, actor, runId, repoId: input.repoId, repositoryKey: input.repositoryKey, input }, snapshotId)
+      const { repositoryKey: rawRepositoryKey, ...routeInput } = input
+      const repositoryKey = rawRepositoryKey === undefined ? undefined : canonicalRepositoryKey(rawRepositoryKey)
+      return await work({ request, session, actor, runId, repoId: input.repoId, repositoryKey, input: routeInput }, snapshotId)
     } catch (error) {
       if (kind === 'git' && error instanceof WorkspaceGitError) {
         const status = error.code === 'workspace_git_revert_unsupported' || error.code === 'workspace_git_restore_unavailable' ? 422 : 409

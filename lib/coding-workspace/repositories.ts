@@ -15,6 +15,7 @@ export interface RunRepositorySource {
   remoteKey: string | null
   baseBranch?: string | null
   execution?: ProjectExecutionSnapshot | null
+  threadScoped?: boolean
   startupRepositories?: unknown
   /** Display-only seed when a report-only run has no deviceRepoId. Never pass for live/historical authority. */
   fallbackScopeSeed?: string | null
@@ -31,7 +32,8 @@ function repositoryDisplayName(repositoryKey: string): string {
   return repositoryKey
 }
 
-function canonicalKey(value: string): string {
+/** Single-source repositoryKey canonicalizer used across HTTP and resolver boundaries. */
+export function canonicalRepositoryKey(value: string): string {
   const parsed = projectRepositoryKey.safeParse(value)
   return parsed.success ? parsed.data : value
 }
@@ -39,11 +41,15 @@ function canonicalKey(value: string): string {
 function admittedSiblingEntries(
   execution: ProjectExecutionSnapshot | null | undefined,
   rawStartup: unknown,
+  threadScopedFlag?: boolean,
 ): SiblingEntry[] {
+  const environment = execution?.environment
+  const threadScoped = environment?.threadScoped === true || threadScopedFlag === true
+  if (!threadScoped) return []
+
   const seen = new Set<string>()
   const out: SiblingEntry[] = []
   const branchByKey = new Map<string, string | null>()
-  const environment = execution?.environment
   if (environment?.repositories) {
     for (const row of environment.repositories) {
       const parsed = projectRepositoryKey.safeParse(row?.key)
@@ -69,7 +75,7 @@ function admittedSiblingEntries(
       : branchByKey.get(parsed.data) ?? null
     out.push({ key: parsed.data, baseBranch })
   }
-  if (environment?.threadScoped && Array.isArray(environment.repositoryKeys)) {
+  if (Array.isArray(environment?.repositoryKeys)) {
     for (const key of environment.repositoryKeys) add(key, undefined)
   }
   if (Array.isArray(rawStartup)) {
@@ -89,13 +95,13 @@ export function resolveRunRepositories(source: RunRepositorySource): RunReposito
   const scopeSeed = source.deviceRepoId ?? source.fallbackScopeSeed ?? null
   if (!scopeSeed) return []
 
-  const siblings = admittedSiblingEntries(source.execution, source.startupRepositories)
+  const siblings = admittedSiblingEntries(source.execution, source.startupRepositories, source.threadScoped)
   const branchByKey = new Map(siblings.map(entry => [entry.key, entry.baseBranch]))
   const seen = new Set<string>()
   const out: RunRepositoryScope[] = []
 
   if (source.remoteKey && !source.remoteKey.startsWith('thread:')) {
-    const key = canonicalKey(source.remoteKey)
+    const key = canonicalRepositoryKey(source.remoteKey)
     seen.add(key)
     out.push({
       repoId: source.deviceRepoId ?? deriveRepositoryScopeId(scopeSeed, key),
@@ -139,22 +145,23 @@ export function findRunRepository(
 ): RunRepositoryScope | null {
   const match = repositories.find(repo => repo.repoId === repoId)
   if (!match) return null
-  if (repositoryKey !== undefined && match.repositoryKey !== canonicalKey(repositoryKey)) return null
+  if (repositoryKey !== undefined && match.repositoryKey !== canonicalRepositoryKey(repositoryKey)) return null
   return match
 }
 
 /** True when (repoId, repositoryKey) is an admitted non-primary thread-scoped
  * repository whose derived UUIDv5 matches the Run's deviceRepoId (when present). */
 export function matchesAdmittedSiblingRepository(
-  source: Pick<RunRepositorySource, 'deviceRepoId' | 'execution' | 'startupRepositories'>,
+  source: Pick<RunRepositorySource, 'deviceRepoId' | 'execution' | 'threadScoped' | 'startupRepositories'>,
   repoId: string,
   repositoryKey: string,
 ): boolean {
-  const siblings = admittedSiblingEntries(source.execution, source.startupRepositories)
-  if (!siblings.some(entry => entry.key === repositoryKey)) return false
+  const canonical = canonicalRepositoryKey(repositoryKey)
+  const siblings = admittedSiblingEntries(source.execution, source.startupRepositories, source.threadScoped)
+  if (!siblings.some(entry => entry.key === canonical)) return false
   if (source.deviceRepoId) {
     if (repoId === source.deviceRepoId) return false
-    return repoId === deriveRepositoryScopeId(source.deviceRepoId, repositoryKey)
+    return repoId === deriveRepositoryScopeId(source.deviceRepoId, canonical)
   }
   return true
 }

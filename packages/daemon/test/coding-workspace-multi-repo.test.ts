@@ -16,7 +16,7 @@ import { readWorkspaceReceipt } from '../src/coding-workspace/files'
 import { handleWorkspaceGitRequest } from '../src/coding-workspace/git'
 import { deviceRequestHeaders } from '../src/device-request-headers'
 import type { JournalEntry } from '../src/runs/journal'
-import { resolveEntryRepository, type DaemonRepositoryResolverDeps } from '../src/runs/repositories'
+import { resolveEntryRepository, resolveTargetBaseSha, type DaemonRepositoryResolverDeps } from '../src/runs/repositories'
 import type { RunAssignment } from '../src/server-link'
 import { WorktreeManager } from '../src/worktrees'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
@@ -308,7 +308,6 @@ describe('daemon multi-repo coding-workspace reads', () => {
       state: 'running',
       sessionId: null,
       worktree: neutralWorktree,
-      baseCommit: null,
       lastSeq: 0,
       error: null,
       updatedAt: new Date().toISOString(),
@@ -418,5 +417,39 @@ describe('daemon multi-repo coding-workspace reads', () => {
       )
       expect(receipt.result).toEqual({ ok: false, code: 'workspace_checkout_unavailable' })
     }
+  })
+
+  it('rejects unsafe sibling baseBranch ref names before git merge-base and falls back to origin/HEAD', async () => {
+    const head = 'b'.repeat(40)
+    const originHead = 'a'.repeat(40)
+    const signal = new AbortController().signal
+    const unsafeBranches = ['main\x01', 'main\x7f', 'main@{0}', '-leading-dash', 'trailing.', 'trailing/', 'a..b', 'refs/.hidden', 'main.lock', 'a//b']
+    for (const badBranch of unsafeBranches) {
+      const triedRefs: string[] = []
+      const resolved = await resolveTargetBaseSha(
+        async args => {
+          triedRefs.push(args[2]!)
+          return Buffer.from(args[2] === 'refs/remotes/origin/HEAD' ? `${originHead}\n` : '')
+        },
+        { baseCommit: null, baseBranch: badBranch, isPrimary: false },
+        head,
+        signal,
+      )
+      expect(triedRefs).toEqual(['refs/remotes/origin/HEAD'])
+      expect(resolved).toBe(originHead)
+    }
+
+    const safeTried: string[] = []
+    const safeResolved = await resolveTargetBaseSha(
+      async args => {
+        safeTried.push(args[2]!)
+        return Buffer.from(`${originHead}\n`)
+      },
+      { baseCommit: null, baseBranch: 'release/v1.2', isPrimary: false },
+      head,
+      signal,
+    )
+    expect(safeTried).toEqual(['refs/remotes/origin/release/v1.2'])
+    expect(safeResolved).toBe(originHead)
   })
 })

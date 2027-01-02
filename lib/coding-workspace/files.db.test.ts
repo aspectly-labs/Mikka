@@ -1129,12 +1129,17 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       assert.equal(siblingDiscovered.identity.repositoryKey, siblingKey)
       assert.notEqual(siblingDiscovered.identity.bindingId, primaryDiscovered.identity.bindingId)
 
-      const siblingResolved = await resolveRunWorktree(pool, pool, actor, f.runId, siblingRepoId, siblingKey)
+      const siblingMixedCase = siblingKey.replace('mikka-fixtures', 'Mikka-Fixtures')
+      const siblingDiscoveredMixed = await discoverRunWorktree(pool, pool, actor, f.runId, { repositoryKey: siblingMixedCase })
+      assert.equal(siblingDiscoveredMixed.identity.repoId, siblingRepoId)
+      assert.equal(siblingDiscoveredMixed.identity.repositoryKey, siblingKey)
+
+      const siblingResolved = await resolveRunWorktree(pool, pool, actor, f.runId, siblingRepoId, siblingMixedCase)
       assert.equal(siblingResolved.deviceRepoId, f.repoId)
       assert.equal(siblingResolved.identity.repoId, siblingRepoId)
       assert.equal(siblingResolved.identity.repositoryKey, siblingKey)
 
-      // 2) Fail-closed checks: non-admitted repo, swapped (repoId, repositoryKey), stranger, missing threadId.
+      // 2) Fail-closed checks: non-admitted repo, swapped (repoId, repositoryKey), stranger, missing threadId, non-threadScoped startupRepositories.
       const rogueKey = 'v2/github.com/mikka-fixtures/not-admitted'
       await assert.rejects(
         () => resolveRunWorktree(pool, pool, actor, f.runId, deriveRepositoryScopeId(f.repoId, rogueKey), rogueKey),
@@ -1158,6 +1163,26 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         errorCode('workspace_not_found'),
       )
       await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [f.runId, threadId])
+
+      const nonThreadScopedDef = {
+        ...definition,
+        projectExecution: {
+          repositoryKey: f.repositoryKey,
+          environment: { ...definition.projectExecution.environment, threadScoped: false },
+        },
+        projectEnvironment: { ...definition.projectEnvironment, threadScoped: false },
+      }
+      await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.runId, nonThreadScopedDef])
+      assert.equal((await discoverRunWorktree(pool, pool, actor, f.runId, { repositoryKey: f.repositoryKey })).identity.repoId, f.repoId)
+      await assert.rejects(
+        () => discoverRunWorktree(pool, pool, actor, f.runId, { repositoryKey: siblingKey }),
+        errorCode('workspace_not_found'),
+      )
+      await assert.rejects(
+        () => resolveRunWorktree(pool, pool, actor, f.runId, siblingRepoId, siblingKey),
+        errorCode('workspace_not_found'),
+      )
+      await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.runId, definition])
 
       // 3) Legacy daemon guard: older sibling request MUST NOT starve newer primary request on multiRepo=false.
       const olderSiblingCmdId = randomUUID()

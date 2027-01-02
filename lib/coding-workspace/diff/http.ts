@@ -7,6 +7,7 @@ import { workspacePool } from '../../workspace-db'
 import { maskDeep } from '../../secrets/mask'
 import { workspaceSessionStillValid } from '@/lib/http-security'
 import { runWorkspaceHeaders as headers, runWorkspaceHttp, type RunWorkspaceInput } from '../http'
+import { canonicalRepositoryKey } from '../repositories'
 import { assertRepositoryScopeKey, withReviewTransaction } from './authority'
 import { reviewMasks } from './batch-store'
 import type { DiffDependencies } from './service'
@@ -27,7 +28,7 @@ export function reviewHttp(work: (input: Input) => Promise<unknown>, options: { 
     // The provider/device wait has ended. Hold current authority through the
     // final mask observation and synchronous serialization of protected data.
     return await withReviewTransaction(pool, workspacePool, actor, runId, repoId, async (client, scope) => {
-      if (repositoryKey !== undefined && scope.identity.repositoryKey !== repositoryKey)
+      if (repositoryKey !== undefined && canonicalRepositoryKey(scope.identity.repositoryKey) !== repositoryKey)
         throw new CodingWorkspaceError('workspace_not_found')
       let value = result as Record<string, unknown>
       const selected = snapshotId ? await readDiffSnapshot(client, scope, snapshotId)
@@ -56,5 +57,5 @@ export function reviewHttp(work: (input: Input) => Promise<unknown>, options: { 
 }
 
 export const reviewPageQuery = z.strictObject({ workspaceId: z.uuid().optional(), repoId: z.uuid(),
-  repositoryKey: z.string().min(1).max(4000).optional(), cursor: z.string().max(4096).optional(),
+  cursor: z.string().max(4096).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(), unreviewed: z.enum(['true', 'false']).optional() })

@@ -1213,15 +1213,85 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
       assert.equal(await withOptionalHistoricalReviewTransaction(pool, pool, f.who, f.runId, siblingRepoId,
         (client, scope) => readDiffSnapshot(client, scope, siblingSnapshot.id).then(s => s.id)), siblingSnapshot.id)
 
+      const siblingMixedCase = siblingKey.replace('mikka-fixtures', 'Mikka-Fixtures')
+      const primaryMixedCase = primaryKey.replace('mikka-fixtures', 'Mikka-Fixtures')
       await assertRepositoryScopeKey(pool, pool, f.who, f.runId, siblingRepoId, siblingKey)
+      await assertRepositoryScopeKey(pool, pool, f.who, f.runId, siblingRepoId, siblingMixedCase)
+
+      // Retained-binding mismatch must fail immediately without falling through to withWorkspaceAuthority (0 pool.connect calls).
+      let connectCalls = 0
+      const countingPool = new Proxy(pool, {
+        get(target, prop, receiver) {
+          if (prop === 'connect') {
+            return (...args: Parameters<typeof pool.connect>) => {
+              connectCalls += 1
+              return target.connect(...args)
+            }
+          }
+          const value = Reflect.get(target, prop, receiver)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
       await assert.rejects(
-        () => assertRepositoryScopeKey(pool, pool, f.who, f.runId, siblingRepoId, primaryKey),
+        () => assertRepositoryScopeKey(countingPool, countingPool, f.who, f.runId, siblingRepoId, primaryKey),
         code('workspace_not_found'),
       )
+      assert.equal(connectCalls, 0, 'retained-binding mismatch must not fall through to dual-DB withWorkspaceAuthority locks')
+
       await assert.rejects(
         () => assertRepositoryScopeKey(pool, pool, actor(owner, otherWorkspace), f.runId, siblingRepoId, siblingKey),
         code('workspace_not_found'),
       )
+
+      // 4) Real z.strictObject HTTP sub-routes strip & canonicalize repositoryKey at runWorkspaceHttp without 400 rejection.
+      const { createLegacyPersonalAccessToken } = await import('../../tokens/store')
+      const { GET: getDiffFileRoute } = await import('../../../app/api/runs/[runId]/workspace/diff/[snapshotId]/file/route')
+      const { GET: getDiffReviewRoute } = await import('../../../app/api/runs/[runId]/workspace/diff/[snapshotId]/review/route')
+      const { GET: getDiffBatchesRoute } = await import('../../../app/api/runs/[runId]/workspace/diff/[snapshotId]/review-batches/route')
+      const { GET: getCommitDiffRoute } = await import('../../../app/api/runs/[runId]/workspace/git/commits/[commitSha]/diff/route')
+      const pat = await createLegacyPersonalAccessToken(f.person.id, f.where.id, { name: 'Multi-repo HTTP sub-route fixture' })
+      const authHeaders = { authorization: `Bearer ${pat.token}` }
+
+      const fileOk = await getDiffFileRoute(
+        new Request(`http://127.0.0.1:3199/api/runs/${f.runId}/workspace/diff/${primaryCaptured.snapshot.id}/file?repoId=${f.repoId}&workspaceId=${f.where.id}&repositoryKey=${encodeURIComponent(primaryMixedCase)}&path=alpha.txt`, { headers: authHeaders }),
+        { params: Promise.resolve({ runId: f.runId, snapshotId: primaryCaptured.snapshot.id }) },
+      )
+      assert.equal(fileOk.status, 200, await fileOk.clone().text())
+      const fileMismatch = await getDiffFileRoute(
+        new Request(`http://127.0.0.1:3199/api/runs/${f.runId}/workspace/diff/${primaryCaptured.snapshot.id}/file?repoId=${f.repoId}&workspaceId=${f.where.id}&repositoryKey=${encodeURIComponent(siblingKey)}&path=alpha.txt`, { headers: authHeaders }),
+        { params: Promise.resolve({ runId: f.runId, snapshotId: primaryCaptured.snapshot.id }) },
+      )
+      assert.equal(fileMismatch.status, 404)
+
+      const reviewOk = await getDiffReviewRoute(
+        new Request(`http://127.0.0.1:3199/api/runs/${f.runId}/workspace/diff/${siblingSnapshot.id}/review?repoId=${siblingRepoId}&workspaceId=${f.where.id}&repositoryKey=${encodeURIComponent(siblingMixedCase)}`, { headers: authHeaders }),
+        { params: Promise.resolve({ runId: f.runId, snapshotId: siblingSnapshot.id }) },
+      )
+      assert.equal(reviewOk.status, 200, await reviewOk.clone().text())
+      const reviewMismatch = await getDiffReviewRoute(
+        new Request(`http://127.0.0.1:3199/api/runs/${f.runId}/workspace/diff/${siblingSnapshot.id}/review?repoId=${siblingRepoId}&workspaceId=${f.where.id}&repositoryKey=${encodeURIComponent(primaryKey)}`, { headers: authHeaders }),
+        { params: Promise.resolve({ runId: f.runId, snapshotId: siblingSnapshot.id }) },
+      )
+      assert.equal(reviewMismatch.status, 404)
+
+      const batchesOk = await getDiffBatchesRoute(
+        new Request(`http://127.0.0.1:3199/api/runs/${f.runId}/workspace/diff/${siblingSnapshot.id}/review-batches?repoId=${siblingRepoId}&workspaceId=${f.where.id}&repositoryKey=${encodeURIComponent(siblingMixedCase)}`, { headers: authHeaders }),
+        { params: Promise.resolve({ runId: f.runId, snapshotId: siblingSnapshot.id }) },
+      )
+      assert.equal(batchesOk.status, 200, await batchesOk.clone().text())
+
+      const commitSha = 'b'.repeat(40)
+      const baseSha = 'a'.repeat(40)
+      const commitDiffOk = await getCommitDiffRoute(
+        new Request(`http://127.0.0.1:3199/api/runs/${f.runId}/workspace/git/commits/${commitSha}/diff?repoId=${siblingRepoId}&workspaceId=${f.where.id}&repositoryKey=${encodeURIComponent(siblingMixedCase)}&baseSha=${baseSha}`, { headers: authHeaders }),
+        { params: Promise.resolve({ runId: f.runId, commitSha }) },
+      )
+      assert.notEqual(commitDiffOk.status, 400, 'strictObject commit diff route must strip repositoryKey before query validation')
+      const commitDiffMismatch = await getCommitDiffRoute(
+        new Request(`http://127.0.0.1:3199/api/runs/${f.runId}/workspace/git/commits/${commitSha}/diff?repoId=${siblingRepoId}&workspaceId=${f.where.id}&repositoryKey=${encodeURIComponent(primaryKey)}&baseSha=${baseSha}`, { headers: authHeaders }),
+        { params: Promise.resolve({ runId: f.runId, commitSha }) },
+      )
+      assert.equal(commitDiffMismatch.status, 404)
     })
   } finally {
     mock.restoreAll()

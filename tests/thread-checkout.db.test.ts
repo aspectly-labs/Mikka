@@ -1066,5 +1066,106 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
       ],
       source: 'live',
     })
+
+    // Non-threadScoped startupRepositories must stay strictly single-repo on GET /api/threads/:runId/files.
+    const nonThreadScopedRunId = await seedWorkRun(pool, {
+      userId: p.id,
+      workspaceId: p.workspaceId,
+      botId: p.botId,
+      deviceId: p.deviceId,
+      agentId: p.agents.codex,
+      status: 'completed',
+      agentDefinition: {
+        projectEnvironment: {
+          id: envId,
+          revision: envRevision,
+          threadScoped: false,
+          startupRepositories: [
+            { key: repoAKey, baseBranch: 'main' },
+            { key: repoBKey, baseBranch: 'develop' },
+          ],
+        },
+      } as never,
+    })
+    await pool.query(
+      `UPDATE agent_runs SET "deviceRepoId"=$2, report=$3 WHERE id=$1`,
+      [nonThreadScopedRunId, singleRepoId, { filesChanged: ['src/single-only.ts'] }],
+    )
+    const nonThreadScopedRes = await fetchFiles(nonThreadScopedRunId)
+    assert.equal(nonThreadScopedRes.status, 200, JSON.stringify(nonThreadScopedRes.body))
+    assert.deepEqual(nonThreadScopedRes.body, {
+      repositories: [
+        {
+          repoId: singleRepoId,
+          repositoryKey: repoAKey,
+          name: repoAName,
+          baseBranch: 'main',
+          isPrimary: true,
+          available: true,
+        },
+      ],
+      files: [{ repositoryKey: repoAKey, path: 'src/single-only.ts', status: 'modified', committed: false }],
+      source: 'report',
+    })
+
+    // Live sandbox path containment: paths outside .threads/<threadId> or resolving to / must NEVER probe sibling cwds.
+    const unsafePrimaryPaths = [
+      `/${repoAName}`,
+      `/home/user/${repoAName}`,
+      `/home/user/.mikka/worktrees/.threads/${randomUUID()}/${repoAName}`,
+      `/home/user/.mikka/worktrees/.threads/${liveThreadId}/../${liveThreadId}/${repoAName}`,
+    ]
+    for (const unsafePath of unsafePrimaryPaths) {
+      await pool.query(`UPDATE agent_runs SET "worktreePath"=$2 WHERE id=$1`, [liveRunId, unsafePath])
+      const probed: string[] = []
+      const res = await fetchFiles(liveRunId, {
+        readLive: async () => ({
+          run: async (_cmd, opts) => {
+            probed.push(opts.cwd)
+            if (opts.cwd === unsafePath) return { exitCode: 0, stdout: 'M  src/a.ts\0' }
+            throw new Error(`unexpected sibling probe at ${opts.cwd}`)
+          },
+        }),
+      })
+      assert.equal(res.status, 200, JSON.stringify(res.body))
+      assert.deepEqual(probed, [unsafePath], `unsafe path ${unsafePath} must not derive a sibling cwd`)
+      assert.deepEqual(res.body, {
+        repositories: [
+          {
+            repoId: singleRepoId,
+            repositoryKey: repoAKey,
+            name: repoAName,
+            baseBranch: 'main',
+            isPrimary: true,
+            available: true,
+          },
+          {
+            repoId: deriveRepositoryScopeId(singleRepoId, repoBKey),
+            repositoryKey: repoBKey,
+            name: repoBName,
+            baseBranch: 'develop',
+            isPrimary: false,
+            available: false,
+          },
+        ],
+        files: [{ repositoryKey: repoAKey, path: 'src/a.ts', status: 'modified', committed: false }],
+        unavailable: [repoBKey],
+        source: 'live',
+      })
+    }
+
+    // Neutral worktree at '/.workspace' must never derive '/<owner>/<name>' and falls through cleanly.
+    await pool.query(`UPDATE agent_runs SET "worktreePath"='/.workspace' WHERE id=$1`, [neutralRunId])
+    const rootProbed: string[] = []
+    const rootNeutral = await fetchFiles(neutralRunId, {
+      readLive: async () => ({
+        run: async (_cmd, opts) => {
+          rootProbed.push(opts.cwd)
+          throw new Error(`unexpected probe at ${opts.cwd}`)
+        },
+      }),
+    })
+    assert.deepEqual(rootProbed, [])
+    assert.equal(rootNeutral.status, 404)
   })
 })

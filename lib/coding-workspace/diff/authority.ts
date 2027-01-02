@@ -12,7 +12,7 @@ import { pgStatement } from '../../tenant-data/pg-statement'
 import { tokenWorkspace } from '../../tokens/principal'
 import { withWorkspaceAuthority, type WorkspaceAuthorizedActor, type WorkspaceAuthorityLease, type WorkspaceAuthorityOptions } from '../authority'
 import { resolveRunWorktree, type WorkspaceActor, type WorkspaceQuery } from '../identity'
-import { findRunRepository, matchesAdmittedSiblingRepository, resolveRunRepositories } from '../repositories'
+import { canonicalRepositoryKey, findRunRepository, matchesAdmittedSiblingRepository, resolveRunRepositories } from '../repositories'
 import { reviewBoardId } from './board-id'
 
 export { reviewBoardId } from './board-id'
@@ -52,7 +52,7 @@ export async function retainedReviewScope(database: WorkspaceQuery, workspaceId:
     runRepoId?: string | null;
     frozenWorkspace: string | null; admissionWorkspace: string | null; projectWorkspace: string | null;
     frozenKey: string | null; projectKey: string | null; publicationKey: string | null;
-    execution?: ProjectExecutionSnapshot | null; startupRepositories?: unknown;
+    execution?: ProjectExecutionSnapshot | null; threadScoped?: boolean; startupRepositories?: unknown;
   }>(...pgStatement(sql`SELECT b.*,r."userId",r."issueId",r.status,r."stopRequestedAt" IS NOT NULL AS stopped,
     r."deviceRepoId" AS "runRepoId",
     r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",
@@ -61,6 +61,7 @@ export async function retainedReviewScope(database: WorkspaceQuery, workspaceId:
     r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",
     r."agentDefinition"#>>'{projectExecution,repositoryKey}' AS "projectKey",p."remoteKey" AS "publicationKey",
     r."agentDefinition"->'projectExecution' AS execution,
+    COALESCE((r."agentDefinition"->'projectEnvironment'->>'threadScoped') = 'true', false) AS "threadScoped",
     r."agentDefinition"->'projectEnvironment'->'startupRepositories' AS "startupRepositories"
     FROM coding_workspace_bindings b JOIN ${agentRuns} r ON r.id=b."runId" AND r."userId"=b."ownerId"
     LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId" AND p."remoteKey"=b."repositoryKey"
@@ -69,7 +70,7 @@ export async function retainedReviewScope(database: WorkspaceQuery, workspaceId:
     throw denied()
   }
   const admittedSibling = matchesAdmittedSiblingRepository(
-    { deviceRepoId: row.runRepoId ?? null, execution: row.execution, startupRepositories: row.startupRepositories },
+    { deviceRepoId: row.runRepoId ?? null, execution: row.execution, threadScoped: row.threadScoped, startupRepositories: row.startupRepositories },
     row.repoId,
     row.repositoryKey,
   )
@@ -103,7 +104,7 @@ type HistoricalBindingRow = {
   deviceId: string | null; repoId: string | null; repositoryKey: string | null; remoteUrl: string | null; baseBranch: string | null;
   frozenWorkspace: string | null; admissionWorkspace: string | null; projectWorkspace: string | null;
   frozenKey: string | null; projectKey: string | null;
-  execution: ProjectExecutionSnapshot | null; startupRepositories: unknown;
+  execution: ProjectExecutionSnapshot | null; threadScoped: boolean; startupRepositories: unknown;
   publicationKeys: string[] | null;
 }
 
@@ -139,6 +140,7 @@ async function inspectHistoricalBinding(
     r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",
     r."agentDefinition"#>>'{projectExecution,repositoryKey}' AS "projectKey",
     r."agentDefinition"->'projectExecution' AS execution,
+    COALESCE((r."agentDefinition"->'projectEnvironment'->>'threadScoped') = 'true', false) AS "threadScoped",
     r."agentDefinition"->'projectEnvironment'->'startupRepositories' AS "startupRepositories",
     ARRAY(SELECT DISTINCT publication."remoteKey" FROM run_publications publication
       WHERE publication."runId"=r.id AND publication."userId"=r."userId" AND publication."issueId"=r."issueId") AS "publicationKeys"
@@ -158,7 +160,7 @@ async function inspectHistoricalBinding(
   }
   const repositories = resolveRunRepositories({
     deviceRepoId: row.runRepoId, remoteKey: row.repositoryKey, baseBranch: row.baseBranch,
-    execution: row.execution, startupRepositories: row.startupRepositories,
+    execution: row.execution, threadScoped: row.threadScoped, startupRepositories: row.startupRepositories,
   })
   if (row.runRepoId && row.runRepoId !== expectedRepoId && !repositories.some(repo => repo.repoId === expectedRepoId)) {
     return { status: 'denied' }
@@ -255,15 +257,19 @@ export async function assertRepositoryScopeKey(
   repositoryKey: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const expectedKey = canonicalRepositoryKey(repositoryKey)
+  let scope: ReviewScope | null = null
   try {
-    const scope = await resolveReviewScope(database, membership, actor, runId, repoId)
-    if (scope.identity.repositoryKey !== repositoryKey) throw denied()
-    return
+    scope = await resolveReviewScope(database, membership, actor, runId, repoId)
   } catch (error) {
     if (!(error instanceof CodingWorkspaceError) || error.code !== 'workspace_not_found') throw error
   }
+  if (scope) {
+    if (canonicalRepositoryKey(scope.identity.repositoryKey) !== expectedKey) throw denied()
+    return
+  }
   try {
-    await resolveRunWorktree(database, membership, actor, runId, repoId, repositoryKey)
+    await resolveRunWorktree(database, membership, actor, runId, repoId, expectedKey)
     return
   } catch (error) {
     if (error instanceof CodingWorkspaceError && (error.code === 'workspace_machine_unavailable' || error.code === 'workspace_checkout_unavailable')) return
@@ -271,6 +277,6 @@ export async function assertRepositoryScopeKey(
   }
   await withWorkspaceAuthority(database, membership, actor, runId, async (client, workspace) => {
     const check = await inspectHistoricalBinding(client, workspace, actor, runId, repoId)
-    if (check.status !== 'ready' || check.row.repositoryKey !== repositoryKey) throw denied()
+    if (check.status !== 'ready' || canonicalRepositoryKey(check.row.repositoryKey) !== expectedKey) throw denied()
   }, { signal })
 }

@@ -135,6 +135,13 @@ export function resolveEntryRepository(
 
 const COMMIT_OID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/
 
+function isSafeBranchRef(branch: string): boolean {
+  if (!branch || branch.length > 250 || branch.startsWith('-') || branch.endsWith('.') || branch.endsWith('/')) return false
+  if (branch.includes('..') || branch.includes('@{')) return false
+  if ([...branch].some(char => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127 || '~^:?*[\\'.includes(char))) return false
+  return branch.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
 /** Resolves the working-tree diff base commit for a target repository. Primary
  * repos preserve journal baseCommit ?? HEAD; sibling repos fall back to origin merge-base. */
 export async function resolveTargetBaseSha(
@@ -146,7 +153,7 @@ export async function resolveTargetBaseSha(
   if (target.baseCommit) return target.baseCommit
   if (target.isPrimary) return currentHead
   const refs: string[] = []
-  if (target.baseBranch && !/[\s\0~^:?*[\\]|\.\./.test(target.baseBranch)) {
+  if (target.baseBranch && isSafeBranchRef(target.baseBranch)) {
     refs.push(`refs/remotes/origin/${target.baseBranch}`)
   }
   refs.push('refs/remotes/origin/HEAD')
