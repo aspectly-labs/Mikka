@@ -49,12 +49,9 @@ export const GET = defineRoute({
       return RouteResponse.json({ type, items: rows.map(r => ({ type: 'bot', id: r.id, title: r.name, detail: r.publicRole || null })) }, { headers })
     }
     if (type === 'thread') {
-      const { rows } = await pool.query<{ id: string; status: string; title: string | null }>(
-        `SELECT r.id,r.status,COALESCE(r.title,i."issuedIdentifier"||' '||i.title,i.title) AS title FROM agent_runs r
-          LEFT JOIN issues i ON i.id=r."issueId"
-          WHERE r."userId"=$1 AND r."workspaceId"=$2 AND ($3='' OR i.title ILIKE $4 ESCAPE '\\' OR i."issuedIdentifier" ILIKE $4 ESCAPE '\\' OR r.title ILIKE $4 ESCAPE '\\')
-          ORDER BY r."createdAt" DESC LIMIT 20`, [user.id, workspaceId, q, like])
-      return RouteResponse.json({ type, items: rows.map(r => ({ type: 'thread', id: r.id, title: r.title, detail: r.status })) }, { headers })
+      const { searchThreadMentions } = await import('@/lib/conversation-directory')
+      const items = await searchThreadMentions(pool, user.id, workspaceId, q)
+      return RouteResponse.json({ type, items }, { headers })
     }
     if (type === 'pr') {
       const { rows } = await pool.query<{ url: string; title: string | null; state: string | null }>(

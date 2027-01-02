@@ -28,6 +28,14 @@ type RunBinding = {
   stopped: boolean; leaseValid: boolean; active: boolean;
 }
 
+// Both live reads and committed receipts require current membership and Task access.
+export async function assertRunVisibility(database: WorkspaceQuery, membership: WorkspaceQuery, actor: WorkspaceActor, issueId: string | null) {
+  const member = await membership.query(`SELECT 1 FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status='active'`, [actor.workspaceId, actor.userId])
+  if (!member.rowCount) throw new CodingWorkspaceError('workspace_not_found')
+  if (issueId && !await issueForUser({ id: actor.userId, [tokenWorkspace]: actor.workspaceId }, issueId, false,
+    drizzle(database as Pool), { withoutBody: true })) throw new CodingWorkspaceError('workspace_not_found')
+}
+
 /** Live machine access is deliberately narrower than reading a shared task.
  * A member cannot turn visibility of another person's thread into filesystem
  * access on that person's private device or subscription VM. */
@@ -53,14 +61,9 @@ export async function resolveRunWorktree(database: WorkspaceQuery, membership: W
   const workspaceId = row.frozenWorkspace ?? row.machineWorkspace ?? row.tokenWorkspace ?? row.admissionWorkspace
   if (!workspaceId || workspaceId !== actor.workspaceId ||
     [row.frozenWorkspace, row.tokenWorkspace, row.machineWorkspace, row.admissionWorkspace].some(value => value && value !== workspaceId)) throw new CodingWorkspaceError('workspace_not_found')
-  // Re-read current membership even when a previous ticket/session was valid.
-  const member = await membership.query(`SELECT 1 FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status='active'`, [workspaceId, actor.userId])
-  if (!member.rowCount || !repositoryBindingMatches(row.remoteKey, row.remoteUrl, { allowFile: true }) ||
+  await assertRunVisibility(database, membership, actor, row.issueId)
+  if (!repositoryBindingMatches(row.remoteKey, row.remoteUrl, { allowFile: true }) ||
     [row.frozenKey, row.publicationKey].some(key => key && key !== row.remoteKey)) throw new CodingWorkspaceError('workspace_not_found')
-  // Frozen machine authority does not replace current task visibility. Keep
-  // the existing task ACL, including deletion and shared-workspace membership.
-  if (row.issueId && !await issueForUser({ id: actor.userId, [tokenWorkspace]: workspaceId }, row.issueId, false,
-    drizzle(database as Pool), { withoutBody: true })) throw new CodingWorkspaceError('workspace_not_found')
   if (row.stopped || (row.active && !row.leaseValid) || (row.kind === 'cloud' && (row.machineState !== 'running' || !row.sandboxId)))
     throw new CodingWorkspaceError('workspace_machine_unavailable')
   if (!row.worktreePath) throw new CodingWorkspaceError('workspace_checkout_unavailable')

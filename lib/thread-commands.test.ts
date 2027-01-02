@@ -67,6 +67,10 @@ test('resolveStructuredMentions resolves workspace-scoped entities, deduplicates
   assert.deepEqual(resolved[9], { kind: 'folder', id: 'apps/api', state: 'ok', title: 'apps/api', detail: 'folder' })
   assert.deepEqual(resolved[10], { kind: 'folder', id: '../etc', state: 'broken', title: '../etc', detail: null })
 
+  const expired = await resolveStructuredMentions(db as never, 'user-1', 'ws-1',
+    [{ kind: 'file', id: '11111111-1111-4111-8111-111111111111', label: 'src/private.ts', start: 0, end: 15 }])
+  assert.equal(expired[0].state, 'broken', 'a missing or expired selection cannot become a path')
+
   // Disconnected Slack fails closed for slack_channel mentions.
   const disconnected = await resolveStructuredMentions(
     db as never,

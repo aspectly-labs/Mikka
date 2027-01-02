@@ -1,5 +1,7 @@
 import 'server-only'
-import { pool } from '@/lib/db'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { db, pool } from '@/lib/db'
+import { bots as botsTable } from '@/lib/db/schema'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { messageReferences, type MessageReference } from '@/lib/composer-references'
 
@@ -36,11 +38,21 @@ export async function resolveMessageReferencesBatch(
       .map(item => [`${item.type}:${item.id}`, item] as const),
   ).values()]
   const chats = [...new Set(flat.filter(item => item.type === 'chat').map(item => item.id))]
-  const [{ citationSources }, members] = await Promise.all([
+  const bots = [...new Set(flat.filter(item => item.type === 'bot').map(item => item.id))]
+  const [{ citationSources }, members, names] = await Promise.all([
     import('@/lib/coordinator/store'),
     chats.length ? pool.query<{ id: string; title: string | null }>(`SELECT c.id, c.title FROM conversations c
       JOIN conversation_members m ON m."conversationId"=c.id AND m."memberType"='user' AND m."memberId"=$2 AND m."leftAt" IS NULL
       WHERE c.id=ANY($1::uuid[]) AND c."workspaceId"=$3`, [chats, reader.userId, reader.workspaceId]) : null,
+    bots.length ? import('./conversation-workspace').then(({ withConversationWorkspace }) =>
+      withConversationWorkspace(reader.userId, reader.workspaceId, () => db.select({ id: botsTable.id, name: botsTable.name })
+        .from(botsTable)
+        .where(and(
+          inArray(botsTable.id, bots),
+          eq(botsTable.ownerId, reader.userId),
+          eq(botsTable.workspaceId, reader.workspaceId),
+          isNull(botsTable.archivedAt),
+        )))) : null,
   ])
   const citationTokens = cited.map(item => item.type === 'task' ? `[[issue:${item.id}]]` : `[[run:${item.id}]]`)
   const sources: Awaited<ReturnType<typeof citationSources>> = {}
@@ -55,9 +67,13 @@ export async function resolveMessageReferencesBatch(
     for (const chunk of resolvedChunks) Object.assign(sources, chunk)
   }
   const { threadTitle } = await import('@/lib/short-title')
+  const botNames = new Map(names?.map(row => [row.id, row.name]) ?? [])
   const chatTitles = new Map(members?.rows.map(row => [row.id, row.title]) ?? [])
   return parsed.map(references => references.map((reference): ResolvedReference => {
     if (reference.type === 'pr') return reference
+    if (reference.type === 'bot') return botNames.has(reference.id)
+      ? { ...reference, title: botNames.get(reference.id) }
+      : { ...reference, unavailable: true }
     if (reference.type === 'chat') return chatTitles.has(reference.id)
       ? { ...reference, ...(chatTitles.get(reference.id) ? { title: chatTitles.get(reference.id)! } : {}) }
       : { ...reference, unavailable: true }

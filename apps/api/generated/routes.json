@@ -1914,7 +1914,7 @@
         "GET"
       ],
       "maxDuration": 30,
-      "sourceHash": "76ebc1944d0584bdebd4c19dbfded2877ad1d1cbb5b5ca797100473e1c449dea"
+      "sourceHash": "c9a48ad0568abfad65947e1c4e95883a47280fcec71c944b4cc807f9a2d49c40"
     },
     {
       "path": "/mikka/api/mobile/chat/image",
@@ -2554,7 +2554,7 @@
         "POST"
       ],
       "maxDuration": 30,
-      "sourceHash": "fc3ac369fc4cab665b07c12d4dae8362491fd120e8d716baf37f6fbb3a9babb2"
+      "sourceHash": "c50af1b6df03beb54a6e93376bd252debfec02dbd50631f313d8cbb21c3c1612"
     },
     {
       "path": "/mikka/api/scim/v2/[connectionId]/[[...resource]]",
@@ -3783,7 +3783,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "5ce59a611a43b5acba69c856ad0eef98ec6e6ba9ceb12cf7189c8b0fe2e85a7c"
+      "sourceHash": "bff048e1e0f7e04a7829dbfc199ab9bdd656a2339e696c87e35cea80e5455a7b"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/commands/ack",
