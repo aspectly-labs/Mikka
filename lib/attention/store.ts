@@ -103,10 +103,17 @@ export async function judgmentContext(userId: string, key: string, now = new Dat
 export async function recordNotice(notification: ExternalNotification, suggestionId: string, score: Score, continuesId: string | null, tx: Tx): Promise<boolean> {
   const { userId, matterKey } = notification
   await lock(tx, userId)
-  if (!await attentionEnabled(userId, tx)) return false
-  const [same] = await tx.select().from(attentionMatters).where(byKey(userId, matterKey)).limit(1)
-  const [linked] = same || !continuesId ? [] : await tx.select().from(attentionMatters).where(and(eq(attentionMatters.id, continuesId), eq(attentionMatters.userId, userId))).limit(1)
-  const target = same ?? linked
+  const same = byKey(userId, matterKey)
+  // Keep the switch and the chosen matter in one snapshot under the person's lock.
+  // The singleton owner retains the enabled default even when no matter matches.
+  const [context] = await tx.select({ enabled: attentionSettings.enabled, target: attentionMatters })
+    .from(sql`(values (${userId}::text)) as notice_owner("userId")`)
+    .leftJoin(attentionSettings, sql`${attentionSettings.userId} = notice_owner."userId"`)
+    .leftJoin(attentionMatters, and(sql`coalesce(${attentionSettings.enabled}, true)`,
+      or(same, continuesId ? and(eq(attentionMatters.id, continuesId), eq(attentionMatters.userId, userId)) : undefined)))
+    .orderBy(desc(sql`coalesce(${same}, false)`)).limit(1)
+  if (context?.enabled === false) return false
+  const target = context?.target
   const now = new Date()
   if (!target) {
     if (!score.handOver) return false

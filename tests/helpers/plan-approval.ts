@@ -7,7 +7,7 @@ import { publicFactorySpecification } from '../../lib/factory/spec-evidence'
 export async function previewDigest(pool: Pool, task: FactoryTaskRecord) {
   const tx = await pool.connect()
   try {
-    const plan = await publicFactorySpecification(tx, task)
+    const plan = (await publicFactorySpecification(tx, task))?.specification
     assert.ok(plan?.digest, 'only visible, complete plan submissions are approvable')
     return plan.digest
   } finally { tx.release() }

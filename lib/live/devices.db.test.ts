@@ -68,11 +68,25 @@ test('the device list key reaches only the owner home, after real device writers
       await database.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,$2,$2,'member','active')`, [workspace, userId])
     }
     await assert.rejects(database.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,'peer','peer','peer','member','active')`, [home]), { code: '23514' }, 'a Personal workspace cannot admit another owner')
-    const device = randomUUID(), token = `orv_${randomBytes(32).toString('base64url')}`
+    const device = randomUUID(), tokenId = randomUUID(), token = `orv_${randomBytes(32).toString('base64url')}`
     const codex = { harness: 'codex', installed: true, version: '1.0.0' }, claude = { harness: 'claude_code', installed: true, version: '2.1.0' }
     await database.query(`INSERT INTO devices(id,name,"ownerId",harnesses,"lastSeenAt","sessionOpenedAt") VALUES ($1,'mine','owner',$2,now(),now())`, [device, JSON.stringify([codex])])
-    await database.query(`INSERT INTO device_tokens(id,"userId","tokenHash") VALUES ($1,'owner',$2)`, [randomUUID(), createHash('sha256').update(token).digest('hex')])
+    await database.query(`INSERT INTO device_tokens(id,"userId","tokenHash") VALUES ($1,'owner',$2)`, [tokenId, createHash('sha256').update(token).digest('hex')])
     const ownerHome = [{ scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'device_list', id: home }] }]
+
+    await t.test('local model availability reaches the open composer independently of socket presence', async () => {
+      const { relayForeman } = await import('../threads/device-relay')
+      const actor = { ownerId: 'owner', deviceId: device, tokenId }
+      const configure = (model: string | null) => scope.run(() => relayForeman(actor, { action: 'configure', model }))
+      await configure('local-model')
+      assert.deepEqual(await deliveries(), ownerHome, 'a model may register after the device connects')
+      await configure('other-model')
+      assert.deepEqual(await deliveries(), ownerHome, 'changing the model invalidates the open picker')
+      await configure(null)
+      assert.deepEqual(await deliveries(), ownerHome, 'stopping a model keeps the gateway connected')
+      await configure(null)
+      assert.deepEqual(await deliveries(), [], 'nothing changed on a second stop')
+    })
 
     await t.test('a session that opens or closes, or a harness change, pushes the device list; an unchanged report does not', async () => {
       const [{ POST }, { applyDeviceSessionReport }] = await Promise.all([import('../../app/v1/devices/[deviceId]/report/route'), import('../device-session')])

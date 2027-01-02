@@ -497,3 +497,16 @@ test('a turn that says what it is about to do, calls a tool and then answers is 
   ])
   assert.deepEqual(items[1].threads, ['00000000-0000-4000-8000-000000000061'])
 })
+
+test('Stop keeps the tool before the interrupted text without reviving replaced words', () => {
+  const content = [
+    { type: 'text', text: 'Looking.' },
+    { type: 'tool-call', toolCallId: 'c', toolName: 'web_search', input: {} },
+  ]
+  for (const text of ['Looking.\n\nPartial', 'Replacement']) {
+    const message = { role: 'assistant', content, mikkaStopped: true, mikkaDisplay: { version: 1, kind: 'reply', text } }
+    const [item] = chatItems([{ position: 1, createdAt: new Date(0), message: message as ModelMessage }])
+    assert.equal(item.text, text)
+    assert.equal(item.activity?.tools[0].at, text === 'Replacement' ? text.length : 'Looking.'.length)
+  }
+})

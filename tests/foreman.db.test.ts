@@ -71,7 +71,10 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   assert.equal(answered.issueId, null)
   assert.equal(answered.candidateId, null)
   assert.deepEqual(answered.output.blueprint.transitionIds, ['start', 'start:work', 'triage:0', 'work:2', 'handoff:1'])
-  assert.equal((await readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })).stageCounts.handoff.total, 1)
+  const homeGraph = await readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })
+  assert.equal(homeGraph.stageCounts.handoff.total, 1)
+  assert.equal(homeGraph.recentRuns[0].homeBotId, botId)
+  assert.equal(homeGraph.recentRuns[0].threadId, openedHome.threadId)
   assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "userId"=$1', [ownerId])).rowCount, 0)
   await t.test('hosted Bot answers require the still-waiting source under the chat lock', async () => {
     const first = await admit()
@@ -372,6 +375,7 @@ test('only the current Foreman execution can resume the latest finished native w
   const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
   const { readFactoryFlow } = await import('../lib/factory/public-flow')
   const [execution] = (await readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })).recentRuns
+  assert.equal(execution.homeBotId, null)
   assert.equal(execution.stage, 'implement')
   assert.equal(execution.workStatus, 'done')
   assert.deepEqual(execution.transitionIds, ['start', 'start:work', 'triage:2', 'implement:0', 'work:0'])
@@ -742,11 +746,13 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
           [sessionId, randomUUID(), ownerId])
         const approve = createFactorySpecApproval(pool, runtime.store, automaticFactoryDispatch(pool))
         const origin = 'https://mikka.example'
-        const preview = await withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
-          actor: { userId: ownerId, sessionId }, authorization: null, method: 'GET', taskId: task.id,
+        const readPreview = (userId = ownerId) => withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
+          actor: { userId, sessionId }, authorization: null, method: 'GET', taskId: task.id,
           origin, url: origin + '/api/factory/tasks/' + task.id + '/flow',
         }))
+        const preview = await readPreview()
         assert.equal(preview.status, 200)
+        assert.equal(preview.body.specification.previousRevision, undefined)
         const decide = (operation: string, input: object) =>
           withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
             actor: { userId: ownerId, sessionId }, authorization: null, method: 'POST', origin, url: origin + '/api/factory/tasks/' + task.id + '/flow',
@@ -790,17 +796,42 @@ test('the signed Bot gateway needs an active Blueprint transition before work ca
           openQuestions: [], nextStep: 'Approve this revised plan.',
         } })
         await runtime.reconcile.run(ownerId, revised.id)
-        const fresh = await withFactoryBackgroundWorkspace(pool, ownerId, { kind: 'task', id: task.id }, () => handleFactoryFlow(pool, runtime.store, approve, {
-          actor: { userId: ownerId, sessionId }, authorization: null, method: 'GET', taskId: task.id, origin,
-          url: origin + '/api/factory/tasks/' + task.id + '/flow',
-        }))
+        const fresh = await readPreview()
+        assert.equal(fresh.body.threadId, threadId)
+        assert.deepEqual(fresh.body.specification.previousRevision, {
+          feedback, plan: { title: null, summary: preview.body.specification.summary, sections: [], criteria: [] },
+        })
+        assert.deepEqual(await readPreview(randomUUID()), { status: 404, body: { error: 'factoryNotFound' } })
+        await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [plan.id])
+        assert.equal((await readPreview()).body.specification.previousRevision, undefined)
+        await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [plan.id])
         assert.equal(fresh.body.specification.runId, revised.id)
         assert.notEqual(fresh.body.specification.digest, original.specificationDigest)
         assert.equal((await decide('approve_spec', { ...original, eventId: randomUUID() })).status, 409)
         const current = { taskId: task.id, revision: fresh.body.revision }
         assert.equal((await decide('approve_spec', { ...original, binding: current, eventId: randomUUID() })).status, 409)
-        const result = await decide('approve_spec', { specificationDigest: fresh.body.specification.digest, binding: current, eventId: randomUUID() })
+        const latestFeedback = 'Also check the empty workspace.'
+        const again = await decide('revise_spec', { binding: current, eventId: randomUUID(),
+          specificationDigest: fresh.body.specification.digest, runId: revised.id, feedback: latestFeedback })
+        assert.equal(again.status, 200, JSON.stringify(again.body))
+        const { rows: [latestPlan] } = await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now()-interval '1 second'
+          WHERE "continuesRunId"=$1 AND thread_id=$3 AND kind='plan' RETURNING id`, [revised.id, plans.rows[0].sessionId, threadId])
+        assert.ok(latestPlan)
+        await persistRunCompletion(ownerId, latestPlan.id, { stopReason: 'submitted', report: {
+          summary: 'Check signed-out visitors and empty workspaces.', filesChanged: [], verify: { status: 'not_run' },
+          openQuestions: [], nextStep: 'Approve the updated plan.',
+        } })
+        await runtime.reconcile.run(ownerId, latestPlan.id)
+        const latest = await readPreview()
+        assert.equal(latest.body.threadId, threadId)
+        assert.deepEqual(latest.body.specification.previousRevision, {
+          feedback: latestFeedback, plan: { title: null, summary: fresh.body.specification.summary, sections: [], criteria: [] },
+        })
+        const binding = { taskId: task.id, revision: latest.body.revision }
+        assert.equal((await decide('approve_spec', { specificationDigest: fresh.body.specification.digest, binding, eventId: randomUUID() })).status, 409)
+        const result = await decide('approve_spec', { specificationDigest: latest.body.specification.digest, binding, eventId: randomUUID() })
         assert.equal(result.status, 200, JSON.stringify(result.body))
+        assert.equal((await readPreview()).body.specification, undefined)
         const { rows: [implementation] } = await pool.query(`SELECT r.* FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
           WHERE a."taskId"=$1 AND a.stage='execute'`, [task.id])
         assert.partialDeepStrictEqual(implementation, { kind: 'implement', deviceId, continuesRunId: null, retryOf: null, sessionId: null,
