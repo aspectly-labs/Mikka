@@ -29,7 +29,7 @@ This document is the Tier 1 contract for the modular-monolith backend, workspace
 6. Node server builtins in browser application source;
 7. a new package dependency cycle.
 
-`node --test scripts/architecture-boundaries.test.mjs` contains positive examples and deliberate violations for each rule. `scripts/architecture-boundary-baseline.json` is a shrink-only ledger of debt present at the 2026-12-05 baseline. It exists to make new violations zero while historical violations are removed; it is not a permanent exemption. Do not add entries, increase counts, or use it to hide a new file/spec/importer/target pair. The gate also compares the ledger with the target branch ledger, so a change cannot pass by adding a violation and its baseline entry in the same PR. Remove stale entries in the same PR that removes the debt.
+`node --test scripts/architecture-boundaries.test.mjs` contains positive examples and deliberate violations for each rule. Every architecture boundary rule is permanently enforced at strict zero with no baseline file or exemption ledger.
 
 ## Machine-readable dependency graph
 

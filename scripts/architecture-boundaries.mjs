@@ -2,12 +2,11 @@
 // Uses TypeScript AST imports plus package.json exports; string matching alone is
 // deliberately not enough for aliases, re-exports, dynamic imports and require().
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { importSpecifiers, requireBaseDirectory } from './import-specifiers.mjs'
 
-export const ARCHITECTURE_BASELINE_PATH = 'scripts/architecture-boundary-baseline.json'
 export const architectureBoundaryMessage = 'Cross-package source must flow through the owning package manifest exports and declared dependencies. Do not bypass a package public interface with relative paths or aliases; extract a shared contract or use the exported API instead.'
 
 const CODE = /\.(?:[cm]?[jt]sx?)$/
@@ -245,14 +244,6 @@ function declaredDependency(pkg, name) {
   return DEPENDENCY_FIELDS.some(field => pkg.manifest[field]?.[name])
 }
 
-function entryKey(entry) {
-  return [entry.file, entry.importer, entry.target, entry.spec].join('\0')
-}
-
-function edgeKey(edge) {
-  return [edge.importer, edge.target, edge.file, edge.spec].join('\0')
-}
-
 export function analyzeArchitectureBoundaries(root = process.cwd()) {
   const packages = discoverPackages(root)
   const rootManifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
@@ -364,73 +355,9 @@ function cyclicPackageEdges(edges) {
   return cyclic
 }
 
-export function loadArchitectureBaseline(root = process.cwd()) {
-  const file = resolve(root, ARCHITECTURE_BASELINE_PATH)
-  if (!existsSync(file)) return { version: 1, relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }
-  const parsed = JSON.parse(readFileSync(file, 'utf8'))
-  return { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [], ...parsed }
-}
-
-function gitOk(root, args) {
-  try {
-    execFileSync('git', args, { cwd: root, stdio: 'ignore' })
-    return true
-  } catch { return false }
-}
-
-export function loadTargetArchitectureBaseline(root = process.cwd(), refs = targetBaselineRefs()) {
-  for (const ref of refs) {
-    if (!gitOk(root, ['rev-parse', '--verify', '--quiet', ref])) continue
-    try {
-      const text = execFileSync('git', ['show', `${ref}:${ARCHITECTURE_BASELINE_PATH}`], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
-      const parsed = JSON.parse(text)
-      return { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [], ...parsed }
-    } catch {
-      return null
-    }
-  }
-  return undefined
-}
-
-function targetBaselineRefs(env = process.env) {
-  const refs = []
-  if (env.ARCHITECTURE_BASELINE_REF) refs.push(env.ARCHITECTURE_BASELINE_REF)
-  if (env.GITHUB_BASE_REF) refs.push(`origin/${env.GITHUB_BASE_REF}`)
-  refs.push('origin/main')
-  return [...new Set(refs)]
-}
-
-function baselineGrowth(baseline, targetBaseline) {
-  if (targetBaseline === null || targetBaseline === undefined) return []
-  const growth = []
-  const sections = [
-    ['relativePackageBoundary', entryKey, 'relative package boundary'],
-    ['forbiddenDependencyDirection', entryKey, 'forbidden dependency direction'],
-    ['cyclicPackageEdges', edgeKey, 'package cycle'],
-  ]
-  for (const [section, keyOf, label] of sections) {
-    const allowed = baselineMap(targetBaseline[section], keyOf)
-    const actual = baselineMap(baseline[section], keyOf)
-    for (const [key, count] of actual) {
-      if (count > (allowed.get(key) ?? 0)) growth.push(`${label} ledger entries may only shrink relative to the target branch; remove the added or expanded entry instead of baselining new debt`)
-    }
-  }
-  return growth
-}
-
-function baselineMap(entries, keyOf = entryKey) {
-  const map = new Map()
-  for (const entry of entries ?? []) {
-    const key = keyOf(entry)
-    map.set(key, (map.get(key) ?? 0) + (entry.count ?? 1))
-  }
-  return map
-}
-
-export function auditArchitectureBoundaries(root = process.cwd(), baseline = loadArchitectureBaseline(root), { targetBaseline = loadTargetArchitectureBaseline(root) } = {}) {
+export function auditArchitectureBoundaries(root = process.cwd()) {
   const analysis = analyzeArchitectureBoundaries(root)
   const findings = []
-  for (const message of baselineGrowth(baseline, targetBaseline)) findings.push({ file: ARCHITECTURE_BASELINE_PATH, line: 1, column: 1, rule: 'architecture/baseline-growth', message })
   for (const item of analysis.exportSurface) {
     const rule = item.reason.includes('valid relative')
       ? 'architecture/export-target-invalid'
@@ -442,129 +369,15 @@ export function auditArchitectureBoundaries(root = process.cwd(), baseline = loa
   for (const item of analysis.missingDependency) findings.push({ ...item, rule: 'architecture/missing-workspace-dependency', message: `${item.importer} imports ${item.package} without declaring it in ${item.importer === '<root>' ? 'package.json' : `${item.importer}/package.json`}.` })
   for (const item of analysis.invalidExport) findings.push({ ...item, rule: 'architecture/undeclared-package-export', message: `${item.spec} does not resolve through the owning package exports (${item.reason}).` })
   for (const item of analysis.serverBoundary) findings.push({ ...item, rule: 'architecture/server-code-in-browser-package', message: item.reason })
-
-  const allowedDirection = baselineMap(baseline.forbiddenDependencyDirection)
-  const actualDirection = baselineMap(analysis.forbiddenDirection)
-  for (const [key, count] of actualDirection) {
-    if (count > (allowedDirection.get(key) ?? 0)) {
-      const item = analysis.forbiddenDirection.find(candidate => entryKey(candidate) === key)
-      findings.push({ ...item, rule: 'architecture/forbidden-dependency-direction', message: item.reason })
-    }
-  }
-
-  const allowedRelative = baselineMap(baseline.relativePackageBoundary)
-  const actualRelative = baselineMap(analysis.relative)
-  for (const [key, count] of actualRelative) {
-    const allowed = allowedRelative.get(key) ?? 0
-    if (count > allowed) {
-      const item = analysis.relative.find(candidate => entryKey(candidate) === key)
-      findings.push({ ...item, rule: 'architecture/relative-package-boundary', message: architectureBoundaryMessage })
-    }
-  }
-  const stale = []
-  for (const [key, count] of allowedDirection) {
-    const actual = actualDirection.get(key) ?? 0
-    if (actual < count) {
-      const entry = baseline.forbiddenDependencyDirection.find(candidate => entryKey(candidate) === key)
-      stale.push(`stale forbidden-direction baseline entry; shrink the ledger after removing reverse dependency debt: ${entry.file} -> ${entry.spec}`)
-    }
-  }
-  for (const [key, count] of allowedRelative) {
-    const actual = actualRelative.get(key) ?? 0
-    if (actual < count) {
-      const entry = baseline.relativePackageBoundary.find(candidate => entryKey(candidate) === key)
-      stale.push(`stale relative-package boundary baseline entry; shrink the ledger after removing debt: ${entry.file} -> ${entry.spec}`)
-    }
-  }
-
-  const cyclicKeys = new Set(analysis.cyclicEdges.map(edgeKey))
-  const allowedCycleKeys = new Set((baseline.cyclicPackageEdges ?? []).map(edgeKey))
-  for (const edge of analysis.cyclicEdges) {
-    if (!allowedCycleKeys.has(edgeKey(edge))) findings.push({ ...edge, line: 1, column: 1, rule: 'architecture/package-cycle', message: `Package dependency cycle ${edge.importer} ↔ ${edge.target}; remove the edge or move the shared contract downward.` })
-  }
-  for (const key of allowedCycleKeys) {
-    if (!cyclicKeys.has(key)) {
-      const edge = baseline.cyclicPackageEdges.find(candidate => edgeKey(candidate) === key)
-      stale.push(`stale package-cycle baseline edge; shrink the ledger after breaking the cycle: ${edge.importer} -> ${edge.target}`)
-    }
-  }
-  return { analysis, findings, stale }
-}
-
-function shrinkCountedEntries(entries, actualItems, keyOf = entryKey) {
-  const remaining = baselineMap(actualItems, keyOf)
-  const next = []
-  for (const entry of entries ?? []) {
-    const key = keyOf(entry)
-    const available = remaining.get(key) ?? 0
-    const nextCount = Math.min(entry.count ?? 1, available)
-    if (nextCount <= 0) continue
-    remaining.set(key, available - nextCount)
-    next.push({ ...entry, count: nextCount })
-  }
-  return next
-}
-
-export function buildShrunkArchitectureBaseline(analysis, baseline) {
-  const cyclicKeys = new Set(analysis.cyclicEdges.map(edgeKey))
-  return {
-    ...baseline,
-    relativePackageBoundary: shrinkCountedEntries(baseline.relativePackageBoundary, analysis.relative, entryKey),
-    forbiddenDependencyDirection: shrinkCountedEntries(baseline.forbiddenDependencyDirection, analysis.forbiddenDirection, entryKey),
-    cyclicPackageEdges: (baseline.cyclicPackageEdges ?? []).filter(edge => cyclicKeys.has(edgeKey(edge))),
-  }
-}
-
-function parseBaseArg(argv) {
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--base') return argv[i + 1] ?? ''
-    if (argv[i].startsWith('--base=')) return argv[i].slice('--base='.length)
-  }
-  return ''
+  for (const item of analysis.forbiddenDirection) findings.push({ ...item, rule: 'architecture/forbidden-dependency-direction', message: item.reason })
+  for (const item of analysis.relative) findings.push({ ...item, rule: 'architecture/relative-package-boundary', message: architectureBoundaryMessage })
+  for (const edge of analysis.cyclicEdges) findings.push({ ...edge, line: 1, column: 1, rule: 'architecture/package-cycle', message: `Package dependency cycle ${edge.importer} ↔ ${edge.target}; remove the edge or move the shared contract downward.` })
+  return { analysis, findings }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const argv = process.argv.slice(2)
-  const root = process.cwd()
-  const baseRef = parseBaseArg(argv)
-  const strictRatchet = argv.includes('--strict-ratchet')
-  const writeBaseline = argv.includes('--write-baseline')
-
-  if (baseRef && !gitOk(root, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`])) {
-    console.error(`${ARCHITECTURE_BASELINE_PATH}: cannot resolve --base ref "${baseRef}"`)
-    process.exit(1)
-  }
-
-  const currentBaseline = loadArchitectureBaseline(root)
-  const auditOptions = baseRef ? { targetBaseline: loadTargetArchitectureBaseline(root, [baseRef]) } : {}
-  const result = auditArchitectureBoundaries(root, currentBaseline, auditOptions)
-
-  if (writeBaseline) {
-    if (result.findings.length) {
-      for (const finding of result.findings) console.error(`${finding.file}:${finding.line}:${finding.column} ${finding.rule}: ${finding.message}`)
-      console.error(`architecture boundaries: refusing --write-baseline due to ${result.findings.length} violation(s)`)
-      process.exit(1)
-    }
-    const nextBaseline = buildShrunkArchitectureBaseline(result.analysis, currentBaseline)
-    writeFileSync(resolve(root, ARCHITECTURE_BASELINE_PATH), `${JSON.stringify(nextBaseline, null, 2)}\n`, 'utf8')
-    console.log(
-      `architecture boundaries: wrote ${ARCHITECTURE_BASELINE_PATH} `
-      + `(${nextBaseline.relativePackageBoundary.length} relative, `
-      + `${nextBaseline.forbiddenDependencyDirection.length} direction, `
-      + `${nextBaseline.cyclicPackageEdges.length} cycle entries)`,
-    )
-    process.exit(0)
-  }
-
+  const result = auditArchitectureBoundaries(process.cwd())
   for (const finding of result.findings) console.error(`${finding.file}:${finding.line}:${finding.column} ${finding.rule}: ${finding.message}`)
-  if (strictRatchet) {
-    for (const stale of result.stale) console.error(stale)
-    if (result.findings.length || result.stale.length) process.exitCode = 1
-    else console.log('architecture boundaries: package exports, dependency declarations, direction and cycles pass')
-  } else if (result.findings.length) {
-    process.exitCode = 1
-  } else {
-    const ratchetableNote = result.stale.length > 0 ? ` (${result.stale.length} ratchetable via --write-baseline)` : ''
-    console.log(`architecture boundaries: package exports, dependency declarations, direction and cycles pass${ratchetableNote}`)
-  }
+  if (result.findings.length) process.exitCode = 1
+  else console.log('architecture boundaries: package exports, dependency declarations, direction and cycles pass')
 }
