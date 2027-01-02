@@ -6,6 +6,7 @@ import { ActionFailureError } from './action-error'
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, type ModelRoutingEffort, type ModelServiceTier } from './model-routing'
 import { entryKey, sourceId as entrySourceId, type OrderHarness, type RunLocation, type StoredEntry } from './model-order-plan'
 import { orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
+import { rollbackQuietly } from '@/lib/primitives/cleanup'
 
 const harnessSchema = z.enum(['claude_code', 'codex'])
 const effortSchema = z.enum(MODEL_ROUTING_EFFORTS)
@@ -149,8 +150,7 @@ export async function changeOrder(
       ON CONFLICT ("ownerId","workspaceId") DO UPDATE SET customized=true,"updatedAt"=now()`, [scope.ownerId, scope.workspaceId])
     await client.query('COMMIT')
   } catch (error) {
-    // boundary-fallback: preserve primary transaction error if PostgreSQL connection already closed before ROLLBACK
-    await client.query('ROLLBACK').catch(() => {})
+    await rollbackQuietly(client, 'model-order.mutations.rollback')
     throw error
   } finally {
     client.release()

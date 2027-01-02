@@ -10,6 +10,8 @@ import { factoryBinding } from "./contract";
 import { PULL, resolveCandidatePull, type MergeTarget } from "./candidate-pull";
 import { approvalEvidence } from "./evidence";
 import { requestBudgetSignal, type RequestBudget } from '../request-budget';
+import { readJsonBodyResult } from '@/lib/primitives/http-body';
+import { safeErrorSummary } from '@/lib/primitives/cleanup';
 
 // #528: acceptance is the person's own merge of the candidate PR (Warp
 // Factories). The person's GitHub App user-to-server token makes the call, so
@@ -73,11 +75,8 @@ export function githubMergeApi(fetcher: typeof fetch = fetch, budget?: RequestBu
     } catch (error) {
       throw new FactoryMergeRefused("githubUnavailable", null, { cause: error });
     }
-    const raw = await response.json().catch(() => {
-      // boundary-fallback: GitHub error or gateway responses may return non-JSON or empty bodies; callers inspect HTTP status
-      return null;
-    });
-    return { status: response.status, data: raw as Record<string, unknown> | null };
+    const parsed = await readJsonBodyResult(response);
+    return { status: response.status, data: (parsed.ok ? parsed.value : null) as Record<string, unknown> | null };
   }
   const refusedRead = (status: number): never => {
     if (status === 401) throw new FactoryMergeRefused("githubMergeAuthorizationRequired", null);
@@ -228,8 +227,8 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
   ): Promise<MergeResult> {
     let view: GitHubPullRequestView;
     try { view = await github.pullRequest(token, repo, number); }
-    catch {
-      // boundary-fallback: GitHub pull-request readback may fail on network/5xx/rate-limit while merge outcome is uncertain; keep merging state
+    catch (error) {
+      console.warn('[factory/merge] Uncertain merge readback failed', { mergeId, ...safeErrorSummary(error) });
       return { status: "merging", mergeId, pullRequestUrl };
     }
     if (view.merged) return settle(actor, mergeId, { merged: true, headSha: view.headSha, mergeCommitSha: view.mergeCommitSha }, pullRequestUrl);

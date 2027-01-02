@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseJsonResult } from '@/lib/primitives/json'
 
 /**
  * Activity paging. Items are ordered by (at DESC, id DESC in "C" collation);
@@ -30,13 +31,10 @@ export function encodeActivityCursor(position: ActivityPosition): string {
 /** Null when the cursor is not one this server produced. */
 export function decodeActivityCursor(cursor: string): ActivityPosition | null {
   if (cursor.length > 200 || !/^[A-Za-z0-9_-]+$/.test(cursor)) return null
-  try {
-    const parsed = positionSchema.safeParse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')))
-    return parsed.success ? parsed.data : null
-  } catch {
-    // boundary-fallback: untrusted base64url cursor may contain invalid JSON; null signals caller to reject cursor
-    return null
-  }
+  const decoded = parseJsonResult(Buffer.from(cursor, 'base64url').toString('utf8'))
+  if (!decoded.ok) return null
+  const parsed = positionSchema.safeParse(decoded.value)
+  return parsed.success ? parsed.data : null
 }
 
 const inputSchema = z.object({

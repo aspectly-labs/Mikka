@@ -32,6 +32,7 @@ import * as startupTracing from '../computer/startup-tracing'
 import * as startupDiagnostics from '../computer/startup-diagnostics'
 import * as decisionMcpTool from '../project-map/mcp-tool'
 import * as pluginContracts from '../plugins/contracts'
+import * as cleanupPrimitives from '../primitives/cleanup'
 import { issueTaskSecretAccess } from '../secrets/task-access'
 import { deploymentSwitch, type DeploymentSwitch } from '@/lib/deployment-switches'
 import messages from '@/messages/zh-CN.json'
@@ -76,6 +77,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@mikka/protocol':mikkaProtocol,
     '@/lib/db/commit-effects':{captureDatabaseQuery:(tx:unknown)=>tx},
     '@/lib/plugins/contracts':pluginContracts,
+    '@/lib/primitives/cleanup':cleanupPrimitives,
     // This VM owns frozen benchmark composition, not credential admission;
     // the actual route/fence and token revocation have real PostgreSQL tests.
     '@/lib/issue-access':{issueForUser:async(userId:string,id:string)=>{assert.equal(projectLease.active,true);assert.equal(userId,'owner');assert.equal(id,'issue');return issueDenied?null:{id,userId,workspaceId:run.workspaceId,ownershipState:'bound',scope:'personal',content:{type:'doc'}}}},

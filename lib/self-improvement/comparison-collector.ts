@@ -4,6 +4,7 @@ import type { SkillArtifactRef } from '@mikka/protocol/skill'
 import { ARTIFACT_EXTENSIONS } from '../artifacts/limits'
 import type { EvaluationSettings } from './evaluations'
 import type { buildTask } from './report-benchmark'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const MAX_TEXT_BYTES = 64_000
@@ -51,8 +52,8 @@ export async function collectComparison(userId: string, evidence: ComparisonEvid
   for (const doc of documents) {
     let text: string | undefined
     try { text = doc.inlineContent ?? await readObject?.(doc.storageKey, doc.size) }
-    catch {
-      // boundary-fallback: missing or undecodable storage bytes cannot support an assessment
+    catch (error) {
+      console.warn('[self-improvement] Failed to read artifact object for comparison', safeErrorSummary(error))
       return null
     }
     if (typeof text !== 'string' || Buffer.byteLength(text) !== doc.size || hash(text) !== doc.sha256) return null

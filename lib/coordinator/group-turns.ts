@@ -14,6 +14,7 @@ import { openGroupTurnSession } from './group-turn-session'
 import { groupChatChanged } from '@/lib/live/groups'
 import { GROUP_TURN_STOP_CHANNEL, listenOn, notifyChannel, type Listener } from '@/lib/db/listen'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
+import { bestEffortCleanup, safeErrorSummary } from '@/lib/primitives/cleanup'
 import {
   closeGroupTurnSession,
   createTurnPublishers,
@@ -82,8 +83,8 @@ export async function untilStopped<T>(
   const attach = () => attaching ??= (async () => {
     try {
       if (subscribed || !options.resubscribe) return
-      const sub = await options.resubscribe().catch(() => {
-        // boundary-fallback: LISTEN resubscribe failure keeps 1-second stop polling cadence until next retry
+      const sub = await options.resubscribe().catch((error: unknown) => {
+        console.warn('[coordinator/group-turns] Stop LISTEN resubscribe failed; keeping poll cadence', safeErrorSummary(error))
         return undefined
       })
       if (sub && !closed && !controller.signal.aborted) {
@@ -224,9 +225,7 @@ async function recordGroupTurnFailure(client: PoolClient, conversationId: string
     WHERE "messageId"=$1 AND status='running'`, [messageId, reason])
   // A pending judgment is retried at nextDecisionAt by the run-recovery due timer (#1212).
   if (reason === 'group_judgment_pending') armDueTimerAfterCommit(client, 'run-recovery')
-  await groupChatChanged(client, conversationId).catch(() => {
-    // boundary-fallback: live UI invalidation failure on error path must never mask the turn failure being thrown
-  })
+  await bestEffortCleanup('coordinator.groupTurns.liveInvalidate', () => groupChatChanged(client, conversationId), { conversationId })
   await finishGroupDecisionTrace(client, messageId, error instanceof GroupJudgmentPendingError ? 'blocked' : 'failed')
   console.error(JSON.stringify({ event: 'group_generation_failed', reason, conversationId, messageId,
     ...(error instanceof GroupJudgmentPendingError && error.decisionFailure ? { decisionFailure: error.decisionFailure, decisionPhase: error.decisions.at(-1)?.phase } : {}),
@@ -325,8 +324,8 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
     // session at once. Without LISTEN the generation falls back to checking every second.
     let stops: Listener | null = null
     const subscribeStops = async () => {
-      stops ??= await listenOn(client, GROUP_TURN_STOP_CHANNEL).catch(() => {
-        // boundary-fallback: PG LISTEN may fail on pooled/proxy connections; null activates 1-second stop polling
+      stops ??= await listenOn(client, GROUP_TURN_STOP_CHANNEL).catch((error: unknown) => {
+        console.warn('[coordinator/group-turns] Stop LISTEN failed; falling back to polling', safeErrorSummary(error))
         return null
       })
       const listener = stops
@@ -397,10 +396,14 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
     if (await recordGroupTurnFailure(client, conversationId, messageId, error) === 'stopped') return true
     throw error
   } finally {
-    try { if (locked) await client.query(`SELECT pg_advisory_unlock(hashtextextended(current_database() || '.' || current_schema() || '.group-turn.' || $1,0))`, [conversationId]) }
-    catch {
-      // boundary-fallback: a lost physical Postgres session has already released its session advisory locks
-    }
-    finally { await closeGroupTurnSession(session, { conversationId, messageId }, generations) }
+    try {
+      if (locked) {
+        await bestEffortCleanup(
+          'coordinator.groupTurns.advisoryUnlock',
+          () => client.query(`SELECT pg_advisory_unlock(hashtextextended(current_database() || '.' || current_schema() || '.group-turn.' || $1,0))`, [conversationId]),
+          { conversationId },
+        )
+      }
+    } finally { await closeGroupTurnSession(session, { conversationId, messageId }, generations) }
   }
 }

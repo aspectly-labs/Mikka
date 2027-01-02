@@ -1,12 +1,9 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
+import { readJsonBodyResult } from '@/lib/primitives/http-body'
 
 export async function settingsBody(request: Request): Promise<unknown> {
-  try {
-    return await request.json()
-  } catch {
-    // boundary-fallback: malformed JSON request body maps to null so Zod input validation returns HTTP 400
-    return null
-  }
+  const parsed = await readJsonBodyResult(request)
+  return parsed.ok ? parsed.value : null
 }
 
 export async function settingsResponse(read: () => Promise<unknown>) {

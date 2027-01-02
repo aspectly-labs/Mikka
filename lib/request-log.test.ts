@@ -59,9 +59,21 @@ test('generates a request id when x-vercel-id is missing or malformed and prefer
   assert.equal(requestIdFor(new Request('https://x.test/', { headers: { 'x-request-id': 'bad space!', 'x-vercel-id': 'iad1::ok' } })), 'iad1::ok')
 })
 
-test('a failing sink never breaks the request', async () => {
-  const res = await withRequestLog('/api/x', () => new Response('ok'), () => { throw new Error('sink') })(new Request('https://x.test/api/x'))
-  assert.equal(res.status, 200)
+test('a failing sink never breaks the request and reports to diagnostics_channel', async () => {
+  const failures = channel('mikka.request.log_failure')
+  const events: unknown[] = []
+  const observe = (event: unknown) => { events.push(event) }
+  failures.subscribe(observe)
+  try {
+    const res = await withRequestLog('/api/x', () => new Response('ok'), () => { throw new Error('sink') })(new Request('https://x.test/api/x'))
+    assert.equal(res.status, 200)
+    assert.deepEqual(events, [
+      { stage: 'write_log_line', level: 'info' },
+      { stage: 'write_log_line', level: 'info' },
+    ])
+  } finally {
+    failures.unsubscribe(observe)
+  }
 })
 
 test('outcomes allow only fixed values and stay isolated between concurrent requests', async () => {

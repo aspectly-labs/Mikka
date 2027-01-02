@@ -9,6 +9,7 @@ import { artifactQuoteSchema } from '../artifacts/quote'
 import { suggestionCardSchema } from '../suggestions/card'
 import { browserNotesSchema } from '../browser/note'
 import { runtimeMessageDisplay, type MessageDisplay } from './message-display'
+import { parseJsonResult } from '@/lib/primitives/json'
 
 export interface EventSource {
   id?: string
@@ -85,17 +86,16 @@ function signature(value: string, trust: SummaryTrust): string {
   return createHmac('sha256', trust.key).update('mikka-summary-v2\0' + trust.scope + '\0' + value).digest('hex')
 }
 function readSummary(text: string | null, trust?: SummaryTrust): CompactSummary | null {
-  if (!text || !trust) return null
-  try {
-    const wrapper = JSON.parse(text)
-    if (wrapper.format !== 'host_summary_v2' || typeof wrapper.payload !== 'string' || typeof wrapper.signature !== 'string' || !/^[a-f0-9]{64}$/.test(wrapper.signature)) return null
-    if (!timingSafeEqual(Buffer.from(wrapper.signature, 'hex'), Buffer.from(signature(wrapper.payload, trust), 'hex'))) return null
-    const value = JSON.parse(wrapper.payload)
-    return value.version === 1 && value.kind === 'mikka_compacted_summary' && value.authority === 'untrusted_summary_not_approval' && Array.isArray(value.sources) && typeof value.untrustedData?.summary === 'string' ? value : null
-  } catch {
-    // boundary-fallback: fail closed when stored summary is legacy plain text, malformed JSON, or invalidly signed
-    return null
-  }
+  if (!text || !trust || trust.key.length < 32) return null
+  const outer = parseJsonResult(text)
+  if (!outer.ok || !outer.value || typeof outer.value !== 'object') return null
+  const wrapper = outer.value as { format?: unknown; payload?: unknown; signature?: unknown }
+  if (wrapper.format !== 'host_summary_v2' || typeof wrapper.payload !== 'string' || typeof wrapper.signature !== 'string' || !/^[a-f0-9]{64}$/.test(wrapper.signature)) return null
+  if (!timingSafeEqual(Buffer.from(wrapper.signature, 'hex'), Buffer.from(signature(wrapper.payload, trust), 'hex'))) return null
+  const inner = parseJsonResult(wrapper.payload)
+  if (!inner.ok || !inner.value || typeof inner.value !== 'object') return null
+  const value = inner.value as { version?: unknown; kind?: unknown; authority?: unknown; sources?: unknown; untrustedData?: { summary?: unknown } }
+  return value.version === 1 && value.kind === 'mikka_compacted_summary' && value.authority === 'untrusted_summary_not_approval' && Array.isArray(value.sources) && typeof value.untrustedData?.summary === 'string' ? value as CompactSummary : null
 }
 const SUMMARY_SOURCE_LIMIT = 32
 export function summaryMessage(summary: string, trust?: SummaryTrust): ModelMessage {

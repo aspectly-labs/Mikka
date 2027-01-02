@@ -31,6 +31,7 @@ import {
   type StoredEntry,
 } from './model-order-plan'
 import { orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 export {
   orderCandidates,
@@ -144,8 +145,11 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
       const key = `${scope.ownerId}:${scope.workspaceId}:${row.id}:${row.epoch}`
       let refresh = pending.get(key)
       if (!refresh) {
-        // boundary-fallback: best-effort quota probe never blocks reading stored connection state
-        refresh = (options.refresh ?? refreshOrderQuota)(scope, row.id, AbortSignal.timeout(15_000)).catch(() => undefined).finally(() => { pending.delete(key) })
+        refresh = bestEffortCleanup(
+          'model-order.refreshQuota',
+          () => (options.refresh ?? refreshOrderQuota)(scope, row.id, AbortSignal.timeout(15_000)),
+          { connectionId: row.id },
+        ).finally(() => { pending.delete(key) })
         pending.set(key, refresh)
       }
       return refresh

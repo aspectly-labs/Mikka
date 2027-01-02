@@ -7,6 +7,7 @@ import { start } from 'workflow/api'
 import { environmentSnapshotWorkflow } from '@/workflows/environment-snapshot/workflow'
 import { ActionFailureError } from '@/lib/action-error'
 import { JSONB_UUID_PATTERN } from '@/lib/primitives/jsonb-predicates'
+import { bestEffortCleanup, safeErrorSummary } from '@/lib/primitives/cleanup'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { workspacePool } from '@/lib/workspace-db'
 import { gatedFeatures } from '@/lib/feature-flags'
@@ -34,8 +35,8 @@ const enabled = (reader: Reader) => serverFlagEnabled(gatedFeatures.environmentS
 function configuredProvider() {
   try {
     return Boolean(environmentSnapshotApiKey())
-  } catch {
-    // boundary-fallback: missing E2B snapshot provider credentials disable snapshots instead of crashing reads
+  } catch (error) {
+    if (!(error instanceof E2BKeyError)) console.warn('[environment-snapshots] Snapshot provider credential check failed', safeErrorSummary(error))
     return false
   }
 }
@@ -95,8 +96,8 @@ async function hasRepositoryAccess(
   for (let index = 0; index < keys.length; index += 4) {
     const allowed = await Promise.all(
       keys.slice(index, index + 4).map(async (key) => {
-        const access = await githubRepositoryReadCredential(owner, key).catch(() => {
-          // boundary-fallback: revoked or inaccessible GitHub repository credential denies snapshot reuse (fail closed)
+        const access = await githubRepositoryReadCredential(owner, key).catch((error: unknown) => {
+          console.warn('[environment-snapshots] Repository credential check denied reuse', safeErrorSummary(error))
           return null
         })
         return access !== null && (!ids || access.repository.id === ids[key])
@@ -300,10 +301,11 @@ export async function readyEnvironmentSnapshot(input: Omit<SnapshotSeed, 'templa
     // task while the same bounded build reservation warms the provider cache.
     if (environment.repositories.some(repo => repo.clone === 'start')) {
       const cacheInput = { workspaceId: input.workspaceId, environmentId: input.environmentId, templateKind: kind }
-      await requestEnvironmentSnapshot(input.userId, cacheInput, 'save').catch(() => {
-        // boundary-fallback: opportunistic background cache warmup must not block task provisioning on cache miss
-        return undefined
-      })
+      await bestEffortCleanup(
+        'environment-snapshots.warmup',
+        () => requestEnvironmentSnapshot(input.userId, cacheInput, 'save'),
+        { environmentId: input.environmentId },
+      )
     }
     return null
   }

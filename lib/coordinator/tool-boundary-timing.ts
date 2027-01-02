@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import { stepIdentity } from '../model-call-timing'
+
+const toolTimingLogFailureChannel = channel('mikka:coordinator:tool-timing-log-failed')
 
 /** Fixed names and host timestamps only: no query, tool input/output or error text. */
 export interface CoordinatorWebSearchTiming {
@@ -39,7 +42,7 @@ export async function withCoordinatorWebSearchTiming<T extends { ok: boolean }>(
         stepId: stepId(step.stepId), attempt: typeof step.attempt === 'number' && Number.isSafeInteger(step.attempt) && step.attempt > 0 ? step.attempt : null,
         callRef: callRef(callId), startedAt, endedAt, outcome })
     } catch {
-      // boundary-fallback: timing telemetry lookup or logger failure must never mask the tool result or original error
+      toolTimingLogFailureChannel.publish({ event: 'coordinator_tool_timing_log_failed', tool: 'web_search', outcome })
     }
   }
 }

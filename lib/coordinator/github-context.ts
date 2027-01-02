@@ -1,3 +1,5 @@
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
+
 export type GitHubPromptScope = { hosted: boolean; readOnly?: boolean; effectiveTools?: readonly string[] }
 /** What the Bot knows about the person's own GitHub each turn, so it never asks which account a repository is under. */
 type Repository = { fullName: string; description?: string | null; homepage?: string | null; pushedAt?: string | null }
@@ -50,8 +52,8 @@ export function repositoryLines(repositories: readonly Repository[], used: reado
 }
 
 function readOptionalConnection(from: GitHubContextSource, userId: string) {
-  return from.connection(userId).catch(() => {
-    // boundary-fallback: optional GitHub connection metadata read failure omits login hint without blocking the turn
+  return from.connection(userId).catch((error: unknown) => {
+    console.warn('[coordinator/github-context] Optional GitHub connection read failed', safeErrorSummary(error))
     return null
   })
 }
@@ -77,8 +79,8 @@ export async function githubContext(userId: string, from: GitHubContextSource = 
     const named = repositories.filter((item): item is Repository => !!item && typeof item === 'object' && typeof (item as Repository).fullName === 'string')
     if (named.length) {
       const used = botId && from.used
-        ? await from.used(userId, botId).catch(() => {
-            // boundary-fallback: optional workspace repository-usage query failure only omits workspace-use marks
+        ? await from.used(userId, botId).catch((error: unknown) => {
+            console.warn('[coordinator/github-context] Optional workspace repository usage lookup failed', safeErrorSummary(error))
             return []
           })
         : []

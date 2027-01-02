@@ -22,6 +22,7 @@ import {
 } from './thread-machines'
 import { replaceGoneSandbox, restoreThreadMachineFromSnapshot } from './thread-machine-snapshots'
 import { abortStoppedQueuedRun, lockPolicyAndQuestions, type ProvisionContext } from './thread-machine-bootstrap'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 // A late allocation can be a cancelled creation, a superseded operation,
 // or the current operation observed by a different worker. Only the first
@@ -85,11 +86,16 @@ async function createFromEnvironmentOrTemplate(
       if (!await e2bSnapshotFallbackSafe(pool, actor.userId, machine.operationId)) throw error
       const cacheKind = cloudTemplateOrigin(machine.snapshotId)?.kind
       if (execution?.environment && (cacheKind === 'claude' || cacheKind === 'codex')) {
+        const env = execution.environment
+        const kind = cacheKind
         const { rebuildMissingEnvironmentSnapshot } = await import('../project-resources/environment-snapshots')
-        // boundary-fallback: scheduling environment snapshot rebuild is advisory and must not block official template fallback
-        await rebuildMissingEnvironmentSnapshot(actor.userId, {
-          workspaceId: actor.workspaceId, environmentId: execution.environment.id, templateKind: cacheKind,
-        }, candidate.id, execution.environment.revision).catch(() => undefined)
+        await bestEffortCleanup(
+          'cloud-computer.sandbox.rebuildEnvSnapshot',
+          () => rebuildMissingEnvironmentSnapshot(actor.userId, {
+            workspaceId: actor.workspaceId, environmentId: env.id, templateKind: kind,
+          }, candidate.id, env.revision),
+          { runId, environmentId: env.id },
+        )
       }
       machine = await replaceGoneSandbox(pool, runId, freshTemplate(), leaseId)
       // error-cause: the 409 reports a lost provisioning lease during the template fallback.
