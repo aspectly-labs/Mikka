@@ -14,6 +14,7 @@ import { fundE2BChunk } from './machine-billing'
 import { MACHINE_CHUNK_MS, type E2BMachineSize } from './machine-pricing'
 import { isE2bDefinitiveRefusal } from './machine-types'
 import { CLEAR_RENEWAL_SQL, e2bBillingUnavailable as unavailable, voidUnallocatedE2BCompute, VOID_HOSTED_USAGE_SET } from './e2b-compute-settlement'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 export {
   canReplaceLegacyBotOperation,
@@ -284,8 +285,13 @@ export async function reconcileE2BKeepAlivePayments() {
           WHERE "operationId"=$1 AND "ownerId"=$2 AND "activeChunkIndex"=$3 AND "renewalDispatchId"=$4`,
         [operationId, ownerId, index, renewalDispatchId])
       }
-    } catch {
-      // boundary-fallback: missing or failed E2B Sandbox.getInfo read does not prove a renewal failed; next 30s review cycle retries
+    } catch (error) {
+      // A failed Sandbox.getInfo read does not prove a renewal failed; the next 30s review cycle retries.
+      console.warn('[cloud-computer] E2B renewal inspection failed; deferring to next review cycle', {
+        operationId,
+        sandboxId: row.sandboxId,
+        ...safeErrorSummary(error),
+      })
     }
   }
 }

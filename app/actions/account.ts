@@ -22,6 +22,7 @@ import { AccountAuthenticationError, requireFreshAccountSession } from '@/lib/ac
 import { deleteAccount as deleteAccountData } from '@/lib/account/delete'
 import { pool } from '@/lib/db'
 import { ownerIssueListsChanged, ownerProfileListsChanged } from '@/lib/live/lists'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 const displayName = z.string().trim().min(1).max(80)
 // Better Auth's defaults (minPasswordLength 8, maxPasswordLength 128); lib/auth.ts does not change them.
@@ -237,10 +238,7 @@ export async function deleteAccount(input: { email: string }): Promise<ActionRes
     if (!outcome.ok && 'pending' in outcome) throw new ActionFailureError('accountDeletionPending')
     if (!outcome.ok) throw new ActionFailureError('accountSoleAdmin', { workspaces: outcome.soleAdminOf.join(', '), count: outcome.soleAdminOf.length })
     // The sessions went with the user row; this clears the cookie too.
-    await auth.api.signOut({ headers: requestHeaders }).catch(() => {
-      // boundary-fallback: account and DB sessions are already deleted; cookie sign-out failure must not fail deletion response
-      return undefined
-    })
+    await bestEffortCleanup('account.delete.signOut', () => auth.api.signOut({ headers: requestHeaders }))
     return { deleted: true as const, ...(outcome.receipt ? { receipt: outcome.receipt } : {}) }
   }))
 }

@@ -68,12 +68,36 @@ test('runtime guard diagnostics keep their closed phase and never emit a provide
   assert.doesNotMatch(lines.join('\n'), /PRIVATE.CREDENTIAL/)
 })
 
-test('diagnostics never replace the original failure when reading or emitting a warning throws', t => {
-  const sink = t.mock.method(console, 'warn', () => { throw new Error('diagnostic sink failed') })
-  logRuntimeRefreshFailure('run', 'connect', { get name() { throw new Error('private provider detail') } })
-  assert.equal(sink.mock.callCount(), 0)
-  logRuntimeRefreshFailure('run', 'connect', new Error('private provider detail'), 'start')
-  assert.equal(sink.mock.callCount(), 1)
+test('diagnostics never replace the original failure when reading or emitting a warning throws', async t => {
+  const { subscribe, unsubscribe } = await import('node:diagnostics_channel')
+  const events: unknown[] = []
+  const onEvent = (message: unknown) => { events.push(message) }
+  subscribe('mikka:cloud-computer:log-emit-failed', onEvent)
+  try {
+    const sink = t.mock.method(console, 'warn', () => { throw new Error('diagnostic sink failed') })
+    logRuntimeRefreshFailure('run', 'connect', { get name() { throw new Error('private provider detail') } })
+    assert.equal(sink.mock.callCount(), 0)
+    logRuntimeRefreshFailure('run', 'connect', new Error('private provider detail'), 'start')
+    assert.equal(sink.mock.callCount(), 1)
+
+    let hostileNameReads = 0
+    class HostileSinkError extends Error {
+      get name(): string {
+        hostileNameReads += 1
+        throw new Error('hostile name getter in sink error')
+      }
+    }
+    sink.mock.mockImplementation(() => { throw new HostileSinkError('broken sink') })
+    logRuntimeRefreshFailure('run-hostile', 'rollback', new Error('primary failure'))
+    assert.equal(hostileNameReads, 0)
+    assert.deepEqual(events, [
+      { event: 'thread_runtime_log_emit_failed', runId: 'run', phase: 'connect' },
+      { event: 'thread_runtime_log_emit_failed', runId: 'run', phase: 'connect' },
+      { event: 'thread_runtime_log_emit_failed', runId: 'run-hostile', phase: 'rollback' },
+    ])
+  } finally {
+    unsubscribe('mikka:cloud-computer:log-emit-failed', onEvent)
+  }
 })
 
 test('the preloader wake command signals only a live wait-bootstrap process and reports failed signals as fallback', { skip: process.platform !== 'linux', timeout: 10000 }, async () => {

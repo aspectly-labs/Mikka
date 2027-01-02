@@ -9,16 +9,17 @@ import { quoteShell } from '../computer/registration-command'
 import type { Masker } from '../secrets/mask'
 import { openVerifiedWorkspaceArchive } from './task-workspace-archive-store'
 import { cancelQuietly } from './machine-types'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 const directory = '/home/user/.mikka/worker'
 export const e2bWorktreeRoot = directory + '/worktrees/'
 
 const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, user: 'root' | 'user') =>
-  sandbox.commands.run(command, {
-    user, timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000),
-  })
-    // boundary-fallback: E2B sandbox may already be expired or unreachable when cleaning temp archive files
-    .catch(() => undefined)
+  bestEffortCleanup('cloud-computer.e2bArchive.cleanupTempFiles', () =>
+    sandbox.commands.run(command, {
+      user, timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000),
+    }),
+  )
 
 export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 'files'>,
   worktreeRunId: string, mask: Masker, signal: AbortSignal) {

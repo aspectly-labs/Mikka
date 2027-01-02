@@ -10,10 +10,12 @@ function verifyTelegramWebhook(request: Request) {
   const secret = readEnv('TELEGRAM_WEBHOOK_SECRET_TOKEN')
   if (!secret) return new Response('Telegram webhook is not configured', { status: 503 })
   const header = request.headers.get('x-telegram-bot-api-secret-token')
-  try {
-    if (header && timingSafeEqual(Buffer.from(header), Buffer.from(secret))) return { ok: true as const }
-  } catch {
-    // timingSafeEqual refuses unequal lengths; the adapter treats that as invalid.
+  if (header) {
+    const received = Buffer.from(header, 'utf8')
+    const expected = Buffer.from(secret, 'utf8')
+    if (received.length === expected.length && timingSafeEqual(received, expected)) {
+      return { ok: true as const }
+    }
   }
   return new Response('Invalid secret token', { status: 401 })
 }
