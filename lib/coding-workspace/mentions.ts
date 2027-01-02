@@ -25,6 +25,8 @@ function contextResult(result: WorkspaceReadResult) {
 export async function createFileMention(database: Pool, membership: WorkspaceQuery, actor: WorkspaceActor,
   runId: string, repoId: string, input: z.infer<typeof selection>, signal?: AbortSignal) {
   const result = contextResult(await requestWorkspaceRead(database, membership, actor, runId, repoId, { kind: 'context', selection: input }, signal))
+  const binding = await resolveRunWorktree(database, membership, actor, runId, repoId)
+  if (binding.identity.bindingId !== result.identity.bindingId) throw new CodingWorkspaceError('workspace_version_conflict')
   const id = randomUUID(), expiresAt = new Date(Date.now() + WORKSPACE_MENTION_TTL_MS)
   const files = result.files.map(file => {
     if (!file.contentSha256 || file.format !== 'text' || file.content === null) throw new CodingWorkspaceError('workspace_unsupported')
@@ -36,7 +38,7 @@ export async function createFileMention(database: Pool, membership: WorkspaceQue
     const count = await client.query('SELECT count(*)::int AS n FROM coding_workspace_mentions WHERE "ownerId"=$1', [actor.userId])
     if (count.rows[0].n >= 100) throw new CodingWorkspaceError('workspace_limit_exceeded')
     await client.query(`INSERT INTO coding_workspace_mentions (id,"ownerId","workspaceId","runId","repoId","bindingId",files,"expiresAt")
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, actor.userId, actor.workspaceId, runId, repoId, result.identity.bindingId, JSON.stringify(files), expiresAt])
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, actor.userId, actor.workspaceId, runId, binding.deviceRepoId, result.identity.bindingId, JSON.stringify(files), expiresAt])
   })
   return copyWorkspaceResultMaskPolicy(result, { id, runId, repoId, selection: input, files, revision: result.revision, omitted: result.omitted, expiresAt: expiresAt.toISOString() })
 }
@@ -47,7 +49,7 @@ export async function resolveFileMentions(database: Pool, membership: WorkspaceQ
   const wanted = [...new Set(ids)]
   const { rows } = await database.query<{ id: string; bindingId: string; files: unknown }>(`SELECT id,"bindingId",files FROM coding_workspace_mentions
     WHERE id=ANY($1::uuid[]) AND "ownerId"=$2 AND "workspaceId"=$3 AND "runId"=$4 AND "repoId"=$5 AND "expiresAt">clock_timestamp()`,
-  [wanted, actor.userId, actor.workspaceId, runId, repoId])
+  [wanted, actor.userId, actor.workspaceId, runId, binding.deviceRepoId])
   if (rows.length !== wanted.length) throw new CodingWorkspaceError('workspace_request_expired')
   if (rows.some(row => row.bindingId !== binding.identity.bindingId)) throw new CodingWorkspaceError('workspace_version_conflict')
   const byId = new Map(rows.map(row => [row.id, row]))

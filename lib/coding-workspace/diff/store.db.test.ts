@@ -13,7 +13,7 @@ import { runAssignmentSchema } from '@mikka/protocol'
 import { runCheckpointReceiptSchema, SOURCE_DAEMON_VERSION, type RunCheckpoint } from '@mikka/protocol/device'
 import { CLIENT_VERSION_HEADER } from '@mikka/protocol/version'
 import { remoteKey } from '@mikka/protocol/repository'
-import { CodingWorkspaceError, workspaceReadReceipt, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
+import { CodingWorkspaceError, deriveRepositoryScopeId, workspaceReadReceipt, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
 import { CHECKPOINT_REVIEW_MAX_PROOF_BYTES, checkpointReviewEvidence, WorkspaceReviewError,
   type DiffFileMetadata, type DiffFilePatch, type DiffSnapshot, type DiffSourceAccess } from '@mikka/protocol/coding-workspace-review'
 import { readWorkspaceDiffReceipt } from '@mikka/daemon/coding-workspace-diff'
@@ -62,7 +62,7 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
     mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined, getAll: () => [], has: () => false, set() {}, delete() {} }) } })
     mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => 'en', getTranslations: async () => Object.assign((key: string) => key, { has: () => true }) } })
     const { resolveRunWorktree } = await import('../identity')
-    const { resolveReviewScope, withOptionalHistoricalReviewTransaction, withReviewTransaction } = await import('./authority')
+    const { assertRepositoryScopeKey, resolveReviewScope, withOptionalHistoricalReviewTransaction, withReviewTransaction } = await import('./authority')
     const { manifestRevision, retainDiffSnapshot, readDiffSnapshot, latestDiffSnapshot, readDiffFilePage, readStoredDiffFile, retainDiffFilePatch } = await import('./store')
     const { validateDiffReceipt } = await import('./receipt')
     const { diffFileVersion, validateReviewAnchor } = await import('./patch')
@@ -1109,6 +1109,119 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
       const reviewer = actor(member, where), historical = await read(kept, keptSnapshot.id, reviewer)
       assert.equal(historical.identity.ownerId, departing.id)
       assert.ok((await readStoredDiffFile(pool, await scopeFor(kept, reviewer), historical, 'alpha.txt', await maskFor(kept))).patch)
+    })
+
+    await t.test('multi-repo bindings, snapshots, and review boards isolate primary and derived sibling repoIds cleanly with zero migration', async () => {
+      const f = await fixture()
+      const threadId = randomUUID()
+      const primaryKey = remoteKey(remote)
+      const siblingRemote = `https://github.com/mikka-fixtures/diff-sibling-${randomUUID().slice(0, 8)}.git`
+      const siblingKey = remoteKey(siblingRemote)
+      const siblingRepoId = deriveRepositoryScopeId(f.repoId, siblingKey)
+      const siblingBase = join(root, `sibling-${randomUUID()}`)
+      const siblingClone = join(siblingBase, 'clone')
+      const threadRoot = join(siblingBase, 'worktrees', '.threads', threadId)
+      const [siblingOwner, siblingName] = siblingKey.slice('v2/github.com/'.length).split('/')
+      const siblingWorktree = join(threadRoot, siblingOwner!, siblingName!)
+      await mkdir(siblingClone, { recursive: true })
+      await execute('git', ['init', '--initial-branch=main', siblingClone])
+      await execute('git', ['-C', siblingClone, 'remote', 'add', 'origin', siblingRemote])
+      await writeFile(join(siblingClone, 'service.ts'), 'export const version = 1\n')
+      await execute('git', ['-C', siblingClone, 'add', '--all'])
+      await execute('git', ['-C', siblingClone, '-c', 'user.name=Diff fixture', '-c', 'user.email=diff@example.invalid', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'sibling base'])
+      const siblingHead = (await execute('git', ['-C', siblingClone, 'rev-parse', 'HEAD'])).stdout.trim()
+      await execute('git', ['-C', siblingClone, 'update-ref', 'refs/remotes/origin/main', siblingHead])
+      await mkdir(join(threadRoot, siblingOwner!), { recursive: true })
+      await execute('git', ['-C', siblingClone, 'worktree', 'add', '-q', '--detach', siblingWorktree, 'HEAD'])
+      await writeFile(join(siblingWorktree, 'service.ts'), 'export const version = 2\n')
+
+      const definition = {
+        executionIdentity: { workspaceId: f.where.id },
+        repositoryAdmission: { workspaceId: f.where.id, remoteKey: primaryKey },
+        projectExecution: {
+          repositoryKey: primaryKey,
+          environment: { id: randomUUID(), revision: 1, threadScoped: true, repositoryKeys: [primaryKey, siblingKey] },
+        },
+        projectEnvironment: {
+          id: randomUUID(),
+          revision: 1,
+          threadScoped: true,
+          startupRepositories: [
+            { key: primaryKey, baseBranch: 'main' },
+            { key: siblingKey, baseBranch: 'main' },
+          ],
+        },
+      }
+      await pool.query(
+        'INSERT INTO threads(id, workspace_id, owner_id, issue_id) VALUES($1,$2,$3,$4)',
+        [threadId, f.where.id, f.person.id, f.taskId],
+      )
+      await pool.query('UPDATE agent_runs SET thread_id=$2, "agentDefinition"=$3 WHERE id=$1', [f.runId, threadId, definition])
+
+      // 1) Capture primary snapshot and sibling snapshot under the SAME runId with distinct repoIds.
+      const primaryCaptured = await capture(f, true)
+      const siblingIdentity = (await resolveRunWorktree(pool, pool, f.who, f.runId, siblingRepoId, siblingKey)).identity
+      const siblingEntry: JournalEntry = {
+        ...f.entry,
+        assignment: runAssignmentSchema.parse({
+          ...f.entry.assignment,
+          threadId,
+          projectEnvironment: definition.projectEnvironment,
+        }),
+      }
+      const resolverDeps = {
+        worktrees: {
+          threadRoot: () => threadRoot,
+          threadWorktree: (_id: string, url?: string) => (url === siblingRemote ? siblingWorktree : f.worktree),
+        },
+        repository: (assignment: { remoteUrl?: string | null }) => ({
+          path: assignment.remoteUrl === siblingRemote ? siblingClone : f.repository,
+        }),
+      }
+      const siblingReq = { kind: 'diff_snapshot' as const, source: 'working' as const }
+      const siblingCmd: WorkspaceReadCommand = {
+        id: randomUUID(), identity: siblingIdentity, request: siblingReq, expiresAt: new Date(Date.now() + 15_000).toISOString(),
+      }
+      const siblingProof = workspaceReadReceipt.parse(
+        await readWorkspaceDiffReceipt(siblingCmd, siblingEntry, '', { repositories: resolverDeps }),
+      )
+      const mask = await maskFor(f)
+      const siblingValidated = validateDiffReceipt(siblingReq, siblingProof, mask)
+      assert.ok(siblingValidated?.ok && siblingValidated.kind === 'diff_snapshot')
+      const siblingSnapshot = await withReviewTransaction(pool, pool, f.who, f.runId, siblingRepoId,
+        (client, scope) => retainDiffSnapshot(client, scope, {
+          revision: siblingValidated.revision, files: siblingValidated.files, patches: new Map(), observedAt: siblingValidated.observedAt,
+        }, mask), { live: siblingIdentity })
+
+      // 2) Verify two isolated bindings, two review boards, and two isolated snapshots exist for the same runId.
+      const bindings = await pool.query<{ repoId: string; repositoryKey: string }>(
+        'SELECT "repoId","repositoryKey" FROM coding_workspace_bindings WHERE "runId"=$1 ORDER BY "repositoryKey"',
+        [f.runId],
+      )
+      assert.equal(bindings.rowCount, 2)
+      assert.deepEqual(
+        new Set(bindings.rows.map(row => `${row.repoId}:${row.repositoryKey}`)),
+        new Set([`${f.repoId}:${primaryKey}`, `${siblingRepoId}:${siblingKey}`]),
+      )
+      const boards = await pool.query('SELECT "repositoryKey" FROM coding_workspace_review_boards WHERE "taskId"=$1', [f.taskId])
+      assert.equal(boards.rowCount, 2)
+
+      // 3) Stop run and verify historical reads + assertRepositoryScopeKey succeed for both repos and fail closed on mismatch/cross-tenant.
+      await stopWithoutLiveToken(f)
+      assert.equal(await withOptionalHistoricalReviewTransaction(pool, pool, f.who, f.runId, f.repoId,
+        (client, scope) => readDiffSnapshot(client, scope, primaryCaptured.snapshot.id).then(s => s.id)), primaryCaptured.snapshot.id)
+      assert.equal(await withOptionalHistoricalReviewTransaction(pool, pool, f.who, f.runId, siblingRepoId,
+        (client, scope) => readDiffSnapshot(client, scope, siblingSnapshot.id).then(s => s.id)), siblingSnapshot.id)
+
+      await assertRepositoryScopeKey(pool, pool, f.who, f.runId, siblingRepoId, siblingKey)
+      await assert.rejects(
+        () => assertRepositoryScopeKey(pool, pool, f.who, f.runId, siblingRepoId, primaryKey),
+        code('workspace_not_found'),
+      )
+      await assert.rejects(
+        () => assertRepositoryScopeKey(pool, pool, actor(owner, otherWorkspace), f.runId, siblingRepoId, siblingKey),
+        code('workspace_not_found'),
+      )
     })
   } finally {
     mock.restoreAll()

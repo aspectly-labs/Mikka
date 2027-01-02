@@ -137,7 +137,7 @@ async function readGitStatus(command: WorkspaceReadCommand, entry: JournalEntry 
     const opened = await openPinnedRoot(command, entry, options); root = opened.root
     if (command.request.kind !== 'git_status') throw new CodingWorkspaceError('workspace_invalid_request')
     const { signal, git } = await guardedGit(repoPath, opened)
-    const status = await observeStatus(git, opened.root, command.identity, entry?.baseCommit ?? null, signal)
+    const status = await observeStatus(git, opened.root, command.identity, opened.target.baseCommit, signal)
     if ((await headSha(git)) !== status.commitSha) throw conflict()
     await verifyPinnedRoot(opened.root)
     return { result: status, files: [] }
@@ -151,11 +151,11 @@ async function readGitHistory(command: WorkspaceReadCommand, entry: JournalEntry
     const request = command.request
     if (request.kind !== 'git_history') throw new CodingWorkspaceError('workspace_invalid_request')
     const { signal, git } = await guardedGit(repoPath, opened)
-    const status = await observeStatus(git, opened.root, command.identity, entry?.baseCommit ?? null, signal)
+    const status = await observeStatus(git, opened.root, command.identity, opened.target.baseCommit, signal)
     const offset = parseHistoryCursor(request.cursor, status.commitSha)
     if (offset === null) throw conflict()
     const raw = await git(gitLogArgs(Math.min(request.limit, WORKSPACE_GIT_MAX_COMMITS) + 1, offset), STATUS_BYTES)
-    const commits = parseGitLog(raw.toString('utf8'), { headSha: status.commitSha, baseSha: entry?.baseCommit ?? null })
+    const commits = parseGitLog(raw.toString('utf8'), { headSha: status.commitSha, baseSha: opened.target.baseCommit })
     const history: GitHistory = gitHistorySchema.parse({ ok: true, identity: command.identity, kind: 'git_history',
       observedAt: new Date().toISOString(), availability: 'online', revision: status.revision, commitSha: status.commitSha,
       workingTreeVersion: status.workingTreeVersion, branch: status.branch, commits: commits.slice(0, request.limit),
@@ -387,9 +387,9 @@ async function checkpointFacts(command: WorkspaceReadCommand, entry: JournalEntr
     if (patch.toString('base64') !== request.patchBase64 || digest(patch) !== request.patchSha256) throw conflict()
     // The server observed HEAD/working tree immediately before this request.
     // A change between that observation and the device dry run is a conflict.
-    const current = await observeStatus(git, opened.root, command.identity, entry?.baseCommit ?? null, signal)
+    const current = await observeStatus(git, opened.root, command.identity, opened.target.baseCommit, signal)
     if (current.commitSha !== request.expected.headSha || current.workingTreeVersion !== request.expected.workingTreeVersion) throw conflict()
-    const plan = await dryRunCheckpoint(git, opened.root, command.identity, entry?.baseCommit ?? null,
+    const plan = await dryRunCheckpoint(git, opened.root, command.identity, opened.target.baseCommit,
       request.revision.baseSha, patch, signal)
     return { opened, git, signal, request, plan, version: checkpointVersion(request, plan) }
   } catch (error) { await opened.root.close(); throw error }
@@ -462,7 +462,7 @@ async function readCheckpointRestore(command: WorkspaceReadCommand, entry: Journ
           after: { exists: after.exists, contentSha256: after.contentSha256 } })
       }
     }
-    const status = await observeStatus(facts.git, facts.opened.root, command.identity, entry?.baseCommit ?? null, facts.signal)
+    const status = await observeStatus(facts.git, facts.opened.root, command.identity, facts.opened.target.baseCommit, facts.signal)
     if (status.commitSha !== facts.plan.headSha) throw conflict()
     const totalUndo = undoFiles.reduce((bytes, file) => bytes + file.base64.length / 4 * 3 -
       (file.base64.endsWith('==') ? 2 : file.base64.endsWith('=') ? 1 : 0), 0)

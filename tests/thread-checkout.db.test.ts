@@ -19,6 +19,7 @@ import {
   runAssignmentSchema,
   runCommandsResponse,
 } from '@mikka/protocol/device'
+import { deriveRepositoryScopeId } from '@mikka/protocol/coding-workspace'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { gatewayCatalog } from './support/gateway-catalog'
 import { connectGitHub, githubAppStub, recordPushGrant } from './support/github-app-stub'
@@ -707,9 +708,12 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
       },
     }
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
-    const fetchFiles = async (runId: string) => {
+    const fetchFiles = async (
+      runId: string,
+      options?: Parameters<typeof threadFilesRoute>[3],
+    ) => {
       const req = new Request(`https://install.test/mikka/api/threads/${runId}/files`)
-      const res = await runRequestScope(createRequestScope(req), () => threadFilesRoute(req, pool, runId))
+      const res = await runRequestScope(createRequestScope(req), () => threadFilesRoute(req, pool, runId, options))
       return { status: res.status, body: await res.json() }
     }
 
@@ -746,6 +750,24 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
     const partial = await fetchFiles(partialRunId)
     assert.equal(partial.status, 200, JSON.stringify(partial.body))
     assert.deepEqual(partial.body, {
+      repositories: [
+        {
+          repoId: deriveRepositoryScopeId(partialRunId, repoAKey),
+          repositoryKey: repoAKey,
+          name: repoAName,
+          baseBranch: null,
+          isPrimary: true,
+          available: true,
+        },
+        {
+          repoId: deriveRepositoryScopeId(partialRunId, repoBKey),
+          repositoryKey: repoBKey,
+          name: repoBName,
+          baseBranch: null,
+          isPrimary: false,
+          available: false,
+        },
+      ],
       files: [
         { repositoryKey: repoAKey, path: 'added.ts', status: 'added', committed: false },
         { repositoryKey: repoAKey, path: 'modified.ts', status: 'modified', committed: false },
@@ -795,9 +817,254 @@ test('Multi-repo first-send thread checkouts: direct-answer push, parallel drain
     const legacyPartial = await fetchFiles(legacyPartialRunId)
     assert.equal(legacyPartial.status, 200, JSON.stringify(legacyPartial.body))
     assert.deepEqual(legacyPartial.body, {
+      repositories: [
+        {
+          repoId: deriveRepositoryScopeId(legacyPartialRunId, repoAKey),
+          repositoryKey: repoAKey,
+          name: repoAName,
+          baseBranch: null,
+          isPrimary: true,
+          available: true,
+        },
+        {
+          repoId: deriveRepositoryScopeId(legacyPartialRunId, repoBKey),
+          repositoryKey: repoBKey,
+          name: repoBName,
+          baseBranch: null,
+          isPrimary: false,
+          available: false,
+        },
+      ],
       files: [{ repositoryKey: repoAKey, path: 'legacy.ts', status: 'modified', committed: false }],
       unavailable: [repoBKey],
       source: 'report',
+    })
+
+    // Case 10d: Single-repo thread emits repositories.length === 1 with real deviceRepoId.
+    const singleRepoId = (await pool.query<{ id: string }>(
+      `INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch")
+       VALUES($1,$2,$3,$4,$5,'main')
+       ON CONFLICT ("deviceId","repoPath") DO UPDATE SET "baseBranch"='main'
+       RETURNING id`,
+      [randomUUID(), p.id, p.deviceId, repoAKey, `https://github.com/${repoAName}.git`],
+    )).rows[0]!.id
+    const singleRunId = await seedWorkRun(pool, {
+      userId: p.id,
+      workspaceId: p.workspaceId,
+      botId: p.botId,
+      deviceId: p.deviceId,
+      agentId: p.agents.codex,
+      status: 'succeeded',
+      report: { filesChanged: ['src/only.ts'] } as never,
+    })
+    await pool.query(`UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1`, [singleRunId, singleRepoId])
+    const singleRes = await fetchFiles(singleRunId)
+    assert.equal(singleRes.status, 200, JSON.stringify(singleRes.body))
+    assert.deepEqual(singleRes.body, {
+      repositories: [
+        {
+          repoId: singleRepoId,
+          repositoryKey: repoAKey,
+          name: repoAName,
+          baseBranch: 'main',
+          isPrimary: true,
+          available: true,
+        },
+      ],
+      files: [{ repositoryKey: repoAKey, path: 'src/only.ts', status: 'modified', committed: false }],
+      source: 'report',
+    })
+
+    // Case 10e: Live running E2B multi-repo sandbox queries primary + sibling worktrees cleanly and handles partial failures.
+    const liveThreadId = randomUUID()
+    const livePrimaryWorktree = `/home/user/.mikka/worktrees/.threads/${liveThreadId}/${repoAName}`
+    const liveSiblingWorktree = `/home/user/.mikka/worktrees/.threads/${liveThreadId}/${repoBName}`
+    const liveRunId = await seedWorkRun(pool, {
+      userId: p.id,
+      workspaceId: p.workspaceId,
+      botId: p.botId,
+      deviceId: p.deviceId,
+      agentId: p.agents.codex,
+      status: 'running',
+      agentDefinition: {
+        projectExecution: execution,
+        projectEnvironment: {
+          id: envId,
+          revision: envRevision,
+          threadScoped: true,
+          startupRepositories: [
+            { key: repoAKey, baseBranch: 'main' },
+            { key: repoBKey, baseBranch: 'develop' },
+          ],
+        },
+      } as never,
+    })
+    await pool.query(
+      `INSERT INTO threads(id, workspace_id, owner_id, bot_id, environment_id) VALUES($1,$2,$3,$4,$5)`,
+      [liveThreadId, p.workspaceId, p.id, p.botId, envId],
+    )
+    await pool.query(
+      `UPDATE agent_runs SET "deviceRepoId"=$2, "worktreePath"=$3, thread_id=$4 WHERE id=$1`,
+      [liveRunId, singleRepoId, livePrimaryWorktree, liveThreadId],
+    )
+    await pool.query(
+      `INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","operationId",state,"deviceId",epoch)
+       VALUES($1,$2,$3,$4,'custom-snapshot',$5,'running',$6,1)`,
+      [liveRunId, p.workspaceId, p.id, `sandbox-${liveRunId}`, randomUUID(), p.deviceId],
+    )
+
+    const seenCwds: string[] = []
+    const liveFull = await fetchFiles(liveRunId, {
+      readLive: async () => ({
+        run: async (_cmd, opts) => {
+          seenCwds.push(opts.cwd)
+          if (opts.cwd === livePrimaryWorktree) {
+            return { exitCode: 0, stdout: 'M  src/a.ts\0?? src/new.ts\0M  .git/HEAD\0' }
+          }
+          if (opts.cwd === liveSiblingWorktree) {
+            return { exitCode: 0, stdout: 'A  api/added.ts\0R  api/to.ts\0api/from.ts\0' }
+          }
+          throw Object.assign(new Error('unexpected cwd'), { name: 'CommandExitError', exitCode: 128 })
+        },
+      }),
+    })
+    assert.equal(liveFull.status, 200, JSON.stringify(liveFull.body))
+    assert.deepEqual(seenCwds, [livePrimaryWorktree, liveSiblingWorktree])
+    assert.deepEqual(liveFull.body, {
+      repositories: [
+        {
+          repoId: singleRepoId,
+          repositoryKey: repoAKey,
+          name: repoAName,
+          baseBranch: 'main',
+          isPrimary: true,
+          available: true,
+        },
+        {
+          repoId: deriveRepositoryScopeId(singleRepoId, repoBKey),
+          repositoryKey: repoBKey,
+          name: repoBName,
+          baseBranch: 'develop',
+          isPrimary: false,
+          available: true,
+        },
+      ],
+      files: [
+        { repositoryKey: repoAKey, path: 'src/a.ts', status: 'modified', committed: false },
+        { repositoryKey: repoAKey, path: 'src/new.ts', status: 'untracked', committed: false },
+        { repositoryKey: repoBKey, path: 'api/added.ts', status: 'added', committed: false },
+        { repositoryKey: repoBKey, path: 'api/to.ts', status: 'renamed', committed: false },
+      ],
+      source: 'live',
+    })
+
+    // Partial live failure marks only the failed sibling unavailable (never fabricates a clean repo).
+    const livePartial = await fetchFiles(liveRunId, {
+      readLive: async () => ({
+        run: async (_cmd, opts) => {
+          if (opts.cwd === livePrimaryWorktree) return { exitCode: 0, stdout: 'M  src/a.ts\0' }
+          throw Object.assign(new Error('missing sibling'), { name: 'CommandExitError', exitCode: 128 })
+        },
+      }),
+    })
+    assert.equal(livePartial.status, 200, JSON.stringify(livePartial.body))
+    assert.deepEqual(livePartial.body, {
+      repositories: [
+        {
+          repoId: singleRepoId,
+          repositoryKey: repoAKey,
+          name: repoAName,
+          baseBranch: 'main',
+          isPrimary: true,
+          available: true,
+        },
+        {
+          repoId: deriveRepositoryScopeId(singleRepoId, repoBKey),
+          repositoryKey: repoBKey,
+          name: repoBName,
+          baseBranch: 'develop',
+          isPrimary: false,
+          available: false,
+        },
+      ],
+      files: [{ repositoryKey: repoAKey, path: 'src/a.ts', status: 'modified', committed: false }],
+      unavailable: [repoBKey],
+      source: 'live',
+    })
+
+    // Neutral-workspace live sandbox derives both repo paths from .workspace parent directory.
+    const neutralRepoId = randomUUID()
+    const neutralThreadId = randomUUID()
+    const neutralWorktree = `/home/user/.mikka/worktrees/.threads/${neutralThreadId}/.workspace`
+    await pool.query(
+      `INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl")
+       VALUES($1,$2,$3,$4,NULL)`,
+      [neutralRepoId, p.id, p.deviceId, `thread:${neutralThreadId}`],
+    )
+    const neutralRunId = await seedWorkRun(pool, {
+      userId: p.id,
+      workspaceId: p.workspaceId,
+      botId: p.botId,
+      deviceId: p.deviceId,
+      agentId: p.agents.codex,
+      status: 'running',
+      agentDefinition: {
+        projectExecution: {
+          environment: { id: envId, revision: envRevision, threadScoped: true, repositoryKeys: [repoAKey, repoBKey] },
+        },
+      } as never,
+    })
+    await pool.query(
+      `INSERT INTO threads(id, workspace_id, owner_id, bot_id, environment_id) VALUES($1,$2,$3,$4,$5)`,
+      [neutralThreadId, p.workspaceId, p.id, p.botId, envId],
+    )
+    await pool.query(
+      `UPDATE agent_runs SET "deviceRepoId"=$2, "worktreePath"=$3, thread_id=$4 WHERE id=$1`,
+      [neutralRunId, neutralRepoId, neutralWorktree, neutralThreadId],
+    )
+    await pool.query(
+      `INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","operationId",state,"deviceId",epoch)
+       VALUES($1,$2,$3,$4,'custom-snapshot',$5,'running',$6,1)`,
+      [neutralRunId, p.workspaceId, p.id, `sandbox-${neutralRunId}`, randomUUID(), p.deviceId],
+    )
+    const neutralCwds: string[] = []
+    const neutralLive = await fetchFiles(neutralRunId, {
+      readLive: async () => ({
+        run: async (_cmd, opts) => {
+          neutralCwds.push(opts.cwd)
+          return { exitCode: 0, stdout: opts.cwd.endsWith(repoAName) ? 'D  old.ts\0' : 'M  svc.ts\0' }
+        },
+      }),
+    })
+    assert.equal(neutralLive.status, 200, JSON.stringify(neutralLive.body))
+    assert.deepEqual(neutralCwds, [
+      `/home/user/.mikka/worktrees/.threads/${neutralThreadId}/${repoAName}`,
+      `/home/user/.mikka/worktrees/.threads/${neutralThreadId}/${repoBName}`,
+    ])
+    assert.deepEqual(neutralLive.body, {
+      repositories: [
+        {
+          repoId: deriveRepositoryScopeId(neutralRepoId, repoAKey),
+          repositoryKey: repoAKey,
+          name: repoAName,
+          baseBranch: null,
+          isPrimary: false,
+          available: true,
+        },
+        {
+          repoId: deriveRepositoryScopeId(neutralRepoId, repoBKey),
+          repositoryKey: repoBKey,
+          name: repoBName,
+          baseBranch: null,
+          isPrimary: false,
+          available: true,
+        },
+      ],
+      files: [
+        { repositoryKey: repoAKey, path: 'old.ts', status: 'deleted', committed: false },
+        { repositoryKey: repoBKey, path: 'svc.ts', status: 'modified', committed: false },
+      ],
+      source: 'live',
     })
   })
 })

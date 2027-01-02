@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import {
-  matchesWorkspaceResponse, workspaceRequestPathsAllowed, workspaceFileWriteRequest,
+  deriveRepositoryScopeId, matchesWorkspaceResponse, MULTI_REPO_WORKSPACE_HEADER,
+  workspaceRequestPathsAllowed, workspaceFileWriteRequest,
   type RunWorktreeIdentity, type WorkspaceFileWriteResult,
 } from './coding-workspace'
 
@@ -73,5 +75,24 @@ describe('matchesWorkspaceResponse file write receipts', () => {
   it('rejects a receipt from a different worktree identity', () => {
     const result = writeResult('file_saved', 'src/a.ts', savedAfter, { operationId, identity: { ...identity, repoId: crypto.randomUUID() } })
     expect(matchesWorkspaceResponse(saveRequest, identity, result)).toBe(false)
+  })
+})
+
+describe('multi-repo workspace scope identity', () => {
+  it('derives deterministic RFC 4122 UUIDv5 repository scope IDs and rejects invalid inputs', () => {
+    expect(MULTI_REPO_WORKSPACE_HEADER).toBe('x-mikka-multi-repo-workspace')
+    const primary = '11111111-1111-4111-8111-111111111111'
+    const first = deriveRepositoryScopeId(primary, 'v2/github.com/acme/web')
+    const same = deriveRepositoryScopeId(primary.toUpperCase(), 'v2/github.com/acme/web')
+    const otherRepo = deriveRepositoryScopeId(primary, 'v2/github.com/acme/api')
+    const otherPrimary = deriveRepositoryScopeId('22222222-2222-4222-8222-222222222222', 'v2/github.com/acme/web')
+    expect(first).toBe(same)
+    expect(z.uuid().safeParse(first).success).toBe(true)
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(first).not.toBe(primary)
+    expect(first).not.toBe(otherRepo)
+    expect(first).not.toBe(otherPrimary)
+    expect(() => deriveRepositoryScopeId('not-a-uuid', 'v2/github.com/acme/web')).toThrow()
+    expect(() => deriveRepositoryScopeId(primary, '')).toThrow()
   })
 })

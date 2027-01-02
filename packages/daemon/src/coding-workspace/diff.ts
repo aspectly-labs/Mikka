@@ -16,6 +16,7 @@ import { remoteKey } from '@mikka/protocol/repository'
 import { worktreeGitDir } from '../agents/publish'
 import { buildChildEnv } from '../env'
 import type { JournalEntry } from '../runs/journal'
+import { resolveTargetBaseSha } from '../runs/repositories'
 import { diffFiles, versionedRevision, type ObjectFile } from './changes'
 import {
   missing, openPinnedRoot, safeFile, statFence, verifyPinnedRoot,
@@ -40,8 +41,10 @@ function pathsText(bytes: Buffer): string {
 }
 
 export async function guardedGit(repoPath: string, opened: Awaited<ReturnType<typeof openPinnedRoot>>) {
+  const effectiveRepoPath = opened.target.resolveRepoPath() ?? repoPath
+  if (!effectiveRepoPath) throw new CodingWorkspaceError('workspace_checkout_unavailable')
   const signal = AbortSignal.timeout(opened.remaining)
-  const git = await gitFor(repoPath, opened.root, signal)
+  const git = await gitFor(effectiveRepoPath, opened.root, signal)
   if (remoteKey((await git(['config', '--get', 'remote.origin.url'])).toString().trim()) !== opened.command.identity.repositoryKey)
     throw new CodingWorkspaceError('workspace_checkout_unavailable')
   return { git, signal }
@@ -307,11 +310,12 @@ async function currentFence(root: PinnedWorkspaceRoot, path: string): Promise<st
   }
 }
 
-async function snapshot(git: Git, root: PinnedWorkspaceRoot, entry: JournalEntry, request: Extract<WorkspaceDiffReadRequest, { kind: 'diff_snapshot' }>, signal: AbortSignal): Promise<Snapshot> {
+async function snapshot(git: Git, root: PinnedWorkspaceRoot, identity: WorkspaceReadCommand['identity'],
+  target: Awaited<ReturnType<typeof openPinnedRoot>>['target'], request: Extract<WorkspaceDiffReadRequest, { kind: 'diff_snapshot' }>, signal: AbortSignal): Promise<Snapshot> {
   const currentHead = (await git(['rev-parse', '--verify', 'HEAD'])).toString().trim()
   if (!oid.test(currentHead)) throw new CodingWorkspaceError('workspace_checkout_unavailable')
   const headSha = request.source === 'commit' ? request.headSha! : currentHead
-  const baseSha = request.source === 'commit' ? request.baseSha! : entry.baseCommit ?? currentHead
+  const baseSha = request.source === 'commit' ? request.baseSha! : await resolveTargetBaseSha(git, target, currentHead, signal)
   if (request.source === 'commit') {
     await git(['merge-base', '--is-ancestor', headSha, currentHead])
     await git(['merge-base', '--is-ancestor', baseSha, headSha])
@@ -338,7 +342,7 @@ async function snapshot(git: Git, root: PinnedWorkspaceRoot, entry: JournalEntry
       fences.set(path, value?.fence ?? 'missing')
     }
   }
-  const files = diffFiles(entry.assignment.repoId, source, old, next)
+  const files = diffFiles(identity.repoId, source, old, next)
   const revision = versionedRevision(source, files)
   if (Buffer.byteLength(JSON.stringify(files)) > MAX_MANIFEST_BYTES) throw new CodingWorkspaceError('workspace_limit_exceeded')
   for (const [path, expected] of fences) {
@@ -356,12 +360,8 @@ async function snapshot(git: Git, root: PinnedWorkspaceRoot, entry: JournalEntry
 
 /** A snapshot observes bounded, pinned source bytes. It never
  * stages files, writes Git objects/indexes, invokes filters or changes refs. */
-export async function readWorkspaceDiffReceipt(
-  command: WorkspaceReadCommand,
-  entry: JournalEntry | undefined,
-  repoPath: string,
-  options?: PinnedRootOptions,
-): Promise<WorkspaceReadReceipt> {
+export async function readWorkspaceDiffReceipt(command: WorkspaceReadCommand, entry: JournalEntry | undefined,
+  repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
   let root: PinnedWorkspaceRoot | undefined
   try {
     const parsed = workspaceReadCommand.safeParse(command)
@@ -374,7 +374,7 @@ export async function readWorkspaceDiffReceipt(
     const selection = request.kind === 'diff_snapshot' ? request : request.revision.source === 'working'
       ? { kind: 'diff_snapshot' as const, source: 'working' as const }
       : { kind: 'diff_snapshot' as const, source: 'commit' as const, headSha: request.revision.headSha!, baseSha: request.revision.baseSha! }
-    const value = await snapshot(git, root, opened.entry, selection, signal)
+    const value = await snapshot(git, root, identity, opened.target, selection, signal)
     if (Date.parse(expiresAt) <= Date.now()) throw new CodingWorkspaceError('workspace_request_expired')
     const observation = { ok: true as const, identity, revision: value.revision, availability: 'online' as const, observedAt: new Date().toISOString() }
     signal.throwIfAborted()
@@ -411,12 +411,8 @@ export async function readWorkspaceDiffReceipt(
 
 /** Revert preview is a read: it proves the current and base bytes of exactly
  * one file in the same snapshot the client reviewed. It never writes. */
-export async function readWorkspaceRevertPreview(
-  command: WorkspaceReadCommand,
-  entry: JournalEntry | undefined,
-  repoPath: string,
-  options?: PinnedRootOptions,
-): Promise<WorkspaceReadReceipt> {
+export async function readWorkspaceRevertPreview(command: WorkspaceReadCommand, entry: JournalEntry | undefined,
+  repoPath: string, options?: PinnedRootOptions): Promise<WorkspaceReadReceipt> {
   let root: PinnedWorkspaceRoot | undefined
   try {
     const parsed = workspaceReadCommand.safeParse(command)
@@ -426,7 +422,7 @@ export async function readWorkspaceRevertPreview(
     const opened = await openPinnedRoot(parsed.data, entry, options)
     root = opened.root
     const { git, signal } = await guardedGit(repoPath, opened)
-    const value = await snapshot(git, root, opened.entry, { kind: 'diff_snapshot', source: 'working' }, signal)
+    const value = await snapshot(git, root, identity, opened.target, { kind: 'diff_snapshot', source: 'working' }, signal)
     if (value.revision.version !== request.revision.version) throw new CodingWorkspaceError('workspace_version_conflict')
     const file = value.files.find(candidate => candidate.path === request.file.path)
     if (!file || file.fileVersion !== request.file.fileVersion || file.path !== request.file.path

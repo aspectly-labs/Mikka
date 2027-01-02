@@ -36,9 +36,9 @@ export function runWorkspaceFailure(error: unknown) {
   throw error
 }
 
-export const gitEnvelope = z.object({ workspaceId: z.uuid().optional(), repoId: z.uuid() }).passthrough()
-export type RunWorkspaceInput = { request: Request; session: ApiSession; actor: ReviewActor; runId: string; repoId: string
-  input: Record<string, unknown> }
+export const gitEnvelope = z.object({ workspaceId: z.uuid().optional(), repoId: z.uuid(), repositoryKey: z.string().min(1).max(4000).optional() }).passthrough()
+export type RunWorkspaceInput = { request: Request; session: ApiSession; actor: ReviewActor; runId: string; repoId: string;
+  repositoryKey?: string; input: Record<string, unknown> }
 
 export async function workspaceInput<T extends { workspaceId?: string }>(
   request: Request, session: ApiSession, envelope: z.ZodType<T>, limit: number,
@@ -65,7 +65,7 @@ export function runWorkspaceHttp(kind: 'git' | 'diff', work: (context: RunWorksp
       const runId = z.uuid().parse(params.runId)
       const snapshotId = kind === 'diff' && params.snapshotId !== undefined ? z.uuid().parse(params.snapshotId) : undefined
       const { input, actor } = await workspaceInput(request, session, gitEnvelope, bodyBytes)
-      return await work({ request, session, actor, runId, repoId: input.repoId, input }, snapshotId)
+      return await work({ request, session, actor, runId, repoId: input.repoId, repositoryKey: input.repositoryKey, input }, snapshotId)
     } catch (error) {
       if (kind === 'git' && error instanceof WorkspaceGitError) {
         const status = error.code === 'workspace_git_revert_unsupported' || error.code === 'workspace_git_restore_unavailable' ? 422 : 409

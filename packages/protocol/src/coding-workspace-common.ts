@@ -3,6 +3,7 @@ import { z } from 'zod'
 /** Shared by Files, Diff, Git, Terminal and the editor. Paths are never machine roots. */
 export const WORKSPACE_PROTOCOL_VERSION = 1
 export const WORKSPACE_REQUEST_HEADER = 'x-mikka-coding-workspace'
+export const MULTI_REPO_WORKSPACE_HEADER = 'x-mikka-multi-repo-workspace'
 export const WORKSPACE_MAX_FILE_BYTES = 1024 * 1024
 export const WORKSPACE_MAX_RESPONSE_BYTES = 256 * 1024
 export const WORKSPACE_MAX_PATHS = 20_000

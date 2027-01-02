@@ -4,7 +4,7 @@ import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVI
 import { daemonVersions } from '@/lib/daemon-release'
 import { actsAsLocalDevice, deviceMayHaveWork, deviceWork } from '@/lib/device-link'
 import { noteLogOutcome, withRequestLog } from '@/lib/request-log'
-import { WORKSPACE_REQUEST_HEADER } from '@mikka/protocol/coding-workspace'
+import { MULTI_REPO_WORKSPACE_HEADER, WORKSPACE_REQUEST_HEADER } from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-review'
 import { WORKSPACE_GIT_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-git'
 import { pendingWorkspaceReads } from '@/lib/coding-workspace/requests'
@@ -48,7 +48,8 @@ export const GET = withRequestLog('/v1/devices/[deviceId]/commands', withOwnedDe
   const workspaceRequests = request.headers.get(WORKSPACE_REQUEST_HEADER) === '1'
     ? await pendingWorkspaceReads(pool, workspacePool, caller, deviceId, list('skipWorkspaceRequests', 8).filter(id => z.uuid().safeParse(id).success),
       { diff: request.headers.get(WORKSPACE_DIFF_REQUEST_HEADER) === '1',
-        git: request.headers.get(WORKSPACE_GIT_REQUEST_HEADER) === '1' }) : []
+        git: request.headers.get(WORKSPACE_GIT_REQUEST_HEADER) === '1',
+        multiRepo: request.headers.get(MULTI_REPO_WORKSPACE_HEADER) === '1' }) : []
   const releases = knownRelease ? await daemonVersions() : undefined
   let localIdentity: Promise<boolean> | null = null
   const isLocalDevice = () => (localIdentity ??= actsAsLocalDevice(caller, deviceId))

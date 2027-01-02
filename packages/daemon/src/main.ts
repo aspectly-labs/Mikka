@@ -979,6 +979,7 @@ export class Daemon {
   private answerWorkspaceRequests(deviceId: string, requests: WorkspaceReadCommand[]) {
     const answer = this.options.link.answerWorkspaceRead
     if (!answer || this.stopped) return
+    const options = { repositories: { worktrees: this.worktrees, repository: (a: RunAssignment) => this.repository(a) } }
     for (const request of requests) {
       if (this.workspaceReads.has(request.id)) continue
       this.workspaceReads.add(request.id)
@@ -986,15 +987,11 @@ export class Daemon {
         ? Promise.resolve({ result: { ok: false as const, code: 'workspace_limit_exceeded' as const }, files: [] })
         : Promise.resolve().then(() => {
           const entry = this.journal.get(request.identity.runId)
-          if (request.request.kind === 'diff_snapshot' || request.request.kind === 'diff_file') {
-            if (!entry) return { result: { ok: false as const, code: 'workspace_checkout_unavailable' as const }, files: [] }
-            return readWorkspaceDiffReceipt(request, entry, this.repository(entry.assignment).path)
-          }
-          if (request.request.kind.startsWith('git_') || request.request.kind.startsWith('file_')) {
-            if (!entry) return { result: { ok: false as const, code: 'workspace_checkout_unavailable' as const }, files: [] }
-            return handleWorkspaceGitRequest(request, entry, this.repository(entry.assignment).path)
-          }
-          return readWorkspaceReceipt(request, entry)
+          if (request.request.kind === 'diff_snapshot' || request.request.kind === 'diff_file')
+            return readWorkspaceDiffReceipt(request, entry, '', options)
+          if (request.request.kind.startsWith('git_') || request.request.kind.startsWith('file_'))
+            return handleWorkspaceGitRequest(request, entry, '', options)
+          return readWorkspaceReceipt(request, entry, options)
         })
       // Stop commands keep their existing independent path while bounded file
       // IO runs. Neither content nor absolute paths enter the daemon logs.

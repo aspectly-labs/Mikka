@@ -227,6 +227,23 @@ export const workspaceReadCommand = z.strictObject({
 })
 export type WorkspaceReadCommand = z.infer<typeof workspaceReadCommand>
 
+const REPOSITORY_SCOPE_NAMESPACE = Buffer.from('4d696b6b615245708f53636f70654964', 'hex')
+
+/** Deterministic RFC 4122 UUIDv5 scoping an additional admitted repository
+ * within a Run's primary device_repos row without extra DB rows or migrations. */
+export function deriveRepositoryScopeId(primaryRepoId: string, repositoryKey: string): string {
+  const primary = z.uuid().parse(primaryRepoId).toLowerCase()
+  if (!repositoryKey) throw new CodingWorkspaceError('workspace_invalid_request')
+  const digest = createHash('sha1')
+    .update(REPOSITORY_SCOPE_NAMESPACE)
+    .update(`${primary}\0${repositoryKey}`)
+    .digest()
+  digest[6] = (digest[6]! & 0x0f) | 0x50
+  digest[8] = (digest[8]! & 0x3f) | 0x80
+  const hex = digest.subarray(0, 16).toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
 export class CodingWorkspaceError extends Error {
   constructor(readonly code: WorkspaceErrorCode, options?: ErrorOptions) { super(code, options); this.name = 'CodingWorkspaceError' }
 }
