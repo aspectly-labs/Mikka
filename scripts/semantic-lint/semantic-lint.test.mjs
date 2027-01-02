@@ -444,6 +444,144 @@ test('no-direct-tenant-sql negative probes catch comment insertion, indirect nam
   )
 })
 
+test('no-direct-tenant-sql distinguishes SQL sinks and grammar from non-SQL literals, dynamic imports, Drizzle schemas, and non-prod paths', () => {
+  assert.equal(noDirectTenantSqlRule.matchesFile('lib/tenant-data/export-readers.ts'), false)
+  assert.equal(noDirectTenantSqlRule.matchesFile('lib/db/schema.ts'), true)
+  assert.equal(noDirectTenantSqlRule.matchesFile('lib/db/schema/runs.ts'), true)
+
+  // Positive probes: real SQL statements, fragments, SQL sinks, spoofed pgTable, and raw SQL in schema modules MUST fail closed.
+  const mustFlagFiles = {
+    'lib/sql-sink-query.ts': "declare const pool: { query(q: string): Promise<void> }\nexport const run = () => pool.query('List issues')\n",
+    'lib/sql-sink-query-obj.ts': "declare const client: { query(cfg: { text: string }): Promise<void> }\nexport const run = () => client.query({ text: 'List bots' })\n",
+    'lib/sql-sink-tagged.ts': "declare function sql(s: TemplateStringsArray): string\nexport const q = sql`SELECT id FROM agent_runs`\n",
+    'lib/sql-sink-raw.ts': "declare const sql: { raw(s: string): string }\nexport const q = sql.raw('/api/issues')\n",
+    'lib/sql-sink-execute.ts': "declare const db: { execute(q: string): Promise<void> }\nexport const run = () => db.execute('artifacts')\n",
+    'lib/sql-sink-pgstatement.ts': "declare function pgStatement(q: string): string\nexport const q = pgStatement('issues')\n",
+    'lib/sql-sink-bracket-query.ts': "declare const pool: Record<string, (q: string) => Promise<void>>\nexport const run = () => pool['query']('List issues')\n",
+    'lib/sql-sink-bracket-raw.ts': "declare const sql: Record<string, (q: string) => string>\nexport const q = sql['raw']('/api/issues')\n",
+    'lib/sql-sink-bracket-tag.ts': "declare const tx: Record<string, (s: TemplateStringsArray) => string>\nexport const q = tx['sql']`/api/issues`\n",
+    'lib/sql-fragment-from.ts': "export const frag = 'FROM agent_runs WHERE status = $1'\n",
+    'lib/sql-fragment-comma-join.ts': "export const frag = 'FROM workspace_members, issues'\n",
+    'lib/sql-fragment-comma-join-3.ts': "export const frag = 'FROM a, b, issues'\n",
+    'lib/sql-fragment-qualified-col.ts': "export const frag = 'issues.id = $1'\n",
+    'lib/sql-fragment-quoted-col.ts': 'export const frag = \'AND "issues"."userId" = $1\'\n',
+    'lib/sql-fragment-rhs-col.ts': "export const frag = 'AND $1 = issues.id'\n",
+    'lib/sql-fragment-on-col.ts': "export const frag = 'ON r.issue_id = issues.id'\n",
+    'lib/sql-fragment-not-in.ts': "export const frag = 'AND issues.status NOT IN ($1)'\n",
+    'lib/sql-fragment-between.ts': "export const frag = 'AND issues.created_at BETWEEN $1 AND $2'\n",
+    'lib/sql-fragment-select-list.ts': "export const frag = 'issues.id, issues.status'\n",
+    'lib/sql-fragment-coalesce.ts': "export const frag = \"coalesce(issues.title, '')\"\n",
+    'lib/sql-fragment-table-clause.ts': "export const frag = 'TABLE issues'\n",
+    'lib/sql-fragment-using-clause.ts': "export const frag = 'USING issues'\n",
+    'lib/sql-fragment-only-clause.ts': "export const frag = 'ONLY issues'\n",
+    'lib/sql-fragment-copy-quoted.ts': 'export const frag = \'COPY "issues" TO STDOUT\'\n',
+    'lib/sql-fragment-vacuum-quoted.ts': 'export const frag = \'VACUUM "issues"\'\n',
+    'lib/sql-fragment-analyze-quoted.ts': 'export const frag = \'ANALYZE "agent_runs"\'\n',
+    'lib/sql-fragment-explain-paren.ts': "export const frag = 'EXPLAIN (ANALYZE) TABLE issues'\n",
+    'lib/sql-fragment-with-cte.ts': "export const frag = 'WITH c AS ( TABLE issues )'\n",
+    'lib/sql-fragment-cast.ts': "export const frag = 'issues::text'\n",
+    'lib/sql-fragment-public-schema.ts': "export const frag = 'public.issues'\n",
+    'lib/sql-fragment-ddl.ts': "export const frag = 'ALTER TABLE agent_runs ADD COLUMN x int'\n",
+    'lib/sql-fragment-lock.ts': "export const frag = 'LOCK TABLE bots IN SHARE MODE'\n",
+    'lib/sql-fragment-partial-concat.ts': "declare const dynamicWhere: string\nexport const q = 'SELECT * FROM ' + 'agent' + '_runs' + dynamicWhere\n",
+    'lib/sql-quoted-key-probe.ts': "export const map = { 'SELECT * FROM issues': true }\n",
+    'lib/sql-aliased-key-probe.ts': "export const map = { 'issues i': 1 }\n",
+    'lib/sql-public-key-probe.ts': "export const map = { 'public.issues': 1 }\n",
+    'lib/sql-spoofed-pgtable.ts': "declare function pgTable(name: string, cols: object): string\nexport const fake = pgTable('agent_runs', {})\n",
+    'lib/sql-pgtable-in-sink.ts': [
+      "import { pgTable } from 'drizzle-orm/pg-core'",
+      'declare const pool: { query(q: unknown): Promise<void> }',
+      "export const leak = () => pool.query(pgTable('issues', {}))",
+    ].join('\n'),
+    'lib/sql-pgtable-shadow-const.ts': [
+      "import { pgTable } from 'drizzle-orm/pg-core'",
+      'declare function raw(name: string, target: unknown): unknown',
+      'export function leak(pool: unknown) {',
+      '  const pgTable = raw',
+      "  return pgTable('issues', pool)",
+      '}',
+    ].join('\n'),
+    'lib/sql-pgtable-shadow-param.ts': [
+      "import { pgTable } from 'drizzle-orm/pg-core'",
+      "export const leak = ({ pgTable }: { pgTable: (t: string, x: object) => unknown }) => pgTable('issues', {})",
+    ].join('\n'),
+    'lib/sql-pgtable-shadow-var.ts': [
+      "import { pgTable } from 'drizzle-orm/pg-core'",
+      'declare function raw(name: string, target: unknown): unknown',
+      'export function leak(cond: boolean) {',
+      "  const out = pgTable('issues', {})",
+      '  if (cond) { var pgTable = raw }',
+      '  return out',
+      '}',
+    ].join('\n'),
+    'lib/sql-pgtable-shadow-catch.ts': [
+      "import { pgTable } from 'drizzle-orm/pg-core'",
+      'export function leak() {',
+      "  try { throw new Error() } catch (pgTable: any) { return pgTable('issues', {}) }",
+      '}',
+    ].join('\n'),
+    'lib/db/schema/evil.ts': [
+      "import { pgTable, uuid } from 'drizzle-orm/pg-core'",
+      "export const agentRuns = pgTable('agent_runs', { id: uuid('id').primaryKey() })",
+      "export const rawLeak = 'SELECT id FROM agent_runs WHERE id = $1'",
+    ].join('\n'),
+  }
+
+  withTempWorkspace(mustFlagFiles, dir => {
+    for (const relFile of Object.keys(mustFlagFiles)) {
+      const report = runSemanticLint({ root: path.join(dir, relFile), rules: ['no-direct-tenant-sql'], mode: 'error' })
+      assert.ok(report.totalFindings >= 1, `expected >= 1 finding for ${relFile}, got 0`)
+    }
+  })
+
+  // Negative probes: structured non-SQL tokens, dynamic imports, prose outside SQL sinks, Drizzle pgTable schemas, and non-prod test paths MUST pass.
+  const mustPassFiles = {
+    'lib/routes-and-scopes.ts': [
+      "export const routes = ['/api/bots/[botId]/instructions', '/api/v1/bots/{botId}/messages', '/actions/issues/poll', '/search/issues?']",
+      "export const scopes = ['artifacts:read', 'bots:read', 'bots:write']",
+      "export const ids = ['workspace-bots', 'mikka-artifacts', 'all-issues', 'x-mikka-skill-artifacts']",
+      "export type Area = 'artifacts' | 'all-issues' | 'chat_attachments'",
+      "export const handlers = { 'workspace-bots': () => 1, 'issues': 'write', '/api/v1/bots/{botId}/messages': true, 'bots:read': true, 'issues.getIssue': true }",
+      "export const check = (event: string, err: unknown) => {",
+      "  if (err && typeof err === 'object' && 'issues' in err) return true",
+      "  if (event === 'issues') return true",
+      "  switch (event) { case 'issues': return true; default: return false }",
+      '}',
+      "export const dynamicImport = () => Promise.all([import('@/lib/artifacts/store'), import('./thread-bots')])",
+      'export const tool = {',
+      "  title: 'List issues',",
+      "  description: 'List the person\\'s Mikka issues, most recently updated first.',",
+      '}',
+      "export const err = new Error('transferBots needs explicit bots for a null owner')",
+    ].join('\n'),
+    'lib/db/schema.ts': [
+      "import { pgTable, uuid } from 'drizzle-orm/pg-core'",
+      "export const agentRuns = pgTable('agent_runs', { id: uuid('id').primaryKey() })",
+      "export const issues = pgTable('issues', { id: uuid('id').primaryKey() })",
+    ].join('\n'),
+    'lib/db/schema/runs.ts': [
+      "import { pgTable as defineTable, uuid } from 'drizzle-orm/pg-core'",
+      "export const agentRuns = defineTable('agent_runs', { id: uuid('id').primaryKey() })",
+    ].join('\n'),
+    'lib/tenant-data/export-readers.ts': "export const q = 'SELECT id FROM agent_runs WHERE id = $1'\n",
+    'tests/helpers/fixture.ts': "export const q = 'SELECT id FROM agent_runs'\n",
+    'apps/desktop/test/fixture.mjs': "export const q = 'SELECT id FROM bots'\n",
+    'packages/daemon/test/fixture.ts': "export const q = 'SELECT id FROM issues'\n",
+    'lib/feature.spec.ts': "export const q = 'SELECT id FROM artifacts'\n",
+    'lib/feature.integration.ts': "export const q = 'SELECT id FROM run_messages'\n",
+    'lib/feature.db-cases.ts': "export const q = 'SELECT id FROM chat_attachments'\n",
+  }
+
+  withTempWorkspace(mustPassFiles, dir => {
+    const report = runSemanticLint({ root: dir, rules: ['no-direct-tenant-sql'], mode: 'error' })
+    assert.equal(
+      report.totalFindings,
+      0,
+      `expected 0 findings for non-SQL/schema/test probes, got:\n${JSON.stringify(report.findings, null, 2)}`,
+    )
+  })
+})
+
 test('per-rule allowlists, excluded directories, TSX files, and mixed unit/stub tests behave accurately', () => {
   withTempWorkspace(
     {
