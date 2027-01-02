@@ -6,6 +6,7 @@ import { GITHUB_REDELIVERY_ORIGIN } from '@/lib/env/hosts'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
 import { requestBudgetSignal } from '@/lib/request-budget'
 import { boundedJson } from '@mikka/protocol/bounded-json'
+import { drainResponseBody } from '../primitives/cleanup'
 
 // GitHub's side of the hourly suggestions backfill. Mikka's GitHub App keeps a
 // log of every webhook delivery it sent (three days). Deliveries that did not
@@ -110,7 +111,7 @@ async function redeliverThroughBroker(fetcher: typeof fetch, deadline: number): 
   } catch (cause) {
     if (cause instanceof CloudServiceError) throw cause
     throw new CloudServiceError('cloud_unavailable', 'protocol', cause)
-  } finally { await response.body?.cancel().catch(() => {}) }
+  } finally { await drainResponseBody(response, 'suggestions.githubRedelivery.cancelBody') }
 }
 
 /**

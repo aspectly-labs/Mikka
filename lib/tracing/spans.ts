@@ -7,6 +7,7 @@ import { basePath } from '@mikka/protocol/app-paths'
 import { routeScope, workflowStepRoute } from './labels'
 import { statementId, statementOperation } from './sanitize'
 import { captureTraceContext, traceAttributes } from './context'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 
 // What each span says about where it came from (docs/operations/tracing.md):
 // `mikka.route`, the grouping key, and `mikka.client_kind`, who called.
@@ -93,7 +94,7 @@ export class RouteAttributesProcessor implements SpanProcessor {
 
   private subscribe(name: string, work: (message: unknown) => void): void {
     const receive = (message: unknown) => {
-      try { work(message) } catch { /* tracing diagnostics never change or break the request */ }
+      try { work(message) } catch (error) { publishDiagnosticError('tracing.spans.subscriber', error, { channel: name }) }
     }
     channel(name).subscribe(receive)
     this.subscriptions.push({ name, receive })
@@ -126,7 +127,9 @@ export class RouteAttributesProcessor implements SpanProcessor {
         const version = text(own['mikka.app.version']) ?? text(parent?.['mikka.app.version'])
         if (version) span.setAttribute('mikka.app.version', version)
       }
-    } catch { /* attributes never break a request */ }
+    } catch (error) {
+      publishDiagnosticError('tracing.spans.onStart', error)
+    }
   }
   onEnd(_span: ReadableSpan): void {}
   forceFlush(): Promise<void> { return Promise.resolve() }
@@ -170,5 +173,7 @@ export function pgResponseHook(span: ApiSpan, { data }: PgResponseHookInformatio
     const command = results.at(-1)?.command
     if (command) span.setAttribute('db.operation', command)
     span.setAttribute('mikka.db.response_bytes_approx', bytes)
-  } catch { /* sizing never breaks a query */ }
+  } catch (error) {
+    publishDiagnosticError('tracing.spans.dbSize', error)
+  }
 }

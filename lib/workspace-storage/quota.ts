@@ -2,6 +2,7 @@ import 'server-only'
 import { WorkspaceStorageError } from './error'
 import type { Pool, PoolClient } from 'pg'
 import type { StoragePolicy } from '@/lib/billing/resource-plan'
+import { rollbackQuietly } from '../primitives/cleanup'
 
 export { readStoragePolicy } from './policy'
 
@@ -23,7 +24,7 @@ export async function storageTransaction<T>(database: Pick<Pool, 'connect'>, wor
     await client.query('COMMIT')
     return value
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
+    await rollbackQuietly(client, 'workspace-storage.quota.rollback')
     throw error
   } finally {
     client.release()

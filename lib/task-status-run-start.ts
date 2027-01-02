@@ -4,6 +4,7 @@ import { afterDatabaseCommit } from '@/lib/db/commit-effects'
 import { issueListChanged } from '@/lib/live/lists'
 import { advanceIssueStatus } from '@/lib/task-status-advance'
 import { readStartedTaskRun, type TaskRunScope } from '@/lib/tenant-data/factory-progress'
+import { safeErrorSummary } from './primitives/cleanup'
 
 /** 进行中 for the task of a run that has started (lib/task-status-advance.ts); true when the task moved. */
 export async function advanceTaskForStartedRun(database: Pick<PoolClient, 'query'>, claim: TaskRunScope): Promise<string | null> {
@@ -27,7 +28,9 @@ export function advanceTaskAfterRunStart(executor: object, claim: TaskRunScope) 
           const moved = await advanceTaskForStartedRun(pool, claim)
           if (moved) await issueListChanged(pool, moved)
         })
-      } catch (error) { console.error('task status advance failed', error instanceof Error ? error.name : 'unknown') }
+      } catch (error) { console.error('task status advance failed', safeErrorSummary(error)) }
     })
-  } catch { /* no commit tracking on this executor */ }
+  } catch (error) {
+    console.warn('[task-status] Commit hook registration skipped on unobserved executor', safeErrorSummary(error))
+  }
 }

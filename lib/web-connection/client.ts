@@ -2,6 +2,9 @@ import { canonicalWebServer } from './policy'
 import { probeWebServer, type WebFetch, type WebServer, type WebServerProbe } from './discovery'
 import type { DesktopSession } from '../desktop-rpc/wire'
 import { selectedWorkspaceId, WORKSPACE_SELECTION_HEADER } from '../workspace-selection'
+import { safeErrorSummary } from '../primitives/cleanup'
+import { readJsonBodyResult } from '../primitives/http-body'
+import { parseJsonResult } from '../primitives/json'
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 export type WebServerAccount = DesktopSession & { server: string }
@@ -18,8 +21,32 @@ const validSessionToken = (value: unknown): value is string => typeof value === 
 const validText = (value: unknown, max = 200): value is string => typeof value === 'string' && value.length > 0 && value.length <= max
 const workspaceActions = new Set(['workspace.switchWorkspace', 'workspace.createWorkspace', 'workspace.acceptWorkspaceInvitation'])
 async function selectsWorkspace(request: Request) {
-  try { return workspaceActions.has((await request.clone().json())?.action) }
-  catch { return false } // The RPC handler owns malformed-body rejection.
+  const parsed = await readJsonBodyResult(request.clone())
+  if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') return false
+  const action = (parsed.value as { action?: unknown }).action
+  return typeof action === 'string' && workspaceActions.has(action)
+}
+
+function readStorageJson(storage: StorageLike | undefined, key: string): unknown {
+  let raw: string | null = null
+  try {
+    raw = storage?.getItem(key) ?? null
+  } catch (error) {
+    console.warn('[web-connection] storage read failed', { key, ...safeErrorSummary(error) })
+    return null
+  }
+  if (!raw) return null
+  const parsed = parseJsonResult(raw)
+  return parsed.ok ? parsed.value : null
+}
+
+function writeStorageItem(storage: StorageLike | undefined, key: string, value: string | null): void {
+  try {
+    if (value === null) storage?.removeItem(key)
+    else storage?.setItem(key, value)
+  } catch (error) {
+    console.warn('[web-connection] storage write failed', { key, ...safeErrorSummary(error) })
+  }
 }
 
 export class WebConnectionError extends Error {
@@ -56,40 +83,44 @@ export class WebServerDirectory {
   private now() { return (this.options.now ?? Date.now)() }
   private key(server: string, userId: string) { return JSON.stringify([server, userId]) }
   private restore() {
-    try {
-      const saved = JSON.parse(this.options.storage?.getItem(directoryKey) ?? 'null')
-      if (saved?.version === 1 && Array.isArray(saved.servers)) for (const server of saved.servers.slice(0, 20)) {
+    const saved = readStorageJson(this.options.storage, directoryKey) as { version?: unknown; servers?: unknown } | null
+    if (saved?.version === 1 && Array.isArray(saved.servers)) {
+      for (const server of saved.servers.slice(0, 20)) {
         if (validText(server?.url, 2048) && canonicalWebServer(server.url) === server.url && server.url !== this.app.href.replace(/\/$/, '') && validText(server.name) && validText(server.version) && ['cloud', 'community'].includes(server.edition)
           && server.signIn && ['email', 'google', 'github'].every(key => typeof server.signIn[key] === 'boolean')) this.servers.set(server.url, server)
       }
-    } catch { /* A broken public directory cannot authorize a server. */ }
-    try {
-      const sessions = JSON.parse(this.options.sessionStorage?.getItem(sessionKey) ?? 'null')
-      if (sessions?.version !== 1) return
-      if (Array.isArray(sessions.credentials)) for (const credential of sessions.credentials.slice(0, 20)) {
+    }
+    const sessions = readStorageJson(this.options.sessionStorage, sessionKey) as { version?: unknown; credentials?: unknown; active?: unknown; expiredServer?: unknown } | null
+    if (sessions?.version !== 1) return
+    if (Array.isArray(sessions.credentials)) {
+      for (const credential of sessions.credentials.slice(0, 20)) {
         if (!this.validCredential(credential)) continue
         this.credentials.set(this.key(credential.server, credential.user.id), credential)
       }
-      if (typeof sessions.active === 'string' && this.credentials.has(sessions.active)) {
-        this.activeId = sessions.active
-      } else {
-        // A disconnect in this or another tab may have removed the directory
-        // entry. Preserve the selected installation as a signed-out pin only.
-        const active = typeof sessions.active === 'string' ? JSON.parse(sessions.active) : null
-        const selected = canonicalWebServer(Array.isArray(active) ? active[0] : sessions.expiredServer)
-        if (selected && selected !== this.app.href.replace(/\/$/, '')) this.expiredServer = selected
-      }
-    } catch { /* Malformed session storage cannot invent authority. */ }
+    }
+    if (typeof sessions.active === 'string' && this.credentials.has(sessions.active)) {
+      this.activeId = sessions.active
+    } else {
+      // A disconnect in this or another tab may have removed the directory
+      // entry. Preserve the selected installation as a signed-out pin only.
+      const parsedActive = typeof sessions.active === 'string' ? parseJsonResult(sessions.active) : null
+      const active = parsedActive?.ok ? parsedActive.value : null
+      const selected = canonicalWebServer(Array.isArray(active) ? active[0] : sessions.expiredServer)
+      if (selected && selected !== this.app.href.replace(/\/$/, '')) this.expiredServer = selected
+    }
   }
   private persist() {
-    try { this.options.storage?.setItem(directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()] })) } catch { /* Memory remains usable when storage is unavailable. */ }
+    writeStorageItem(this.options.storage, directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()] }))
     this.persistSession()
   }
   private persistSession() {
-    try {
-      if (this.credentials.size || this.expiredServer) this.options.sessionStorage?.setItem(sessionKey, JSON.stringify({ version: 1, credentials: [...this.credentials.values()], active: this.activeId, expiredServer: this.expiredServer }))
-      else this.options.sessionStorage?.removeItem(sessionKey)
-    } catch { /* Credentials never fall back to persistent directory storage. */ }
+    writeStorageItem(
+      this.options.sessionStorage,
+      sessionKey,
+      this.credentials.size || this.expiredServer
+        ? JSON.stringify({ version: 1, credentials: [...this.credentials.values()], active: this.activeId, expiredServer: this.expiredServer })
+        : null,
+    )
   }
   private validCredential(value: unknown, pendingServer?: string): value is Credential {
     if (!value || typeof value !== 'object') return false

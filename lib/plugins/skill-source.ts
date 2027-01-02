@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { abortable } from '@/lib/search/url-policy'
 import { skillName } from './skill-metadata'
 import { installSkillSchema, PluginError, type SkillContent } from './contracts'
+import { bestEffortCleanup } from '../primitives/cleanup'
 
 async function boundedText(response: Response, signal: AbortSignal, max: number) {
   if (!response.ok || !response.body) throw new PluginError('skillSourceUnavailable', 502)
@@ -16,7 +17,7 @@ async function boundedText(response: Response, signal: AbortSignal, max: number)
       if (bytes > max) throw new PluginError('skillSourceTooLarge', 422)
       chunks.push(part.value)
     }
-  } finally { void reader.cancel().catch(() => {}) }
+  } finally { void bestEffortCleanup('plugins.skill-source.cancelReader', () => reader.cancel()) }
 }
 
 /** Install Markdown only from a fixed GitHub commit. Never runs a package manager,

@@ -1,4 +1,6 @@
 import type { McpServer, ServerContext, StandardSchemaWithJSON, ToolCallback } from '@modelcontextprotocol/server'
+import { joinSettlement } from '../primitives/cleanup'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 
 type ToolConfig = Parameters<McpServer['registerTool']>[1]
 
@@ -11,7 +13,7 @@ function retained<Args extends [unknown, ServerContext], Result>(callback: (...a
     // closed. Never begin a new side effect or attach after work at that point.
     args[1].mcpReq.signal.throwIfAborted()
     const result = callback(...args)
-    retain(Promise.resolve(result).then(() => undefined, () => undefined))
+    retain(joinSettlement(result, error => publishDiagnosticError('mcp.toolLifetime.retained', error)))
     return result
   }
 }

@@ -7,6 +7,7 @@ import type { CredentialScope } from './subscription-worker-client'
 import { runMayUseCredentialSql } from './personal-policy'
 import { quotaDisplayKey } from './subscription-quota'
 import { stableIdentity } from './stable-identity'
+import { rollbackQuietly } from './primitives/cleanup'
 
 export interface ConnectionRow { id: string; ownerId: string; workspaceId: string; provider: 'codex' | 'claude'; state: string; epoch: string; quota: unknown; accountLabel?: string | null; paused?: boolean; modelCatalog?: SubscriptionModelCatalogue | null; removedAt?: Date | null }
 export class SubscriptionRepository {
@@ -29,7 +30,7 @@ export class SubscriptionRepository {
       await client.query('commit')
       return { connectionId, created: !rows[0] }
     } catch (error) {
-      await client.query('rollback').catch(() => undefined)
+      await rollbackQuietly(client, 'subscription.repository.rollback')
       throw error
     } finally { client.release() }
   }

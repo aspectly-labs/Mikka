@@ -6,6 +6,7 @@ import type { SubscriptionUse } from '@mikka/protocol/subscription'
 import { decodeHostedCallId, hostedCallId } from '@mikka/protocol/hosted-call-id'
 import { stepIdentity } from './model-call-timing'
 import { captureTraceContext } from './tracing/context'
+import { parseJsonResult } from './primitives/json'
 
 const TICKET_VALIDITY_MS = 60_000
 export const SUBSCRIPTION_CHAT_MAX_BYTES = 1_048_576
@@ -45,10 +46,12 @@ export function verifySubscriptionChat(input: ChatEnvelope, now = Date.now()) {
   if (!bytes || !mac || extra !== undefined || !/^[\w-]+$/.test(bytes) || !/^[\w-]{43}$/.test(mac)) return null
   const actual = Buffer.from(mac, 'base64url')
   if (actual.length !== 32 || !timingSafeEqual(actual, signature(key, bytes))) return null
-  try {
-    const intent = intentSchema.parse(JSON.parse(Buffer.from(bytes, 'base64url').toString('utf8')))
-    if (!decodeHostedCallId(intent.callId) || intent.expires < now || intent.expires > now + TICKET_VALIDITY_MS
-      || intent.model !== input.model || intent.digest !== digest(input.payload)) return null
-    return intent
-  } catch { return null }
+  const json = parseJsonResult(Buffer.from(bytes, 'base64url').toString('utf8'))
+  if (!json.ok) return null
+  const parsed = intentSchema.safeParse(json.value)
+  if (!parsed.success) return null
+  const intent = parsed.data
+  if (!decodeHostedCallId(intent.callId) || intent.expires < now || intent.expires > now + TICKET_VALIDITY_MS
+    || intent.model !== input.model || intent.digest !== digest(input.payload)) return null
+  return intent
 }
