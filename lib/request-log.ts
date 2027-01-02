@@ -4,6 +4,7 @@ import { channel } from 'node:diagnostics_channel'
 import { context, SpanStatusCode, trace } from '@opentelemetry/api'
 import { withNativeSessionCache } from './desktop-rpc/session-cache-context.ts'
 import { envValue } from './env/runtime.mjs'
+import { safeErrorSummary } from './primitives/cleanup.ts'
 
 // Start and completion JSON lines per API request, written to stdout so Vercel Runtime Logs
 // (free on every plan) can search it. Only safe fields: never headers,
@@ -33,18 +34,29 @@ if (diagnosticReaders instanceof Set) diagnosticReaders.add(() => {
 const requestClientChannel = channel('mikka.request.client')
 const requestErrorChannel = channel('mikka.request.error')
 const requestMetadataChannel = channel('mikka.request.metadata')
+const requestLogFailureChannel = channel('mikka.request.log_failure')
 
 function publishChannel(target: ReturnType<typeof channel>, payload: unknown) {
   if (!target.hasSubscribers) return
   try {
     target.publish(payload)
-  } catch { /* boundary-fallback: diagnostics_channel subscriber failure must never disrupt API request handling */ }
+  } catch (error) {
+    requestLogFailureChannel.publish({
+      stage: 'diagnostics_subscriber',
+      channel: target.name,
+      ...safeErrorSummary(error),
+    })
+  }
 }
 
 function writeLogLine(sink: LogSink, payload: Record<string, unknown>, level: RequestLogEntry['level']) {
   try {
     sink(JSON.stringify(payload), level)
-  } catch { /* boundary-fallback: log sink or stdout failure must never break API responses */ }
+  } catch {
+    if (requestLogFailureChannel.hasSubscribers) {
+      requestLogFailureChannel.publish({ stage: 'write_log_line', level })
+    }
+  }
 }
 
 /** Attribution only, never authentication. Ignore headers on machine-only routes. */

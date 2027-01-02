@@ -8,6 +8,7 @@ import type { AgentExecution } from '@/lib/agent-kit/store'
 import type { RunModel } from '@/lib/computer/run-model'
 import { issueForUser } from '@/lib/issue-access'
 import type { RunOrigin, RunOriginRef } from '@/lib/run-origin'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 export type LocalDispatchInput = {
   issueId: string
@@ -84,8 +85,15 @@ export async function factoryRunModel(
   const workspaceId = task?.workspaceId
   if (!workspaceId || task?.ownershipState !== 'bound') throw new ActionFailureError('runModelMissing')
   if (botId) {
-    // boundary-fallback: inaccessible or deleted bot maps to null so the workspace mismatch fails closed below
-    const botWorkspaceId = await (await import('@/lib/execution-settings')).executionWorkspace(userId, botId).catch(() => null)
+    let botWorkspaceId: string | null = null
+    try {
+      botWorkspaceId = await (await import('@/lib/execution-settings')).executionWorkspace(userId, botId)
+    } catch (error) {
+      console.warn('[agent-runs-dispatch] Bot execution workspace lookup failed; failing closed', {
+        botId,
+        ...safeErrorSummary(error),
+      })
+    }
     if (botWorkspaceId !== workspaceId) throw new ActionFailureError('runInvalid', { reason: 'botUnavailable' })
   }
   const { target, agentProfile, selectionMode } = await (await import('@/lib/factory/agent-profile')).resolveAgentProfileDispatch(pool,

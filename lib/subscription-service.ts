@@ -22,7 +22,9 @@ import { ownerSettingsChanged } from './live/lists'
 import { measureSubscriptionNative } from './subscription-native-timing'
 import { approvedSubscriptionPolicyFields, claudeFastSupport, codexDaybreakSupport, codexPrioritySupport, codexUltrafastSupport, subscriptionModelRequestPolicySchema, subscriptionWebSearchSupported } from './subscription-service-tier'
 import type { SubscriptionCatalogueModel, SubscriptionModelRequestPolicy, SubscriptionPrioritySupport } from './subscription-service-tier'
+import { channel } from 'node:diagnostics_channel'
 import { daybreakTierFromProgram } from './model-capabilities'
+const subscriptionLogFailureChannel = channel('mikka:subscription:log-emit-failed')
 
 // Matches modelRequestMaxBytes in the Go worker. The conversation's 100k
 // compaction estimate excludes the system prompt and tool schemas.
@@ -430,7 +432,7 @@ async function writeSubscriptionLog(level: 'info' | 'warn', build: (identity: Aw
   try {
     const line = JSON.stringify({ level, ...build(await stepIdentity()) })
     if (level === 'info') console.info(line); else console.warn(line)
-  } catch { /* boundary-fallback: stdout/console diagnostic logging failure must never alter authorization or model refusal */ }
+  } catch { subscriptionLogFailureChannel.publish({ event: 'subscription_log_emit_failed', level }) }
 }
 
 const nullableIdentity = (identity: Awaited<ReturnType<typeof stepIdentity>>) =>

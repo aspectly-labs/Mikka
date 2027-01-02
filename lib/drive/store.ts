@@ -12,6 +12,7 @@ import {
   type DriveWrite,
 } from './contract'
 import { createUlidFactory } from './ulid'
+import { rollbackQuietly } from '../primitives/cleanup'
 
 /**
  * Drive's write path: a compare-and-swap on the tree digest (ALE-33).
@@ -117,9 +118,7 @@ async function withTransaction<T>(database: Database, run: (client: PoolClient) 
     await client.query('COMMIT')
     return result
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {
-      // boundary-fallback: preserve original transaction error if PostgreSQL rollback fails on a dropped connection
-    })
+    await rollbackQuietly(client, 'drive.store.rollback')
     throw error
   } finally { client.release() }
 }

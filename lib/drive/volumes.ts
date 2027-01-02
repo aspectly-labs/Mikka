@@ -9,6 +9,7 @@ import {
 } from './contract'
 import { createUlidFactory } from './ulid'
 import type { DriveVolumeLocation } from './location'
+import { rollbackQuietly } from '../primitives/cleanup'
 
 /**
  * Creating and reading a volume: the container the CAS writes into.
@@ -103,9 +104,7 @@ export async function createDriveVolume(
         [versionId, id, actor.ownerId, digest, actor.authorName])
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {
-        // boundary-fallback: preserve original insert error if PostgreSQL rollback fails on a dropped connection
-      })
+      await rollbackQuietly(client, 'drive.volumes.createRollback')
       // Another volume of this scope already holds the name.
       if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: string }).code === '23505')
         throw new DriveVolumeError('drive_volume_exists', 409, { cause: error })
@@ -287,9 +286,7 @@ async function withDriveArchive<T>(
     await client.query('COMMIT')
     return value
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {
-      // boundary-fallback: preserve original archive transaction error if PostgreSQL rollback fails on a dropped connection
-    })
+    await rollbackQuietly(client, 'drive.volumes.archiveRollback')
     throw error
   } finally { client.release() }
 }

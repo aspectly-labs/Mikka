@@ -1,4 +1,5 @@
 import { ACCEPTANCE_REPLAY_MARKER } from './analytics-policy.ts'
+import { safeErrorSummary } from './primitives/cleanup.ts'
 
 /** An owned document may explicitly admit automation during bounded acceptance.
  * This qualifies initialization only; closing the context ends the SDK instance. */
@@ -7,8 +8,8 @@ export function acceptanceReplayOptIn(target: object, now = Date.now()): boolean
     const deadline = Object.getOwnPropertyDescriptor(target, ACCEPTANCE_REPLAY_MARKER)?.value
     return typeof deadline === 'number' && Number.isSafeInteger(deadline)
       && deadline > now && deadline <= now + 600_000
-  } catch {
-    // boundary-fallback: host window/Proxy getOwnPropertyDescriptor errors fail closed as not opted in
+  } catch (error) {
+    console.warn('[replay-readiness] Opt-in marker check failed', safeErrorSummary(error))
     return false
   }
 }
@@ -41,7 +42,9 @@ export function installReplayReadiness(target: object, now: () => number = Date.
     try {
       const value = client?.sessionRecordingStarted()
       if (typeof value === 'boolean') recordingStarted = value
-    } catch { /* boundary-fallback: external PostHog SDK sessionRecordingStarted errors degrade to null without disclosing error text */ }
+    } catch (error) {
+      console.warn('[replay-readiness] sessionRecordingStarted failed', safeErrorSummary(error))
+    }
     const snapshotObserved = sessionId !== null && snapshotSessionId === sessionId
     return Object.freeze({ version: 1, sdkLoaded: client !== null, sessionId, recordingStarted,
       snapshotObserved, sessionObservedAt, snapshotObservedAt: snapshotObserved ? snapshotObservedAt : null,
@@ -49,7 +52,9 @@ export function installReplayReadiness(target: object, now: () => number = Date.
   }
   const observer: ReplayObserver = Object.freeze({
     bind(next: ReplayClient) {
-      try { unsubscribe?.() } catch { /* boundary-fallback: previous PostHog SDK unsubscribe failure during rebind must not block new SDK initialization */ }
+      try { unsubscribe?.() } catch (error) {
+        console.warn('[replay-readiness] Unsubscribe during rebind failed', safeErrorSummary(error))
+      }
       unsubscribe = undefined
       client = next
       sessionId = null; sessionObservedAt = null
@@ -77,8 +82,14 @@ export function installReplayReadiness(target: object, now: () => number = Date.
     },
   })
   // Configurable permits HMR; only the reader is public, never the SDK or observer.
-  try { Object.defineProperty(target, '__mikkaReplayReadiness', { value: read, configurable: true }) }
-  catch { /* boundary-fallback: non-extensible or frozen browser window degrades gracefully so PostHog capture continues */ }
+  try {
+    const existingProp = Object.getOwnPropertyDescriptor(target, '__mikkaReplayReadiness')
+    if (existingProp ? existingProp.configurable : Object.isExtensible(target)) {
+      Object.defineProperty(target, '__mikkaReplayReadiness', { value: read, configurable: true })
+    }
+  } catch (error) {
+    console.warn('[replay-readiness] Failed to attach readiness reader', safeErrorSummary(error))
+  }
   observers.set(target, observer)
   return observer
 }
