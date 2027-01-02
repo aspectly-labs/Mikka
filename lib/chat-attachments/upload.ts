@@ -12,6 +12,7 @@ import {
 import { pool } from '@/lib/db'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { workspaceListChanged } from '@/lib/live/lists'
+import { readThreadScope } from '@/lib/threads/thread-context'
 import { lockWorkspaceStorage, readStoragePolicy, reserveWorkspaceUpload, storageTransaction } from '@/lib/workspace-storage/quota'
 import {
   binaryChatFileMediaType,
@@ -51,9 +52,8 @@ export async function beginChatFile(
   if (input.foremanDraft) {
     if (scope.kind !== 'bot') throw new ChatFileError('notFound')
     if (input.foremanDraft.threadId) {
-      const current = await pool.query(`SELECT 1 FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3
-        AND bot_id=$4 AND kind='work' AND archived_at IS NULL`, [input.foremanDraft.threadId, userId, workspaceId, scope.id])
-      if (!current.rowCount) throw new ChatFileError('notFound')
+      const thread = await readThreadScope(pool, { ownerId: userId, workspaceId }, input.foremanDraft.threadId)
+      if (!thread || thread.botId !== scope.id || thread.kind !== 'work') throw new ChatFileError('notFound')
     }
   }
   const name =

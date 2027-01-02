@@ -12,7 +12,7 @@ const selection = z.union([workspaceContextSelection.options[0], workspaceContex
 export const mentionCommand = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('create'), repoId: z.uuid(), workspaceId: z.uuid().optional(), selection }),
   z.strictObject({ action: z.literal('resolve'), repoId: z.uuid(), workspaceId: z.uuid().optional(), ids: z.array(z.uuid()).min(1).max(5) }),
-  z.strictObject({ action: z.literal('submit'), repoId: z.uuid(), workspaceId: z.uuid().optional(), ids: z.array(z.uuid()).min(1).max(5),
+  z.strictObject({ action: z.literal('submit'), delivery: z.literal('steer').optional(), repoId: z.uuid(), workspaceId: z.uuid().optional(), ids: z.array(z.uuid()).min(1).max(5),
     text: z.string().max(10_000).regex(/\S/), requestId: z.uuid() }),
 ])
 

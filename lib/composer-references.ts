@@ -8,7 +8,7 @@ import { splitCitations } from './coordinator/citation-parts'
  * `messageReferences` derives the issue's `references: [{type, id, offset}]`
  * from that text; nothing stores a second copy that could drift from it.
  */
-type ReferenceType = 'task' | 'thread' | 'chat' | 'pr'
+type ReferenceType = 'task' | 'thread' | 'chat' | 'bot' | 'pr'
 export type MessageReference = { type: ReferenceType; id: string; offset: number; length: number }
 
 const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/
@@ -20,10 +20,8 @@ export function messageReferences(text: string): MessageReference[] {
   for (const part of splitCitations(text, true)) {
     if (part.type === 'text') { offset += part.text.length; continue }
     if (part.type === 'chat' || part.type === 'bot') {
-      if (part.type === 'bot') { offset += 8 + part.id.length; continue }
-      // `[[chat:` + id + `]]`, as the pattern matched it.
-      const length = 9 + part.id.length
-      references.push({ type: 'chat', id: part.id, offset, length })
+      const length = 5 + part.type.length + part.id.length
+      references.push({ type: part.type, id: part.id, offset, length })
       offset += length
       continue
     }

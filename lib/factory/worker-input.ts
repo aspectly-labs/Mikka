@@ -112,9 +112,9 @@ export async function freezeFactoryInput(tx: Query, task: FactoryTask, run: Work
 /** A new native session needs the assigned role. A resumed one already
  * has it and receives only the current message and its own optional brief. */
 export async function freezeDirectInput(tx: Query, userId: string, workspaceId: string,
-  run: WorkerPrompt & { id: string; prompt: string }, brief?: string, scheduleEvidence?: string) {
+  run: WorkerPrompt & { id: string; prompt: string }, brief?: string, scheduleEvidence?: string, ownerMessage?: string) {
   const inputContext = workerRoleInstructions(run.agentDefinition)
-  const followUpContext: RunInputBlock[] = []
+  const followUpContext = ownerMessage ? await ownerReferences(userId, workspaceId, ownerMessage) : []
   if (brief) followUpContext.push({ kind: 'brief', text: maskFactoryNote(brief) })
   if (scheduleEvidence?.trim()) {
     followUpContext.push(

@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "contract": "Shrink-only historical architecture-debt ledger for issue #3484. Every entry is a pre-existing cross-package implementation import or cyclic edge recorded at the 2026-12-05 baseline; new files, new specs, new importer/target pairs, count increases, and new cycles fail. Remove entries in the same PR that removes the debt; this ledger is not a permanent exemption.",
-  "remediationIssue": "https://github.com/aspectly-labs/Mikka/issues/3484#issuecomment-7443656967",
-  "relativePackageBoundary": [],
-  "forbiddenDependencyDirection": [],
-  "cyclicPackageEdges": []
-}

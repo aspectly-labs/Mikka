@@ -495,7 +495,7 @@ test('host settlement receipts preserve product publication across native RPC re
       await assert.rejects(retry(new Headers(empty)), opened)
       assert.deepEqual(seen, [{cookie:'current=session', origin:'https://app.test'}, crossSite, empty])
     })
-    await t.test('user retry forwards current credentials, full original task payload and canonical request identity',async()=>{
+    await t.test('user retry preserves credentials, task payload and request identity across a same-Bot Thread reply',async()=>{
       const {retryEveTurn,eveRetrySubmission}=await import('./retry')
       const {loadEveRetrySource,eveTaskRequestSource,latestEveRetryPosition}=await import('./retry-source')
       const {projectTurnState,projectEveTurn}=await import('./projection')
@@ -520,6 +520,10 @@ test('host settlement receipts preserve product publication across native RPC re
       await projectTurnState(scope,sessionId,'turn_retry',true)
       await finishEveTurn(scope,{sessionId,turnId:'turn_retry',outcome:'failed',messages:projectEveTurn(view,sessionId,'turn_retry','failed')})
       const position=Number((await pool.query('SELECT position FROM coordinator_messages WHERE "userId"=$1 AND message#>>\'{mikkaUserEvent,id}\'=$2',[ownerId,first.eventId])).rows[0].position)
+      const {submitThreadOnce}=await import('../thread-submission')
+      const runId=randomUUID()
+      await submitThreadOnce(pool,{userId:ownerId,botId,issueId:null,requestId:randomUUID(),rootRunId:runId,
+        requestedRunId:runId,previousRunId:runId,mode:'message',text:'Follow up in the Thread'},async()=>({runId,continued:false}))
       const source=await loadEveRetrySource(scope,position);assert.ok(source)
       assert.deepEqual(await latestEveRetryPosition(scope),{position,sessionId,turnId:'turn_retry'})
       assert.equal(await latestEveRetryPosition({...scope,workspaceId:randomUUID()}),undefined)

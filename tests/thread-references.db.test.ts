@@ -59,7 +59,7 @@ test('mention pages, durable references and run reads respect the viewer and wor
     const threadId = randomUUID()
     await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,$3,$4)', [threadId, workspace, owner, issue])
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, run])
-    assert.deepEqual(await search('thread', 'checkout'), [[run, 'Checkout']])
+    assert.deepEqual(await search('thread', 'checkout'), [[threadId, 'Checkout']])
     const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
     const { getRun } = await import('../workflows/coordinator/steps')
     const host = await coordinatorBot(owner, workspace)
