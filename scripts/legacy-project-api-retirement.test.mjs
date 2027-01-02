@@ -95,7 +95,8 @@ test('Wave 2 unified Warp Factory execution entrypoints declare Stripe defineRou
     ['lib/coordinator/group-factory.ts', 'buildFactoryExecutionEnvelope'],
     ['lib/schedules/runtime.ts', 'buildFactoryExecutionEnvelope'],
     ['lib/cloud-computer/route.ts', 'buildWebSubagentExecutionEnvelope'],
-    ['lib/factory/store.ts', 'enforceSourceFactoryExecution'],
+    ['lib/factory/store.ts', 'routeFactoryTask'],
+    ['lib/factory/store-recovery.ts', 'enforceSourceFactoryExecution'],
     ['lib/cloud-computer/route.ts', 'createWithReceipt'],
   ]) {
     const source = readFileSync(join(ROOT, file), 'utf8')
