@@ -9,8 +9,7 @@ export interface CoordinatorEventInput {
    * The bot whose chat it goes to, the Coordinator's bot row included. The
    * producer passes the bot its row already stores (a run's, a task's, a
    * schedule's) or resolves the Coordinator where the work enters (a message,
-   * a briefing, a matter). Null only for a legacy run from before the
-   * Coordinator had a bot row; lib/coordinator/coordinator-bot.ts moves it.
+   * a briefing, a matter). Unassigned events stay unassigned.
    */
   botId: string | null
   kind: CoordinatorEventKind

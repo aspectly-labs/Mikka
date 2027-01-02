@@ -304,7 +304,7 @@ async function allowedSource(
   { issueId, botId }: Pick<FactoryTask, "issueId" | "botId">,
   { lock = true, withPayload, clarification }: { lock?: boolean; withPayload?: boolean; clarification?: FactoryTask },
 ) {
-  // Coordinator backfill may move a null-Bot source. Keep it pinned through the write.
+  // Keep the source pinned through the write.
   const { rows } = await tx.query(
     `SELECT e.id${withPayload ? ',e.payload' : ''} FROM coordinator_events e
       WHERE e.id=$1 AND e."userId"=$2 AND e.kind='user_message' AND e."botId" IS NOT DISTINCT FROM $3::uuid

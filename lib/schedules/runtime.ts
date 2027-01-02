@@ -32,7 +32,7 @@ const guard: WorkspaceGuard = async(owner,workspace,work)=>{
 async function dispatchBot(ownerId:string,workspaceId:string,task:DispatchTask){
   if(task.botId)return task.botId
   const {coordinatorBot}=await import('@/lib/coordinator/coordinator-bot')
-  return (await coordinatorBot(ownerId,workspaceId,{backfill:false})).botId
+  return (await coordinatorBot(ownerId,workspaceId)).botId
 }
 /**
  * dispatch_task runs as its creator, checked again at every run: the Bot is still theirs and live in this workspace,
@@ -121,7 +121,7 @@ export const automationSeams:AutomationSeams={
   },
   async chat(ownerId,workspaceId){
     const {chatBotId}=await import('@/lib/coordinator/coordinator-bot')
-    return chatBotId(ownerId,null,workspaceId,{backfill:false})
+    return chatBotId(ownerId,null,workspaceId)
   },
   async notify(notice){await (await import('@/lib/slack/automation-notice')).postRunNotice(notice)},
   /** Channels the workspace's Slack installation can see, for a creator who is a member of it; null otherwise. */

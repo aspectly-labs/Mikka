@@ -125,7 +125,7 @@ export async function persistIssue(input: SaveIssueInput, block?: BlockFlag, sta
     const observedScopeVersion = existing?.scopeVersion ?? null
     if (input.id && (!Number.isInteger(input.revision) || (input.revision ?? 0) < 1)) return { error: 'issueRevisionInvalid' }
     // Status events stay in the task's stored tenant, including shared tasks.
-    const coordinator = existing && parsed.data.status !== undefined && existing.status !== parsed.data.status ? (await coordinatorBot(ownerId, context.workspace.id, { backfill: false })).botId : null
+    const coordinator = existing && parsed.data.status !== undefined && existing.status !== parsed.data.status ? (await coordinatorBot(ownerId, context.workspace.id)).botId : null
     try {
       const save = () => db.transaction(async tx => {
         if (!id) {

@@ -14,7 +14,6 @@ test('native default Bot uses the authenticated active Workspace and rejects sup
   const {pool}=await import('../db')
   const {resolveEveRequestBot}=await import('./auth-bot')
   const {tokenWorkspace}=await import('../tokens/principal')
-  const {forgetCoordinatorBots}=await import('../coordinator/coordinator-bot')
   const owner='eve-default-'+randomUUID(),other='eve-default-other-'+randomUUID()
   const personal=randomUUID(),team=randomUUID(),foreign=randomUUID()
   const user={id:owner,name:'Eve default fixture',email:owner+'@example.invalid',image:null}
@@ -69,7 +68,6 @@ test('native default Bot uses the authenticated active Workspace and rejects sup
     await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1::text[])',[[owner,other]])
     await pool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])',[[personal,team,foreign]])
     await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])',[[owner,other]])
-    forgetCoordinatorBots()
     for(const alias of aliases)alias.restore()
   }
 })

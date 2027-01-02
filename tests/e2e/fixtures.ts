@@ -138,17 +138,15 @@ export async function seedCoordinatorError(page: Page, error: string, workspaceI
   const db = database()
   const { rows: [session] } = await db.query<{ userId: string }>('SELECT "userId" FROM session WHERE token = $1', [decodeURIComponent(cookie.value).split('.')[0]])
   if (!session) throw new Error('找不到当前登录会话。')
-  // The Coordinator's chat lives on its own bot row (coordinator_bots), created when the app first opens. Before
-  // that the error goes on the older bot-less session, which that first open moves onto the Coordinator.
   const find = async () => (await db.query<{ botId: string }>('SELECT "botId" FROM coordinator_bots WHERE "ownerId" = $1 AND ($2::uuid IS NULL OR "workspaceId" = $2) LIMIT 1', [session.userId, workspaceId ?? null])).rows[0]
   let coordinator = await find()
-  // A team's Coordinator is made on its first read, which may still be running.
-  for (let tries = 0; workspaceId && !coordinator && tries < 50; tries++) coordinator = await new Promise(resolve => setTimeout(resolve, 200)).then(find)
-  if (workspaceId && !coordinator) throw new Error('这个团队还没有 Coordinator。')
-  await db.query('INSERT INTO coordinator_sessions ("userId", "botId", "lastError", "lastErrorAt") VALUES ($1, $2, $3, now()) ON CONFLICT ON CONSTRAINT coordinator_sessions_chat_key DO UPDATE SET "lastError" = $3, "lastErrorAt" = now()', [session.userId, coordinator?.botId ?? null, error])
+  // The Coordinator is made on its first read, which may still be running.
+  for (let tries = 0; !coordinator?.botId && tries < 50; tries++) coordinator = await new Promise(resolve => setTimeout(resolve, 200)).then(find)
+  if (!coordinator?.botId) throw new Error('还没有 Coordinator。')
+  await db.query('INSERT INTO coordinator_sessions ("userId", "botId", "lastError", "lastErrorAt") VALUES ($1, $2, $3, now()) ON CONFLICT ON CONSTRAINT coordinator_sessions_chat_key DO UPDATE SET "lastError" = $3, "lastErrorAt" = now()', [session.userId, coordinator.botId, error])
   if (message) await db.query(`INSERT INTO coordinator_messages (id, "userId", "botId", position, message)
     SELECT $1, $2, $3, coalesce(max(position), 0) + 1, $4 FROM coordinator_messages WHERE "userId" = $2 AND "botId" IS NOT DISTINCT FROM $3::uuid`,
-  [randomUUID(), session.userId, coordinator?.botId ?? null, JSON.stringify({ role: 'user', content: message, mikkaFailure: error })])
+  [randomUUID(), session.userId, coordinator.botId, JSON.stringify({ role: 'user', content: message, mikkaFailure: error })])
 }
 
 /**

@@ -224,18 +224,15 @@ export async function* scopedAccountExportThreadMessages(authorization: ExportAu
   }
 }
 
-async function bindLegacyCoordinatorHistory({ userId, read }: ExportAuthorization): Promise<void> {
-  const legacy = await read('SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [userId])
-  if (!legacy.length) return
-  const { coordinatorBot } = await import('@/lib/coordinator/coordinator-bot')
-  await coordinatorBot(userId, null)
-  const remaining = await read('SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [userId])
-  if (remaining.length) throw new Error('Account export Coordinator history migration is unavailable')
+async function assertChatHistoryAssigned({ userId, read }: ExportAuthorization): Promise<void> {
+  // Without a Bot there is no chat ACL to authorize this history.
+  const rows = await read('SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [userId])
+  if (rows.length) throw new Error('Account export incomplete: unassigned chat history')
 }
 
 export async function* scopedAccountExportBotMessages(authorization: ExportAuthorization): AsyncGenerator<Row> {
   await authorization.checkpoint()
-  await bindLegacyCoordinatorHistory(authorization)
+  await assertChatHistoryAssigned(authorization)
   yield* scopedRows<Row>(authorization, {
     select: 'm."botId", m.position, m.message, m."createdAt"',
     from: 'coordinator_messages m JOIN bots b ON b.id=m."botId"',
@@ -243,8 +240,7 @@ export async function* scopedAccountExportBotMessages(authorization: ExportAutho
       AND mikka_resource_acl_allowed('account',$1,b."workspaceId",'chat',mikka_chat_resource_id(m."userId",m."botId"),'canReadContent')`,
     order: ['m."botId"', 'm.position'],
   }, row => [row.botId, row.position])
-  const lateLegacy = await authorization.read('SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [authorization.userId])
-  if (lateLegacy.length) throw new Error('Account export Coordinator history changed during migration')
+  await assertChatHistoryAssigned(authorization)
 }
 
 export async function* scopedAccountExportTasks(authorization: ExportAuthorization): AsyncGenerator<Row> {
