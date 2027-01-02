@@ -89,6 +89,11 @@ lines.on("line", async (line) => {
   const frame = JSON.parse(line)
   if (frame.type === 'control_request') {
     if (frame.request?.subtype === 'initialize') sdkInitialization = frame.request
+    if (frame.request?.subtype === 'mcp_status') {
+      const configured = process.env.FAKE_CLAUDE_MCP_STATUS ? JSON.parse(process.env.FAKE_CLAUDE_MCP_STATUS) : []
+      out({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: { mcpServers: configured } } })
+      return
+    }
     out({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: { commands: [], agents: [], output_style: 'default' } } })
     return
   }
@@ -121,6 +126,66 @@ lines.on("line", async (line) => {
   if (message === 'INSPECT_PLAN_INSTRUCTIONS') {
     text(JSON.stringify({ instructions: sdkInitialization.appendSystemPrompt, plan: sdkInitialization.planModeInstructions,
       permissionMode: flag('--permission-mode'), mikka: Boolean(mcp) }))
+    result()
+    return
+  }
+  if (message.startsWith('PLAN_MCP_TEST ')) {
+    const spec = JSON.parse(message.slice('PLAN_MCP_TEST '.length))
+    const preHooks = sdkInitialization?.hooks?.PreToolUse ?? []
+    const hookId = preHooks[0]?.hookCallbackIds?.[0] ?? null
+    const decisions = []
+    for (const call of spec.calls ?? []) {
+      const toolUseId = `plan-mcp-${++sdkId}`
+      let hookDecision = null
+      if (hookId) {
+        hookDecision = await new Promise(resolve => {
+          const request_id = `hook-req-${++sdkId}`
+          sdkReplies.set(request_id, resolve)
+          out({
+            type: 'control_request',
+            request_id,
+            request: {
+              subtype: 'hook_callback',
+              callback_id: hookId,
+              tool_use_id: toolUseId,
+              input: {
+                session_id: sessionId,
+                transcript_path: '',
+                cwd: process.cwd(),
+                hook_event_name: 'PreToolUse',
+                tool_name: call.toolName,
+                tool_input: call.input ?? {},
+                tool_use_id: toolUseId,
+              },
+            },
+          })
+        })
+      }
+      const canUseDecision = await new Promise(resolve => {
+        const request_id = `perm-req-${++sdkId}`
+        sdkReplies.set(request_id, resolve)
+        out({
+          type: 'control_request',
+          request_id,
+          request: {
+            subtype: 'can_use_tool',
+            tool_name: call.toolName,
+            tool_use_id: toolUseId,
+            input: call.input ?? {},
+            ...(call.mcpServer ? { mcp_server: call.mcpServer } : {}),
+          },
+        })
+      })
+      decisions.push({ toolName: call.toolName, hook: hookDecision, canUse: canUseDecision })
+    }
+    text(JSON.stringify({
+      permissionMode: flag('--permission-mode'),
+      strictMcpConfig: argv.includes('--strict-mcp-config'),
+      disallowedTools: flag('--disallowedTools') ?? null,
+      mcpServerNames: Object.keys(mcpServers).sort((a, b) => a.localeCompare(b)),
+      preToolUseMatchers: preHooks.map(h => h.matcher ?? null),
+      decisions,
+    }))
     result()
     return
   }

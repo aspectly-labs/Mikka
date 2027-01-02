@@ -30,8 +30,10 @@ new acp.AgentSideConnection(
           content: { type: "text", text },
         },
       })
+    let initCapabilities
     return {
-      async initialize() {
+      async initialize(params) {
+        initCapabilities = params?.clientCapabilities ?? null
         return {
           protocolVersion: acp.PROTOCOL_VERSION,
           agentCapabilities: { loadSession: true },
@@ -65,7 +67,16 @@ new acp.AgentSideConnection(
         const text = params.prompt.map((p) => p.text ?? "").join("\n")
         const contract = text.split("\n").find(line => line.startsWith("ACP_CONTRACT "))
         if (contract) {
-          const { updates = [], permissions = [], foreign, stopReason = "end_turn", echoPrompt } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
+          const {
+            updates = [],
+            permissions = [],
+            elicitations = [],
+            foreign,
+            stopReason = "end_turn",
+            echoPrompt,
+            echoCapabilities,
+          } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
+          if (echoCapabilities) await say(params.sessionId, JSON.stringify({ clientCapabilities: initCapabilities }))
           if (echoPrompt) await say(params.sessionId, JSON.stringify(params.prompt))
           const sessionId = foreign ? "other-session" : params.sessionId
           for (const update of updates) await conn.sessionUpdate({ sessionId, update })
@@ -79,6 +90,20 @@ new acp.AgentSideConnection(
             results.push(outcome)
           }
           if (results.length) await say(params.sessionId, JSON.stringify(results))
+          const elicitResults = []
+          for (const item of elicitations) {
+            const { requestScoped, ...rest } = item
+            const payload = requestScoped ? { requestId: "req-1", ...rest } : { sessionId, ...rest }
+            let cancelled = false
+            session.abort = () => { cancelled = true }
+            const response = await conn.createElicitation(payload)
+            elicitResults.push(response)
+            if (cancelled || response?.action === "cancel") {
+              writeFileSync(join(chats, params.sessionId), `elicit:${JSON.stringify(response)}\n`, { flag: "a" })
+              if (cancelled) return { stopReason: "cancelled" }
+            }
+          }
+          if (elicitResults.length) await say(params.sessionId, JSON.stringify(elicitResults))
           return { stopReason }
         }
         if (text.includes('COMPUTER_CONFIG_TEST')) {

@@ -22,6 +22,7 @@ import type { Logger } from "../log"
 import { DAEMON_VERSION } from "../paths"
 import { daemonTracer } from "../tracing"
 import { userTexts } from '../agents/run-input'
+import { coerceAcpElicitationContent, toAcpNativeQuestion } from "./acp-elicitation"
 import { adapterToolOutputSecrets, ToolOutputStream } from "./tool-output-stream"
 import type { AgentSession, ExitEvent, SendOptions, SessionOptions, StartOptions } from "./types"
 
@@ -67,6 +68,8 @@ class CursorEvents extends EventQueue {
   private part?: { kind: "text" | "reasoning"; id: string }
   private parts = 0
   private plans = 0
+  turnSeq = 0
+  turnAbort?: AbortController
   private readonly activeTools = new Set<string>()
   private readonly toolOutput: ToolOutputStream
 
@@ -79,7 +82,20 @@ class CursorEvents extends EventQueue {
     })
   }
 
+  startTurn() {
+    this.turnSeq++
+    this.turnAbort?.abort()
+    this.turnAbort = new AbortController()
+  }
+
+  abortTurn() {
+    this.turnAbort?.abort()
+    this.turnAbort = undefined
+  }
+
   resetTurn() {
+    this.abortTurn()
+    this.cancelInputs()
     this.toolOutput.reset()
     this.activeTools.clear()
   }
@@ -98,6 +114,8 @@ class CursorEvents extends EventQueue {
   }
 
   dispose() {
+    this.abortTurn()
+    this.cancelInputs()
     this.activeTools.clear()
     this.toolOutput.dispose()
   }
@@ -193,7 +211,11 @@ async function openChat(
   const init = agent.request<acp.InitializeResponse, acp.InitializeRequest>("initialize", {
     protocolVersion: acp.PROTOCOL_VERSION,
     clientInfo: { name: "mikka", version: DAEMON_VERSION },
-    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    clientCapabilities: {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      ...(!options.factoryCheck ? { elicitation: { form: {} } } : {}),
+    },
   })
   await untilReady(child, init, "cursor initialize")
 
@@ -220,7 +242,16 @@ async function openChat(
   return { sessionId, message: [ctx.instructions(), ...userTexts(options.prompt, options.inputContext)], mode: "new" }
 }
 
-function connectCursor(child: CliChild, current: () => CursorEvents | undefined) {
+type ElicitationHandler = (
+  params: acp.CreateElicitationRequest,
+  signal: AbortSignal,
+) => Promise<acp.CreateElicitationResponse>
+
+function connectCursor(
+  child: CliChild,
+  current: () => CursorEvents | undefined,
+  onElicitation: ElicitationHandler,
+) {
   return acp.client()
     .onRequest("session/request_permission", ({ params }) => {
       const choices = current()?.sessionId === params.sessionId ? params.options : []
@@ -231,6 +262,7 @@ function connectCursor(child: CliChild, current: () => CursorEvents | undefined)
         ? { outcome: "selected", optionId: selected.optionId }
         : { outcome: "cancelled" } }
     })
+    .onRequest("elicitation/create", ({ params, signal }) => onElicitation(params, signal))
     .onNotification("session/update", ({ params }) => {
       const live = current()
       if (live?.sessionId === params.sessionId) live.update(params.update)
@@ -241,6 +273,72 @@ function connectCursor(child: CliChild, current: () => CursorEvents | undefined)
     ))
 }
 
+function createCursorElicitationHandler(
+  options: CursorStart,
+  activeQueue: () => CursorEvents | undefined,
+): ElicitationHandler {
+  let elicitSeq = 0
+  const approvalLive = async () =>
+    !options.toolApproval || (!options.toolApproval.revoked && await options.toolApproval.checkLive())
+  return async (params, requestSignal) => {
+    if (requestSignal.aborted) return { action: "cancel" }
+    const active = activeQueue()
+    if (options.factoryCheck || !active || !("sessionId" in params) || params.sessionId !== active.sessionId) {
+      return { action: "decline" }
+    }
+    if (!await approvalLive()) return { action: "cancel" }
+    if (!acp.CreateElicitationRequest.isForm(params)) return { action: "decline" }
+    const plan = toAcpNativeQuestion(params, {
+      sessionId: active.sessionId,
+      turnId: `turn-${active.turnSeq}`,
+      requestId: `acp-elicit-${++elicitSeq}`,
+    })
+    if (!plan) return { action: "decline" }
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    const signals = [requestSignal, ...(active.turnAbort ? [active.turnAbort.signal] : [])]
+    if (signals.some(sig => sig.aborted)) return { action: "cancel" }
+    for (const sig of signals) sig.addEventListener("abort", abort, { once: true })
+    const offRevoke = options.toolApproval?.onRevoke(abort)
+    try {
+      const answer = await active.requestInput(plan.question, controller.signal)
+      if (controller.signal.aborted || activeQueue() !== active || !await approvalLive()) return { action: "cancel" }
+      if (!answer) return { action: "decline" }
+      const content = coerceAcpElicitationContent(plan.fields, params.requestedSchema.required ?? [], answer)
+      return content ? { action: "accept", content } : { action: "decline" }
+    } finally {
+      offRevoke?.()
+      for (const sig of signals) sig.removeEventListener("abort", abort)
+    }
+  }
+}
+
+function runCursorTurn(
+  agent: acp.ClientContext,
+  queue: CursorEvents,
+  sessionId: string,
+  blocks: string[],
+  traceContext: CursorStart["traceContext"],
+): Promise<acp.PromptResponse> {
+  return daemonTracer.span(
+    "daemon.ai.turn",
+    { "mikka.harness": "cursor", "mikka.ai.operation": "agent" },
+    async span => {
+      const result = await agent.request<acp.PromptResponse, acp.PromptRequest>("session/prompt", {
+        sessionId,
+        prompt: blocks.map(text => ({ type: "text", text })),
+      })
+      if (result.usage) {
+        span.set("mikka.ai.input_tokens", result.usage.inputTokens)
+        span.set("mikka.ai.output_tokens", result.usage.outputTokens)
+      }
+      queue.endTurn(result.usage)
+      return result
+    },
+    { traceContext },
+  )
+}
+
 export async function startCursorSession(
   child: CliChild,
   ctx: RunContext,
@@ -249,7 +347,8 @@ export async function startCursorSession(
   log: Logger
 ): Promise<AgentSession> {
   let live: CursorEvents | undefined
-  const connection = connectCursor(child, () => live?.idleTurn ? undefined : live)
+  const activeQueue = () => (live?.idleTurn ? undefined : live)
+  const connection = connectCursor(child, activeQueue, createCursorElicitationHandler(options, activeQueue))
   const { agent } = connection
   const pending: string[][] = []
   let idle = false
@@ -304,31 +403,17 @@ export async function startCursorSession(
   // Closing the SDK rejects its outstanding prompt even if a descendant holds stdout open.
   void child.exited.then(({ code, signal }) => {
     childExited = true
+    queue.abortTurn()
     connection.close(new Error(`cursor agent exited (${signal ?? code})`))
     if (queue.idleTurn) void (closing ??= close({ outcome: 'failed' }))
   })
 
   async function run() {
     while (pending.length) {
-      const blocks = pending.shift()!
-      activePrompt = daemonTracer.span(
-        "daemon.ai.turn",
-        { "mikka.harness": "cursor", "mikka.ai.operation": "agent" },
-        async span => {
-          const result = await agent.request<acp.PromptResponse, acp.PromptRequest>("session/prompt", {
-            sessionId,
-            prompt: blocks.map(text => ({ type: "text", text })),
-          })
-          if (result.usage) {
-            span.set("mikka.ai.input_tokens", result.usage.inputTokens)
-            span.set("mikka.ai.output_tokens", result.usage.outputTokens)
-          }
-          queue.endTurn(result.usage)
-          return result
-        },
-        { traceContext: currentTraceContext() }
-      )
+      queue.startTurn()
+      activePrompt = runCursorTurn(agent, queue, sessionId, pending.shift()!, currentTraceContext())
       const response = await activePrompt
+      queue.abortTurn()
       if (closing !== undefined) return
       const handoff = (options.localTurns?.context ?? ctx).readHandoff(currentLog())
       if (handoff) return finish(handoff)
@@ -339,6 +424,7 @@ export async function startCursorSession(
   }
 
   const prompt = () => void run().catch(error => {
+    queue.abortTurn()
     if (closing !== undefined) return
     return finish((options.localTurns?.context ?? ctx).readHandoff(currentLog()) ?? {
       outcome: "failed",
