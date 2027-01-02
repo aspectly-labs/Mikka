@@ -14,6 +14,7 @@ import {
   routeJson,
 } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 const optionalEmptyDeleteBodySchema = z.object({}).strict()
 
@@ -79,7 +80,7 @@ export const GET = defineRoute(
             } catch (lookupError) {
               console.warn('[integrations/github] Personal connection lookup failed after access error', {
                 code: error.code,
-                errorName: lookupError instanceof Error ? lookupError.name : 'UnknownError',
+                ...safeErrorSummary(lookupError),
               })
             }
           }

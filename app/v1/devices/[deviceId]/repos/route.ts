@@ -6,6 +6,7 @@ import { readUnderDeviceAuthority } from '@/lib/db'
 import { readRepositoryDaemonSettings } from '@/lib/device-repositories'
 import { authenticateDevice } from '@/lib/device-link'
 import { runtimeEnv } from '@/lib/env/server'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 
 /** Repository records and owner-scoped settings, never a local path allow-list. */
@@ -31,7 +32,7 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
     } catch (error) {
       console.warn('[devices/repos] Skipping legacy device repository with unparseable remoteUrl', {
         repoId: repo.id,
-        errorName: error instanceof Error ? error.name : 'UnknownError',
+        ...safeErrorSummary(error),
       })
       return []
     }

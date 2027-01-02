@@ -8,13 +8,30 @@
 
 const SAFE_IDENTIFIER = /^[A-Za-z0-9_.-]{1,64}$/
 
-function safeErrorSummary(error: unknown): { errorName: string; errorCode?: string } {
+function readSafeStringProperty(target: object, key: string): string | undefined {
+  let current: object | null = target
+  for (let depth = 0; current !== null && depth < 8; depth += 1) {
+    const desc = Object.getOwnPropertyDescriptor(current, key)
+    if (desc) {
+      return typeof desc.value === 'string' ? desc.value : undefined
+    }
+    current = Object.getPrototypeOf(current) as object | null
+  }
+  return undefined
+}
+
+/**
+ * Extracts bounded, secret-free error metadata (`errorName` and optional `errorCode`)
+ * without invoking property getters or reading messages/stacks/payloads.
+ */
+export function safeErrorSummary(error: unknown): { errorName: string; errorCode?: string } {
   if (!(error instanceof Error)) {
     return { errorName: 'UnknownError' }
   }
-  const errorName = SAFE_IDENTIFIER.test(error.name) ? error.name : 'Error'
-  const rawCode = (error as { code?: unknown }).code
-  const errorCode = typeof rawCode === 'string' && SAFE_IDENTIFIER.test(rawCode) ? rawCode : undefined
+  const rawName = readSafeStringProperty(error, 'name')
+  const errorName = rawName && SAFE_IDENTIFIER.test(rawName) ? rawName : 'Error'
+  const rawCode = readSafeStringProperty(error, 'code')
+  const errorCode = rawCode && SAFE_IDENTIFIER.test(rawCode) ? rawCode : undefined
   return errorCode ? { errorName, errorCode } : { errorName }
 }
 

@@ -677,7 +677,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "68b1be129197db42bc44a8cf2632371e08e6f01497abda3b6a19b55f439da5ac"
+      "sourceHash": "c425a161cf76ed00e997df0789b8d41e51443d6b16c373ffd731ab9d54e63871"
     },
     {
       "path": "/mikka/api/cron/audit-retention",
@@ -757,7 +757,7 @@
         "GET"
       ],
       "maxDuration": 60,
-      "sourceHash": "44e8e4a0aff40a78681be78396802b5be1448f3b6daa0601941db58b7706bdfe"
+      "sourceHash": "a6c96e369e0332146c2cb000793be09a329ea5636adf6aec667b346861ebdeb8"
     },
     {
       "path": "/mikka/api/cron/user-facts",
@@ -1293,7 +1293,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "6ff1472ecdcf147feb502e73daa22c0c0610735d73f42c5545ca870d5b2fd916"
+      "sourceHash": "af4ea64b4855de60b918dae12c96861b637838fec186f48229c8dbd9d3290b36"
     },
     {
       "path": "/mikka/api/health",
@@ -1397,7 +1397,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "0ca66704ec7d4e181488bae7d475e82ada9cca40bb8b7ce9ed1864a651dca8c1"
+      "sourceHash": "99c1bc26163a1ac9749f8cbc2d215f5a081a4edd9144d8eb3a5f7f276f2f5be1"
     },
     {
       "path": "/mikka/api/integrations/github/connect",
@@ -1772,7 +1772,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "1665c15a1fd7f10e16f10fd78bb9fdfb0db482c4aa3bd00de52be4671e97c28c"
+      "sourceHash": "f95ba6bd5cc96407de78b3bde8e843aadbe20ced38dea949a2612f2048b4653e"
     },
     {
       "path": "/mikka/api/integrations/slack/connect",
@@ -2681,7 +2681,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "8bd74a792709e7bb10f73ba45ecf8548d3c14f8bdcb6267673ba2e8a40c3c3d9"
+      "sourceHash": "127be3b15d245a6f2c0da916e0ee69f45a5ced9ee0298cdf5331096f88e95f45"
     },
     {
       "path": "/mikka/api/skills",
@@ -3864,7 +3864,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "fd5d6cb25d4c956e431793a1eb9ab799abd1f76f0d84f2b90bc670944bc5aecd"
+      "sourceHash": "32908bc2c76b3b0e34e4a9f0543b13ae2880c5022f54eb1ed4e531d74aae3133"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs",

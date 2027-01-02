@@ -20,6 +20,7 @@ import { isCloudEdition } from '@/lib/edition'
 import type { CloudTemplateKind } from '@/lib/cloud-template-models'
 import type { SecretDelivery } from '@/lib/secrets/delivery'
 import { runtimeEnv } from '@/lib/env/server'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 export type EnvironmentView = { id: string; name: string; revision: number; configuration: EnvironmentConfiguration & { networkAccess: EnvironmentNetworkAccess }; instructions?: string; archived: boolean; defaultMachineSize: MachineSize | null
   /** 'personal' (「仅我」) is listed only for its owner; 'workspace' is shared. */
@@ -115,9 +116,7 @@ export async function listEnvironments(workspaceId?: string): Promise<Environmen
       try {
         return [normalizeRepository(row.remoteUrl, normalizeOptions).key]
       } catch (error) {
-        console.warn('[environments] Skipping device repository with unparseable remoteUrl', {
-          errorName: error instanceof Error ? error.name : 'UnknownError',
-        })
+        console.warn('[environments] Skipping device repository with unparseable remoteUrl', safeErrorSummary(error))
         return []
       }
     })

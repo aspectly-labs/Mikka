@@ -14,6 +14,7 @@ import { fundE2BChunk } from './machine-billing'
 import { MACHINE_CHUNK_MS, type E2BMachineSize } from './machine-pricing'
 import { isE2bDefinitiveRefusal } from './machine-types'
 import { CLEAR_RENEWAL_SQL, e2bBillingUnavailable as unavailable, voidUnallocatedE2BCompute, VOID_HOSTED_USAGE_SET } from './e2b-compute-settlement'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 export {
   canReplaceLegacyBotOperation,
@@ -289,7 +290,7 @@ export async function reconcileE2BKeepAlivePayments() {
       console.warn('[cloud-computer] E2B renewal inspection failed; deferring to next review cycle', {
         operationId,
         sandboxId: row.sandboxId,
-        errorName: error instanceof Error ? error.name : 'UnknownError',
+        ...safeErrorSummary(error),
       })
     }
   }

@@ -6,16 +6,19 @@ import { runChanged } from '../live/panels'
 // (https://docs.e2b.dev/commands/background.md) and also tee'd into a file in
 // the sandbox. A registration timeout can recover the tail from that same
 // sandbox. Parking never reconnects a machine just to read its logs.
+import { channel } from 'node:diagnostics_channel'
 import type { Pool } from 'pg'
 import { THREAD_WORKER_LOG } from '../computer/registration-command'
 import { runListChanged } from '../live/lists'
 import { isRuntimeGuardPhase, isRuntimeRefreshCode } from '../computer/runtime-refresh-refusal'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 import { e2bErrorStatus } from './machine-types'
 
 type Mask = (text: string) => string
 
 const DAEMON_LOGS = '/home/user/.mikka/worker/logs'
 const TAIL_MAX = 8000
+const logEmitFailedChannel = channel('mikka:cloud-computer:log-emit-failed')
 
 export type RuntimeRefreshPhase = 'admission' | 'execution_identity' | 'question_machine' | 'question_source' |
   'provider_state' | 'connect' | 'record_sandbox' | 'post_connect_admission' |
@@ -48,14 +51,14 @@ export function logRuntimeRefreshFailure(runId: string, phase: RuntimeRefreshPha
       ...(status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
       ...(typeof exitCode === 'number' && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 ? { exitCode } : {}),
     }))
-  } catch (logError) {
+  } catch {
     // Diagnostic emission cannot replace the original refresh error or block lease rollback.
-    process.stderr.write(`${JSON.stringify({
+    // Publish zero-I/O diagnostics_channel metadata without touching untrusted error getters or stderr.
+    logEmitFailedChannel.publish({
       event: 'thread_runtime_log_emit_failed',
       runId,
       phase,
-      errorName: logError instanceof Error && REFRESH_ERROR_CLASSES.has(logError.name) ? logError.name : 'unknown',
-    })}\n`)
+    })
   }
 }
 
@@ -74,9 +77,7 @@ export async function readWorkerTail(sandbox: TailSandbox): Promise<string | nul
       const text = stdout.trim()
       return text ? text.slice(-TAIL_MAX) : null
     } catch (error) {
-      console.warn('[cloud-computer] Failed to read worker log tail', {
-        errorName: error instanceof Error ? error.name : 'UnknownError',
-      })
+      console.warn('[cloud-computer] Failed to read worker log tail', safeErrorSummary(error))
       return null
     }
   })()

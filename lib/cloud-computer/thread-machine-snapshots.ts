@@ -19,6 +19,7 @@ import {
   THREAD_MACHINE_SQL,
   threadMachineArchiveProvider,
 } from './thread-machines'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 export type ThreadSnapshotRow = {
   sandboxId: string; epoch: number; issueId: string | null
@@ -33,7 +34,7 @@ async function tryDeleteSnapshot(ownerId: string, snapshotId: string): Promise<b
     // Keep DB reference so account cleanup can retry snapshot deletion.
     console.warn('[cloud-computer] Failed to delete E2B snapshot; retaining DB reference for retry', {
       snapshotId,
-      errorName: error instanceof Error ? error.name : 'UnknownError',
+      ...safeErrorSummary(error),
     })
     return false
   }
@@ -124,7 +125,7 @@ async function reconcileSnapshotByName(
     console.warn('[cloud-computer] Failed to list E2B snapshots during reconciliation', {
       runId,
       sandboxId: machine.sandboxId,
-      errorName: error instanceof Error ? error.name : 'UnknownError',
+      ...safeErrorSummary(error),
     })
     return 'unavailable'
   }

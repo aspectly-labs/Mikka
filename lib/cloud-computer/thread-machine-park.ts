@@ -11,6 +11,7 @@ import { runChanged } from '../live/panels'
 import { afterDatabaseCommit } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
 import { jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 import { ComputerError } from '@/lib/computer/store'
 import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
@@ -190,7 +191,7 @@ async function recordParkFailure(pool: Pool, runId: string, intent: ParkIntent, 
     console.warn('[cloud-computer] Failed to record park failure backoff', {
       runId,
       epoch: intent.epoch,
-      errorName: error instanceof Error ? error.name : 'UnknownError',
+      ...safeErrorSummary(error),
     })
   }
   armDueTimerSoon('run-recovery')

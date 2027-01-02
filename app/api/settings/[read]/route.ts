@@ -2,6 +2,7 @@ import { RouteResponse } from '@/lib/server-runtime/server'
 import type { ApiSession } from '@/lib/api-auth'
 import { isPatSession } from '@/lib/http-security'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 import { selectedWorkspaceId } from '@/lib/workspace-selection'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
@@ -85,7 +86,7 @@ async function shareKey(read: string, query: URLSearchParams, session: ApiSessio
     if (!(error instanceof WorkspaceError)) {
       console.warn('[settings] Failed to derive single-flight share key; reading unshared', {
         read,
-        errorName: error instanceof Error ? error.name : 'UnknownError',
+        ...safeErrorSummary(error),
       })
     }
     return null

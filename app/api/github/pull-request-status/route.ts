@@ -4,6 +4,7 @@ import { issueForUser } from '@/lib/issue-access'
 import { pullRequestSchema, readIssueMetadata } from '@/lib/issue-metadata'
 import { GitHubAccessError, readAuthorizedPullRequest } from '@/lib/github/user-access'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 const inputSchema = z.object({ issueId: z.uuid(), url: pullRequestSchema.shape.url }).strict()
 const canonicalUrl = (url: string) => url.replace(/\/$/, '').toLowerCase()
@@ -18,7 +19,7 @@ async function liveWorkspace(issueId: string, viewerId: string) {
   } catch (error) {
     console.warn('[live] Pull request live workspace scope unavailable', {
       issueId,
-      errorName: error instanceof Error ? error.name : 'UnknownError',
+      ...safeErrorSummary(error),
     })
     return null
   }

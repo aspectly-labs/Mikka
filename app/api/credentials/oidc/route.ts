@@ -4,6 +4,7 @@ import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { assumeVercelRole, awsKms, seal } from '@mikka/credential-security/kms'
 import { checkCredentialRequest, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 
 async function probeRoleAssumption(
@@ -31,9 +32,7 @@ export const POST = defineRoute(
       const env = runtimeEnv()
       const ownProbe = await probeRoleAssumption('app', env)
       if (!ownProbe.ok) {
-        console.warn('[credentials/oidc] Own role assumption probe failed', {
-          errorName: ownProbe.error instanceof Error ? ownProbe.error.name : 'UnknownError',
-        })
+        console.warn('[credentials/oidc] Own role assumption probe failed', safeErrorSummary(ownProbe.error))
       }
       const crossProbe = await probeRoleAssumption('broker', env)
       const ownRole = ownProbe.ok

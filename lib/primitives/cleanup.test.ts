@@ -1,6 +1,53 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bestEffortCleanup, drainResponseBody, drainStream } from './cleanup'
+import { bestEffortCleanup, drainResponseBody, drainStream, safeErrorSummary } from './cleanup'
+
+test('safeErrorSummary reads own/prototype data properties without invoking throwing getters', () => {
+  let nameGetterCalls = 0
+  let codeGetterCalls = 0
+  class HostileError extends Error {
+    get name(): string {
+      nameGetterCalls += 1
+      throw new Error('SECRET_NAME_GETTER')
+    }
+    get code(): string {
+      codeGetterCalls += 1
+      throw new Error('SECRET_CODE_GETTER')
+    }
+  }
+
+  assert.deepEqual(safeErrorSummary(new HostileError('SECRET_MSG')), { errorName: 'Error' })
+  assert.equal(nameGetterCalls, 0)
+  assert.equal(codeGetterCalls, 0)
+
+  const ownGetterError = new Error('SECRET_MSG')
+  Object.defineProperty(ownGetterError, 'name', {
+    get() {
+      nameGetterCalls += 1
+      throw new Error('OWN_NAME_GETTER')
+    },
+  })
+  Object.defineProperty(ownGetterError, 'code', {
+    get() {
+      codeGetterCalls += 1
+      throw new Error('OWN_CODE_GETTER')
+    },
+  })
+  assert.deepEqual(safeErrorSummary(ownGetterError), { errorName: 'Error' })
+  assert.equal(nameGetterCalls, 0)
+  assert.equal(codeGetterCalls, 0)
+
+  assert.deepEqual(safeErrorSummary(Object.assign(new TypeError('secret'), { code: 'EPIPE' })), {
+    errorName: 'TypeError',
+    errorCode: 'EPIPE',
+  })
+  assert.deepEqual(safeErrorSummary(Object.assign(new Error('secret'), { name: 'invalid name!', code: 'bad code!' })), {
+    errorName: 'Error',
+  })
+  assert.deepEqual(safeErrorSummary({ get name() { throw new Error('plain hostile') } }), {
+    errorName: 'UnknownError',
+  })
+})
 
 test('bestEffortCleanup runs sync and async cleanup without warning on success', async t => {
   const warn = t.mock.method(console, 'warn', () => {})

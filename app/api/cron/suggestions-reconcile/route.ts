@@ -1,6 +1,7 @@
 import { withRequestLog } from '@/lib/request-log'
 import { cronJob } from '@/lib/background'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 import { SpanStatusCode, trace, type Attributes } from '@opentelemetry/api'
 import { reconcileSuggestions, type ReconcileResult } from '@/lib/suggestions/reconcile'
 import { reconcileOfficialGitHubRelays, type OfficialRelayRecoveryResult } from '@/lib/github/official-relay-recovery'
@@ -88,10 +89,8 @@ function recordOutcome(
     span.setAttributes(attributes)
     if (status === 502) span.setStatus({ code: SpanStatusCode.ERROR })
   } catch (error) {
-    // Log only the error name (never message, which may carry sensitive details); observing never changes the response.
-    console.warn('[cron:suggestions-reconcile] Failed to record outcome span attributes', {
-      errorName: error instanceof Error ? error.name : 'UnknownError',
-    })
+    // Log only bounded error metadata (never message, which may carry sensitive details); observing never changes the response.
+    console.warn('[cron:suggestions-reconcile] Failed to record outcome span attributes', safeErrorSummary(error))
   }
 }
 
