@@ -151,6 +151,9 @@ function threadSchemas(): OpenApiObject {
         requestId: uuid,
         environmentId: uuid,
         botId: uuid,
+        repositoryKeys: { type: 'array', minItems: 1, maxItems: 100, uniqueItems: true, items: { type: 'string' } },
+        repositoryKey: { type: 'string' },
+        needsSpec: { type: 'boolean' },
         model: { type: 'object', additionalProperties: true },
         machine: { type: 'object', additionalProperties: true },
       },
@@ -159,14 +162,8 @@ function threadSchemas(): OpenApiObject {
       type: 'object',
       required: ['threadId', 'eventId', 'duplicate', 'botId', 'workspaceId', 'requestId', 'status'],
       properties: {
-        threadId: uuid,
-        eventId: uuid,
-        duplicate: { type: 'boolean' },
-        botId: uuid,
-        workspaceId: uuid,
-        requestId: uuid,
-        status: { const: 'accepted' },
-        environmentId: nullableUuid,
+        threadId: uuid, eventId: uuid, duplicate: { type: 'boolean' }, botId: uuid, workspaceId: uuid, requestId: uuid,
+        status: { const: 'accepted' }, environmentId: nullableUuid,
         model: { type: ['object', 'null'], additionalProperties: true },
         machine: { type: ['object', 'null'], additionalProperties: true },
       },
@@ -175,28 +172,15 @@ function threadSchemas(): OpenApiObject {
       type: 'object',
       required: ['rootRunId', 'latestRunId', 'attempts'],
       properties: {
-        threadId: uuid,
-        rootRunId: uuid,
-        latestRunId: uuid,
+        threadId: uuid, rootRunId: uuid, latestRunId: uuid,
         attempts: {
           type: 'array',
           items: {
             type: 'object',
             required: ['runId', 'attempt', 'status', 'summary', 'agentText', 'messages'],
             properties: {
-              runId: uuid,
-              attempt: { type: 'integer', minimum: 1 },
-              status: { type: 'string' },
-              summary: nullableString,
-              agentText: { type: 'string' },
-              messages: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  required: ['text', 'createdAt'],
-                  properties: { text: { type: 'string' }, createdAt: isoDateTime },
-                },
-              },
+              runId: uuid, attempt: { type: 'integer', minimum: 1 }, status: { type: 'string' }, summary: nullableString, agentText: { type: 'string' },
+              messages: { type: 'array', items: { type: 'object', required: ['text', 'createdAt'], properties: { text: { type: 'string' }, createdAt: isoDateTime } } },
             },
           },
         },
@@ -216,6 +200,17 @@ function threadSchemas(): OpenApiObject {
       type: 'object',
       required: ['runId', 'continued'],
       properties: { threadId: uuid, runId: uuid, continued: { type: 'boolean' } },
+    },
+    StopThreadResponse: {
+      type: 'object',
+      required: ['threadId', 'stopped', 'alreadyIdle', 'stoppedRunIds', 'stoppedTurnId'],
+      properties: {
+        threadId: uuid,
+        stopped: { type: 'boolean' },
+        alreadyIdle: { type: 'boolean' },
+        stoppedRunIds: { type: 'array', items: uuid },
+        stoppedTurnId: nullableUuid,
+      },
     },
   }
 }

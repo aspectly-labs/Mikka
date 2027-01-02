@@ -1,5 +1,6 @@
 import {
   closeSync,
+  fchmodSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -12,13 +13,14 @@ import { dirname } from "node:path"
 /**
  * Write a temp file, fsync it, then rename over the target, so a crash or
  * power loss leaves either the old or the new file, never half of one
- * (`runs.json`, `device.json`, acks).
+ * (`runs.json`, `device.json`, `cli-auth.json`, acks).
  */
 export function writeFileAtomic(file: string, data: string, mode = 0o600) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
   const fd = openSync(tmp, "w", mode)
   try {
+    if (process.platform !== "win32") fchmodSync(fd, mode)
     writeSync(fd, data)
     fsyncSync(fd)
   } finally {

@@ -97,7 +97,7 @@ function discoveryAndIdentityPaths(): OpenApiObject {
   }
 }
 
-function threadAndBotPaths(): OpenApiObject {
+function threadPaths(): OpenApiObject {
   return {
     '/api/v1/threads': {
       get: {
@@ -111,12 +111,7 @@ function threadAndBotPaths(): OpenApiObject {
           queryParam('issueId', 'Optional task/issue UUID filter.', { type: 'string', format: 'uuid' }),
           queryParam('limit', 'Maximum rows to return (1–50, default 20).', { type: 'integer', minimum: 1, maximum: 50 }),
         ],
-        responses: {
-          '200': jsonResponse('Readable thread summaries.', {
-            type: 'object', required: ['threads'], properties: { threads: { type: 'array', items: { $ref: '#/components/schemas/ThreadSummary' } } },
-          }),
-          ...COMMON_ERRORS,
-        },
+        responses: { '200': jsonResponse('Readable thread summaries.', { type: 'object', required: ['threads'], properties: { threads: { type: 'array', items: { $ref: '#/components/schemas/ThreadSummary' } } } }), ...COMMON_ERRORS },
       },
       post: {
         operationId: 'createThread',
@@ -174,6 +169,27 @@ function threadAndBotPaths(): OpenApiObject {
         },
       },
     },
+    '/api/v1/threads/{runId}/stop': {
+      post: {
+        operationId: 'stopThread',
+        tags: ['Threads'],
+        summary: 'Stop an active thread',
+        description: 'Stop an active Foreman turn or Worker run on an owned thread (`threads:write`, `mkp_` PAT only). Idempotent when already idle.',
+        security: [...PAT_ONLY_SECURITY],
+        parameters: [...WRITE_HEADERS, pathParam('runId', 'Thread ID or any run UUID belonging to the thread.')],
+        responses: {
+          '200': jsonResponse('Thread stopped or already idle.', { $ref: '#/components/schemas/StopThreadResponse' }, true),
+          ...COMMON_ERRORS,
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '413': { $ref: '#/components/responses/RequestPayloadTooLarge' },
+        },
+      },
+    },
+  }
+}
+
+function botPaths(): OpenApiObject {
+  return {
     '/api/v1/bots': { // semantic-lint-allow: no-direct-tenant-sql — OpenAPI route path literal, not SQL
       get: {
         operationId: 'listBots',
@@ -182,12 +198,7 @@ function threadAndBotPaths(): OpenApiObject {
         description: 'List active Bots in the workspace visible to the principal (`bots:read` or explicit grant).', // semantic-lint-allow: no-direct-tenant-sql — OpenAPI description text, not SQL
         security: [...INTEROP_SECURITY],
         parameters: [...BASE_HEADERS],
-        responses: {
-          '200': jsonResponse('Discoverable Bots.', { // semantic-lint-allow: no-direct-tenant-sql — OpenAPI response text, not SQL
-            type: 'object', required: ['bots'], properties: { bots: { type: 'array', items: { $ref: '#/components/schemas/InteropBot' } } }, // semantic-lint-allow: no-direct-tenant-sql — OpenAPI response schema key, not SQL
-          }),
-          ...COMMON_ERRORS,
-        },
+        responses: { '200': jsonResponse('Discoverable Bots.', { type: 'object', required: ['bots'], properties: { bots: { type: 'array', items: { $ref: '#/components/schemas/InteropBot' } } } }), ...COMMON_ERRORS }, // semantic-lint-allow: no-direct-tenant-sql — OpenAPI response schema, not SQL
       },
     },
     '/api/v1/bots/{botId}/messages': { // semantic-lint-allow: no-direct-tenant-sql — OpenAPI route path literal, not SQL
@@ -208,11 +219,7 @@ function threadAndBotPaths(): OpenApiObject {
         security: [...INTEROP_SECURITY],
         parameters: [...WRITE_HEADERS, pathParam('botId', 'Bot UUID.')],
         requestBody: jsonBody('#/components/schemas/SendToBotRequest', 'Peer message for the Bot.'),
-        responses: {
-          '202': jsonResponse('Peer event recorded for the Bot.', { $ref: '#/components/schemas/SendToBotResponse' }),
-          ...COMMON_ERRORS,
-          '409': { $ref: '#/components/responses/Conflict' },
-        },
+        responses: { '202': jsonResponse('Peer event recorded for the Bot.', { $ref: '#/components/schemas/SendToBotResponse' }), ...COMMON_ERRORS, '409': { $ref: '#/components/responses/Conflict' } },
       },
     },
   }
@@ -234,12 +241,7 @@ function artifactAndDrivePaths(): OpenApiObject {
           queryParam('issueId', 'Optional task/issue UUID filter.', { type: 'string', format: 'uuid' }),
           queryParam('limit', 'Maximum rows to return (1–100, default 20).', { type: 'integer', minimum: 1, maximum: 100 }),
         ],
-        responses: {
-          '200': jsonResponse('Readable artifacts.', { // semantic-lint-allow: no-direct-tenant-sql — OpenAPI response text, not SQL
-            type: 'object', required: ['artifacts'], properties: { artifacts: { type: 'array', items: { $ref: '#/components/schemas/InteropArtifact' } } }, // semantic-lint-allow: no-direct-tenant-sql — OpenAPI response schema key, not SQL
-          }),
-          ...COMMON_ERRORS,
-        },
+        responses: { '200': jsonResponse('Readable artifacts.', { type: 'object', required: ['artifacts'], properties: { artifacts: { type: 'array', items: { $ref: '#/components/schemas/InteropArtifact' } } } }), ...COMMON_ERRORS }, // semantic-lint-allow: no-direct-tenant-sql — OpenAPI response schema, not SQL
       },
     },
     '/api/v1/artifacts/{artifactId}': { // semantic-lint-allow: no-direct-tenant-sql — OpenAPI route path literal, not SQL
@@ -434,10 +436,5 @@ function grantAndMcpPaths(): OpenApiObject {
 }
 
 export function buildInteropPaths(): OpenApiObject {
-  return {
-    ...discoveryAndIdentityPaths(),
-    ...threadAndBotPaths(),
-    ...artifactAndDrivePaths(),
-    ...grantAndMcpPaths(),
-  }
+  return { ...discoveryAndIdentityPaths(), ...threadPaths(), ...botPaths(), ...artifactAndDrivePaths(), ...grantAndMcpPaths() }
 }

@@ -3324,6 +3324,15 @@
       "sourceHash": "05db6753cb464e5d3104816e3d2414f4fa2b82b813f05217e5686c11e6fc55ae"
     },
     {
+      "path": "/mikka/api/v1/threads/[runId]/stop",
+      "template": "/api/v1/threads/[runId]/stop",
+      "source": "app/api/v1/threads/[runId]/stop/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "cbcf7a2988ce9bf0d9eb11eeb7829f05eff184fd0b393788596f28c3b7785da9"
+    },
+    {
       "path": "/mikka/api/v1/threads/[runId]/stream",
       "template": "/api/v1/threads/[runId]/stream",
       "source": "app/api/v1/threads/[runId]/stream/route.ts",

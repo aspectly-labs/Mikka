@@ -90,6 +90,8 @@ export function renderInteropLlmsTxt(origin: string): string {
     '- `POST /api/v1/threads` — Create and dispatch a direct thread (`threads:write`, `mkp_` only)',
     '- `GET /api/v1/threads/{runId}/messages` — Read masked thread attempts and messages (`threads:read`)',
     '- `POST /api/v1/threads/{runId}/messages` — Send or steer a thread message (`threads:write`)',
+    '- `GET /api/v1/threads/{runId}/stream` — Stream live thread updates over SSE (`threads:read`)',
+    '- `POST /api/v1/threads/{runId}/stop` — Stop an active thread (`threads:write`, `mkp_` only)',
     '- `GET /api/v1/bots` — List discoverable Bots (`bots:read`)', // semantic-lint-allow: no-direct-tenant-sql — llms.txt markdown documentation, not SQL
     '- `GET /api/v1/bots/{botId}/messages` — Read masked Bot chat messages (`bots:read`)', // semantic-lint-allow: no-direct-tenant-sql — llms.txt markdown documentation, not SQL
     '- `POST /api/v1/bots/{botId}/messages` — Send peer message to a Bot (`bots:write`)', // semantic-lint-allow: no-direct-tenant-sql — llms.txt markdown documentation, not SQL

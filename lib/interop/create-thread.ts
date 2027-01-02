@@ -7,6 +7,8 @@ import { workspacePool } from '@/lib/workspace-db'
 import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
 import { taskRunSettingsSchema } from '@/lib/task-run-settings-schema'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
+import { environmentConfiguration, environmentRepositories, projectRepositoryKey } from '@/lib/project-resources/contracts'
+import { environmentRepositoryRows } from '@/lib/project-resources/environment-persistence'
 import { readOwnedBotEnvironment } from '@/lib/tenant-data/bot-ownership'
 import { startFactoryThreadWithAttempt } from '@/lib/threads/foreman-intake'
 import { ThreadInvariantError } from '@/lib/threads/invariants'
@@ -34,9 +36,14 @@ const createThreadInputSchema = z.strictObject({
   requestId: normalizedUuid.optional(),
   environmentId: normalizedUuid.optional(),
   botId: normalizedUuid.optional(),
+  repositoryKeys: z.array(projectRepositoryKey).min(1).max(100)
+    .refine(keys => new Set(keys).size === keys.length)
+    .optional(),
+  repositoryKey: projectRepositoryKey.optional(),
+  needsSpec: z.boolean().optional(),
   model: taskRunSettingsSchema.shape.model,
   machine: taskDestinationSchema.transform(normalizeMachine).optional(),
-})
+}).refine(input => !input.repositoryKeys || !input.repositoryKey || input.repositoryKeys.includes(input.repositoryKey))
 type CreateThreadInput = z.infer<typeof createThreadInputSchema>
 
 /** Body and header identify the same submission, even with different UUID casing. */
@@ -66,13 +73,26 @@ function mapStartThreadError(error: unknown): never {
   throw error
 }
 
+async function resolveDefaultPlanRepositoryKey(userId: string, workspaceId: string, environmentId: string): Promise<string | undefined> {
+  const { rows: [row] } = await workspacePool.query<{ configuration: unknown; repositories: unknown }>(
+    `SELECT configuration, repositories FROM workspace_environments WHERE id=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL
+      AND (scope='workspace' OR "ownerId"=$3)`,
+    [environmentId, workspaceId, userId],
+  )
+  const config = environmentConfiguration.safeParse(row?.configuration)
+  if (!row || !config.success || !environmentRepositories.safeParse(row.repositories ?? []).success) return undefined
+  const startRepos = environmentRepositoryRows({ configuration: config.data, repositories: row.repositories })
+    .filter(repo => repo.clone === 'start')
+  return startRepos.find(repo => repo.primary)?.key ?? (startRepos.length === 1 ? startRepos[0]!.key : undefined)
+}
+
 export async function createDirectThread(
   principal: Extract<InteropPrincipal, { kind: 'account' }>,
   input: CreateThreadInput,
 ) {
   await admitPrincipal(principal)
   const { userId, workspaceId } = principal
-  const { message, model } = input
+  const { message, model, repositoryKeys, needsSpec } = input
   const requestId = (input.requestId ?? randomUUID()).toLowerCase()
   const environmentId = input.environmentId?.toLowerCase()
   const requestedBotId = input.botId?.toLowerCase()
@@ -110,6 +130,11 @@ export async function createDirectThread(
   if (!bot.environmentId || (environmentId && environmentId !== bot.environmentId.toLowerCase()))
     throw new InteropError('interop_invalid_request')
 
+  let effectiveRepositoryKey = input.repositoryKey ?? (needsSpec && repositoryKeys?.length === 1 ? repositoryKeys[0] : undefined)
+  if (needsSpec && !effectiveRepositoryKey && !repositoryKeys) {
+    effectiveRepositoryKey = await resolveDefaultPlanRepositoryKey(userId, workspaceId, bot.environmentId)
+  }
+
   let started: { threadId: string; attemptId: string; duplicate: boolean }
   try {
     started = await startFactoryThreadWithAttempt(
@@ -119,8 +144,11 @@ export async function createDirectThread(
         expectedWorkspaceId: workspaceId,
         requestId,
         botId,
-        environmentId: environmentId ?? null,
+        environmentId: environmentId ?? (needsSpec ? bot.environmentId.toLowerCase() : null),
         message,
+        ...(repositoryKeys ? { repositoryKeys } : {}),
+        ...(effectiveRepositoryKey ? { repositoryKey: effectiveRepositoryKey } : {}),
+        ...(needsSpec !== undefined ? { needsSpec } : {}),
       },
       machine || model ? { machine, model } : undefined,
     )
