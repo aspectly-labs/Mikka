@@ -9,7 +9,7 @@ ALTER TABLE workspace_mcp_servers ADD CONSTRAINT workspace_mcp_global CHECK (env
 
 UPDATE personal_mcp_servers SET enabled = false, revision = revision + 1
 WHERE id IN (SELECT server_id FROM mcp_server_environments);
-DELETE FROM mcp_server_environments;
+DELETE FROM mcp_server_environments WHERE server_id IS NOT NULL;
 
 UPDATE workspace_mcp_servers SET enabled = false, revision = revision + 1, environment_id = NULL, updated_at = now()
 WHERE environment_id IS NOT NULL;
