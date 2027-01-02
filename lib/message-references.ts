@@ -1,5 +1,7 @@
 import 'server-only'
-import { pool } from '@/lib/db'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { db, pool } from '@/lib/db'
+import { bots as botsTable } from '@/lib/db/schema'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { messageReferences, type MessageReference } from '@/lib/composer-references'
 
@@ -43,9 +45,14 @@ export async function resolveMessageReferencesBatch(
       JOIN conversation_members m ON m."conversationId"=c.id AND m."memberType"='user' AND m."memberId"=$2 AND m."leftAt" IS NULL
       WHERE c.id=ANY($1::uuid[]) AND c."workspaceId"=$3`, [chats, reader.userId, reader.workspaceId]) : null,
     bots.length ? import('./conversation-workspace').then(({ withConversationWorkspace }) =>
-      withConversationWorkspace(reader.userId, reader.workspaceId, () => pool.query<{ id: string; name: string }>(
-        'SELECT id,name FROM bots WHERE id=ANY($1::uuid[]) AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL',
-        [bots, reader.userId, reader.workspaceId]))) : null,
+      withConversationWorkspace(reader.userId, reader.workspaceId, () => db.select({ id: botsTable.id, name: botsTable.name })
+        .from(botsTable)
+        .where(and(
+          inArray(botsTable.id, bots),
+          eq(botsTable.ownerId, reader.userId),
+          eq(botsTable.workspaceId, reader.workspaceId),
+          isNull(botsTable.archivedAt),
+        )))) : null,
   ])
   const citationTokens = cited.map(item => item.type === 'task' ? `[[issue:${item.id}]]` : `[[run:${item.id}]]`)
   const sources: Awaited<ReturnType<typeof citationSources>> = {}
@@ -60,7 +67,7 @@ export async function resolveMessageReferencesBatch(
     for (const chunk of resolvedChunks) Object.assign(sources, chunk)
   }
   const { threadTitle } = await import('@/lib/short-title')
-  const botNames = new Map(names?.rows.map(row => [row.id, row.name]) ?? [])
+  const botNames = new Map(names?.map(row => [row.id, row.name]) ?? [])
   const chatTitles = new Map(members?.rows.map(row => [row.id, row.title]) ?? [])
   return parsed.map(references => references.map((reference): ResolvedReference => {
     if (reference.type === 'pr') return reference

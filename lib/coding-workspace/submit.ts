@@ -1,7 +1,10 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
+import { agentRuns, coordinatorEvents, runMessages } from '../db/schema'
 import { notifyDeviceWork } from '../device-gateway-notify'
 import { factoryEventId } from '../factory/event-id'
 import { lockFactoryCompletionTasks } from '../run-completion-effects'
@@ -14,6 +17,8 @@ import { writeTransaction } from '../operations/write-transaction'
 import { assertRunVisibility, resolveRunWorktree, type WorkspaceActor, type WorkspaceQuery } from './identity'
 import type { resolveFileMentions } from './mentions'
 import { assertWorkspaceResultMaskPolicy } from './requests'
+
+const dialect = new PgDialect()
 
 type Submission = { runId: string; repoId: string; text: string; requestId: string; delivery?: 'steer' }
 
@@ -28,11 +33,12 @@ function submission(actor: WorkspaceActor, input: Submission, ids: readonly stri
 // mutable files. A receipt never returns file contents.
 export async function fileMentionReceipt(database: WorkspaceQuery, membership: WorkspaceQuery, actor: WorkspaceActor, input: Submission, ids: readonly string[]) {
   const { messageId, binding } = submission(actor, input, ids)
-  const { rows: [prior] } = await database.query<{ matches: boolean; authorized: boolean; issueId: string | null }>(`
-    SELECT r.id IS NOT NULL AS authorized,r."issueId",m."runId"=$3 AND m.origin='owner' AND m.text=$4 AND (e.payload->'threadSubmission')-'rootRunId'=$5::jsonb AS matches
-    FROM run_messages m LEFT JOIN coordinator_events e ON e.id=m.id AND e."userId"=m."userId"
-    LEFT JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."userId" AND r."workspaceId"=$6 AND r."deletedAt" IS NULL
-    WHERE m.id=$1 AND m."userId"=$2`, [messageId, actor.userId, input.runId, input.text, JSON.stringify(binding), actor.workspaceId])
+  const stmt = dialect.sqlToQuery(sql`
+    SELECT r.id IS NOT NULL AS authorized,r."issueId",m."runId"=${input.runId} AND m.origin='owner' AND m.text=${input.text} AND (e.payload->'threadSubmission')-'rootRunId'=${JSON.stringify(binding)}::jsonb AS matches
+    FROM ${runMessages} m LEFT JOIN ${coordinatorEvents} e ON e.id=m.id AND e."userId"=m."userId"
+    LEFT JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."userId" AND r."workspaceId"=${actor.workspaceId} AND r."deletedAt" IS NULL
+    WHERE m.id=${messageId} AND m."userId"=${actor.userId}`)
+  const { rows: [prior] } = await database.query<{ matches: boolean; authorized: boolean; issueId: string | null }>(stmt.sql, stmt.params)
   if (!prior) return null
   if (!prior.authorized) throw new CodingWorkspaceError('workspace_not_found')
   await assertRunVisibility(database, membership, actor, prior.issueId)
@@ -106,11 +112,12 @@ export async function submitFileMentions(database: Pool, membership: Pool,
         }
         deviceId = await sendOwnedRunMessageInTransaction(tx, actor.userId, { runId: input.runId, text: input.text, fileContext, messageId })
         // Bind the receipt to the Run only. It must not wake or advance the Factory.
-        await client.query(`INSERT INTO coordinator_events (id,"userId","botId","runId",kind,"dedupeKey",payload,tier,"deliveredAt")
-          SELECT $1,"userId","botId",id,'user_message',$2,$3::jsonb,'background',now() FROM agent_runs WHERE id=$4 AND "userId"=$5`,
-        [messageId, `coding-workspace-message:${messageId}`, JSON.stringify({
+        const receiptPayload = JSON.stringify({
           text: input.text, postedToChat: true, threadSubmission: { ...threadSubmission, rootRunId: chain.rootRunId },
-        }), input.runId, actor.userId])
+        })
+        await tx.execute(sql`INSERT INTO ${coordinatorEvents} (id,"userId","botId","runId",kind,"dedupeKey",payload,tier,"deliveredAt")
+          SELECT ${messageId},"userId","botId",id,'user_message',${`coding-workspace-message:${messageId}`},${receiptPayload}::jsonb,'background',now()
+          FROM ${agentRuns} WHERE id=${input.runId} AND "userId"=${actor.userId}`)
         txSignal.throwIfAborted()
         await assertWorkspaceResultMaskPolicy(resolved, actor)
         return state

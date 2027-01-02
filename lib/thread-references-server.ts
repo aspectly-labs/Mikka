@@ -1,7 +1,12 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
+import { bots, issues, runPublications } from '@/lib/db/schema'
 import { readEnv } from '@/lib/env/server'
+
+const dialect = new PgDialect()
 
 /** #2941 item 2: a typed reference the composer attaches to a message. `id` is
  * the type's natural key — task: issue uuid, pr: the pull url, thread: thread
@@ -42,10 +47,10 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
           return row ? { ...ref, state: 'ok', title: row.title, detail: `${row.identifier ?? ''} ${row.status}`.trim() } : broken(ref)
         }
         case 'pr': {
-          const { rows: [row] } = await database.query<{ title: string | null; state: string | null }>(
-            `SELECT p."pullRequest"->>'title' AS title,p."pullRequest"->>'state' AS state FROM run_publications p
-              JOIN issues i ON i.id=p."issueId"
-              WHERE p."userId"=$1 AND p."pullRequest"->>'url'=$2 AND i."workspaceId"=$3 LIMIT 1`, [ownerId, ref.id, workspaceId])
+          const stmt = dialect.sqlToQuery(sql`SELECT p."pullRequest"->>'title' AS title,p."pullRequest"->>'state' AS state FROM ${runPublications} p
+            JOIN ${issues} i ON i.id=p."issueId"
+            WHERE p."userId"=${ownerId} AND p."pullRequest"->>'url'=${ref.id} AND i."workspaceId"=${workspaceId} LIMIT 1`)
+          const { rows: [row] } = await database.query<{ title: string | null; state: string | null }>(stmt.sql, stmt.params)
           return row ? { ...ref, state: 'ok', title: row.title, detail: row.state } : broken(ref)
         }
         case 'thread': {
@@ -55,8 +60,8 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
         case 'bot': {
           if (!workspaceId || !z.guid().safeParse(ref.id).success) return broken(ref)
           const { withConversationWorkspace } = await import('./conversation-workspace')
-          const result = await withConversationWorkspace(ownerId, workspaceId, () => database.query<{ name: string; archivedAt: Date | null }>(
-            'SELECT name,"archivedAt" FROM bots WHERE id=$1 AND "workspaceId"=$2 AND "ownerId"=$3', [ref.id, workspaceId, ownerId]))
+          const stmt = dialect.sqlToQuery(sql`SELECT name,"archivedAt" FROM ${bots} WHERE id=${ref.id} AND "workspaceId"=${workspaceId} AND "ownerId"=${ownerId}`)
+          const result = await withConversationWorkspace(ownerId, workspaceId, () => database.query<{ name: string; archivedAt: Date | null }>(stmt.sql, stmt.params))
           const bot = result?.rows[0]
           return bot ? { ...ref, state: 'ok', title: bot.name, detail: bot.archivedAt ? 'archived' : 'active' } : broken(ref)
         }
