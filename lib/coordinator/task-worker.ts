@@ -17,7 +17,8 @@ export async function assignedTaskWorker(client: Pool | PoolClient,
   const bot = scope.botId ? await readOwnedBotSettings(client, scope, scope.botId) : null
   if (scope.botId && !bot) throw new FactoryError('factoryNotFound')
   const profileId = stage === 'spec' ? requested ?? bot?.defaultPlannerId ?? undefined
-    : stage === 'execute' ? requested ?? bot?.defaultProfileId ?? undefined : undefined
+    : stage === 'execute' ? requested ?? bot?.defaultProfileId ?? undefined
+    : stage === 'review' ? requested ?? bot?.defaultReviewerId ?? undefined : undefined
   const worker = await workerChoice(client, scope, stage, profileId)
   return { profileId, defaultAgent: bot?.defaultAgent, worker }
 }

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { digest } from '@/lib/agent-kit/definition'
-import { agentProfileDigest, AgentProfileError, contentOnlyAgentProfile, parseAgentProfile, type AgentProfile, type AgentProfileDefinition, type AgentProfileScope, type AgentProfileSkill } from './agent-profile-definition'
+import { agentProfileDigest, AgentProfileError, contentOnlyAgentProfile, parseAgentProfile, profileWorkerRole, type AgentProfile, type AgentProfileDefinition, type AgentProfileScope, type AgentProfileSkill } from './agent-profile-definition'
 import { resolveAgentProfileSkillsFor } from './agent-profile-skills'
 import { deriveProfileMark, profileMarkInputSchema, resolveProfileMark, type ProfileColor, type ProfileGlyph, type ProfileMarkInput } from './agent-profile-mark'
 import { borrowTaskWorkspaceMembership } from '@/lib/task-workspace'
@@ -95,7 +95,7 @@ export class AgentProfileStore {
     await client.query('INSERT INTO factory_agent_profile_versions ("profileId","ownerId","workspaceId",version,definition,skills,digest,action) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [row.id, row.ownerId, row.workspaceId, row.version, JSON.stringify(row.definition), JSON.stringify(row.skills), row.digest, action])
   }
   /** The mark is presentation only: it is outside the definition and its digest, and an unchosen part is derived and stored. */
-  async create(scope: AgentProfileScope, input: unknown, requestId?: string, markInput?: ProfileMarkInput, routing?: WorkerRouting, stage: 'spec' | 'execute' = 'execute') {
+  async create(scope: AgentProfileScope, input: unknown, requestId?: string, markInput?: ProfileMarkInput, routing?: WorkerRouting, stage: 'spec' | 'execute' | 'review' = 'execute') {
     const definition = contentOnlyAgentProfile(parseAgentProfile(input), stage)
     const chosen = profileMarkInputSchema.parse(markInput ?? {}), derived = deriveProfileMark(definition)
     const mark = { icon: chosen.icon ?? derived.icon, color: chosen.color ?? derived.color }
@@ -134,6 +134,9 @@ export class AgentProfileStore {
       const current = await readProfileRow(client, scope, id, 'update')
       if (current.archivedAt) throw new AgentProfileError('agentProfileArchived')
       if (current.version !== version) throw new AgentProfileError('agentProfileVersionConflict')
+      if (profileWorkerRole(current.definition) === 'reviewer' && content.conversationMode === 'persistent') {
+        throw new AgentProfileError('agentProfilePinConflict')
+      }
       // Preserve the locked role even if a legacy Profile client sends a different tag.
       const definition = { ...content, roles: current.definition.roles }
       // A disconnected old source must not prevent disabling its profile. An

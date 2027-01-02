@@ -9,7 +9,7 @@
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
   "frozenActionCount": 110,
-  "schemaDigest": "6b9e615a541bd4696235ffbd266ec848be623bb448fcaeefb149e52565d1eac9",
+  "schemaDigest": "8d9cfcee1d62ef981730982c86e1dd026ee4e7cc40d39aa6a83a6c62ac9826de",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -15266,7 +15266,7 @@
       }
     },
     "bots.getBotSettings": {
-      "schemaDigest": "b76a856df91f3b031db6971d0102ca4a78d7170d2473192a2e2ed65641b9463d",
+      "schemaDigest": "f1c9da65b05008c831410b80d8f406e5412d77dc3aa8cd74298fb6838b0aaa14",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -15363,6 +15363,18 @@
                 ]
               },
               "defaultProfileId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "defaultReviewerId": {
                 "anyOf": [
                   {
                     "format": "uuid",
@@ -15474,6 +15486,7 @@
               "defaultAgent",
               "defaultProfileId",
               "defaultPlannerId",
+              "defaultReviewerId",
               "runsOn",
               "effort"
             ],

@@ -66,7 +66,7 @@ export const WORKER_STAGE = {
 
 function validateCustomWorkerMutation(
   input: {
-    capabilityRole?: 'analyst' | 'implementer'
+    capabilityRole?: 'analyst' | 'implementer' | 'reviewer'
     conversationMode: WorkerConversationMode
     stageIds: readonly string[]
     skills: readonly string[]
@@ -81,7 +81,7 @@ function validateCustomWorkerMutation(
   // Accept an echo of the assigned stage, never a client-supplied binding.
   // A PATCH without a role is checked against the stored Worker by the service.
   const [stage] = input.stageIds
-  if (stage && (input.capabilityRole ? WORKER_STAGE[input.capabilityRole] !== stage : stage !== 'spec' && stage !== 'implement')) {
+  if (stage && (input.capabilityRole ? WORKER_STAGE[input.capabilityRole] !== stage : stage !== 'spec' && stage !== 'implement' && stage !== 'review')) {
     ctx.addIssue({ code: 'custom', path: ['stageIds'], message: 'The stage must match the Worker role' })
   }
 }
@@ -112,7 +112,7 @@ const workerMutationFields = {
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(600).default(''),
   conversationMode: z.enum(WORKER_CONVERSATION_MODES).default('isolated'),
-  capabilityRole: z.enum(['analyst', 'implementer']).default('implementer'),
+  capabilityRole: z.enum(['analyst', 'implementer', 'reviewer']).default('implementer'),
   stageIds: z.array(blueprintIdentifierSchema).max(1).default([]),
   routing: workerRoutingSchema.default(DEFAULT_WORKER_ROUTING),
   instructions: z.string().max(24_000).default(''),

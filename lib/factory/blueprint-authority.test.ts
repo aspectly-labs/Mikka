@@ -103,3 +103,24 @@ test('Eve receives the declared intake conditions, waiting and completion use th
   assert.throws(()=>foremanResultPath(blocked,'answer'), {code:'factoryTransition'})
   assert.equal(foremanResultPath(core,'answer').handoff?.stage, 'approval')
 })
+
+test('stageWorkerId routes review to a custom reviewer UUID and falls back to built-in reviewer when unset', async () => {
+  const { stageWorkerId } = await import('./worker-route')
+  const { contentOnlyAgentProfile, parseAgentProfile, profileStage } = await import('./agent-profile-definition')
+  const customReviewerId = randomUUID()
+  assert.equal(stageWorkerId('review', customReviewerId), customReviewerId)
+  assert.equal(stageWorkerId('review', null), 'reviewer')
+  assert.equal(stageWorkerId('review', undefined), 'reviewer')
+  assert.equal(stageWorkerId('review', 'default'), 'reviewer')
+  assert.equal(stageWorkerId('spec', customReviewerId), customReviewerId)
+  assert.equal(stageWorkerId('execute', customReviewerId), customReviewerId)
+  const stored = contentOnlyAgentProfile(parseAgentProfile({
+    name: 'Strict Reviewer',
+    conversationMode: 'persistent',
+    instructions: 'Check invariants.',
+    skills: [],
+  }), 'review')
+  assert.deepEqual(stored.roles, ['reviewer'])
+  assert.equal(stored.conversationMode, undefined, 'review profiles stay strictly isolated')
+  assert.equal(profileStage(stored), 'review')
+})

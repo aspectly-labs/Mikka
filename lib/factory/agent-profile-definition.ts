@@ -57,10 +57,11 @@ export function profileWorkerRole({ roles }: Pick<AgentProfileDefinition, 'roles
   return 'implementer'
 }
 
-export function profileStage(definition: Pick<AgentProfileDefinition, 'roles'>): 'spec' | 'execute' {
+export function profileStage(definition: Pick<AgentProfileDefinition, 'roles'>): 'spec' | 'execute' | 'review' {
   const role = profileWorkerRole(definition)
   if (role === 'analyst') return 'spec'
   if (role === 'implementer') return 'execute'
+  if (role === 'reviewer') return 'review'
   throw new AgentProfileError('agentProfileUnavailable')
 }
 
@@ -114,14 +115,17 @@ export function profileHarness(selection: Pick<AgentProfileSelection, 'definitio
 /** What a person saves: the name, description, instructions and Skills. The
  * model fields stay in the schema only so older stored rows still parse.
  * Only the Worker service may assign a stage on creation. */
-export function contentOnlyAgentProfile(definition: AgentProfileDefinition, stage: 'spec' | 'execute' = 'execute'): AgentProfileDefinition {
+export function contentOnlyAgentProfile(
+  definition: AgentProfileDefinition,
+  stage: 'spec' | 'execute' | 'review' = 'execute',
+): AgentProfileDefinition {
   const { effort: _effort, conversationMode, ...rest } = definition
   return {
     ...rest,
-    roles: stage === 'spec' ? ['planner'] : [],
+    roles: stage === 'spec' ? ['planner'] : stage === 'review' ? ['reviewer'] : [],
     harness: 'auto',
     model: { mode: 'inherit' },
-    ...(conversationMode === 'persistent' ? { conversationMode } : {}),
+    ...(stage !== 'review' && conversationMode === 'persistent' ? { conversationMode } : {}),
   }
 }
 export type AgentProfileErrorDetail = ProfileDecisionFailure

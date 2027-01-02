@@ -52,10 +52,14 @@ export async function assertBotSettings(query: Query, owner: BotOwnerScope, sett
   if (settings.runsOn?.kind === 'device' && !await ownDevice(query, owner, settings.runsOn.deviceId)) throw new ActionFailureError('botTargetUnavailable')
 }
 
-/** Lock both referenced Workers until commit so a concurrent disable or archive
+/** Lock referenced Workers until commit so a concurrent disable or archive
  * cannot leave a new assignment pointing at an already unavailable Worker. */
 export async function assertBotWorkerDefaults(tx: MainTransaction, owner: BotOwnerScope, settings: BotSettings) {
-  const choices = [[settings.defaultPlannerId, 'analyst'], [settings.defaultProfileId, 'implementer']] as const
+  const choices = [
+    [settings.defaultPlannerId, 'analyst'],
+    [settings.defaultProfileId, 'implementer'],
+    [settings.defaultReviewerId, 'reviewer'],
+  ] as const
   const ids = choices.flatMap(([id]) => id ? [id] : [])
   if (!ids.length) return
   const { agentProfileDefinitionSchema, profileWorkerRole } = await import('@/lib/factory/agent-profile-definition')
@@ -67,7 +71,9 @@ export async function assertBotWorkerDefaults(tx: MainTransaction, owner: BotOwn
     if (!id) continue
     const saved = rows.find(row => row.id === id.toLowerCase())?.definition
     const profile = agentProfileDefinitionSchema.safeParse(saved)
-    if (!saved?.enabled || !profile.success || profileWorkerRole(profile.data) !== role) throw new ActionFailureError('botTargetUnavailable')
+    if (!saved?.enabled || !profile.success || profileWorkerRole(profile.data) !== role || (role === 'reviewer' && profile.data.conversationMode === 'persistent')) {
+      throw new ActionFailureError('botTargetUnavailable')
+    }
   }
 }
 

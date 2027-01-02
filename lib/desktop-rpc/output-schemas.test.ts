@@ -768,14 +768,16 @@ test('wave 4 Bot read-only output fixtures pass frozen schemas and reject invari
     defaultAgent: 'codex',
     defaultProfileId: issue,
     defaultPlannerId: artifact,
+    defaultReviewerId: capture,
     runsOn: { kind: 'cloud', provider: 'cloudflare' },
     instructions: 'Always run contract checks.',
     effort: 'high',
   }
   const update = desktopActionSchemas['bots.updateBot']
-  assert.ok(update.safeParse([{ botId: bot, defaultPlannerId: artifact, defaultProfileId: issue }, workspace]).success)
-  assert.ok(update.safeParse([{ botId: bot, defaultPlannerId: null }, workspace]).success)
+  assert.ok(update.safeParse([{ botId: bot, defaultPlannerId: artifact, defaultProfileId: issue, defaultReviewerId: capture }, workspace]).success)
+  assert.ok(update.safeParse([{ botId: bot, defaultPlannerId: null, defaultReviewerId: null }, workspace]).success)
   assert.equal(update.safeParse([{ botId: bot, defaultPlannerId: 'planner' }, workspace]).success, false)
+  assert.equal(update.safeParse([{ botId: bot, defaultReviewerId: 'reviewer' }, workspace]).success, false)
   assert.equal(schema('bots.getBotSettings').safeParse(validBotSettings).success, true)
   assert.equal(schema('bots.getBotSettings').safeParse({
     alias: null,
@@ -784,6 +786,7 @@ test('wave 4 Bot read-only output fixtures pass frozen schemas and reject invari
     defaultAgent: null,
     defaultProfileId: null,
     defaultPlannerId: null,
+    defaultReviewerId: null,
     runsOn: null,
     effort: null,
   }).success, true)
@@ -795,6 +798,7 @@ test('wave 4 Bot read-only output fixtures pass frozen schemas and reject invari
     { ...validBotSettings, alias: ' release_bot ' },
     { ...validBotSettings, defaultAgent: 'cursor' },
     { ...validBotSettings, defaultPlannerId: 'planner' },
+    { ...validBotSettings, defaultReviewerId: 'reviewer' },
     { ...validBotSettings, effort: 'ultra' },
     { ...validBotSettings, instructions: 'x'.repeat(2001) },
     { ...validBotSettings, runsOn: { kind: 'device', deviceId: owner, checkout: 'worktree', extra: true } },
