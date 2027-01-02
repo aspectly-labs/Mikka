@@ -116,3 +116,39 @@ test('mentions allows active workspace member bot search and returns scoped rows
   assert.equal(queries.length, 0)
   tokenWorkspaceId = undefined
 })
+
+test('mentions type=repo_file enforces auth, workspace scoping, and Stripe VALIDATION_ERROR on malformed params', async () => {
+  signedIn = false
+  const unauth = await send(OWNED_WS, 'repo_file')
+  assert.equal(unauth.status, 401)
+  assert.deepEqual(await unauth.json(), { error: 'authRequired' })
+  signedIn = true
+
+  const foreign = await send(FOREIGN_WS, 'repo_file')
+  assert.equal(foreign.status, 403)
+  assert.deepEqual(await foreign.json(), { error: 'searchAccessDenied' })
+
+  const invalidCases: Array<[string, string]> = [
+    ['repositoryKeys=not-a-repo', 'repositoryKeys'],
+    ['repositoryKeys=,,,', 'repositoryKeys'],
+    ['repositoryKey=bad/key', 'repositoryKey'],
+    ['threadId=not-a-uuid', 'threadId'],
+    ['environmentId=not-a-uuid', 'environmentId'],
+    ['limit=0', 'limit'],
+    ['limit=abc', 'limit'],
+    ['repositoryKeys=v2/github.com/acme/a&repositoryKey=v2/github.com/acme/b', 'repositoryKey'],
+  ]
+  for (const [query, expectedParam] of invalidCases) {
+    const response = await GET(new Request(`https://app.aspectlylabs.com/mikka/api/mentions?workspaceId=${OWNED_WS}&type=repo_file&${query}`))
+    assert.equal(response.status, 400, `expected 400 for ${query}`)
+    assert.ok(response.headers.get('x-request-id')?.startsWith('req_'))
+    assert.ok(response.headers.get('x-mikka-api-version'))
+    const body = await response.json() as { error: { code: string; param?: string } }
+    assert.equal(body.error.code, 'VALIDATION_ERROR')
+    assert.equal(body.error.param, expectedParam)
+  }
+
+  const emptyScope = await send(OWNED_WS, 'repo_file', 'readme')
+  assert.equal(emptyScope.status, 200)
+  assert.deepEqual(await emptyScope.json(), { type: 'repo_file', items: [] })
+})

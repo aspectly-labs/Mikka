@@ -10,6 +10,7 @@ import { firstWorkerAnchor } from '@/lib/tenant-data/foreman-work'
 import { foremanFlowSubquery, publicForemanFlow } from '@/lib/factory/foreman'
 import { historyModelLabel } from '@/lib/history-model'
 import { jsonbPath } from '@/lib/primitives/jsonb-predicates'
+import { threadRepositories } from '@/lib/project-resources/contracts'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { displayedForemanModel } from '@/lib/threads/foreman-model'
 import { projectForemanStreamChunks, projectSettledForemanCards } from '@/lib/threads/foreman-stream'
@@ -97,12 +98,20 @@ type Snapshot = {
   failureCode: string | null
   runtime: HostedRuntimeSnapshot
   executionDeviceId: string | null
+  repositories: unknown
+  repositoryKey: string | null
   stopping: boolean
   hasWorker: boolean
   workerFirst: boolean
   activeStream: unknown
   turns: StoredTurn[]
   flow: Parameters<typeof publicForemanFlow>[0]
+}
+
+function extractForemanRepositoryKeys(repositories: unknown, repositoryKey: string | null): string[] | undefined {
+  const parsed = threadRepositories.safeParse(repositories)
+  if (parsed.success && parsed.data.length) return [...new Set(parsed.data.map(repo => repo.key))]
+  return repositoryKey ? [repositoryKey] : undefined
 }
 
 type WorkerThread = IssueThreadDetail['thread']
@@ -164,6 +173,8 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
   const { rows: [record] } = await db.execute<Snapshot>(sql`SELECT t.title, t.bot_id AS "botId",
       latest.failure_code AS "failureCode",
       latest.settings->'foremanModel' AS choice, latest.runtime, latest.execution_device_id AS "executionDeviceId",
+      latest.settings->'repositories' AS repositories,
+      coalesce(nullif(latest.settings->>'repositoryKey',''), nullif(latest.settings#>>'{automation,repositoryKey}','')) AS "repositoryKey",
       latest.stop_requested_at IS NOT NULL AND latest.outcome IS NULL AS stopping,
       CASE WHEN latest.outcome IS NULL THEN latest.foreman_stream END AS "activeStream",
       EXISTS (SELECT 1 FROM ${agentRuns} r WHERE ${threadExecutionScope}) AS "hasWorker",
@@ -190,6 +201,7 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
     const foreman = {
       target:active ? 'worker' as const : 'foreman' as const,
       turnId:null, turns:[] as Turn[], before:null, choice:null, model:null, effort:null,
+      ...(first.settings.repositoryKey ? { repositoryKeys: [first.settings.repositoryKey] } : {}),
     }
     return { ...work, foreman, thread:{ ...thread, replyAvailable:active ? thread.replyAvailable : true,
       detail:{...thread.detail,botId:first.botId} } }
@@ -205,10 +217,12 @@ export async function readFactoryHistory(reader: Reader, workspaceId: string, th
   // Once any worker finishes the next request re-enters triage, including PR threads.
   const workerActive = worker && !factoryFlow && (worker.thread.question ||
     UNFINISHED_RUN_STATUSES.some(status => status === worker.thread.status))
+  const repositoryKeys = extractForemanRepositoryKeys(record.repositories, record.repositoryKey)
   const foreman = {
     target: workerActive ? 'worker' as const : 'foreman' as const,
     turnId: last.id, ...pageOf(record.turns), model: record.runtime.model, effort: record.runtime.effort ?? null,
     choice: displayedForemanModel({ ownerId, workspaceId, botId: record.botId }, record.runtime, record.executionDeviceId, record.choice),
+    ...(repositoryKeys ? { repositoryKeys } : {}),
   }
   // A Worker-originated thread has its own opening prompt. Threads born
   // in Eve already render that prompt from the original Foreman turn.

@@ -14,6 +14,7 @@ import { enqueueThreadWorker, wakeThreadExecution } from './standalone'
 import type { Delegation } from '../factory/foreman-decision'
 import type { AcceptedWork } from '../tenant-data/foreman-work'
 import { foremanSettings } from './foreman-input'
+import { formatReferencedFilesManifest, pinnedThreadRepositories } from './repo-file-mentions-query'
 
 export type WorkerRequest = {
   request_id: string
@@ -49,10 +50,13 @@ async function executionTarget(client:PoolClient, scope:ThreadForemanInput, deci
 // credential, Factory, repository, publication type or approval policy.
 export async function enqueueForemanWork(client: PoolClient, input: ThreadForemanInput, row: WorkerRequest, decision:Delegation, workerBrief?:string) {
   const { ownerId: userId, workspaceId, botId, threadId, attemptId } = input
-  const { repositoryKey: requestedRepo, repositories, delivery, workerModel, automation, branchContext, machine: authorizedMachine, model: requestedModel } = foremanSettings.parse(row.settings)
+  const { repositoryKey: requestedRepo, repositories, referencedFiles, delivery, workerModel, automation, branchContext, machine: authorizedMachine, model: requestedModel } = foremanSettings.parse(row.settings)
   const repositoryKey = requestedRepo ?? automation?.repositoryKey
   const branchTranscript = !decision.continuation ? branchContext?.transcript : undefined
   if (repositories) await assertThreadRepositoryAccess(userId, repositories)
+  const referencedFilesContext = referencedFiles?.length
+    ? formatReferencedFilesManifest(referencedFiles, pinnedThreadRepositories({ repositories, repositoryKey, automation })) ?? undefined
+    : undefined
   const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
   const initialOverride = !decision.continuation && (authorizedMachine !== undefined || requestedModel !== undefined)
   const machine=await executionTarget(client,input,decision,authorizedMachine)
@@ -73,14 +77,14 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
     const queued = await queueRepositoryThread(client, {
       ...target, workerModel, delegation:decision, key, fingerprint: row.request_hash,
       previousRunId: chain?.latestRunId, foremanAttemptId: attemptId, ownerMessage: row.message, acceptedWork:row.acceptedWork,
-      automation, branchContext: branchTranscript,
+      automation, branchContext: branchTranscript, referencedFilesContext,
     })
     return workerWake(queued.runId, true)
   }
   if (decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')
   if (!chain) {
     const id = await enqueueThreadWorker(client, {
-      ...target, readOnly: sealedReadOnly, scheduleEvidence: automation?.event, branchContext: branchTranscript,
+      ...target, readOnly: sealedReadOnly, scheduleEvidence: automation?.event, branchContext: branchTranscript, referencedFilesContext,
     }, key, row.request_hash, attemptId)
     return workerWake(id, false)
   }
@@ -93,7 +97,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
       (machine.kind === 'device' && machine.deviceId !== sourceRun.deviceId)) throw new ActionFailureError('threadCannotContinue')
   const destination = machine.kind === 'device' ? { ...machine, agentId: sourceRun.agentId } : machine
   const id = await enqueueThreadWorker(client, {
-    ...target, machine: destination, sourceRun, readOnly: sealedReadOnly, scheduleEvidence: automation?.event,
+    ...target, machine: destination, sourceRun, readOnly: sealedReadOnly, scheduleEvidence: automation?.event, referencedFilesContext,
   }, 'thread:' + sourceRun.id + ':' + attemptId, row.request_hash, attemptId)
   return workerWake(id, false)
 
