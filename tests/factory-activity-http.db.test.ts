@@ -75,7 +75,7 @@ test('HTTP network guard isolates compiler metadata while refusing external mode
 })
 
 test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable versions and historical video posters',
-  {skip:!enabled,timeout:300_000},async t=>{
+  {skip:!enabled},async t=>{
   const adminUrl=assertE2eTarget(base!), name=`activity_http_${randomUUID().replaceAll('-','')}_e2e`
   const admin=new Pool({connectionString:adminUrl.toString(),max:1})
   await createTestDatabase(admin, name, 'template0')

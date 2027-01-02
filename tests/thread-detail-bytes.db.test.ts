@@ -30,7 +30,7 @@ async function measured<T>(work: () => Promise<T>) {
   finally { counting = null }
 }
 
-test('an open thread\'s later reads leave its prompt and report in the database and show the same thread', { skip: !enabled, timeout: 120_000 }, async t => {
+test('an open thread\'s later reads leave its prompt and report in the database and show the same thread', { skip: !enabled }, async t => {
   const { pool } = await import('../lib/db')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
   const { findThreadIssue, stopThread, getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats, getThreadInstructions } = await import('../app/actions/agents')

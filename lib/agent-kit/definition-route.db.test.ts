@@ -28,7 +28,7 @@ type Observation = Hooks & {
   scopeReads: number
 }
 
-test('workspace HTTP reuses request admission and preserves fresh revocation checks on PostgreSQL 17', { skip: !available, timeout: 120_000 }, async t => {
+test('workspace HTTP reuses request admission and preserves fresh revocation checks on PostgreSQL 17', { skip: !available }, async t => {
   const admin = new Pool({ connectionString: target, max: 1 })
   const database = `definition_entry_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')

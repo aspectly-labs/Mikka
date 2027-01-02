@@ -21,7 +21,7 @@ if (url) {
   assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
 } else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("a stop-requested queued run ends instead of provisioning, at both check points", { skip: !url, timeout: 180000 }, async (t) => {
+test("a stop-requested queued run ends instead of provisioning, at both check points", { skip: !url }, async (t) => {
   gatewayCatalog(t)
   const templates = templateModelsFixture(["gpt-5", "key-model-a"]);
   t.after(() => templates.restore());

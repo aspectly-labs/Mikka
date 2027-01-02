@@ -12,7 +12,7 @@ const target = process.env.E2E_DATABASE_URL
 if (target) { assertE2eTarget(target); assert.equal(process.env.MIKKA_DATABASE_URL, target); assert.equal(process.env.DATABASE_URL, target) }
 if (!target && process.env.REQUIRE_DB === '1') throw new Error('Enterprise governance requires the isolated E2E database')
 
-test('Organization CRUD, resource approvals and audit export retain Workspace authorization boundaries', { skip: !target, timeout: 120_000 }, async t => {
+test('Organization CRUD, resource approvals and audit export retain Workspace authorization boundaries', { skip: !target }, async t => {
   const previousEdition = process.env.MIKKA_EDITION
   process.env.MIKKA_EDITION = 'cloud'
   t.after(() => { if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition })

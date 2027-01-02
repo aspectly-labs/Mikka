@@ -671,6 +671,8 @@ function runCommand(command, args, options, outputFiles) {
   })
 }
 
+export const DEFAULT_DB_TEST_TIMEOUT_MS = 300_000
+
 export async function runScript(command, args, options) {
   const testIndex = args.indexOf('--test')
   const flags = args.slice(0, testIndex)
@@ -688,12 +690,13 @@ export async function runScript(command, args, options) {
   let next = 0
   const configured = Number(flags.find(flag => /^--test-concurrency=\d+$/.test(flag))?.split('=')[1])
   const workers = Math.min(files.length, configured || Math.max(1, availableParallelism() - 1))
+  const timeoutFlag = flags.some(flag => /^--test-timeout(?:=|$)/.test(flag)) ? [] : [`--test-timeout=${DEFAULT_DB_TEST_TIMEOUT_MS}`]
   try {
     const runs = await Promise.allSettled(Array.from({ length: workers }, async () => {
       while (next < files.length) {
         const index = next++
         const file = files[index]
-        const result = await runCommand(command, [...flags, '--experimental-test-isolation=none', '--test', file],
+        const result = await runCommand(command, [...flags, ...timeoutFlag, '--experimental-test-isolation=none', '--test', file],
           { ...options, script: `${options.script ?? command} ${file}` }, ['stdout', 'stderr'].map(stream => join(directory, `${index}.${stream}`)))
         const error = checkSummary(file, result.status, parseSummary(`${result.stdout}\n${result.stderr}`))
         results[index] = { ...result, error }
@@ -722,6 +725,9 @@ const shellQuote = value => `'${value.replaceAll("'", `'\\''`)}'`
 // A single command runs directly. A plain `&&` chain of node commands runs in
 // sh with the preload on its force-exit steps. Anything else (quotes, pipes,
 // other programs) stays on pnpm unchanged.
+const stepHasTimeout = step => nodeOptions(step)?.some(option => /^--test-timeout(?:=|$)/.test(option)) ?? false
+const stepIsTest = step => nodeOptions(step)?.includes('--test') ?? false
+
 export function launch(script, command, { execPath = process.execPath, preload = blockingStdio } = {}) {
   if (typeof command !== 'string' || /['"\\|;$`<>(){}*?~#\n]/.test(command) || !scriptSteps(command).some(forceExitStep)) return ['pnpm', ['-s', script]]
   if (command.startsWith('node ') && !command.includes('&')) {
@@ -731,7 +737,9 @@ export function launch(script, command, { execPath = process.execPath, preload =
   if (command.replaceAll('&&', '').includes('&') || !steps.every(step => NODE_STEP.test(step))) return ['pnpm', ['-s', script]]
   const chain = steps.map(step => {
     const [, assignments, rest] = step.match(NODE_STEP)
-    return `${assignments}${shellQuote(execPath)}${forceExitStep(step) ? ` --require ${shellQuote(preload)}` : ''}${rest}`
+    const preloadFlag = forceExitStep(step) ? ` --require ${shellQuote(preload)}` : ''
+    const timeoutFlag = stepIsTest(step) && !stepHasTimeout(step) ? ` --test-timeout=${DEFAULT_DB_TEST_TIMEOUT_MS}` : ''
+    return `${assignments}${shellQuote(execPath)}${preloadFlag}${timeoutFlag}${rest}`
   })
   return ['/bin/sh', ['-c', chain.join(' && ')]]
 }

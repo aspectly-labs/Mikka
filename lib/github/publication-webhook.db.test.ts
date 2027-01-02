@@ -34,7 +34,7 @@ const event = (lines: { additions?: number; deletions?: number }, state: 'open' 
 })
 const content = (pullRequests: unknown[]) => JSON.stringify({ type: 'doc', attrs: { mikka: { pullRequests } }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Body stays' }] }] })
 
-test('a PR webhook records its line counts on the delivery and on the tasks it belongs to, as a versioned system change', { skip: !base, timeout: 120_000 }, async t => {
+test('a PR webhook records its line counts on the delivery and on the tasks it belongs to, as a versioned system change', { skip: !base }, async t => {
   const admin = guarded(base!)
   const name = `prw_${randomUUID().replaceAll('-', '')}_e2e`
   const adminPool = new Pool({ connectionString: admin.toString(), max: 1 })

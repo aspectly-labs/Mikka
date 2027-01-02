@@ -26,7 +26,7 @@ if (url) {
   assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
 } else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("pending Factory questions list by task and by run in AskUserQuestion shape", { skip: !url, timeout: 180000 }, async (t) => {
+test("pending Factory questions list by task and by run in AskUserQuestion shape", { skip: !url }, async (t) => {
   await isolateCoordinatorWakes(t);
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `fac_askq_${randomUUID().replaceAll("-", "")}_e2e`;

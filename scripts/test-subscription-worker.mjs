@@ -144,7 +144,7 @@ try {
   const applicationSuites = ["tests/byos-application.test.mjs"]
   if (process.env.MIKKA_BYOS_CHAT_ONLY !== "1")
     applicationSuites.push("tests/byos-enrollment-binding.test.mjs", "tests/byos-enrollment.test.mjs")
-  await run(process.execPath, ["--import", "./scripts/server-test.mjs", "--import", "tsx", "--test", ...applicationSuites], {
+  await run(process.execPath, ["--import", "./scripts/server-test.mjs", "--import", "tsx", "--test-timeout=90000", "--test", ...applicationSuites], {
     ...baseEnv, NODE_ENV: "test", MIKKA_BYOS_TEST_DATABASE_URL: url,
     MIKKA_DATABASE_URL: url, DATABASE_URL: url,
     MIKKA_BYOS_FIXTURE_BINARY: `${worker}bin/mikka-subscription-fixture`,

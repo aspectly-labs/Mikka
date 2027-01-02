@@ -229,7 +229,7 @@ test('localized task, producer thread and artifact links use the application nav
   }
 })
 
-for(const kind of ['deliverable','repository'] as const)test(`PG: real Factory ${kind} acceptance publishes one final report with current-epoch artifact and producer thread`, {skip:!url,timeout:120000},async()=>{
+for(const kind of ['deliverable','repository'] as const)test(`PG: real Factory ${kind} acceptance publishes one final report with current-epoch artifact and producer thread`, {skip:!url},async()=>{
   const outer=new Pool({connectionString:url})
   // pg_trgm is database-scoped; a fresh loopback *_e2e database keeps its
   // extension out of concurrently running schema fixtures.

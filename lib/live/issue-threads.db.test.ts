@@ -17,7 +17,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('an issue thread list key reaches every member who can see the issue, after the run writer commits', { skip: !url, timeout: 180_000 }, async t => {
+test('an issue thread list key reaches every member who can see the issue, after the run writer commits', { skip: !url }, async t => {
   const pending: (() => Promise<void>)[] = []
   const sent: { scope: LiveScope; events: LiveInvalidation[] }[] = []
   const nextServer = await import('@/lib/server-runtime/server')

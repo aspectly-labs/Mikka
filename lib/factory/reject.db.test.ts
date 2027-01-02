@@ -17,7 +17,7 @@ if (db) factory194Target(db, ci);
 const rejects = (fn: () => Promise<unknown>, code: string) =>
   assert.rejects(fn, (e) => e instanceof FactoryError && e.code === code);
 
-test("human reject sends the candidate back to execute", { skip: !db, timeout: 120000 }, async (t) => {
+test("human reject sends the candidate back to execute", { skip: !db }, async (t) => {
   const f = await factory194Fixture(db!);
   try {
     const { actor, pool, service } = f;

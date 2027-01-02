@@ -37,7 +37,7 @@ function observeTransactions(pool: Pool, completed: string[]): Pool {
   } as unknown as Pool
 }
 
-test('credential broker publishes only the committed session-resume event and cannot replay a consumed lease', { skip: !url, timeout: 120_000 }, async t => {
+test('credential broker publishes only the committed session-resume event and cannot replay a consumed lease', { skip: !url }, async t => {
   const schema = `computer_broker_${randomUUID().replaceAll('-', '')}`
   const admin = new Pool({ connectionString: url })
   await admin.query(`CREATE SCHEMA ${schema}`)

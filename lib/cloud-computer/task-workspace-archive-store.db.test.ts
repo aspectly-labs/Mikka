@@ -29,7 +29,7 @@ const snapshot = (content: string) => {
   return { bytes, manifest: { id: randomUUID(), headSha, size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') } }
 }
 
-test('real PostgreSQL fences task workspace archives and retains the last verified object', { skip: !available, timeout: 180_000 }, async t => {
+test('real PostgreSQL fences task workspace archives and retains the last verified object', { skip: !available }, async t => {
   const target = new URL(process.env.E2E_DATABASE_URL!)
   const admin = new Pool({ connectionString: target.href })
   t.after(() => admin.end())

@@ -22,7 +22,7 @@ mock.module(new URL('../eve/server-client.ts', import.meta.url).href, { namedExp
     return { sessionId: 'fixture-session', deliveryId: 'fixture-delivery' }
   },
 } })
-test('a redelivered workflow result wakes the owning run once and stays a no-op after delivery', { skip: !valid, timeout: 120_000 }, async t => {
+test('a redelivered workflow result wakes the owning run once and stays a no-op after delivery', { skip: !valid }, async t => {
   // The live repository recheck goes through the real GitHub client to the
   // shared HTTP fake; the stale-grant case is an installation it does not name.
   const fixture = await githubFixture(), originalFetch = globalThis.fetch, appId = process.env.GITHUB_APP_ID

@@ -31,7 +31,7 @@ function peer() {
   return { value, messages, closed: closed.promise }
 }
 
-test('PG: Enterprise live authority fences existing capabilities, old tickets and concurrent sends with APP/WS pools of one', { skip: !target, timeout: 120_000 }, async t => {
+test('PG: Enterprise live authority fences existing capabilities, old tickets and concurrent sends with APP/WS pools of one', { skip: !target }, async t => {
   const keys = ['MIKKA_EDITION', 'DEVICE_GATEWAY_URL', 'DEVICE_GATEWAY_PUSH_SECRET'] as const
   const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]))
   const globals = globalThis as unknown as { mikkaPool?: Pool; workspacePool?: Pool }

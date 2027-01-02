@@ -19,7 +19,7 @@ function errorCode(error: unknown): string | undefined {
   return 'cause' in error ? errorCode(error.cause) : undefined
 }
 
-test('Enterprise execution authority keeps verified device/workflow/cron provenance and current tenant policy with pools of one', { skip: !allowed, timeout: 180_000 }, async t => {
+test('Enterprise execution authority keeps verified device/workflow/cron provenance and current tenant policy with pools of one', { skip: !allowed }, async t => {
   const admin = new Pool({ connectionString: target, max: 1 })
   const database = 'enterprise_execution_' + randomUUID().replaceAll('-', '') + '_e2e'
   await createTestDatabase(admin, database, 'template0')

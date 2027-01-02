@@ -17,7 +17,7 @@ const SENTINEL_TEAM = `TEAM-SENTINEL-${randomUUID().slice(0, 8)}`
 const SENTINEL_PERSONAL = `PERSONAL-SENTINEL-${randomUUID().slice(0, 8)}`
 const SENTINEL_LEGACY = `LEGACY-SENTINEL-${randomUUID().slice(0, 8)}`
 
-test('account export follows live tenant authority: revocation removes team content everywhere', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('account export follows live tenant authority: revocation removes team content everywhere', { skip: !dbUrl }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 4 })
   const owner = await seedUser(database, 'tenant-owner'), admin = await seedUser(database, 'tenant-admin'), peer = await seedUser(database, 'tenant-peer')
   const personal = await seedPersonalWorkspace(database, owner)

@@ -22,7 +22,7 @@ const denies = (fn: () => Promise<unknown>, code: string) =>
   assert.rejects(fn, (e) => e instanceof FactoryError && e.code === code);
 test(
   "isolated PG: durable intake, Bot/source provenance, resolution, restart and stop fences",
-  { skip: !url, timeout: 120000 },
+  { skip: !url },
   async (t) => {
     const fixtureURL = await isolatedPostgresURL(url!);
     const admin = new Pool({ connectionString: fixtureURL }),

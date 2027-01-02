@@ -24,7 +24,7 @@ let queries = 0
 const query = pg.Client.prototype.query
 pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) { queries++; return Reflect.apply(query, this, args) } as typeof pg.Client.prototype.query
 
-test('five issue-list snapshots: v2 proves the writer and repeated delivery are already covered', { skip: !enabled, timeout: 120_000 }, async t => {
+test('five issue-list snapshots: v2 proves the writer and repeated delivery are already covered', { skip: !enabled }, async t => {
   const { pollIssues } = await import('../app/actions/issues')
   const { liveRevisionKey } = await import('../lib/live/revisions')
   const { pool } = await import('../lib/db')

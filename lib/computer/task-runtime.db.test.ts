@@ -17,7 +17,7 @@ if (url) {
   assert.match(parsed.pathname, /^\/[a-z0-9_]+_e2e$/)
 } else if (process.env.REQUIRE_DB === '1') assert.fail('REQUIRE_DB=1 needs E2E_DATABASE_URL')
 
-test('first task runtime is declared without a parent worker or VM and keeps ownership fences', { skip: !url, timeout: 120000 }, async () => {
+test('first task runtime is declared without a parent worker or VM and keeps ownership fences', { skip: !url }, async () => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const database = `task_runtime_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')

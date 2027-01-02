@@ -28,7 +28,7 @@ const execute = promisify(execFile)
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const errorCode = (code: string) => (error: unknown) => error instanceof CodingWorkspaceError && error.code === code
 
-test('coding workspace: real PostgreSQL authority, push delivery and daemon source references', { skip: !url, timeout: 180_000 }, async t => {
+test('coding workspace: real PostgreSQL authority, push delivery and daemon source references', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 5000 })
   const database = `coding_workspace_${randomUUID().replaceAll('-', '')}_e2e`
   const version = Number((await admin.query('SHOW server_version_num')).rows[0].server_version_num)

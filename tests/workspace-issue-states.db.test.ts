@@ -6,7 +6,7 @@ import { mock, test } from 'node:test'
 import { ownLiveRuntime } from './support/live-runtime'
 import { dbUrl, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
-test('workspace issue states: seeding, status sync, automatic moves and MoveAndDelete', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('workspace issue states: seeding, status sync, automatic moves and MoveAndDelete', { skip: !dbUrl }, async t => {
   await ownLiveRuntime(t)
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })

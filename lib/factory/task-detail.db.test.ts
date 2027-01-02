@@ -26,7 +26,7 @@ function guarded(url: string) {
   return u;
 }
 
-test('task detail GET exposes criteria and delivery without unused fields or writes', { skip: !base, timeout: 120_000 }, async t => {
+test('task detail GET exposes criteria and delivery without unused fields or writes', { skip: !base }, async t => {
   const admin = guarded(base!);
   const name = `fac_x_${randomUUID().replaceAll('-', '')}_e2e`;
   const adminPool = new Pool({ connectionString: admin.toString(), max: 1 });

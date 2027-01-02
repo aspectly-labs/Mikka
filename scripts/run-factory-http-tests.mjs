@@ -71,7 +71,7 @@ try {
       ...factoryEnv, ...settings, BETTER_AUTH_URL: origin, E2E_DATABASE_URL: database,
       MIKKA_DATABASE_URL: database, DATABASE_URL: database, ORVILO_DATABASE_URL: database,
     }
-    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--import', './tests/support/server-only.mjs', '--import', 'tsx', '--test', file], { encoding: 'utf8', env, maxBuffer: 16 << 20 })
+    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--import', './tests/support/server-only.mjs', '--import', 'tsx', '--test-timeout=120000', '--test', file], { encoding: 'utf8', env, maxBuffer: 16 << 20 })
     process.stdout.write(result.stdout ?? '')
     process.stderr.write(result.stderr ?? '')
     const error = checkSummary(file, result.status, parseSummary(`${result.stdout}\n${result.stderr}`))

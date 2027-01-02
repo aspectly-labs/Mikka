@@ -8,7 +8,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { createThread } from '../lib/threads/store'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 
-test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('typed message references', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { pool: appPool } = await import('../lib/db')

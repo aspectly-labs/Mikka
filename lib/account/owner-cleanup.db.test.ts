@@ -215,7 +215,7 @@ test('account cleanup calls only owner-scoped adapters and retains unresolved ex
   })
 })
 
-test('billing cleanup records bounded failure phases through real HTTP and the retained PostgreSQL job', { skip: !dbUrl, timeout: 90_000 }, async t => {
+test('billing cleanup records bounded failure phases through real HTTP and the retained PostgreSQL job', { skip: !dbUrl }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 5 })
   const owner = await seedUser(database, 'billing-diagnostics')
   const workspace = await seedWorkspace(database, owner, [{ userId: owner, role: 'admin' }])

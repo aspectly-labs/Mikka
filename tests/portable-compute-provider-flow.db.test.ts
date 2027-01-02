@@ -35,7 +35,7 @@ const variant = (provider?: Provider) => {
   process.env.MIKKA_FLAG_OVERRIDES = provider ? JSON.stringify({ 'mikka-task-provider': provider }) : '{}'
 }
 
-test('cloud task continuations restore the same workspace and retain the platform that admitted the task', { skip: !databaseUrl, timeout: 240_000 }, async t => {
+test('cloud task continuations restore the same workspace and retain the platform that admitted the task', { skip: !databaseUrl }, async t => {
   useTestUsageContract(t)
   const target = new URL(databaseUrl!)
   const admin = new Pool({ connectionString: target.href })

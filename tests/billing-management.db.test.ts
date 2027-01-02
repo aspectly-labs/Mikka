@@ -13,7 +13,7 @@ mock.module('@/lib/auth', { namedExports: { auth: { api: { getSession: async (op
   return actor ? { user: { id: actor, name: actor, email: `${actor}@example.invalid` }, session: { id: 'billing-http-fixture' } } : null
 } } } } })
 
-test('billing management HTTP preserves independent tenants, owners and immutable receipts', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('billing management HTTP preserves independent tenants, owners and immutable receipts', { skip: !dbUrl }, async t => {
   const priorEdition = process.env.MIKKA_EDITION
   process.env.MIKKA_EDITION = 'cloud'
   const [{ pool }, { workspacePool }, workspace, organization, { withBillingAuthority }, { createLegacyPersonalAccessToken }] = await Promise.all([

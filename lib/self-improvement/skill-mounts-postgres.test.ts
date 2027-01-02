@@ -13,7 +13,7 @@ import { recordSkillMount, recordCompletionSkillMount } from './skill-mounts'
 
 const databaseURL = improvementTestDatabase(process.env)
 test('PG mount ledger accepts current actual session evidence atomically and rejects forged/stale evidence',
-  { skip: !databaseURL, timeout: 120000 }, async t => {
+  { skip: !databaseURL }, async t => {
     const target = new URL(await isolatedPostgresURL(databaseURL!)), schema = `skill_mount_${randomUUID().replaceAll('-', '')}`
     const admin = new Pool({ connectionString: target.toString(), max: 1 })
     await admin.query(`CREATE SCHEMA "${schema}"`)

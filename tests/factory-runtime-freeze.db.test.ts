@@ -21,7 +21,7 @@ function issueDocument(text: string) {
   })
 }
 
-test('factoryRuntimeForBot uses the shared post-stage freeze contract on real PostgreSQL', { skip: !dbUrl, timeout: 90_000 }, async t => {
+test('factoryRuntimeForBot uses the shared post-stage freeze contract on real PostgreSQL', { skip: !dbUrl }, async t => {
   assert.ok(dbUrl)
   const { overrideDeploymentSwitch } = await import('../lib/deployment-switches')
   overrideDeploymentSwitch('factoryRouting', true)

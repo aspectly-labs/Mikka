@@ -13,7 +13,7 @@ const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'task pool-order regression requires PostgreSQL')
 
-test('task reads and writes acquire separate Workspace and APP pools in one order', { skip: !url, timeout: 90_000 }, async t => {
+test('task reads and writes acquire separate Workspace and APP pools in one order', { skip: !url }, async t => {
   const suffix = randomUUID().replaceAll('-', '')
   const names = [`task_read_app_${suffix}_e2e`, `task_read_ws_${suffix}_e2e`]
   const admin = new Pool({ connectionString: url, max: 2 })

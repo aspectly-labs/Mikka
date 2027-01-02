@@ -6,7 +6,7 @@ import { seedFixtureWorkspace } from './helpers/task-workspace'
 import { ownLiveRuntime } from './support/live-runtime'
 import { dbUrl, seedUser } from './support/workspace-admin-db'
 
-test('retired tasks reject dispatch and stay out of thread links and mixed task history', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('retired tasks reject dispatch and stay out of thread links and mixed task history', { skip: !dbUrl }, async t => {
   assertE2eTarget(dbUrl)
   await ownLiveRuntime(t)
   const { pool } = await import('../lib/db')

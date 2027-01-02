@@ -29,7 +29,6 @@ async function chooseRelation(page: Page, title: string, target: string, nested 
 
 for (const viewport of [{ width: 402, height: 874 }, { width: 1280, height: 900 }]) {
   test(`子任务与阻塞关系的创建、循环校验、解除和刷新持久化 ${viewport.width}`, async ({ page }) => {
-    test.setTimeout(180000)
     await register(page)
     const suffix = randomUUID().slice(0, 8)
     const parent = `关系父任务 ${suffix}`
@@ -143,7 +142,6 @@ for (const viewport of [{ width: 402, height: 874 }, { width: 1280, height: 900 
   })
 
   test(`关系选择器读取失败时显示错误和重新读取 ${viewport.width}`, async ({ page }) => {
-    test.setTimeout(120000)
     await register(page)
     const suffix = randomUUID().slice(0, 8)
     const current = `读取失败当前任务 ${suffix}`
@@ -181,7 +179,6 @@ for (const viewport of [{ width: 402, height: 874 }, { width: 1280, height: 900 
 }
 
 test('关系选择器在服务端搜索：编号和标题片段都能找到，父任务选择器不提供后代任务，选中后建立关系', async ({ page }) => {
-  test.setTimeout(120000)
   await register(page)
   const suffix = randomUUID().slice(0, 8)
   const current = `搜索当前任务 ${suffix}`
@@ -243,7 +240,6 @@ test('关系选择器在服务端搜索：编号和标题片段都能找到，�
 })
 
 test('子任务选择器跨过已关联任务占满的第一页，读取真实后续页并保存', async ({ page }) => {
-  test.setTimeout(180000)
   await register(page)
   const suffix = randomUUID().slice(0, 8)
   const current = `分页当前任务 ${suffix}`
@@ -276,7 +272,6 @@ test('子任务选择器跨过已关联任务占满的第一页，读取真实�
 })
 
 test('402x400 短视口：关系选择器标题和关闭按钮不被裁切，列表在内部滚动，状态高度不跳', async ({ page }) => {
-  test.setTimeout(120000)
   await register(page)
   const suffix = randomUUID().slice(0, 8)
   const current = `短视口当前任务 ${suffix}`
