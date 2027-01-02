@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import type { Pool, PoolClient } from 'pg'
-import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
+import { CodingWorkspaceError, deriveRepositoryScopeId } from '@mikka/protocol/coding-workspace'
 import type { DiffFileMetadata, DiffFilePatch, DiffRevision, DiffSnapshot, DiffSourceAccess } from '@mikka/protocol/coding-workspace-review'
 import { runSecretMasker, secretMaskerFor, workspaceSecretMasker } from '../../secrets/runtime'
+import { canonicalRepositoryKey, findRunRepository, matchesAdmittedSiblingRepository, resolveRunRepositories } from '../repositories'
 import { reviewBoardId, type ReviewActor, type ReviewScope } from './authority'
 import { buildDiffFilePatch, diffDigest, diffFileVersion, gitBlobHash } from './patch'
 import { buildGitHubFilePatch } from './github-patch'
@@ -173,3 +174,60 @@ test('retained Diff responses recheck authority after provider verification', { 
     else process.env.WORKSPACE_SECRETS_KEY = previous
   }
 })
+
+test('resolveRunRepositories gates startupRepositories on threadScoped and canonicalizes repositoryKey', () => {
+  const deviceRepoId = randomUUID()
+  const primaryKey = 'v2/github.com/acme/web'
+  const siblingKey = 'v2/github.com/acme/api'
+  const siblingRepoId = deriveRepositoryScopeId(deviceRepoId, siblingKey)
+  const startupRepositories = [
+    { key: primaryKey, baseBranch: 'main' },
+    { key: siblingKey, baseBranch: 'develop' },
+  ]
+
+  assert.equal(canonicalRepositoryKey('  v2/github.com/Acme/Web  '), primaryKey)
+
+  const nonThreadScoped = {
+    deviceRepoId,
+    remoteKey: primaryKey,
+    baseBranch: 'main',
+    threadScoped: false,
+    startupRepositories,
+    execution: {
+      version: 1 as const,
+      workspaceId: randomUUID(),
+      projectId: null,
+      projectRevision: null,
+      policyRevision: 0,
+      repositoryKey: primaryKey,
+      baseBranch: 'main',
+      environment: {
+        id: randomUUID(),
+        revision: 1,
+        name: 'Non-thread-scoped env',
+        runtime: 'any' as const,
+        harness: 'any' as const,
+        variables: {},
+        secretIds: [],
+        repositoryKeys: [primaryKey, siblingKey],
+      },
+    },
+  }
+  const singleOnly = resolveRunRepositories(nonThreadScoped)
+  assert.equal(singleOnly.length, 1)
+  assert.equal(singleOnly[0]?.repositoryKey, primaryKey)
+  assert.equal(matchesAdmittedSiblingRepository(nonThreadScoped, siblingRepoId, siblingKey), false)
+
+  const omittedThreadScoped = { deviceRepoId, remoteKey: primaryKey, startupRepositories }
+  assert.equal(resolveRunRepositories(omittedThreadScoped).length, 1)
+  assert.equal(matchesAdmittedSiblingRepository(omittedThreadScoped, siblingRepoId, siblingKey), false)
+
+  const threadScopedByFlag = { deviceRepoId, remoteKey: primaryKey, threadScoped: true, startupRepositories }
+  const admitted = resolveRunRepositories(threadScopedByFlag)
+  assert.equal(admitted.length, 2)
+  assert.equal(admitted[1]?.repoId, siblingRepoId)
+  assert.equal(admitted[1]?.baseBranch, 'develop')
+  assert.equal(findRunRepository(admitted, siblingRepoId, 'v2/github.com/Acme/Api')?.repositoryKey, siblingKey)
+  assert.equal(matchesAdmittedSiblingRepository(threadScopedByFlag, siblingRepoId, 'v2/github.com/Acme/Api'), true)
+})
+

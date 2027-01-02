@@ -11,7 +11,7 @@ import { Pool } from 'pg'
 import { deviceClaimSchema, runAssignmentSchema, runCommandSchema } from '@mikka/protocol'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { remoteKey } from '@mikka/protocol/repository'
-import { CodingWorkspaceError, WORKSPACE_MAX_FILE_BYTES, type WorkspaceReadCommand, type WorkspaceReadRequest,
+import { CodingWorkspaceError, deriveRepositoryScopeId, WORKSPACE_MAX_FILE_BYTES, type WorkspaceReadCommand, type WorkspaceReadRequest,
   type WorkspaceReadReceipt, type WorkspaceReadResult } from '@mikka/protocol/coding-workspace'
 import { readWorkspaceReceipt } from '@mikka/daemon/coding-workspace-files'
 import type { JournalEntry } from '@mikka/daemon/journal'
@@ -59,7 +59,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
     mock.module('../device-gateway-notify', { namedExports: { ...gateway, wakeDeviceWorkNow: async (deviceId: string) => {
       wakes.push(deviceId); await wakeBarriers.get(deviceId)
     } } })
-    const { resolveRunWorktree } = await import('./identity')
+    const { discoverRunWorktree, resolveRunWorktree } = await import('./identity')
     const { requestWorkspaceRead, pendingWorkspaceReads, finishWorkspaceRead, workspaceResultMaskPolicy,
       copyWorkspaceResultMaskPolicy, assertWorkspaceResultMaskPolicy } = await import('./requests')
     const { withWorkspaceAuthority } = await import('./authority')
@@ -1070,6 +1070,183 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         )
       } finally {
         await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
+      }
+    })
+
+    await t.test('multi-repo thread worktree resolution, legacy daemon zero-starvation filter, and live sibling read', async () => {
+      const f = await fixture()
+      const threadId = randomUUID()
+      const siblingRemote = `https://github.com/mikka-fixtures/sibling-${randomUUID().slice(0, 8)}.git`
+      const siblingKey = remoteKey(siblingRemote)
+      const siblingRepoId = deriveRepositoryScopeId(f.repoId, siblingKey)
+      const worktreeRoot = join(root, `multi-${randomUUID()}`)
+      const threadRoot = join(worktreeRoot, '.threads', threadId)
+      const [siblingOwner, siblingName] = siblingKey.slice('v2/github.com/'.length).split('/')
+      const siblingWorktree = join(threadRoot, siblingOwner!, siblingName!)
+      const siblingClone = join(root, `clone-${randomUUID()}`)
+      await mkdir(siblingClone, { recursive: true })
+      await writeFile(join(siblingClone, 'sibling.ts'), 'export const siblingValue = "isolated-sibling"\n')
+      await execute('git', ['init', '--initial-branch=main', siblingClone])
+      await execute('git', ['-C', siblingClone, 'remote', 'add', 'origin', siblingRemote])
+      await execute('git', ['-C', siblingClone, 'add', '.'])
+      await execute('git', ['-C', siblingClone, '-c', 'user.name=Mikka fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-m', 'Sibling base'])
+      await mkdir(join(threadRoot, siblingOwner!), { recursive: true })
+      await execute('git', ['-C', siblingClone, 'worktree', 'add', '-q', '--detach', siblingWorktree, 'HEAD'])
+
+      const definition = {
+        executionIdentity: { workspaceId },
+        repositoryAdmission: { workspaceId, remoteKey: f.repositoryKey },
+        projectExecution: {
+          repositoryKey: f.repositoryKey,
+          environment: { id: randomUUID(), revision: 1, threadScoped: true, repositoryKeys: [f.repositoryKey, siblingKey] },
+        },
+        projectEnvironment: {
+          id: randomUUID(),
+          revision: 1,
+          threadScoped: true,
+          startupRepositories: [
+            { key: f.repositoryKey, baseBranch: 'main' },
+            { key: siblingKey, baseBranch: 'main' },
+          ],
+        },
+      }
+      await pool.query(
+        'INSERT INTO threads(id, workspace_id, owner_id) VALUES($1,$2,$3)',
+        [threadId, workspaceId, owner],
+      )
+      await pool.query(
+        'UPDATE agent_runs SET thread_id=$2, "agentDefinition"=$3 WHERE id=$1',
+        [f.runId, threadId, definition],
+      )
+
+      // 1) Resolve both primary and sibling via unified identity + discoverRunWorktree.
+      const primaryDiscovered = await discoverRunWorktree(pool, pool, actor, f.runId, { repositoryKey: f.repositoryKey })
+      assert.equal(primaryDiscovered.identity.repoId, f.repoId)
+      assert.equal(primaryDiscovered.identity.repositoryKey, f.repositoryKey)
+
+      const siblingDiscovered = await discoverRunWorktree(pool, pool, actor, f.runId, { repositoryKey: siblingKey })
+      assert.equal(siblingDiscovered.identity.repoId, siblingRepoId)
+      assert.equal(siblingDiscovered.identity.repositoryKey, siblingKey)
+      assert.notEqual(siblingDiscovered.identity.bindingId, primaryDiscovered.identity.bindingId)
+
+      const siblingMixedCase = siblingKey.replace('mikka-fixtures', 'Mikka-Fixtures')
+      const siblingDiscoveredMixed = await discoverRunWorktree(pool, pool, actor, f.runId, { repositoryKey: siblingMixedCase })
+      assert.equal(siblingDiscoveredMixed.identity.repoId, siblingRepoId)
+      assert.equal(siblingDiscoveredMixed.identity.repositoryKey, siblingKey)
+
+      const siblingResolved = await resolveRunWorktree(pool, pool, actor, f.runId, siblingRepoId, siblingMixedCase)
+      assert.equal(siblingResolved.deviceRepoId, f.repoId)
+      assert.equal(siblingResolved.identity.repoId, siblingRepoId)
+      assert.equal(siblingResolved.identity.repositoryKey, siblingKey)
+
+      // 2) Fail-closed checks: non-admitted repo, swapped (repoId, repositoryKey), stranger, missing threadId, non-threadScoped startupRepositories.
+      const rogueKey = 'v2/github.com/mikka-fixtures/not-admitted'
+      await assert.rejects(
+        () => resolveRunWorktree(pool, pool, actor, f.runId, deriveRepositoryScopeId(f.repoId, rogueKey), rogueKey),
+        errorCode('workspace_not_found'),
+      )
+      await assert.rejects(
+        () => resolveRunWorktree(pool, pool, actor, f.runId, f.repoId, siblingKey),
+        errorCode('workspace_not_found'),
+      )
+      await assert.rejects(
+        () => resolveRunWorktree(pool, pool, actor, f.runId, siblingRepoId, f.repositoryKey),
+        errorCode('workspace_not_found'),
+      )
+      await assert.rejects(
+        () => resolveRunWorktree(pool, pool, { userId: stranger, workspaceId }, f.runId, siblingRepoId, siblingKey),
+        errorCode('workspace_not_found'),
+      )
+      await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [f.runId])
+      await assert.rejects(
+        () => resolveRunWorktree(pool, pool, actor, f.runId, siblingRepoId, siblingKey),
+        errorCode('workspace_not_found'),
+      )
+      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [f.runId, threadId])
+
+      const nonThreadScopedDef = {
+        ...definition,
+        projectExecution: {
+          repositoryKey: f.repositoryKey,
+          environment: { ...definition.projectExecution.environment, threadScoped: false },
+        },
+        projectEnvironment: { ...definition.projectEnvironment, threadScoped: false },
+      }
+      await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.runId, nonThreadScopedDef])
+      assert.equal((await discoverRunWorktree(pool, pool, actor, f.runId, { repositoryKey: f.repositoryKey })).identity.repoId, f.repoId)
+      await assert.rejects(
+        () => discoverRunWorktree(pool, pool, actor, f.runId, { repositoryKey: siblingKey }),
+        errorCode('workspace_not_found'),
+      )
+      await assert.rejects(
+        () => resolveRunWorktree(pool, pool, actor, f.runId, siblingRepoId, siblingKey),
+        errorCode('workspace_not_found'),
+      )
+      await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.runId, definition])
+
+      // 3) Legacy daemon guard: older sibling request MUST NOT starve newer primary request on multiRepo=false.
+      const olderSiblingCmdId = randomUUID()
+      const newerPrimaryCmdId = randomUUID()
+      const expiresAt = new Date(Date.now() + 60_000)
+      await pool.query(
+        `INSERT INTO coding_workspace_requests(id,"ownerId","workspaceId","runId","repoId","deviceId","tokenId",identity,request,"createdAt","expiresAt")
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()-interval '5 seconds',$10)`,
+        [olderSiblingCmdId, owner, workspaceId, f.runId, f.repoId, f.deviceId, f.tokenId, siblingResolved.identity, { kind: 'tree', path: '' }, expiresAt],
+      )
+      await pool.query(
+        `INSERT INTO coding_workspace_requests(id,"ownerId","workspaceId","runId","repoId","deviceId","tokenId",identity,request,"createdAt","expiresAt")
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10)`,
+        [newerPrimaryCmdId, owner, workspaceId, f.runId, f.repoId, f.deviceId, f.tokenId, primaryDiscovered.identity, { kind: 'tree', path: '' }, expiresAt],
+      )
+      const legacyCommands = await pendingWorkspaceReads(pool, pool, f.caller, f.deviceId, [], { multiRepo: false })
+      assert.deepEqual(legacyCommands.map(cmd => cmd.id), [newerPrimaryCmdId])
+      const capableCommands = await pendingWorkspaceReads(pool, pool, f.caller, f.deviceId, [], { multiRepo: true })
+      assert.deepEqual(capableCommands.map(cmd => cmd.id), [olderSiblingCmdId, newerPrimaryCmdId])
+      await pool.query('DELETE FROM coding_workspace_requests WHERE id = ANY($1::uuid[])', [[olderSiblingCmdId, newerPrimaryCmdId]])
+
+      // 4) Live sibling read end-to-end through requestWorkspaceRead -> pendingWorkspaceReads(multiRepo:true) -> daemon -> finishWorkspaceRead.
+      const entry: JournalEntry = {
+        ...f.entry,
+        assignment: runAssignmentSchema.parse({
+          ...f.entry.assignment,
+          threadId,
+          projectEnvironment: definition.projectEnvironment,
+        }),
+      }
+      const resolverDeps = {
+        worktrees: {
+          threadRoot: () => threadRoot,
+          threadWorktree: (_id: string, remote?: string) => (remote === siblingRemote ? siblingWorktree : f.worktree),
+        },
+        repository: (assignment: { remoteUrl?: string | null }) => ({
+          path: assignment.remoteUrl === siblingRemote ? siblingClone : f.worktree,
+        }),
+      }
+      const subscription = await subscribeShared(pool, DEVICE_WORK_CHANNEL, [f.deviceId])
+      assert.ok(subscription)
+      const controller = new AbortController()
+      const outcome = requestWorkspaceRead(
+        pool, pool, actor, f.runId, siblingRepoId,
+        { kind: 'file', path: 'sibling.ts' }, controller.signal,
+        { repositoryKey: siblingKey },
+      ).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+      try {
+        assert.equal(await subscription.next(5000), 'notified')
+        const commands = await pendingWorkspaceReads(pool, pool, f.caller, f.deviceId, [], { multiRepo: true })
+        assert.equal(commands.length, 1)
+        const cmd = commands[0]!
+        assert.equal(cmd.identity.repoId, siblingRepoId)
+        assert.equal(cmd.identity.repositoryKey, siblingKey)
+        const receipt = await readWorkspaceReceipt(cmd, entry, { repositories: resolverDeps })
+        assert.equal(await finishWorkspaceRead(pool, pool, f.caller, f.deviceId, cmd.id, receipt), true)
+        const result = await outcome
+        if (!result.ok) throw result.error
+        assert.ok(result.value.ok && result.value.kind === 'file')
+        assert.equal(result.value.content, 'export const siblingValue = "isolated-sibling"\n')
+      } finally {
+        controller.abort()
+        subscription.close()
+        await outcome
       }
     })
   } finally {

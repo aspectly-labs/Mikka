@@ -28,6 +28,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>(
       if ((search.has('source') && search.get('source') !== 'working') || search.has('ref'))
         throw new CodingWorkspaceError('workspace_unsupported')
       const repoId = z.uuid().parse(search.get('repoId'))
+      const repositoryKey = search.has('repositoryKey') ? z.string().min(1).max(4000).parse(search.get('repositoryKey')) : undefined
       const kind = search.get('kind') ?? 'tree'
       const input = workspaceReadRequest.parse(kind === 'search'
         ? { kind, query: search.get('query'), ...(search.has('limit') ? { limit: Number(search.get('limit')) } : {}) }
@@ -36,7 +37,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>(
           ? { range: { startLine: Number(search.get('startLine')), endLine: Number(search.get('endLine')) } } : {}) }
           : { kind, path: search.get('path') ?? '', ...(search.has('cursor') ? { cursor: search.get('cursor') } : {}), ...(search.has('limit') ? { limit: Number(search.get('limit')) } : {}) })
       const workspace = await loadWorkspaceContext(search.get('workspaceId') ?? undefined, user)
-      const result = await requestWorkspaceRead(pool, workspacePool, { userId: user.id, workspaceId: workspace.workspace.id }, runId, repoId, input, request.signal)
+      const result = await requestWorkspaceRead(pool, workspacePool, { userId: user.id, workspaceId: workspace.workspace.id }, runId, repoId, input, request.signal, { repositoryKey })
       if (!await workspaceSessionStillValid(request, session)) return Response.json({ ok: false, code: 'authRequired' }, { status: 401, headers })
       if (result.ok) return await workspaceReadResponse(pool, workspacePool, request, session,
         { userId: user.id, workspaceId: workspace.workspace.id }, result, () => Response.json(result, { headers }))

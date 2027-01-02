@@ -1,4 +1,4 @@
-import { WORKSPACE_REQUEST_HEADER } from '@mikka/protocol/coding-workspace'
+import { MULTI_REPO_WORKSPACE_HEADER, WORKSPACE_REQUEST_HEADER } from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-review'
 import { WORKSPACE_GIT_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-git'
 import { MCP_CHECK_HEADER } from '@mikka/protocol/mcp-check'
@@ -79,6 +79,7 @@ const deviceCapabilities = {
   [WORKSPACE_REQUEST_HEADER]: '1',
   [WORKSPACE_DIFF_REQUEST_HEADER]: '1',
   [WORKSPACE_GIT_REQUEST_HEADER]: '1',
+  [MULTI_REPO_WORKSPACE_HEADER]: '1',
   [MCP_CHECK_HEADER]: '1',
   'x-mikka-worker-mcp-decoupled': '1',
 } as const

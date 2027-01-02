@@ -65,9 +65,9 @@ async function publishRequest(client: WorkspaceQuery, id: string, actor: Workspa
     AND "expiresAt">clock_timestamp() AND result IS NULL`, [actor.userId])
   if (active.rows[0].n >= 8) throw new CodingWorkspaceError('workspace_limit_exceeded')
   if (signal?.aborted) throw new CodingWorkspaceError('workspace_machine_unavailable')
-  const { identity, tokenId } = binding
+  const { identity, tokenId, deviceRepoId } = binding
   await client.query(`INSERT INTO coding_workspace_requests (id,"ownerId","workspaceId","runId","repoId","deviceId","tokenId",identity,request,"expiresAt")
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id, actor.userId, actor.workspaceId, identity.runId, identity.repoId, identity.deviceId, tokenId, identity, request, expiresAt])
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id, actor.userId, actor.workspaceId, identity.runId, deviceRepoId, identity.deviceId, tokenId, identity, request, expiresAt])
   await notifyChannel(client, DEVICE_WORK_CHANNEL, [identity.deviceId])
   return { binding, request, expiresAt }
 }
@@ -116,11 +116,11 @@ async function exchangeWorkspaceRequest(database: Pool, membership: WorkspaceQue
 }
 
 export async function requestWorkspaceRead(database: Pool, membership: WorkspaceQuery, actor: WorkspaceActor,
-  runId: string, repoId: string, request: WorkspaceReadRequest, signal?: AbortSignal, options: { ttlMs?: number } = {}) {
+  runId: string, repoId: string, request: WorkspaceReadRequest, signal?: AbortSignal, options: { ttlMs?: number; repositoryKey?: string } = {}) {
   if (isWorkspaceMutation(request)) throw new CodingWorkspaceError('workspace_path_unavailable')
   return exchangeWorkspaceRequest(database, membership, actor, signal, async (id, listening) => {
     if (!listening) throw new CodingWorkspaceError('workspace_machine_unavailable')
-    const binding = await resolveRunWorktree(database, membership, actor, runId, repoId)
+    const binding = await resolveRunWorktree(database, membership, actor, runId, repoId, options.repositoryKey)
     const mask = await maskerFor(actor)
     const ttl = Math.min(Math.max(options.ttlMs ?? WORKSPACE_REQUEST_TTL_MS, 1_000), 60_000)
     return withPoolTransaction(database, client => publishRequest(client, id, actor, binding, request, mask, new Date(Date.now() + ttl), signal))
@@ -150,14 +150,15 @@ export function requestWorkspaceMutation(database: Pool, membership: Pool, actor
 /** Called only inside withDeviceRoute, so its queries retain the credential fence. */
 export async function pendingWorkspaceReads(database: WorkspaceQuery, membership: WorkspaceQuery,
   caller: { userId: string; tokenId: string }, deviceId: string, skip: readonly string[] = [],
-  capabilities: { diff?: boolean; git?: boolean } = {}): Promise<WorkspaceReadCommand[]> {
+  capabilities: { diff?: boolean; git?: boolean; multiRepo?: boolean } = {}): Promise<WorkspaceReadCommand[]> {
   const { rows } = await database.query<{ id: string; identity: WorkspaceReadCommand['identity']; request: WorkspaceReadRequest; expiresAt: Date }>(
     `SELECT id,identity,request,"expiresAt" FROM coding_workspace_requests WHERE "deviceId"=$1 AND "ownerId"=$2 AND "tokenId"=$3
       AND result IS NULL AND "expiresAt">clock_timestamp() AND NOT(id=ANY($4::uuid[]))
       AND ($5::boolean OR request->>'kind' NOT IN ('diff_snapshot','diff_file'))
       AND ($6::boolean OR request->>'kind' NOT IN ('git_status','git_history','git_revert_preview','git_revert_apply',
         'git_undo','git_checkpoint_preview','git_checkpoint_restore','file_save','file_rename','file_delete'))
-      ORDER BY "createdAt" LIMIT 4`, [deviceId, caller.userId, caller.tokenId, skip, capabilities.diff === true, capabilities.git === true])
+      AND ($7::boolean OR identity->>'repoId'="repoId"::text)
+      ORDER BY "createdAt" LIMIT 4`, [deviceId, caller.userId, caller.tokenId, skip, capabilities.diff === true, capabilities.git === true, capabilities.multiRepo === true])
   const result: WorkspaceReadCommand[] = []
   for (const row of rows) {
     try {
