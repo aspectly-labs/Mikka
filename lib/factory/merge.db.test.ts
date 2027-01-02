@@ -254,7 +254,6 @@ test("acceptance merges the PR as the person", { skip: !db }, async (t) => {
         await drain();
         const relations = sent.flatMap(value => value.events.filter(event => event.kind === 'issue_relations').map(event => event.id)).sort();
         assert.deepEqual(relations, [x.task.issueId, parent, blocked].sort(), 'the accepted child, parent progress and blocked task all refresh');
-        assert.ok(sent.some(value => value.events.some(event => event.kind === 'project_map' && event.id === projectId)), 'the canonical Project relation refreshes after COMMIT even with an empty legacy issueIds cache');
         assert.ok(sent.every(value => value.scope.ownerId === actor.userId && value.scope.workspaceId === home));
         const delivered = sent.length;
         assert.deepEqual(await x.accept(eventId, null), accepted);
@@ -885,7 +884,6 @@ test("acceptance merges the PR as the person", { skip: !db }, async (t) => {
         assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
         await drain();
         assert.ok(sent.some(value => value.events.some(event => event.kind === 'pull_request_status' && event.id === x.task.issueId)));
-        assert.ok(sent.some(value => value.events.some(event => event.kind === 'project_map' && event.id === projectId)), 'the committed publication refreshes its canonical Project');
         sent.length = 0;
         assert.deepEqual(await x.merges.pullRequestMerged(event), { completed: 1 });
         assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });

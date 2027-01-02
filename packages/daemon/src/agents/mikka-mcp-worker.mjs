@@ -11,8 +11,12 @@ async function bind({ profile, context }) {
   const expected = mikkaMcpToolCatalogue(profile)
   // Only stdio may discover a catalogue when an older claim omits it.
   if (context.decisionUrl && /^mkw_[A-Za-z0-9_-]{43}$/.test(context.decisionToken ?? '')
-    && context.decisionCatalogue === undefined) throw Error('MCP worker requires a prepared catalogue')
-  const candidate = createMikkaMcpBackend(context, { signal: lifetime.signal, assertLive })
+    && profile.decisionCatalogue !== undefined && context.decisionCatalogue === undefined) throw Error('MCP worker requires a prepared catalogue')
+  const candidate = createMikkaMcpBackend({
+    ...context,
+    ...(profile.workerTools !== undefined ? { workerTools: profile.workerTools } : {}),
+    ...(profile.decisionCatalogue === undefined ? { preparedOnly: true } : {}),
+  }, { signal: lifetime.signal, assertLive })
   try {
     const actual = await candidate.tools()
     assertLive()

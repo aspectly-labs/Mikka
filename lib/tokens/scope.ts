@@ -13,7 +13,7 @@ type ApiUser = RequestWorkspaceUser
 type Scope = { workspaceId: string; personal: () => Promise<boolean> }
 
 /** Whether this workspace is the user's own personal workspace. */
-export async function isPersonalWorkspace(userId: string, workspaceId: string) {
+async function isPersonalWorkspace(userId: string, workspaceId: string) {
   const result = await workspacePool.query(`SELECT 1 FROM mikka_workspaces WHERE id=$1 AND "userId"=$2 AND kind='personal'`, [workspaceId, userId])
   return Boolean(result.rowCount)
 }
