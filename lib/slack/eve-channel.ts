@@ -110,84 +110,235 @@ async function forwardToAutomations(url: string | undefined, payload: unknown, r
   } catch { console.error('slack_automations_handoff_failed') }
 }
 
+interface ResolvedSlackDependencies {
+  env: () => EnvMap
+  resolveScope: (ownerId: string, workspaceId: string | null, route?: SlackRoute) => Promise<SlackScope>
+  binding: (app: string, team: string, sender: string) => Promise<SlackBinding | null>
+  revoked: (app: string, team: string, bot: string | null, eventAt: number) => Promise<void>
+  memberRemoved: (app: string, team: string, member: string, eventAt: number) => Promise<void>
+  token: (scope: SlackGrantScope) => Promise<string>
+  join: (scope: SlackScope, text: string) => Promise<boolean>
+  recordSource: (scope: SlackScope, message: SlackMessage) => Promise<string>
+}
+
+type SlackHttpRoute = Exclude<SlackChannel['routes'][number], { transport: 'websocket' }>
+
+function resolveSlackDependencies(dependencies: SlackChannelDependencies): ResolvedSlackDependencies {
+  return {
+    env: dependencies.env ?? runtimeEnv,
+    resolveScope: dependencies.resolveScope ?? defaultScope,
+    binding:
+      dependencies.binding ??
+      (async (app, team, sender) => {
+        const [{ pool }, { signedSender }] = await Promise.all([import('../db'), import('./installation-store')])
+        return signedSender(pool, app, team, sender)
+      }),
+    revoked:
+      dependencies.revoked ??
+      (async (app, team, bot, eventAt) => {
+        const [{ pool }, { providerRevoked }] = await Promise.all([import('../db'), import('./installation-store')])
+        await providerRevoked(pool, app, team, bot, eventAt)
+      }),
+    memberRemoved:
+      dependencies.memberRemoved ??
+      (async (app, team, member, eventAt) => {
+        const [{ pool }, { providerMemberRemoved }] = await Promise.all([import('../db'), import('./installation-store')])
+        await providerMemberRemoved(pool, app, team, member, eventAt)
+      }),
+    token: dependencies.token ?? nativeSlackToken,
+    join:
+      dependencies.shouldJoin ?? (async (scope, text) => (await import('./eve-ambient')).shouldJoinSlack(scope, text)),
+    recordSource:
+      dependencies.recordSource ??
+      (async (scope, message) => (await import('./eve-source')).recordSlackSource(scope, message)),
+  }
+}
+
+function matchesSlackGrant(binding: SlackBinding | null | undefined, grant: SlackGrantScope): binding is SlackBinding {
+  return Boolean(
+    binding &&
+      binding.ownerId === grant.ownerId &&
+      binding.workspaceId === grant.workspaceId &&
+      binding.linkId === grant.linkId &&
+      binding.installationId === grant.installationId,
+  )
+}
+
+async function handleSlackMessage(
+  deps: ResolvedSlackDependencies,
+  ctx: SlackInboundMessageContext,
+  message: SlackMessage,
+) {
+  const grant = slackRequest.getStore(),
+    user = message.author,
+    app = deps.env().SLACK_APP_ID
+  if (
+    !grant ||
+    !app ||
+    !user ||
+    user.isBot !== false ||
+    user.userId !== grant.slackUserId ||
+    message.teamId !== grant.teamId ||
+    ctx.edit
+  )
+    return null
+  const latest = await deps.binding(app, grant.teamId, grant.slackUserId)
+  if (!matchesSlackGrant(latest, grant)) return null
+  const scope = await deps.resolveScope(grant.ownerId, grant.workspaceId, {
+    alias: slackBotAlias(message.text),
+    thread: message.threadTs ? { linkId: grant.linkId, channelId: message.channelId, threadTs: message.threadTs } : null,
+  })
+  if (scope.botId !== grant.botId || scope.workspaceId !== grant.workspaceId) return null
+  const admit = async (ambient = false) => ({
+    auth: {
+      ...authFor(grant),
+      attributes: { ...authFor(grant).attributes, sourceEventId: await deps.recordSource(scope, message) },
+    },
+    ...(ambient ? { status: 'deferred' as const } : {}),
+    guidance: GUIDANCE,
+  })
+  if (ctx.isBotMentioned() || message.raw.channel_type === 'im') return admit()
+  if (!latest.watched.includes(message.channelId)) return null
+  return (await shouldJoinAmbient(deps.join, scope, message.text)) ? admit(true) : null
+}
+
+async function handleSlackAnswers(deps: ResolvedSlackDependencies, teamId: string | undefined, userId: string) {
+  const grant = slackRequest.getStore()
+  if (!grant || userId !== grant.slackUserId || teamId !== grant.teamId) return null
+  const app = deps.env().SLACK_APP_ID
+  const fresh = app ? await deps.binding(app, grant.teamId, grant.slackUserId) : null
+  if (!matchesSlackGrant(fresh, grant)) return null
+  await deps.resolveScope(grant.ownerId, grant.workspaceId)
+  return { auth: authFor(grant) }
+}
+
+async function parseSignedSlackPayload(
+  request: Request,
+  signingSecret: string | undefined,
+): Promise<{ response: Response } | { raw: string; payload: unknown }> {
+  if (!signingSecret) return { response: new Response('Slack is not configured', { status: 503 }) }
+  const raw = await request.clone().text()
+  if (
+    !validSlackSignature(
+      raw,
+      request.headers.get('x-slack-request-timestamp'),
+      request.headers.get('x-slack-signature'),
+      signingSecret,
+    )
+  )
+    return { response: new Response('Invalid signature', { status: 401 }) }
+  let payload: unknown
+  try {
+    payload = request.headers.get('content-type')?.includes('application/x-www-form-urlencoded')
+      ? JSON.parse(new URLSearchParams(raw).get('payload') ?? 'null')
+      : JSON.parse(raw)
+  } catch {
+    return { response: new Response('Invalid JSON', { status: 400 }) }
+  }
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    'type' in payload &&
+    payload.type === 'url_verification' &&
+    'challenge' in payload &&
+    typeof payload.challenge === 'string'
+  )
+    return { response: Response.json({ challenge: payload.challenge }) }
+  return { raw, payload }
+}
+
+async function handleSlackRouteRequest(
+  deps: ResolvedSlackDependencies,
+  route: SlackHttpRoute,
+  request: Request,
+  args: RouteHandlerArgs<SlackChannelState>,
+): Promise<Response> {
+  const channelEnv = deps.env()
+  const parsed = await parseSignedSlackPayload(request, channelEnv.SLACK_SIGNING_SECRET)
+  if ('response' in parsed) return parsed.response
+  const app = channelEnv.SLACK_APP_ID
+  if (!app) return new Response(null, { status: 503 })
+  await forwardToAutomations(channelEnv.SLACK_AUTOMATIONS_FORWARD_URL, parsed.payload, parsed.raw, request.headers)
+  const removal = signedRevocation(app, parsed.payload)
+  if (removal) {
+    if (removal.member) await deps.memberRemoved(app, removal.team, removal.member, removal.eventAt)
+    else for (const bot of removal.bots ?? [null]) await deps.revoked(app, removal.team, bot, removal.eventAt)
+    return new Response(null, { status: 204 })
+  }
+  const identity = signedCoordinates(app, parsed.payload)
+  if (!identity) return new Response(null, { status: 204 })
+  const installed = await deps.binding(app, identity.team, identity.sender)
+  if (
+    !installed ||
+    installed.teamId !== identity.team ||
+    installed.slackUserId !== identity.sender ||
+    installed.botUserId === identity.sender ||
+    identity.botUsers.some((id) => id !== installed.botUserId)
+  )
+    return new Response(null, { status: 204 })
+  let scope: SlackScope
+  try {
+    scope = await deps.resolveScope(installed.ownerId, installed.workspaceId, {
+      alias: slackBotAlias(identity.text),
+      thread: identity.threadTs
+        ? { linkId: installed.linkId, channelId: identity.channel, threadTs: identity.threadTs }
+        : null,
+    })
+  } catch (error) {
+    if (error instanceof Error && ['workspaceAccessDenied', 'botNotFound'].includes(error.message))
+      return new Response(null, { status: 204 })
+    throw error
+  }
+  if (scope.workspaceId !== installed.workspaceId || scope.ownerId !== installed.ownerId)
+    return new Response(null, { status: 204 })
+  const grant: SlackGrantScope = {
+    ownerId: scope.ownerId,
+    botId: scope.botId,
+    workspaceId: scope.workspaceId,
+    surface: 'slack',
+    installationId: installed.installationId,
+    linkId: installed.linkId,
+    teamId: installed.teamId,
+    slackUserId: installed.slackUserId,
+  }
+  // A Bot named by alias (or by its thread) keeps its own session; the Coordinator's address is unchanged.
+  const addressFor = (address: string) =>
+    JSON.stringify(
+      scope.routed
+        ? [scope.ownerId, scope.workspaceId, grant.linkId, address, scope.botId]
+        : [scope.ownerId, scope.workspaceId, grant.linkId, address],
+    )
+  const scoped: RouteHandlerArgs<SlackChannelState> = {
+    ...args,
+    from(address) {
+      const source = args.from(addressFor(address))
+      return {
+        ...source,
+        send: (message, options) =>
+          source.send(message, {
+            ...options,
+            ...(identity.eventId ? { idempotencyKey: `slack:${identity.team}:${identity.eventId}` } : {}),
+          }),
+      }
+    },
+    resolveSession: (address) => args.resolveSession(addressFor(address)),
+  }
+  return slackRequest.run(grant, () => route.handler(request, scoped))
+}
+
 /** Slack's signed envelope selects the installation; Mikka authorizes the human, and Eve owns delivery. */
 export function createMikkaSlackChannel(dependencies: SlackChannelDependencies = {}): SlackChannel {
-  const env = dependencies.env ?? runtimeEnv
-  const resolveScope = dependencies.resolveScope ?? defaultScope
-  const binding =
-    dependencies.binding ??
-    (async (app, team, sender) => {
-      const [{ pool }, { signedSender }] = await Promise.all([import('../db'), import('./installation-store')])
-      return signedSender(pool, app, team, sender)
-    })
-  const revoked =
-    dependencies.revoked ??
-    (async (app, team, bot, eventAt) => {
-      const [{ pool }, { providerRevoked }] = await Promise.all([import('../db'), import('./installation-store')])
-      await providerRevoked(pool, app, team, bot, eventAt)
-    })
-  const memberRemoved =
-    dependencies.memberRemoved ??
-    (async (app, team, member, eventAt) => {
-      const [{ pool }, { providerMemberRemoved }] = await Promise.all([import('../db'), import('./installation-store')])
-      await providerMemberRemoved(pool, app, team, member, eventAt)
-    })
-  const token = dependencies.token ?? nativeSlackToken
-  const join =
-    dependencies.shouldJoin ?? (async (scope, text) => (await import('./eve-ambient')).shouldJoinSlack(scope, text))
-  const recordSource =
-    dependencies.recordSource ??
-    (async (scope, message) => (await import('./eve-source')).recordSlackSource(scope, message))
-  async function onMessage(ctx: SlackInboundMessageContext, message: SlackMessage) {
-    const grant = slackRequest.getStore(),
-      user = message.author,
-      app = env().SLACK_APP_ID
-    if (
-      !grant ||
-      !app ||
-      !user ||
-      user.isBot !== false ||
-      user.userId !== grant.slackUserId ||
-      message.teamId !== grant.teamId ||
-      ctx.edit
-    )
-      return null
-    const latest = await binding(app, grant.teamId, grant.slackUserId)
-    if (
-      !latest ||
-      latest.ownerId !== grant.ownerId ||
-      latest.workspaceId !== grant.workspaceId ||
-      latest.linkId !== grant.linkId ||
-      latest.installationId !== grant.installationId
-    )
-      return null
-    const scope = await resolveScope(grant.ownerId, grant.workspaceId, {
-      alias: slackBotAlias(message.text),
-      thread: message.threadTs ? { linkId: grant.linkId, channelId: message.channelId, threadTs: message.threadTs } : null,
-    })
-    if (scope.botId !== grant.botId || scope.workspaceId !== grant.workspaceId) return null
-    const admit = async (ambient = false) => ({
-      auth: {
-        ...authFor(grant),
-        attributes: { ...authFor(grant).attributes, sourceEventId: await recordSource(scope, message) },
-      },
-      ...(ambient ? { status: 'deferred' as const } : {}),
-      guidance: GUIDANCE,
-    })
-    if (ctx.isBotMentioned() || message.raw.channel_type === 'im') return admit()
-    if (!latest.watched.includes(message.channelId)) return null
-    return (await shouldJoinAmbient(join, scope, message.text)) ? admit(true) : null
-  }
+  const deps = resolveSlackDependencies(dependencies)
   const native = slackChannel({
     ...(dependencies.api ? { api: dependencies.api } : {}),
     credentials: {
       async botToken({ teamId }) {
         const grant = activeSlackGrant()
         if (!grant || !teamId || teamId !== grant.teamId) throw new Error('slackInstallNotAuthorized')
-        return token(grant)
+        return deps.token(grant)
       },
       webhookVerifier(request, body) {
-        const signing = env().SLACK_SIGNING_SECRET
+        const signing = deps.env().SLACK_SIGNING_SECRET
         if (
           !signing ||
           !validSlackSignature(
@@ -206,23 +357,8 @@ export function createMikkaSlackChannel(dependencies: SlackChannelDependencies =
     uploadPolicy: 'disabled',
     // Only this authorized Slack thread is imported. Web/private Mikka transcripts never enter it.
     threadContext: { since: 'last-agent-reply' },
-    onMessage,
-    async onAnswers(ctx, submission) {
-      const grant = slackRequest.getStore()
-      if (!grant || submission.user.id !== grant.slackUserId || ctx.slack.teamId !== grant.teamId) return null
-      const app = env().SLACK_APP_ID,
-        fresh = app && (await binding(app, grant.teamId, grant.slackUserId))
-      if (
-        !fresh ||
-        fresh.ownerId !== grant.ownerId ||
-        fresh.linkId !== grant.linkId ||
-        fresh.installationId !== grant.installationId ||
-        fresh.workspaceId !== grant.workspaceId
-      )
-        return null
-      await resolveScope(grant.ownerId, grant.workspaceId)
-      return { auth: authFor(grant) }
-    },
+    onMessage: (ctx, message) => handleSlackMessage(deps, ctx, message),
+    onAnswers: (ctx, submission) => handleSlackAnswers(deps, ctx.slack.teamId, submission.user.id),
   })
   return {
     ...native,
@@ -231,106 +367,7 @@ export function createMikkaSlackChannel(dependencies: SlackChannelDependencies =
         ? route
         : {
             ...route,
-            async handler(request, args) {
-              const channelEnv = env()
-              const signingSecret = channelEnv.SLACK_SIGNING_SECRET
-              if (!signingSecret) return new Response('Slack is not configured', { status: 503 })
-              const raw = await request.clone().text()
-              if (
-                !validSlackSignature(
-                  raw,
-                  request.headers.get('x-slack-request-timestamp'),
-                  request.headers.get('x-slack-signature'),
-                  signingSecret,
-                )
-              )
-                return new Response('Invalid signature', { status: 401 })
-              let payload: unknown
-              try {
-                payload = request.headers.get('content-type')?.includes('application/x-www-form-urlencoded')
-                  ? JSON.parse(new URLSearchParams(raw).get('payload') ?? 'null')
-                  : JSON.parse(raw)
-              } catch {
-                return new Response('Invalid JSON', { status: 400 })
-              }
-              if (
-                payload &&
-                typeof payload === 'object' &&
-                'type' in payload &&
-                payload.type === 'url_verification' &&
-                'challenge' in payload &&
-                typeof payload.challenge === 'string'
-              )
-                return Response.json({ challenge: payload.challenge })
-              const app = channelEnv.SLACK_APP_ID
-              if (!app) return new Response(null, { status: 503 })
-              await forwardToAutomations(channelEnv.SLACK_AUTOMATIONS_FORWARD_URL, payload, raw, request.headers)
-              const removal = signedRevocation(app, payload)
-              if (removal) {
-                if (removal.member) await memberRemoved(app, removal.team, removal.member, removal.eventAt)
-                else for (const bot of removal.bots ?? [null]) await revoked(app, removal.team, bot, removal.eventAt)
-                return new Response(null, { status: 204 })
-              }
-              const identity = signedCoordinates(app, payload)
-              if (!identity) return new Response(null, { status: 204 })
-              const installed = await binding(app, identity.team, identity.sender)
-              if (
-                !installed ||
-                installed.teamId !== identity.team ||
-                installed.slackUserId !== identity.sender ||
-                installed.botUserId === identity.sender ||
-                identity.botUsers.some((id) => id !== installed.botUserId)
-              )
-                return new Response(null, { status: 204 })
-              let scope: SlackScope
-              try {
-                scope = await resolveScope(installed.ownerId, installed.workspaceId, {
-                  alias: slackBotAlias(identity.text),
-                  thread: identity.threadTs
-                    ? { linkId: installed.linkId, channelId: identity.channel, threadTs: identity.threadTs }
-                    : null,
-                })
-              } catch (error) {
-                if (error instanceof Error && ['workspaceAccessDenied', 'botNotFound'].includes(error.message))
-                  return new Response(null, { status: 204 })
-                throw error
-              }
-              if (scope.workspaceId !== installed.workspaceId || scope.ownerId !== installed.ownerId)
-                return new Response(null, { status: 204 })
-              const grant: SlackGrantScope = {
-                ownerId: scope.ownerId,
-                botId: scope.botId,
-                workspaceId: scope.workspaceId,
-                surface: 'slack',
-                installationId: installed.installationId,
-                linkId: installed.linkId,
-                teamId: installed.teamId,
-                slackUserId: installed.slackUserId,
-              }
-              // A Bot named by alias (or by its thread) keeps its own session; the Coordinator's address is unchanged.
-              const addressFor = (address: string) =>
-                JSON.stringify(
-                  scope.routed
-                    ? [scope.ownerId, scope.workspaceId, grant.linkId, address, scope.botId]
-                    : [scope.ownerId, scope.workspaceId, grant.linkId, address],
-                )
-              const scoped: RouteHandlerArgs<SlackChannelState> = {
-                ...args,
-                from(address) {
-                  const source = args.from(addressFor(address))
-                  return {
-                    ...source,
-                    send: (message, options) =>
-                      source.send(message, {
-                        ...options,
-                        ...(identity.eventId ? { idempotencyKey: `slack:${identity.team}:${identity.eventId}` } : {}),
-                      }),
-                  }
-                },
-                resolveSession: (address) => args.resolveSession(addressFor(address)),
-              }
-              return slackRequest.run(grant, () => route.handler(request, scoped))
-            },
+            handler: (request, args) => handleSlackRouteRequest(deps, route, request, args),
           },
     ),
   }
