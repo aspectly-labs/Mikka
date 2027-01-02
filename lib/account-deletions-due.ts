@@ -6,7 +6,7 @@ import { TASK_INLINE_FILE_PENDING_HOURS, TASK_INLINE_FILE_RETAIN_DAYS } from './
 const chatAttachmentsTable = getTableName(chatAttachments)
 
 // A frozen account's original deletion job owns these keys and their grant deadlines.
-export function chatStorageCleanupOwner(table: string) {
+export function chatStorageCleanupOwner(table: typeof chatAttachmentsTable | 'chat_attachment_retirements') {
   return `NOT EXISTS (SELECT 1 FROM account_deletion_guards g
     JOIN account_deletion_jobs j ON j.id=g."jobId" AND j."subjectUserId"=g."subjectId"
     WHERE g."subjectId"=${table}."userId" AND j.stage NOT IN ('completed','cancelled'))`
