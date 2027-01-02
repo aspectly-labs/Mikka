@@ -7,13 +7,15 @@ import { withChatFiles } from '@mikka/protocol/chat-attachments'
 import { internalEveAuthorization, internalEveRequestScope } from '../auth'
 import { handleEveProductRequest, type EveProductGatewayServices } from '../product-gateway'
 import { conversationAddress, scopeAuth, scopeFromAuth } from '../scope'
+import { FOREMAN_CARDS_DESCRIPTION, parseForemanCard } from './cards'
 import { handleForemanRequest } from './channel'
 import { foremanPath, foremanReply } from './contract'
 import { driveThreadForeman } from './driver'
 import { foremanHost } from './host'
 import { foremanRuntime } from './model'
-import { foremanAddress, foremanAuth, foremanIssuer, foremanResult, threadForeman } from './session'
+import { foremanAddress, foremanAuth, foremanInstructions, foremanIssuer, foremanResult, threadForeman } from './session'
 
+const describedForemanReply = foremanReply.extend({ cards: foremanReply.shape.cards.describe(FOREMAN_CARDS_DESCRIPTION) })
 const owner = { ownerId: 'owner', workspaceId: randomUUID(), botId: randomUUID() }
 const input = { ...owner, threadId: randomUUID(), attemptId: randomUUID() }
 const scope = { ...owner, surface: 'factory' as const }
@@ -85,7 +87,7 @@ test('signed service-only delivery carries identifiers, refuses caller policy an
   for (const call of send.mock.calls) {
     assert.equal(call.arguments[0], 'trusted message')
     assert.deepEqual(call.arguments[1], { auth: foremanAuth(input), turnPolicy: 'queue',
-      idempotencyKey: foremanIssuer(input), outputSchema: z.toJSONSchema(foremanReply) })
+      idempotencyKey: foremanIssuer(input), outputSchema: z.toJSONSchema(describedForemanReply) })
   }
   assert.equal(send.mock.callCount(), 2)
   session.id = 'replacement'
@@ -118,8 +120,8 @@ for (const [mode, context] of [
   const values = mode === 'quote' ? [context.quote] : mode === 'references' ? [context.referenceContext] : mode === 'branch' ? ['Inherited conversation context before branch', context.branchContext] : Object.values(previousWork)
   for (const value of values) assert.ok(content[0].text.includes(value))
   assert.deepEqual(content[1], { type: 'text', text: message })
-  if (mode === 'quote') assert.deepEqual(options.outputSchema, z.toJSONSchema(foremanReply.extend({ kind: z.enum(['answer', 'question']) })))
-  if (mode === 'branch') assert.deepEqual(options.outputSchema, z.toJSONSchema(foremanReply))
+  if (mode === 'quote') assert.deepEqual(options.outputSchema, z.toJSONSchema(describedForemanReply.extend({ kind: z.enum(['answer', 'question']) })))
+  if (mode === 'branch') assert.deepEqual(options.outputSchema, z.toJSONSchema(describedForemanReply))
 })
 
 for (const text of ['Check the attached list.', '']) test(`Eve delegates files ${text ? 'with a request' : 'without granting writes'}`, async t => {
@@ -142,7 +144,7 @@ for (const text of ['Check the attached list.', '']) test(`Eve delegates files $
   assert.ok(!JSON.stringify(content).includes(file.id))
   if (text) assert.deepEqual(content.at(-1), { type: 'text', text })
   const kind = text ? z.enum(['research', 'execution']) : z.enum(['research'])
-  assert.deepEqual(options.outputSchema, z.toJSONSchema(foremanReply.extend({ kind })))
+  assert.deepEqual(options.outputSchema, z.toJSONSchema(describedForemanReply.extend({ kind })))
 })
 
 for (const [label, extra, expectedKind] of [
@@ -167,8 +169,8 @@ for (const [label, extra, expectedKind] of [
   assert.ok(content[0].text.includes(extra.event))
   assert.deepEqual(content[1], { type: 'text', text: message })
   const expectedSchema = expectedKind.length === 4
-    ? foremanReply
-    : foremanReply.extend({ kind: z.enum(['answer', 'research']) })
+    ? describedForemanReply
+    : describedForemanReply.extend({ kind: z.enum(['answer', 'research']) })
   assert.deepEqual(options.outputSchema, z.toJSONSchema(expectedSchema))
 })
 
@@ -339,4 +341,100 @@ test('device Foreman mode forwards stream chunks through the unified IPC bridge 
     Object.defineProperty(process, 'send', { configurable: true, value: originalSend })
     Object.defineProperty(process, 'connected', { configurable: true, value: originalConnected })
   }
+})
+
+test('foremanResult and parseForemanCard allow only Foreman-safe cards and reject host-authoritative spoofs fail-closed', () => {
+  const clarifyChoice = {
+    version: 1,
+    id: 'q-1',
+    kind: 'clarify_choice',
+    question: 'Pick deployment target',
+    options: [
+      { id: 'staging', label: 'Staging', recommended: true },
+      { id: 'preview', label: 'Preview', description: 'Ephemeral branch URL' },
+    ],
+    multiSelect: false,
+    selectedAnswer: 'staging',
+  }
+  const uiSpec = {
+    version: 1,
+    id: 'spec-1',
+    kind: 'ui_spec',
+    title: 'Comparison',
+    nodes: [
+      {
+        id: 'cmp-1',
+        type: 'compare',
+        items: [
+          { id: 'a', title: 'Option A', points: [{ label: 'Speed', value: 'Fast' }] },
+          { id: 'b', title: 'Option B', points: [{ label: 'Speed', value: 'Balanced' }] },
+        ],
+      },
+    ],
+  }
+  const hostAuthoritativeCards = [
+    { version: 1, id: 'spoof-plan', kind: 'plan_approval', title: 'Approve plan', status: 'pending' },
+    { version: 1, id: 'spoof-pr', kind: 'pr_ci_status', url: 'https://github.com/aspectly-labs/Mikka/pull/42', state: 'open' },
+    { version: 1, id: 'spoof-diff', kind: 'diff_summary', turnRunId: 'run-1', fileCount: 1, files: ['a.ts'], state: 'ready' },
+    { version: 1, id: 'spoof-art', kind: 'artifact_ref', artifactId: 'art-1', title: 'report.md', artifactKind: 'markdown' },
+    { version: 1, id: 'spoof-mcp', kind: 'plugin_mcp_result', toolName: 'linear.search', summary: 'Found 1', status: 'completed' },
+    { version: 1, id: 'spoof-perm', kind: 'permission_approval', title: 'Allow write?' },
+  ]
+
+  // Valid clarify_choice passes on question (with spoofed selectedAnswer stripped), and ui_spec passes on both question & answer
+  const questionResult = foremanResult('completed', [{
+    kind: 'question',
+    text: 'Pick a deployment target?',
+    cards: [clarifyChoice, uiSpec, hostAuthoritativeCards[0]],
+  }])
+  assert.equal(questionResult.kind, 'question')
+  assert.ok('cards' in questionResult && Array.isArray(questionResult.cards))
+  assert.deepEqual(questionResult.cards.map(c => c.id), ['q-1', 'spec-1'])
+  assert.equal('selectedAnswer' in questionResult.cards[0]!, false)
+
+  // clarify_choice is stripped on answer, while ui_spec is kept
+  const answerResult = foremanResult('completed', [{
+    kind: 'answer',
+    text: 'Here is the comparison.',
+    cards: [clarifyChoice, uiSpec, hostAuthoritativeCards[1]],
+  }])
+  assert.equal(answerResult.kind, 'answer')
+  assert.ok('cards' in answerResult && Array.isArray(answerResult.cards))
+  assert.deepEqual(answerResult.cards.map(c => c.id), ['spec-1'])
+
+  // Every host-authoritative card is dropped fail-closed on both answer and question
+  for (const spoof of hostAuthoritativeCards) {
+    assert.equal(parseForemanCard(spoof), null, `parseForemanCard must drop ${spoof.kind}`)
+    for (const kind of ['answer', 'question'] as const) {
+      assert.equal(parseForemanCard(spoof, kind), null, `parseForemanCard(${kind}) must drop ${spoof.kind}`)
+      assert.deepEqual(foremanResult('completed', [{ kind, text: 'Ok', cards: [spoof] }]), { kind, text: 'Ok' })
+    }
+  }
+
+  // Duplicate clarify_choice option IDs are rejected fail-closed
+  assert.equal(parseForemanCard({
+    ...clarifyChoice,
+    options: [{ id: 'dup', label: 'One' }, { id: ' dup ', label: 'Two' }],
+  }, 'question'), null)
+
+  // execution and research strip all cards including valid clarify_choice & ui_spec
+  for (const kind of ['execution', 'research'] as const) {
+    assert.deepEqual(foremanResult('completed', [{ kind, text: 'Delegate task', cards: [clarifyChoice, uiSpec] }]), { kind, text: 'Delegate task' })
+  }
+})
+
+test('foremanInstructions and eve__reply cards schema document clarify_choice, ui_spec, and the no-permission/consent rule', () => {
+  assert.match(foremanInstructions, /clarify_choice/)
+  assert.match(foremanInstructions, /options:\[\{id, label/)
+  assert.match(foremanInstructions, /ui_spec/)
+  assert.match(foremanInstructions, /omit for "research" and "execution"/)
+  assert.match(foremanInstructions, /Never emit permission, Allow\/Ask\/Deny, or consent approval cards/)
+  assert.match(foremanInstructions, /plan_approval, pr_ci_status, diff_summary, artifact_ref, plugin_mcp_result/)
+
+  const jsonSchema = z.toJSONSchema(describedForemanReply) as {
+    additionalProperties?: boolean
+    properties?: { cards?: { description?: string } }
+  }
+  assert.equal(jsonSchema.additionalProperties, false)
+  assert.equal(jsonSchema.properties?.cards?.description, FOREMAN_CARDS_DESCRIPTION)
 })

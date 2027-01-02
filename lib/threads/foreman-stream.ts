@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { ForemanStreamChunk } from '@mikka/protocol/eve-foreman'
-import { MAX_CARDS_PER_TURN, parseStructuredCard, type StructuredCard } from '../genui/schema'
+import { MAX_CARDS_PER_TURN } from '../genui/schema'
+import { extractForemanCards, parseForemanCard, type ForemanReplyKind, type ForemanStructuredCard } from '../eve/foreman/cards'
 import type { HistoryChunk } from '../thread-history-read'
 
 const MAX_STREAM_TEXT = 32_000
@@ -25,7 +26,7 @@ function appendBounded(current: string, delta: string, limit: number): string {
 }
 
 function upsertCardList(existing: Record<string, unknown>[], rawCard: Record<string, unknown>): Record<string, unknown>[] {
-  const parsed = parseStructuredCard(rawCard)
+  const parsed = parseForemanCard(rawCard)
   if (!parsed) return existing
   const record = parsed as unknown as Record<string, unknown>
   const index = existing.findIndex(item => typeof item.id === 'string' && item.id.trim() === parsed.id)
@@ -92,7 +93,7 @@ export function projectForemanStreamChunks(attemptId: string, turnAt: string, ra
     }
   }
   for (const rawCard of stream.cards) {
-    const card = parseStructuredCard(rawCard)
+    const card = parseForemanCard(rawCard)
     if (!card) continue
     chunks.push({ at: nextAt(), chunk: { type: 'data-card', id: `${attemptId}:card:${card.id}`, data: card } })
   }
@@ -105,34 +106,25 @@ export function projectForemanStreamChunks(attemptId: string, turnAt: string, ra
   return chunks
 }
 
-/** Project validated Layer 1 `StructuredCard`s persisted on a settled direct answer/question turn. */
-export function projectSettledForemanCards(attemptId: string, finishedAt: string | null, rawCards: unknown): HistoryChunk[] {
+/** Project validated Foreman-safe `StructuredCard`s persisted on a settled direct answer/question turn. */
+export function projectSettledForemanCards(
+  attemptId: string,
+  finishedAt: string | null,
+  rawCards: unknown,
+  replyKind?: ForemanReplyKind,
+): HistoryChunk[] {
   if (!finishedAt || !Array.isArray(rawCards) || !rawCards.length) return []
   const baseMs = Date.parse(finishedAt)
   if (!Number.isFinite(baseMs)) return []
-  const chunks: HistoryChunk[] = []
-  const seen = new Set<string>()
-  for (const raw of rawCards.slice(0, MAX_CARDS_PER_TURN)) {
-    const card = parseStructuredCard(raw)
-    if (!card || seen.has(card.id)) continue
-    seen.add(card.id)
-    chunks.push({
-      at: new Date(baseMs + 1 + chunks.length),
-      chunk: { type: 'data-card', id: `${attemptId}:card:${card.id}`, data: card },
-    })
-  }
-  return chunks
+  return extractForemanCards(rawCards, replyKind).map((card, index) => ({
+    at: new Date(baseMs + 1 + index),
+    chunk: { type: 'data-card', id: `${attemptId}:card:${card.id}`, data: card },
+  }))
 }
 
-export function extractValidForemanCards(rawCards: unknown): StructuredCard[] {
-  if (!Array.isArray(rawCards)) return []
-  const cards: StructuredCard[] = []
-  const seen = new Set<string>()
-  for (const raw of rawCards.slice(0, MAX_CARDS_PER_TURN)) {
-    const card = parseStructuredCard(raw)
-    if (!card || seen.has(card.id)) continue
-    seen.add(card.id)
-    cards.push(card)
-  }
-  return cards
+export function extractValidForemanCards(
+  rawCards: unknown,
+  replyKind?: ForemanReplyKind,
+): ForemanStructuredCard[] {
+  return extractForemanCards(rawCards, replyKind)
 }

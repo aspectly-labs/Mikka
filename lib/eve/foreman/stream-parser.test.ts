@@ -89,6 +89,62 @@ test('ForemanStreamParser streams reasoning deltas, masks credentials mid-stream
   assert.equal(cards[0].card.id, 'c-metric')
 })
 
+test('ForemanStreamParser enforces Foreman card allowlist, strips clarify_choice on non-question turns, and masks secrets in cards', () => {
+  const clarifyChoice = {
+    version: 1,
+    id: 'choice-1',
+    kind: 'clarify_choice',
+    question: 'Which environment?',
+    options: [
+      { id: 'staging', label: 'Staging', recommended: true },
+      { id: 'preview', label: 'Preview', description: 'Ephemeral PR deploy' },
+    ],
+    selectedAnswer: 'staging',
+  }
+  const uiSpec = {
+    version: 1,
+    id: 'spec-1',
+    kind: 'ui_spec',
+    title: 'Options',
+    nodes: [{ id: 'm1', type: 'metric', label: 'Token', value: 'ghp_1234567890abcdef1234567890abcdef' }],
+  }
+  const spoofedHostCards = [
+    { version: 1, id: 'host-plan', kind: 'plan_approval', title: 'Approve now', status: 'pending' },
+    { version: 1, id: 'host-pr', kind: 'pr_ci_status', url: 'https://github.com/aspectly-labs/Mikka/pull/1', state: 'open' },
+    { version: 1, id: 'host-diff', kind: 'diff_summary', turnRunId: 'run-1', fileCount: 1, files: ['a.ts'], state: 'ready' },
+    { version: 1, id: 'host-art', kind: 'artifact_ref', artifactId: 'a1', title: 'out.md', artifactKind: 'markdown' },
+    { version: 1, id: 'host-mcp', kind: 'plugin_mcp_result', toolName: 'linear.list', summary: 'ok', status: 'completed' },
+  ]
+
+  // Question accepts clarify_choice (with spoofed selectedAnswer stripped) and ui_spec (with secret masked), drops host cards
+  const qParser = new ForemanStreamParser()
+  const qOut = qParser.consume({
+    type: 'tool-call',
+    toolName: 'eve__reply',
+    input: { kind: 'question', text: 'Which environment?', cards: [clarifyChoice, uiSpec, ...spoofedHostCards.slice(0, 2)] },
+  })
+  const qCards = qOut.filter(e => e.type === 'data-card').map(e => e.card)
+  assert.deepEqual(qCards.map(c => c.id), ['choice-1', 'spec-1'])
+  assert.equal('selectedAnswer' in qCards[0]!, false, 'spoofed selectedAnswer must be stripped')
+  assert.equal(((qCards[1] as { nodes: Array<{ value: string }> }).nodes)[0]!.value, '[secret:github-token]')
+
+  // Every host-authoritative card is dropped individually in both answer and question turns
+  for (const spoofed of spoofedHostCards) {
+    for (const kind of ['answer', 'question'] as const) {
+      const p = new ForemanStreamParser()
+      const res = p.consume({ type: 'tool-call', toolName: 'eve__reply', input: { kind, text: 'Hi', cards: [spoofed] } })
+      assert.deepEqual(res.filter(e => e.type === 'data-card'), [], `must reject spoofed ${spoofed.kind} on ${kind}`)
+    }
+  }
+
+  // clarify_choice is stripped on answer, execution, and research
+  for (const kind of ['answer', 'execution', 'research'] as const) {
+    const p = new ForemanStreamParser()
+    const res = p.consume({ type: 'tool-call', toolName: 'eve__reply', input: { kind, text: 'Done', cards: [clarifyChoice] } })
+    assert.deepEqual(res.filter(e => e.type === 'data-card'), [], `must reject clarify_choice on ${kind}`)
+  }
+})
+
 test('replyOnlyModel restricts tools to eve__reply and taps doStream without altering downstream chunks', async () => {
   const pushed: ForemanStreamChunk[][] = []
   let seenTools: unknown

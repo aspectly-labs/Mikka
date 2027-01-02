@@ -1,7 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ForemanStreamChunk } from './contract'
-import { parseStructuredCard } from '../../genui/schema'
-import { credentialMasker, identityMasker, maskStreamStep, withCredentialMasking } from '../../secrets/mask'
+import { MAX_CARDS_PER_TURN } from '../../genui/schema'
+import { extractForemanCards, type ForemanReplyKind } from './cards'
+import { credentialMasker, identityMasker, maskDeep, maskStreamStep, withCredentialMasking } from '../../secrets/mask'
 
 const MAX_BUFFERED_TEXT = 32_000
 const DIRECT_KINDS = new Set(['answer', 'question'])
@@ -207,11 +208,10 @@ export class ForemanStreamParser {
     flushBatch()
   }
 
-  private emitValidatedCards(rawCards: unknown, out: ForemanStreamChunk[]) {
-    if (!Array.isArray(rawCards)) return
-    for (const raw of rawCards.slice(0, 4)) {
-      const card = parseStructuredCard(raw)
-      if (!card || this.emittedCardIds.has(card.id)) continue
+  private emitValidatedCards(rawCards: unknown, replyKind: ForemanReplyKind, out: ForemanStreamChunk[]) {
+    for (const card of extractForemanCards(maskDeep(rawCards, credentialMasker), replyKind)) {
+      if (this.emittedCardIds.size >= MAX_CARDS_PER_TURN) break
+      if (this.emittedCardIds.has(card.id)) continue
       this.emittedCardIds.add(card.id)
       out.push({ type: 'data-card', card: card as unknown as Record<string, unknown> })
     }
@@ -272,12 +272,12 @@ export class ForemanStreamParser {
       }
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const rec = parsed as { kind?: unknown; text?: unknown; cards?: unknown }
-        if (typeof rec.kind === 'string' && DIRECT_KINDS.has(rec.kind)) {
+        if (rec.kind === 'answer' || rec.kind === 'question') {
           if (!this.emittedText && typeof rec.text === 'string' && rec.text.trim()) {
             const safe = credentialMasker(rec.text)
             if (safe) { this.emittedText = true; out.push({ type: 'text-delta', delta: safe }, { type: 'text-end' }) }
           }
-          this.emitValidatedCards(rec.cards, out)
+          this.emitValidatedCards(rec.cards, rec.kind, out)
         }
       }
     }
