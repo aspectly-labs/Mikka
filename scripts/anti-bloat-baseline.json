@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2250,
-    "totalProductionLines": 200712
+    "filesScanned": 2253,
+    "totalProductionLines": 201029
   },
   "fileLines": {
     "lib/db/schema.ts": 1733,
