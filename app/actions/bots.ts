@@ -9,6 +9,7 @@ import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { workspaceAction } from '@/lib/workspace-admin/action'
 import { updateOwnedBot, type UpdateBotInput } from '@/lib/bot-update'
 import { createOwnedBot, type CreateBotInput } from '@/lib/bot-create'
+import { deriveScopedBotRequestUuid, readOptionalBotIdempotencyKey } from '@/lib/bot-idempotency'
 import { pool } from '@/lib/db'
 import { deleteOwnedBot, ownArchivedBots, setOwnedBotArchived } from '@/lib/bot-lifecycle'
 import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
@@ -35,8 +36,8 @@ export interface FollowedBotView { id: string; name: string; color: string; shap
 
 
 /** The person and the workspace they are in: a bot belongs to both. */
-async function getOwner(workspaceId?: string) {
-  const session = await auth.api.getSession({ headers: await headers() })
+async function getOwner(workspaceId?: string, requestHeaders?: Headers) {
+  const session = await auth.api.getSession({ headers: requestHeaders ?? await headers() })
   if (!session?.user) throw new ActionFailureError('authRequired')
   const context = await loadWorkspaceContext(workspaceId, session.user)
   return { ownerId: session.user.id, workspaceId: context.workspace.id }
@@ -68,7 +69,12 @@ export async function pollBots(workspaceId?: string) {
  * `model` and `repository` default to the workspace's 新 Bot 默认值 when omitted.
  */
 export async function createBot(input: CreateBotInput, workspaceId?: string): Promise<BotView> {
-  return createOwnedBot(await getOwner(workspaceId), input)
+  const requestHeaders = await headers()
+  const owner = await getOwner(workspaceId, requestHeaders)
+  const idempotencyKey = readOptionalBotIdempotencyKey(requestHeaders)
+  if (idempotencyKey === null) throw new ActionFailureError('validationGeneric')
+  const requestId = idempotencyKey ? deriveScopedBotRequestUuid(owner.ownerId, owner.workspaceId, idempotencyKey) : undefined
+  return createOwnedBot(owner, input, requestId ? { requestId } : undefined)
 }
 
 /**

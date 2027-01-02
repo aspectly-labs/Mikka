@@ -503,4 +503,44 @@ test('bot settings', { skip: !dbUrl }, async t => {
     } finally { await writer.query('ROLLBACK'); writer.release() }
   })
 
+  await t.test('RPC createBot honors Idempotency-Key replay and rejects changed environmentId or name', async () => {
+    const { createBot } = await import('../app/actions/bots')
+    const { deriveScopedBotRequestUuid } = await import('../lib/bot-idempotency')
+    const { inRequest, threadActionSession } = await import('./support/thread-action-request')
+    const rpcOwner = await seedUser(pool, 'rpc-owner')
+    await pool.query(
+      'insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,$3,$4,\'member\',\'active\')',
+      [ws.id, rpcOwner, 'rpc-owner', `${rpcOwner}@example.invalid`],
+    )
+    const ownerSession = await threadActionSession(rpcOwner, ws.id)
+    const key = `bot-rpc-idem-${randomUUID()}`
+    const runWithKey = (idempotencyKey: string, input: Parameters<typeof createBot>[0]) =>
+      inRequest(
+        new Request(ownerSession.headers.origin, { headers: { ...ownerSession.headers, 'Idempotency-Key': idempotencyKey } }),
+        () => createBot(input, ws.id),
+      )
+
+    await rejects(runWithKey('   ', { name: 'Blank key', shape: 'cercle', environmentId: defaultEnv }), 'validationGeneric')
+    const created = await runWithKey(key, { name: 'Idempotent RPC Bot', color: 'encre', shape: 'cercle', environmentId: defaultEnv })
+    assert.equal(created.id, deriveScopedBotRequestUuid(rpcOwner, ws.id, key))
+    assert.equal((await row(created.id)).environmentId, defaultEnv)
+
+    const replayed = await runWithKey(key, { name: 'Idempotent RPC Bot', color: 'encre', shape: 'cercle', environmentId: defaultEnv })
+    assert.deepEqual(replayed, created)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM bots WHERE "workspaceId"=$1 AND name=$2', [ws.id, 'Idempotent RPC Bot'])).rows[0].n, 1)
+
+    await rejects(runWithKey(key, { name: 'Idempotent RPC Bot', color: 'encre', shape: 'cercle', environmentId: apiEnv }), 'submissionConflict')
+    await rejects(runWithKey(key, { name: 'Changed RPC Bot', color: 'encre', shape: 'cercle', environmentId: defaultEnv }), 'submissionConflict')
+    assert.equal((await row(created.id)).environmentId, defaultEnv)
+
+    // Same Idempotency-Key in another workspace derives a distinct scoped UUID.
+    const outsiderSession = await threadActionSession(outsider, other.id)
+    const otherCreated = await inRequest(
+      new Request(outsiderSession.headers.origin, { headers: { ...outsiderSession.headers, 'Idempotency-Key': key } }),
+      () => createBot({ name: 'Idempotent RPC Bot', color: 'encre', shape: 'cercle', environmentId: foreignEnv }, other.id),
+    )
+    assert.notEqual(otherCreated.id, created.id)
+    assert.equal((await row(otherCreated.id)).environmentId, foreignEnv)
+  })
+
 })

@@ -20,12 +20,14 @@ const cookieJar = new Map<string, string>()
 let failure: Error | null = null
 const actor = { userId: 'admin-1', email: 'a@example.invalid', name: 'A', workspaceId: '11111111-1111-4111-8111-111111111111', role: 'admin' as const }
 const environmentId = '33333333-3333-4333-8333-333333333333'
+const otherEnvironmentId = '66666666-6666-4666-8666-666666666666'
 const teamId = '44444444-4444-4444-8444-444444444444'
 const auditId = '55555555-5555-4555-8555-555555555555'
 const emptyTeamImpact = { teamId, name: 'Platform', tasks: 0, projects: 0, runs: 0, pullRequests: 0, archivedAt: null, canDelete: true, recovery: 'restore_archive' as const }
 const dialect = new PgDialect()
 let teamExists = true
 let tokenWorkspaceId: string | undefined
+let requestHeaders = new Headers()
 const respond = <T>(name: string, value: T) => async (...args: unknown[]) => {
   calls.push([name, ...args])
   if (failure) throw failure
@@ -49,7 +51,24 @@ const database = {
     return { rows: [] }
   },
   session: { client },
-  insert: () => ({ values: async (row: Record<string, unknown>) => { inserted.push(row) } }),
+  insert: () => ({ values: (row: Record<string, unknown>) => {
+    const run = async () => { inserted.push(row) }
+    return {
+      then: (resolve: (value: unknown) => unknown, reject?: (error: unknown) => unknown) => run().then(resolve, reject),
+      onConflictDoNothing: () => ({ returning: async () => {
+        if (inserted.some(item => item.id === row.id)) return []
+        inserted.push(row)
+        return [{ id: row.id }]
+      } }),
+    }
+  } }),
+  select: () => ({ from: () => ({ where: async (condition: SQL) => {
+    const [id, ownerId, workspaceId, name, envId] = dialect.sqlToQuery(condition).params
+    const match = inserted.find(row =>
+      row.id === id && row.ownerId === ownerId && row.workspaceId === workspaceId
+      && row.name === name && row.environmentId === envId)
+    return match ? [{ id: match.id, name: match.name, factoryName: match.factoryName, color: match.color, shape: match.shape }] : []
+  } }) }),
   async transaction<T>(work: (tx: { session: { client: PoolClient } }) => Promise<T>): Promise<T> {
     const before = inserted.length
     await client.query('BEGIN')
@@ -68,7 +87,7 @@ const database = {
 before(async () => {
   mock.module('@/lib/server-runtime/headers', { namedExports: {
     cookies: async () => ({ set: (name: string, value: string) => cookieJar.set(name, value), delete: (name: string) => cookieJar.delete(name), get: (name: string) => cookieJar.has(name) ? { value: cookieJar.get(name) } : undefined }),
-    headers: async () => new Headers(),
+    headers: async () => new Headers(requestHeaders),
   } })
   mock.module('@/lib/workspace-access', { namedExports: { WorkspaceError, requireWorkspace: async () => { throw new Error('unexpected') }, loadWorkspaceContext: async (workspaceId?: string) => { workspaceContextCalls.push(workspaceId); return { workspace: { id: workspaceId ?? actor.workspaceId } } } } })
   mock.module('@/lib/coordinator/coordinator-bot', { namedExports: { listOwnerBots: async (ownerId: string, workspaceId: string) => { calls.push(['listOwnerBots', ownerId, workspaceId]); return [{ id: 'bot-in-shown-workspace', name: 'Bot', color: 'encre', shape: 'cercle', coordinator: true }] } } })
@@ -80,7 +99,8 @@ before(async () => {
       execute: async (statement: SQL) => {
         const query = dialect.sqlToQuery(statement)
         assert.match(query.sql, /from workspace_environments/)
-        assert.deepEqual(query.params, [environmentId, actor.workspaceId])
+        assert.ok([environmentId, otherEnvironmentId].includes(query.params[0] as string))
+        assert.equal(query.params[1], actor.workspaceId)
         return { rowCount: 1 }
       },
       select: (fields: Record<string, unknown>) => {
@@ -174,7 +194,7 @@ before(async () => {
   teamActions = await import('../app/actions/teams')
 })
 
-function reset() { calls.length = 0; workspaceContextCalls.length = 0; cookieJar.clear(); failure = null; teamExists = true; tokenWorkspaceId = undefined; scheduledLive.length = 0 }
+function reset() { calls.length = 0; workspaceContextCalls.length = 0; cookieJar.clear(); failure = null; teamExists = true; tokenWorkspaceId = undefined; requestHeaders = new Headers(); scheduledLive.length = 0 }
 const relevant = () => calls.filter(([name]) => name !== 'currentWorkspaceActor')
 
 test('updateWorkspace delegates the real slug change and audit context to one backend transaction', async () => {
@@ -282,6 +302,29 @@ test('createBot rejects an omitted Environment before writing or publishing', as
   await assert.rejects(botActions.createBot({ name: 'Scout', shape: 'cercle' }), /botEnvironmentUnavailable/)
   assert.equal(inserted.length, 0)
   assert.equal(scheduledLive.length, 0)
+})
+
+test('createBot replays identical Idempotency-Key requests and rejects changed environmentId or malformed keys', async () => {
+  const { deriveScopedBotRequestUuid } = await import('../lib/bot-idempotency')
+  reset(); inserted.length = 0
+  requestHeaders = new Headers({ 'Idempotency-Key': '   ' })
+  await assert.rejects(botActions.createBot({ environmentId, name: 'Scout', shape: 'cercle' }), /validationGeneric/)
+  assert.equal(inserted.length, 0)
+
+  requestHeaders = new Headers({ 'Idempotency-Key': 'create-bot-retry-1' })
+  const first = await botActions.createBot({ environmentId, name: 'Scout', color: 'encre', shape: 'cercle' })
+  assert.equal(first.id, deriveScopedBotRequestUuid(actor.userId, actor.workspaceId, 'create-bot-retry-1'))
+  assert.equal(inserted.length, 1)
+  const liveAfterFirst = scheduledLive.length
+
+  const replayed = await botActions.createBot({ environmentId, name: 'Scout', color: 'encre', shape: 'cercle' })
+  assert.deepEqual(replayed, first)
+  assert.equal(inserted.length, 1)
+  assert.equal(scheduledLive.length, liveAfterFirst)
+
+  await assert.rejects(botActions.createBot({ environmentId: otherEnvironmentId, name: 'Scout', color: 'encre', shape: 'cercle' }), /submissionConflict/)
+  await assert.rejects(botActions.createBot({ environmentId, name: 'Scout renamed', color: 'encre', shape: 'cercle' }), /submissionConflict/)
+  assert.equal(inserted.length, 1)
 })
 
 test('the Bot list for a shown workspace is read from that workspace, not the session active one', async () => {
