@@ -300,7 +300,7 @@ test('Rule M2 hard-blocks existing baseline or compat-ledger growth and allows s
     { version: 1, count: 2, entries: ['a', 'b'] },
     { version: 1, count: 2, entries: ['a', 'c'] },
   )
-  assert.ok(swapped.some(line => line.includes('added new or expanded entry')))
+  assert.ok(swapped.some(line => line.includes('added or mutated entry')))
 
   // Adding a new key or raising a per-file count in tenant-sql-baseline fails.
   assert.ok(
@@ -318,14 +318,20 @@ test('Rule M2 hard-blocks existing baseline or compat-ledger growth and allows s
     ).length > 0,
   )
 
-  // Adding a new shim to compat-lifecycle-ledger.json is hard-blocked.
+  // Adding a new shim or mutating an existing shim's deadline/owner/condition in compat-lifecycle-ledger.json is hard-blocked.
   const addedShim = evaluateArchitectureApprovalGate({
     files: [{ path: 'scripts/compat-lifecycle-ledger.json', status: 'M' }],
     addedLinesByFile: { 'scripts/compat-lifecycle-ledger.json': '  "id": "new-shim",' },
     jsonDiffsByFile: {
       'scripts/compat-lifecycle-ledger.json': {
-        before: { version: 1, shims: [{ id: 'old', path: 'lib/old.ts' }] },
-        after: { version: 1, shims: [{ id: 'old', path: 'lib/old.ts' }, { id: 'new-shim', path: 'lib/new.ts' }] },
+        before: { version: 1, shims: [{ id: 'old', path: 'lib/old.ts', verifyDeleteBy: '2027-03-01' }] },
+        after: {
+          version: 1,
+          shims: [
+            { id: 'old', path: 'lib/old.ts', verifyDeleteBy: '2027-03-01' },
+            { id: 'new-shim', path: 'lib/new.ts', verifyDeleteBy: '2027-04-01' },
+          ],
+        },
       },
     },
     prBody: 'Architecture-Approval: #5238',
@@ -334,7 +340,21 @@ test('Rule M2 hard-blocks existing baseline or compat-ledger growth and allows s
   assert.equal(addedShim.hardBlocked, true)
   assert.equal(addedShim.hardBlocks[0]?.rule, 'M2')
 
-  // Shrinking baselines (and updating anti-bloat summary stats or freezing desktop RPC outputs) passes M2.
+  const pushedDeadline = detectBaselineJsonGrowth(
+    'scripts/compat-lifecycle-ledger.json',
+    { version: 1, shims: [{ id: 'old', path: 'lib/old.ts', owner: '#1', verifyDeleteBy: '2027-03-01', retireCondition: 'delete' }] },
+    { version: 1, shims: [{ id: 'old', path: 'lib/old.ts', owner: '#1', verifyDeleteBy: '2028-01-01', retireCondition: 'delete' }] },
+  )
+  assert.ok(pushedDeadline.some(line => line.includes('added or mutated entry')))
+
+  const deletedShim = detectBaselineJsonGrowth(
+    'scripts/compat-lifecycle-ledger.json',
+    { version: 1, shims: [{ id: 'old', path: 'lib/old.ts', verifyDeleteBy: '2027-03-01' }] },
+    { version: 1, shims: [] },
+  )
+  assert.deepEqual(deletedShim, [])
+
+  // Shrinking baselines passes M2; anti-bloat summary only permits numeric growth on filesScanned/totalProductionLines.
   const shrunkKnip = evaluateArchitectureApprovalGate({
     files: [{ path: 'scripts/knip-baseline.json', status: 'M' }],
     jsonDiffsByFile: {
@@ -355,7 +375,22 @@ test('Rule M2 hard-blocks existing baseline or compat-ledger growth and allows s
     ),
     [],
   )
+  assert.ok(
+    detectBaselineJsonGrowth(
+      'scripts/anti-bloat-baseline.json',
+      { version: 1, summary: { filesScanned: 2200, totalProductionLines: 190000 }, fileLines: { 'lib/a.ts': 490 } },
+      { version: 1, summary: { filesScanned: 2210, totalProductionLines: 191000, smuggled: 1 }, fileLines: { 'lib/a.ts': 470 } },
+    ).some(line => line.includes('summary.smuggled added new key')),
+  )
+  assert.ok(
+    detectBaselineJsonGrowth(
+      'scripts/anti-bloat-baseline.json',
+      { version: 1, summary: { filesScanned: 2200, totalProductionLines: 190000 }, fileLines: { 'lib/a.ts': 490 } },
+      { version: 1, summary: { filesScanned: '2210', totalProductionLines: 191000 }, fileLines: { 'lib/a.ts': 470 } },
+    ).some(line => line.includes('summary.filesScanned must remain a number')),
+  )
 
+  // desktop-output-schema-baseline.json frozenActions is grow-only (cannot lose entries or change type).
   assert.deepEqual(
     detectBaselineJsonGrowth(
       'scripts/desktop-output-schema-baseline.json',
@@ -364,14 +399,47 @@ test('Rule M2 hard-blocks existing baseline or compat-ledger growth and allows s
     ),
     [],
   )
+  assert.ok(
+    detectBaselineJsonGrowth(
+      'scripts/desktop-output-schema-baseline.json',
+      { unfrozenCount: 2, frozenActions: ['a.one', 'b.two'], unfrozenActions: ['c.three'] },
+      { unfrozenCount: 2, frozenActions: ['a.one'], unfrozenActions: ['c.three'] },
+    ).some(line => line.includes('frozenActions regressed')),
+  )
+  assert.ok(
+    detectBaselineJsonGrowth(
+      'scripts/desktop-output-schema-baseline.json',
+      { unfrozenCount: 2, frozenActions: ['a.one'], unfrozenActions: ['c.three'] },
+      { unfrozenCount: 2, frozenActions: { smuggled: true }, unfrozenActions: ['c.three'] },
+    ).some(line => line.includes('frozenActions must remain an array')),
+  )
+
+  // Mutating non-description scalar metadata like rule is rejected.
+  assert.ok(
+    detectBaselineJsonGrowth(
+      'scripts/l5-anti-handroll-baseline.json',
+      { version: 1, rule: 'mikka/no-handrolled-primitive-or-shim', files: { 'lib/a.ts': 1 } },
+      { version: 1, rule: 'mikka/other-rule', files: { 'lib/a.ts': 1 } },
+    ).some(line => line.includes('rule mutated value')),
+  )
 })
 
-test('Rule M3a hard-blocks inline compiler/lint suppressions in production source but ignores tests and prose', () => {
+test('Rule M3a uses TypeScript comment trivia scanning to block real suppressions without false-flagging literals or JSDoc prose', () => {
   assert.deepEqual(detectInlineSuppressions('// @ts-ignore reason'), ['@ts-ignore'])
-  assert.deepEqual(detectInlineSuppressions('// @ts-nocheck'), ['@ts-nocheck'])
-  assert.deepEqual(detectInlineSuppressions('/* oxlint-disable-next-line no-explicit-any */'), ['oxlint-disable-next-line'])
+  assert.deepEqual(detectInlineSuppressions('// @TS-NOCHECK'), ['@TS-NOCHECK'])
+  assert.deepEqual(detectInlineSuppressions('// @ts-expect-error bad type'), ['@ts-expect-error'])
+  assert.deepEqual(detectInlineSuppressions('/*\n  oxlint-disable-next-line\n*/\nexport const x = 1'), ['oxlint-disable-next-line'])
+  assert.deepEqual(detectInlineSuppressions('/**\n * oxlint-disable\n */\nexport const x = 1'), ['oxlint-disable'])
   assert.deepEqual(detectInlineSuppressions('const x = 1 // eslint-disable-line'), ['eslint-disable-line'])
-  assert.deepEqual(detectInlineSuppressions('const msg = "never add @ts-ignore in prose"'), [])
+  assert.deepEqual(detectInlineSuppressions('export const C = () => <div>{/* oxlint-disable */}</div>', { filePath: 'a.tsx' }), ['oxlint-disable'])
+  assert.deepEqual(detectInlineSuppressions('const s = `a ${ x /* @ts-ignore */ }`'), ['@ts-ignore'])
+
+  // Non-directives (strings, template text, regexes, JSX text, and JSDoc prose) must not false-flag.
+  assert.deepEqual(detectInlineSuppressions('const msg = "// @ts-ignore"'), [])
+  assert.deepEqual(detectInlineSuppressions('const s = `prefix ${x} // @ts-ignore`'), [])
+  assert.deepEqual(detectInlineSuppressions('const re = /foo\\/\\/@ts-ignore/'), [])
+  assert.deepEqual(detectInlineSuppressions('export const C = () => <div>// @ts-ignore</div>', { filePath: 'a.tsx' }), [])
+  assert.deepEqual(detectInlineSuppressions('/**\n * never use oxlint-disable here\n */\nexport const x = 1'), [])
 
   const blocked = evaluateArchitectureApprovalGate({
     files: [{ path: 'lib/foo.ts', status: 'M' }],
@@ -390,11 +458,14 @@ test('Rule M3a hard-blocks inline compiler/lint suppressions in production sourc
   assert.equal(testFileAllowed.hardBlocked, false)
 })
 
-test('Rule M3b requires an ADR file plus explicit Architecture-Approval for new policy or semantic-lint gate scripts', () => {
+test('Rule M3b requires an existing/added ADR file plus start-of-line Architecture-Approval for new policy or semantic-lint gate scripts', () => {
   for (const path of [
     'scripts/new-guard-policy.mjs',
+    'scripts/New-Guard-Policy.MJS',
     'scripts/no-bad-pattern.test.mjs',
+    'scripts/No-Bad-Pattern.TEST.mjs',
     'scripts/semantic-lint/rules/no-bad-thing.mjs',
+    'scripts/semantic-lint/rules/No-Bad-Thing.MJS',
   ]) {
     assert.equal(isNewPolicyScriptPath(path), true, path)
 
@@ -414,17 +485,40 @@ test('Rule M3b requires an ADR file plus explicit Architecture-Approval for new 
     })
     assert.equal(approvalOnly.ok, false, path)
 
-    // ADR file without Architecture-Approval (or only backticked prose mention) is insufficient.
-    const adrOnly = evaluateArchitectureApprovalGate({
-      files: [
-        { path, status: 'A' },
-        { path: 'docs/design/decisions/2027-01-02-0001-justified-gate.md', status: 'A' },
-      ],
-      prBody: 'Mentions `Architecture-Approval:` in prose without granting approval.',
-    })
-    assert.equal(adrOnly.ok, false, path)
+    // Inline/quoted prose mention of Architecture-Approval or placeholder values cannot spoof approval.
+    for (const spoofBody of [
+      'Mentions `Architecture-Approval: Alex` in inline prose without granting approval.',
+      'Architecture-Approval: none',
+      'Architecture-Approval: TBD',
+      'Architecture-Approval: self',
+    ]) {
+      const spoofed = evaluateArchitectureApprovalGate({
+        files: [
+          { path, status: 'A' },
+          { path: 'docs/design/decisions/2027-01-02-0001-justified-gate.md', status: 'A' },
+        ],
+        prBody: spoofBody,
+      })
+      assert.equal(spoofed.ok, false, `${path} (${spoofBody})`)
+    }
 
-    // Both ADR file AND Architecture-Approval pass.
+    // Fabricated nonexistent ADR path cited in PR body fails M3b.
+    const fakeAdr = evaluateArchitectureApprovalGate({
+      files: [{ path, status: 'A' }],
+      prBody: 'See docs/design/decisions/2027-01-02-9999-nonexistent.md\nArchitecture-Approval: Alex',
+      adrExists: () => false,
+    })
+    assert.equal(fakeAdr.ok, false, path)
+
+    // Existing verified ADR path + start-of-line Architecture-Approval passes.
+    const existingAdr = evaluateArchitectureApprovalGate({
+      files: [{ path, status: 'A' }],
+      prBody: 'See docs/design/decisions/2026-12-25-0600-unify-warp-factory-and-stripe-standards.md\nArchitecture-Approval: Alex',
+      adrExists: p => p === 'docs/design/decisions/2026-12-25-0600-unify-warp-factory-and-stripe-standards.md',
+    })
+    assert.equal(existingAdr.ok, true, path)
+
+    // Newly added ADR file in the PR + start-of-line Architecture-Approval passes.
     const approved = evaluateArchitectureApprovalGate({
       files: [
         { path, status: 'A' },
@@ -444,7 +538,7 @@ test('Rule M3b requires an ADR file plus explicit Architecture-Approval for new 
   assert.equal(modifiedExisting.requiresApproval, false)
 })
 
-test('CLI end-to-end enforces M1, M2, M3a, and M3b against real git diffs', t => {
+test('CLI end-to-end enforces M1, M2, M3a (including block-comment edits), and M3b (real ADR check) against real git diffs', t => {
   const dir = mkdtempSync(join(tmpdir(), 'mikka-arch-gate-cli-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
@@ -462,7 +556,8 @@ test('CLI end-to-end enforces M1, M2, M3a, and M3b against real git diffs', t =>
   git('config', 'user.email', 'gate@test.local')
   git('config', 'user.name', 'Gate Test')
   write('scripts/knip-baseline.json', JSON.stringify({ version: 1, count: 2, entries: ['a', 'b'] }, null, 2) + '\n')
-  write('lib/app.ts', 'export const ok = true\n')
+  write('docs/design/decisions/2027-01-02-0001-demo.md', '# Demo ADR\nStatus: Accepted\n')
+  write('lib/app.ts', '/*\n * existing block header\n */\nexport const ok = true\n')
   git('add', '-A')
   git('commit', '-qm', 'base')
 
@@ -471,7 +566,7 @@ test('CLI end-to-end enforces M1, M2, M3a, and M3b against real git diffs', t =>
   write('scripts/fake-allowlist.json', '{}\n')
   git('add', '-A')
   git('commit', '-qm', 'add allowlist')
-  const m1 = runGate({ PR_BODY: 'docs/design/decisions/2027-01-02-0001-a.md\nArchitecture-Approval: Alex' })
+  const m1 = runGate({ PR_BODY: 'docs/design/decisions/2027-01-02-0001-demo.md\nArchitecture-Approval: Alex' })
   assert.equal(m1.status, 1)
   assert.match(m1.stderr, /HARD BLOCKED.*\[M1\]/s)
 
@@ -491,16 +586,24 @@ test('CLI end-to-end enforces M1, M2, M3a, and M3b against real git diffs', t =>
   const m2Shrink = runGate()
   assert.equal(m2Shrink.status, 0, m2Shrink.stderr)
 
-  // M3a: adding inline @ts-ignore in production fails hard.
-  git('checkout', '-qb', 'm3a-suppress', 'main')
-  write('lib/app.ts', '// @ts-ignore bypass\nexport const ok = true\n')
+  // M3a: inserting a suppression directive inside an existing multi-line block comment fails hard.
+  git('checkout', '-qb', 'm3a-block-edit', 'main')
+  write('lib/app.ts', '/*\n * existing block header\n  oxlint-disable-next-line\n */\nexport const ok = true\n')
   git('add', '-A')
-  git('commit', '-qm', 'add suppression')
-  const m3a = runGate({ PR_BODY: 'Architecture-Approval: Alex' })
-  assert.equal(m3a.status, 1)
-  assert.match(m3a.stderr, /HARD BLOCKED.*\[M3\]/s)
+  git('commit', '-qm', 'insert directive into existing block comment')
+  const m3aBlock = runGate({ PR_BODY: 'Architecture-Approval: Alex' })
+  assert.equal(m3aBlock.status, 1)
+  assert.match(m3aBlock.stderr, /HARD BLOCKED.*\[M3\]/s)
 
-  // M3b: adding new policy script fails with #123 alone, passes with ADR file + Architecture-Approval:.
+  // M3a: adding a string literal or JSDoc prose mentioning @ts-ignore passes cleanly.
+  git('checkout', '-qb', 'm3a-prose-ok', 'main')
+  write('lib/app.ts', '/*\n * existing block header\n * never use oxlint-disable here\n */\nexport const msg = "// @ts-ignore"\n')
+  git('add', '-A')
+  git('commit', '-qm', 'add prose and string literal')
+  const m3aProse = runGate()
+  assert.equal(m3aProse.status, 0, m3aProse.stderr)
+
+  // M3b: adding new policy script fails with #123 alone or fabricated nonexistent ADR path, passes with real ADR + start-of-line approval.
   git('checkout', '-qb', 'm3b-policy', 'main')
   write('scripts/demo-policy.mjs', 'export const ok = true\n')
   git('add', '-A')
@@ -508,6 +611,11 @@ test('CLI end-to-end enforces M1, M2, M3a, and M3b against real git diffs', t =>
   const m3bFail = runGate({ PR_BODY: 'Refs: #123' })
   assert.equal(m3bFail.status, 1)
   assert.match(m3bFail.stderr, /patch-style-gate/)
+  const m3bFakeAdr = runGate({
+    PR_BODY: 'See docs/design/decisions/2027-01-02-9999-missing.md\nArchitecture-Approval: Alex',
+  })
+  assert.equal(m3bFakeAdr.status, 1)
+  assert.match(m3bFakeAdr.stderr, /patch-style-gate/)
   const m3bPass = runGate({
     PR_BODY: 'See docs/design/decisions/2027-01-02-0001-demo.md\nArchitecture-Approval: Alex',
   })

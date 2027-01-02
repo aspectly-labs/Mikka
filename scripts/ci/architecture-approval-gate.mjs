@@ -5,15 +5,18 @@
 //   R4 compatibility shims, and CI/governance gates) and verifies ADR/Spec/Issue authority.
 // - Rule M1 (HARD FAIL): blocks any NEW *baseline*.json / *allowlist*.json / *exception*.json /
 //   *ledger*.json under scripts/ or tests/.
-// - Rule M2 (HARD FAIL): blocks any expansion (added key/entry or increased count/cap) in an
-//   existing *baseline*.json or scripts/compat-lifecycle-ledger.json (shrink-only or delete-only).
-// - Rule M3: HARD FAIL on added inline compiler/lint suppressions in production code; requires
-//   an ADR file (docs/design/decisions/...) + explicit Architecture-Approval: for new policy/lint
-//   gate scripts (scripts/*-policy.*, scripts/no-*.test.*, scripts/semantic-lint/rules/*).
+// - Rule M2 (HARD FAIL): blocks any expansion (added key/entry, increased count/cap, or mutated
+//   existing entry) in an existing *baseline*.json or scripts/compat-lifecycle-ledger.json
+//   (strictly shrink-only or delete-only).
+// - Rule M3: HARD FAIL on added inline compiler/lint suppressions in production code (scanned via
+//   TypeScript comment trivia tokens); requires an existing/added ADR file
+//   (docs/design/decisions/...) + start-of-line Architecture-Approval: for new policy/lint gate
+//   scripts (scripts/*-policy.*, scripts/no-*.test.*, scripts/semantic-lint/rules/*).
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import ts from 'typescript'
 
 const GIT_BIN =
   ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'].find(p => existsSync(p)) ?? '/usr/bin/git'
@@ -41,16 +44,17 @@ export const REQUIRED_CODEOWNERS_PATHS = Object.freeze([
 
 const DB_SCHEMA_STRUCTURAL_RE = /\b(?:pgTable|pgEnum|pgSchema|foreignKey|uniqueIndex|check)\s*\(|\.\s*references\s*\(/
 const COMPAT_SHIM_ADDITION_RE = /"(?:id|path)"\s*:/
-const TEST_FILE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)/
+const TEST_FILE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)/i
 const ADR_FILE_RE = /^docs\/design\/decisions\/20\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md$/
-const ADR_PATH_IN_TEXT_RE = /\bdocs\/design\/decisions\/20\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md\b/
+const ADR_PATH_IN_TEXT_RE = /\bdocs\/design\/decisions\/20\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md\b/g
 const PACKAGE_VISIBILITY_RE = /^(?:package\.json|(?:packages|apps|cloudflare|services)(?:\/[^/]+)*\/package\.json)$/
 const PACKAGE_VISIBILITY_EXCLUDED_RE = /(?:^|\/)(?:node_modules|dist|out|build|coverage)(?:\/|$)|(?:^|\/)scripts\/(?:ci|e2b)\/fixtures\/|(?:^|\/)packages\/daemon\/test\/fixtures\//
 const PATCH_BASELINE_FILE_RE = /^(?:scripts|tests)\/(?:.+\/)?[^/]*(?:baseline|allowlist|exception|ledger)[^/]*\.json$/i
 const EXISTING_SHRINK_ONLY_JSON_RE = /^(?:(?:scripts|tests)\/(?:.+\/)?[^/]*baseline[^/]*\.json|scripts\/compat-lifecycle-ledger\.json)$/i
-const PRODUCTION_CODE_RE = /\.(?:[cm]?[jt]sx?)$/
-const NON_PRODUCTION_CODE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)|^(?:tests|packages\/[^/]+\/test)\/|(?:^|\/)fixtures\//
-const INLINE_SUPPRESSION_RE = /(?:\/\/\/?|\/\*+|\*)[ \t]*(@ts-(?:ignore|nocheck)\b|(?:oxlint|eslint)-disable(?:-next-line|-line)?\b)/g
+const PRODUCTION_CODE_RE = /\.(?:[cm]?[jt]sx?)$/i
+const NON_PRODUCTION_CODE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)|^(?:tests|packages\/[^/]+\/test)\/|(?:^|\/)fixtures\//i
+const SINGLE_LINE_SUPPRESSION_RE = /^[ \t]*(@ts-(?:ignore|nocheck|expect-error)\b|(?:oxlint|eslint)-disable(?:-next-line|-line)?\b)/i
+const BLOCK_LINE_SUPPRESSION_RE = /^[ \t]*(?:\*[ \t]*)?(@ts-(?:ignore|nocheck|expect-error)\b|(?:oxlint|eslint)-disable(?:-next-line|-line)?\b)/i
 
 export const DESKTOP_WIRE_CONTRACT_PATHS = new Set([
   'lib/desktop-rpc/output-schemas.ts',
@@ -76,7 +80,7 @@ const EVIDENCE_PATTERNS = Object.freeze([
   },
   {
     kind: 'architecture_approval',
-    regex: /\bArchitecture-Approval:[ \t]+(?![`*_])[^\r\n]+/i,
+    regex: /^[ \t]*Architecture-Approval:[ \t]+(?![`*_"'[])(?!(?:none|n\/a|tbd|pending|self)\b)[^\r\n]+/im,
   },
   {
     kind: 'issue',
@@ -90,6 +94,11 @@ function normalizePath(filePath) {
 
 export function stripHtmlComments(text) {
   return String(text ?? '').replace(/<!--[\s\S]*?-->/g, '')
+}
+
+function buildEvidenceCorpus({ prTitle = '', prBody = '', commitMessages = [] }) {
+  const commitsText = Array.isArray(commitMessages) ? commitMessages.join('\n') : String(commitMessages ?? '')
+  return [String(prTitle ?? ''), stripHtmlComments(prBody), commitsText].filter(Boolean).join('\n')
 }
 
 function normalizeFileEntries(files) {
@@ -115,10 +124,10 @@ export function isShrinkOnlyBaselinePath(filePath) {
 
 export function isNewPolicyScriptPath(filePath) {
   const normalized = normalizePath(filePath)
-  if (/^scripts\/(?:.+\/)?no-[^/]+\.test\.[^/]+$/.test(normalized)) return true
+  if (/^scripts\/(?:.+\/)?no-[^/]+\.test\.[^/]+$/i.test(normalized)) return true
   if (TEST_FILE_RE.test(normalized)) return false
-  if (/^scripts\/(?:.+\/)?[^/]+-policy\.[^/]+$/.test(normalized)) return true
-  if (/^scripts\/semantic-lint\/rules\/.+/.test(normalized)) return true
+  if (/^scripts\/(?:.+\/)?[^/]+-policy\.[^/]+$/i.test(normalized)) return true
+  if (/^scripts\/semantic-lint\/rules\/.+/i.test(normalized)) return true
   return false
 }
 
@@ -127,12 +136,94 @@ export function isProductionSuppressionTarget(filePath) {
   return PRODUCTION_CODE_RE.test(normalized) && !NON_PRODUCTION_CODE_RE.test(normalized)
 }
 
-export function detectInlineSuppressions(addedLines) {
+function scanCommentTokens(source, filePath = 'source.ts') {
+  const isTsx = /\.[cm]?tsx$/i.test(filePath)
+  const isJsx = /\.[cm]?jsx$/i.test(filePath)
+  const scriptKind = isTsx ? ts.ScriptKind.TSX
+    : isJsx ? ts.ScriptKind.JSX
+      : /\.[cm]?js$/i.test(filePath) ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS
+  const variant = isTsx || isJsx ? ts.LanguageVariant.JSX : ts.LanguageVariant.Standard
+  const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKind)
+  const seen = new Set()
+  const comments = []
+
+  const scanTrivia = (start, end) => {
+    if (end <= start) return
+    const spanKey = `${start}:${end}`
+    if (seen.has(spanKey)) return
+    seen.add(spanKey)
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, variant, source.slice(start, end))
+    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+      if (token !== ts.SyntaxKind.SingleLineCommentTrivia && token !== ts.SyntaxKind.MultiLineCommentTrivia) continue
+      const absStart = start + scanner.getTokenPos()
+      const absEnd = start + scanner.getTextPos()
+      const tokenKey = `c:${absStart}:${absEnd}`
+      if (seen.has(tokenKey)) continue
+      seen.add(tokenKey)
+      const startLine = sourceFile.getLineAndCharacterOfPosition(absStart).line + 1
+      const endLine = sourceFile.getLineAndCharacterOfPosition(Math.max(absStart, absEnd - 1)).line + 1
+      comments.push({ kind: token, startLine, endLine, text: source.slice(absStart, absEnd) })
+    }
+  }
+
+  const visit = node => {
+    if (node.kind === ts.SyntaxKind.JsxText) return
+    const tokenStart = node.getStart(sourceFile)
+    if (tokenStart > node.pos) scanTrivia(node.pos, tokenStart)
+    for (const child of node.getChildren(sourceFile)) visit(child)
+  }
+  visit(sourceFile)
+  return comments
+}
+
+function commentDirectives(comment) {
+  const directives = []
+  if (comment.kind === ts.SyntaxKind.SingleLineCommentTrivia) {
+    const body = comment.text.replace(/^\/\/\/?/, '')
+    const match = SINGLE_LINE_SUPPRESSION_RE.exec(body)
+    if (match?.[1]) directives.push(match[1])
+    return directives
+  }
+  const body = comment.text.replace(/^\/\*+/, '').replace(/\*\/$/, '')
+  for (const line of body.split(/\r?\n/)) {
+    const match = BLOCK_LINE_SUPPRESSION_RE.exec(line)
+    if (match?.[1]) directives.push(match[1])
+  }
+  return directives
+}
+
+export function detectInlineSuppressions(source, { filePath = 'source.ts', addedLineNumbers = null } = {}) {
+  const text = String(source ?? '')
+  if (!text) return []
+  const lineSet = addedLineNumbers ? new Set(addedLineNumbers) : null
   const found = new Set()
-  for (const match of String(addedLines ?? '').matchAll(INLINE_SUPPRESSION_RE)) {
-    if (match[1]) found.add(match[1])
+  for (const comment of scanCommentTokens(text, filePath)) {
+    if (lineSet) {
+      let overlaps = false
+      for (let line = comment.startLine; line <= comment.endLine; line++) {
+        if (lineSet.has(line)) {
+          overlaps = true
+          break
+        }
+      }
+      if (!overlaps) continue
+    }
+    for (const directive of commentDirectives(comment)) found.add(directive)
   }
   return [...found]
+}
+
+export function parseAddedLineNumbersFromDiff(unifiedZeroDiff) {
+  const added = new Set()
+  for (const line of String(unifiedZeroDiff ?? '').split(/\r?\n/)) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line)
+    if (!hunk) continue
+    const start = Number(hunk[1])
+    const count = hunk[2] === undefined ? 1 : Number(hunk[2])
+    for (let offset = 0; offset < count; offset++) added.add(start + offset)
+  }
+  return added
 }
 
 function isPlainObject(value) {
@@ -142,31 +233,62 @@ function isPlainObject(value) {
 function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
   if (isPlainObject(value)) {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`
+    return `{${Object.keys(value).sort((a, b) => a.localeCompare(b)).map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`
   }
   return JSON.stringify(value)
 }
 
+function isCountedBaselineEntry(item) {
+  return isPlainObject(item) && typeof item.count === 'number' && Object.keys(item).length > 1
+}
+
 function arrayItemIdentity(item) {
-  if (isPlainObject(item)) {
-    if (typeof item.id === 'string') {
-      return typeof item.path === 'string' ? `id:${item.id}::path:${item.path}` : `id:${item.id}`
-    }
-    if (typeof item.count === 'number') {
-      const { count: _ignored, ...identity } = item
-      return `counted:${stableJson(identity)}`
-    }
+  if (isCountedBaselineEntry(item)) {
+    const { count: _ignored, ...identity } = item
+    return `counted:${stableJson(identity)}`
   }
   return stableJson(item)
 }
 
-function isAllowedPositiveProgressField(filePath, pointer, key) {
-  if (pointer !== '') return false
-  // anti-bloat-baseline.json summary records informational repo totals written by --write-baseline.
-  if (filePath === 'scripts/anti-bloat-baseline.json' && key === 'summary') return true
-  // desktop-output-schema-baseline.json frozenActions grows as actions move out of unfrozenActions/unfrozenCount.
-  if (filePath === 'scripts/desktop-output-schema-baseline.json' && key === 'frozenActions') return true
-  return false
+function validateDesktopFrozenActions(beforeVal, afterVal, violations) {
+  if (!Array.isArray(beforeVal) || !Array.isArray(afterVal)) {
+    violations.push('frozenActions must remain an array of action names')
+    return
+  }
+  const afterSet = new Set()
+  for (const item of afterVal) {
+    if (typeof item !== 'string' || !item.trim()) {
+      violations.push('frozenActions must contain only non-empty action name strings')
+      return
+    }
+    afterSet.add(item)
+  }
+  for (const prior of beforeVal) {
+    if (!afterSet.has(prior)) {
+      violations.push(`frozenActions regressed: removed frozen action ${JSON.stringify(prior)}`)
+    }
+  }
+}
+
+function validateAntiBloatSummary(beforeVal, afterVal, violations) {
+  if (!isPlainObject(beforeVal) || !isPlainObject(afterVal)) {
+    violations.push('summary must remain a plain object')
+    return
+  }
+  const allowedGrowthKeys = new Set(['filesScanned', 'totalProductionLines'])
+  for (const [key, afterChild] of Object.entries(afterVal)) {
+    if (!Object.prototype.hasOwnProperty.call(beforeVal, key)) {
+      violations.push(`summary.${key} added new key`)
+      continue
+    }
+    if (typeof beforeVal[key] !== 'number' || typeof afterChild !== 'number') {
+      violations.push(`summary.${key} must remain a number`)
+      continue
+    }
+    if (!allowedGrowthKeys.has(key) && afterChild > beforeVal[key]) {
+      violations.push(`summary.${key} increased from ${beforeVal[key]} to ${afterChild}`)
+    }
+  }
 }
 
 function compareShrinkOnly(filePath, beforeVal, afterVal, pointer, violations) {
@@ -192,22 +314,29 @@ function compareShrinkOnly(filePath, beforeVal, afterVal, pointer, violations) {
       const priorList = beforeBuckets.get(key) ?? []
       const seenIndex = usedCounts.get(key) ?? 0
       if (seenIndex >= priorList.length) {
-        violations.push(`${label} added new or expanded entry ${key}`)
+        violations.push(`${label} added or mutated entry ${key}`)
         continue
       }
       usedCounts.set(key, seenIndex + 1)
-      if (isPlainObject(item) && isPlainObject(priorList[seenIndex])) {
-        compareShrinkOnly(filePath, priorList[seenIndex], item, `${label}[${key}]`, violations)
+      if (isCountedBaselineEntry(item) && isCountedBaselineEntry(priorList[seenIndex])) {
+        compareShrinkOnly(filePath, priorList[seenIndex].count, item.count, `${label}[${key}].count`, violations)
       }
     }
     return
   }
   if (isPlainObject(beforeVal) && isPlainObject(afterVal)) {
     for (const [key, afterChild] of Object.entries(afterVal)) {
-      if (isAllowedPositiveProgressField(filePath, pointer, key)) continue
       const childPointer = pointer ? `${pointer}.${key}` : key
       if (!Object.prototype.hasOwnProperty.call(beforeVal, key)) {
         violations.push(`${childPointer} added new key`)
+        continue
+      }
+      if (filePath === 'scripts/desktop-output-schema-baseline.json' && pointer === '' && key === 'frozenActions') {
+        validateDesktopFrozenActions(beforeVal[key], afterChild, violations)
+        continue
+      }
+      if (filePath === 'scripts/anti-bloat-baseline.json' && pointer === '' && key === 'summary') {
+        validateAntiBloatSummary(beforeVal[key], afterChild, violations)
         continue
       }
       compareShrinkOnly(filePath, beforeVal[key], afterChild, childPointer, violations)
@@ -216,6 +345,10 @@ function compareShrinkOnly(filePath, beforeVal, afterVal, pointer, violations) {
   }
   if (typeof beforeVal !== typeof afterVal || Array.isArray(beforeVal) !== Array.isArray(afterVal)) {
     violations.push(`${label} changed structural JSON type`)
+    return
+  }
+  if (beforeVal !== afterVal && !(pointer === 'description' && typeof beforeVal === 'string')) {
+    violations.push(`${label} mutated value from ${JSON.stringify(beforeVal)} to ${JSON.stringify(afterVal)}`)
   }
 }
 
@@ -230,7 +363,12 @@ export function detectBaselineJsonGrowth(filePath, before, after) {
   return violations
 }
 
-export function detectHardBlocks({ files, addedLinesByFile = null, jsonDiffsByFile = null }) {
+export function detectHardBlocks({
+  files,
+  addedLinesByFile = null,
+  sourceFilesByFile = null,
+  jsonDiffsByFile = null,
+}) {
   const normalized = normalizeFileEntries(files)
   const hardBlocks = []
 
@@ -269,8 +407,17 @@ export function detectHardBlocks({ files, addedLinesByFile = null, jsonDiffsByFi
     }
 
     // Rule M3a: adding inline compiler/lint suppressions in non-test production JS/TS files.
-    if (isProductionSuppressionTarget(path) && addedLinesByFile && Object.prototype.hasOwnProperty.call(addedLinesByFile, path)) {
-      const directives = detectInlineSuppressions(addedLinesByFile[path])
+    if (isProductionSuppressionTarget(path)) {
+      let directives = []
+      if (sourceFilesByFile && Object.prototype.hasOwnProperty.call(sourceFilesByFile, path)) {
+        const entry = sourceFilesByFile[path]
+        directives = detectInlineSuppressions(entry?.source ?? '', {
+          filePath: path,
+          addedLineNumbers: entry?.addedLineNumbers ?? null,
+        })
+      } else if (addedLinesByFile && Object.prototype.hasOwnProperty.call(addedLinesByFile, path)) {
+        directives = detectInlineSuppressions(addedLinesByFile[path], { filePath: path })
+      }
       if (directives.length > 0) {
         hardBlocks.push({
           rule: 'M3',
@@ -364,8 +511,7 @@ export function extractArchitectureEvidence({ prTitle = '', prBody = '', commitM
     }
   }
 
-  const commitsText = Array.isArray(commitMessages) ? commitMessages.join('\n') : String(commitMessages ?? '')
-  const corpus = [String(prTitle ?? ''), stripHtmlComments(prBody), commitsText].filter(Boolean).join('\n')
+  const corpus = buildEvidenceCorpus({ prTitle, prBody, commitMessages })
 
   for (const { kind, regex } of EVIDENCE_PATTERNS) {
     const m = regex.exec(corpus)
@@ -380,13 +526,15 @@ export function extractArchitectureEvidence({ prTitle = '', prBody = '', commitM
 export function evaluateArchitectureApprovalGate({
   files,
   addedLinesByFile = null,
+  sourceFilesByFile = null,
   jsonDiffsByFile = null,
   prTitle = '',
   prBody = '',
   commitMessages = [],
+  adrExists = adrPath => existsSync(resolve(process.cwd(), adrPath)),
 }) {
   const triggeredSurfaces = detectArchitecturalSurfaces({ files, addedLinesByFile })
-  const hardBlocks = detectHardBlocks({ files, addedLinesByFile, jsonDiffsByFile })
+  const hardBlocks = detectHardBlocks({ files, addedLinesByFile, sourceFilesByFile, jsonDiffsByFile })
   const hardBlocked = hardBlocks.length > 0
   const requiresApproval = triggeredSurfaces.length > 0
   const evidence = requiresApproval
@@ -394,9 +542,11 @@ export function evaluateArchitectureApprovalGate({
     : []
 
   const needsPatchGateApproval = triggeredSurfaces.some(surface => surface.surface === 'patch-style-gate')
-  const commitsText = Array.isArray(commitMessages) ? commitMessages.join('\n') : String(commitMessages ?? '')
-  const corpus = [String(prTitle ?? ''), stripHtmlComments(prBody), commitsText].filter(Boolean).join('\n')
-  const hasAdrFile = evidence.some(item => item.kind === 'adr_file') || ADR_PATH_IN_TEXT_RE.test(corpus)
+  const corpus = buildEvidenceCorpus({ prTitle, prBody, commitMessages })
+  const citedAdrPaths = [...corpus.matchAll(ADR_PATH_IN_TEXT_RE)].map(match => match[0])
+  const hasAdrFile =
+    evidence.some(item => item.kind === 'adr_file') ||
+    citedAdrPaths.some(adrPath => Boolean(adrExists(adrPath)))
   const hasArchitectureApproval = evidence.some(item => item.kind === 'architecture_approval')
 
   let ok = true
@@ -406,7 +556,7 @@ export function evaluateArchitectureApprovalGate({
     missingReason = hardBlocks.map(block => `[${block.rule}] ${block.reason}`).join('\n')
   } else if (needsPatchGateApproval && !(hasAdrFile && hasArchitectureApproval)) {
     ok = false
-    missingReason = 'Standing Rule #10: new policy/semantic-lint gate scripts require BOTH an ADR file (docs/design/decisions/...) proving no underlying type/DB/runtime primitive can enforce the invariant AND explicit Architecture-Approval: (an issue reference like #123 alone is insufficient).'
+    missingReason = 'Standing Rule #10: new policy/semantic-lint gate scripts require BOTH an existing/added ADR file (docs/design/decisions/...) proving no underlying type/DB/runtime primitive can enforce the invariant AND a start-of-line Architecture-Approval: declaration (an issue reference like #123 alone is insufficient).'
   } else if (requiresApproval && evidence.length === 0) {
     ok = false
     missingReason = 'Changes touch major architectural or governance surfaces without an ADR, Spec, or Issue reference in the PR title/body or commit messages (docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4).'
@@ -463,11 +613,19 @@ function gitFileExistsAtRef(ref, filePath) {
   } catch { return false }
 }
 
-function gitJsonAtRef(ref, filePath) {
+function gitTextAtRef(ref, filePath) {
   try {
-    return JSON.parse(execFileSync(GIT_BIN, ['show', `${ref}:${filePath}`], {
-      encoding: 'utf8', maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
-    }))
+    return execFileSync(GIT_BIN, ['show', `${ref}:${filePath}`], {
+      encoding: 'utf8', maxBuffer: 10 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+    })
+  } catch { return undefined }
+}
+
+function gitJsonAtRef(ref, filePath) {
+  const raw = gitTextAtRef(ref, filePath)
+  if (raw === undefined) return undefined
+  try {
+    return JSON.parse(raw)
   } catch { return undefined }
 }
 
@@ -483,11 +641,15 @@ function packageVisibilityChanged(baseRef, headRef, filePath) {
   })
 }
 
-function collectGitAddedLines(baseRef, headRef, filePath) {
-  const diff = execFileSync(GIT_BIN, ['diff', '-U0', `${baseRef}...${headRef}`, '--', filePath], {
+function collectGitUnifiedZeroDiff(baseRef, headRef, filePath) {
+  return execFileSync(GIT_BIN, ['diff', '-U0', `${baseRef}...${headRef}`, '--', filePath], {
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   })
+}
+
+function collectGitAddedLines(baseRef, headRef, filePath) {
+  const diff = collectGitUnifiedZeroDiff(baseRef, headRef, filePath)
   return diff
     .split(/\r?\n/)
     .filter(line => line.startsWith('+') && !line.startsWith('+++'))
@@ -519,16 +681,21 @@ function collectGitChangeSet(baseRef, headRef) {
   const files = parseGitNameStatus(rawStatus, path => packageVisibilityChanged(mergeBase, headRef, path))
 
   const addedLinesByFile = {}
+  const sourceFilesByFile = {}
   const jsonDiffsByFile = {}
   for (const { path, status } of files) {
     if (status === 'D') continue
     if (
       path === 'lib/db/schema.ts' ||
       path.startsWith('lib/db/schema/') ||
-      path === 'scripts/compat-lifecycle-ledger.json' ||
-      isProductionSuppressionTarget(path)
+      path === 'scripts/compat-lifecycle-ledger.json'
     ) {
       addedLinesByFile[path] = collectGitAddedLines(baseRef, headRef, path)
+    }
+    if (isProductionSuppressionTarget(path)) {
+      const source = gitTextAtRef(headRef, path) ?? ''
+      const addedLineNumbers = parseAddedLineNumbersFromDiff(collectGitUnifiedZeroDiff(baseRef, headRef, path))
+      sourceFilesByFile[path] = { source, addedLineNumbers }
     }
     if (status === 'M' && isShrinkOnlyBaselinePath(path)) {
       const before = gitJsonAtRef(mergeBase, path)
@@ -545,7 +712,7 @@ function collectGitChangeSet(baseRef, headRef) {
   })
   const commitMessages = rawCommits.trim() ? [rawCommits.trim()] : []
 
-  return { files, addedLinesByFile, jsonDiffsByFile, commitMessages }
+  return { files, addedLinesByFile, sourceFilesByFile, jsonDiffsByFile, commitMessages }
 }
 
 function parseCliArgs(argv) {
@@ -569,14 +736,16 @@ function parseCliArgs(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const opts = parseCliArgs(process.argv.slice(2))
-  const { files, addedLinesByFile, jsonDiffsByFile, commitMessages } = collectGitChangeSet(opts.base, opts.head)
+  const { files, addedLinesByFile, sourceFilesByFile, jsonDiffsByFile, commitMessages } = collectGitChangeSet(opts.base, opts.head)
   const result = evaluateArchitectureApprovalGate({
     files,
     addedLinesByFile,
+    sourceFilesByFile,
     jsonDiffsByFile,
     prTitle: opts.prTitle,
     prBody: opts.prBody,
     commitMessages,
+    adrExists: adrPath => gitFileExistsAtRef(opts.head, adrPath),
   })
 
   if (opts.json) {
