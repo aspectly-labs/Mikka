@@ -22,6 +22,20 @@ export async function hasDeviceForeman(ownerId:string, botId:string) {
   return Boolean(rowCount)
 }
 
+async function hasExplicitHostedPreference(client: Pick<Pool,'query'>, scope: Owner, botId: string) {
+  const saved = await botModelPreference(client, scope, botId)
+  return Boolean(saved.unavailable || saved.selected || saved.key)
+}
+
+/** Whether a Bot's default Foreman route is a local Device Foreman rather than an explicitly hosted Bot. */
+export async function botUsesDeviceForeman(client: Pick<Pool,'query'>, scope: Owner, botId: string): Promise<boolean> {
+  const rows = await readDeviceModels(client, scope, botId)
+  const first = rows[0]
+  if (!first) return Boolean(await storedForemanDevice(client, scope, botId))
+  if (first.picked) return true
+  return !(await hasExplicitHostedPreference(client, scope, botId))
+}
+
 export type ForemanHost =
   | { kind:'hosted' }
   | { kind:'device'; deviceId:string; optionId:string | null }
@@ -53,10 +67,7 @@ const optionId = (deviceId:string,model:string) => 'device:'+deviceId+':'+model
 async function selected(scope:Owner, botId:string, rows:DeviceRow[], id?: string | null) {
   const first = rows[0]
   if (!first || id === null) return null
-  if (id === undefined && !first.picked) {
-    const saved = await botModelPreference(pool,scope,botId)
-    if (saved.unavailable || saved.selected || saved.key) return null
-  }
+  if (id === undefined && !first.picked && await hasExplicitHostedPreference(pool, scope, botId)) return null
   const key=id??(first.picked && first.preferred ? optionId(first.picked,first.preferred) : optionId(first.id,first.model))
   for(const device of rows) {
     const model=device.models.find(name=>optionId(device.id,name)===key)

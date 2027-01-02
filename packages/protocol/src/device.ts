@@ -800,7 +800,6 @@ export const COMMANDS_MAX_SKIP_DEVICE_COMMANDS = 10
  * until acked); `stop` repeats until the run has ended.
  */
 /** Older daemons reject unknown command kinds; advertise this extension. */
-export const FOREMAN_REFERENCES_HEADER = 'x-mikka-foreman-references'
 export const ACTIVE_TURN_STEER_HEADER = 'x-mikka-active-turn-steer'
 export const MAILBOX_NOTICE_HEADER = 'x-mikka-mailbox-notices'
 /** Advertises support for `compact` commands and `clientComposed` / `slashCommand` input flags (#3333). */

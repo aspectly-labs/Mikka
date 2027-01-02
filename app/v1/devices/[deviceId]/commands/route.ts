@@ -1,6 +1,6 @@
 import { withOwnedDeviceRoute } from '@/lib/device-authority-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
-import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVICE_COMMANDS, COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_SKIP_PARAM, ACTIVE_TURN_STEER_HEADER, FOREMAN_REFERENCES_HEADER, CODEX_GOAL_HEADER, MAILBOX_NOTICE_HEADER, RUN_CONTROL_COMMANDS_HEADER, THREAD_WORKTREES_HEADER } from '@mikka/protocol/device'
+import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVICE_COMMANDS, COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_SKIP_PARAM, ACTIVE_TURN_STEER_HEADER, FOREMAN_AUTOMATION_HEADER, FOREMAN_REFERENCES_HEADER, CODEX_GOAL_HEADER, MAILBOX_NOTICE_HEADER, RUN_CONTROL_COMMANDS_HEADER, THREAD_WORKTREES_HEADER } from '@mikka/protocol/device'
 import { daemonVersions } from '@/lib/daemon-release'
 import { actsAsLocalDevice, deviceMayHaveWork, deviceWork } from '@/lib/device-link'
 import { noteLogOutcome, withRequestLog } from '@/lib/request-log'
@@ -59,7 +59,10 @@ export const GET = withRequestLog('/v1/devices/[deviceId]/commands', withOwnedDe
   const foreman = check.foreman && device.enabled && await isLocalDevice()
     ? await (await import('@/lib/threads/device-relay')).readDeviceForemanCommand({
         ownerId: caller.userId, tokenId: caller.tokenId, deviceId,
-      }, request.headers.get(FOREMAN_REFERENCES_HEADER) === '1')
+      }, {
+        references: request.headers.get(FOREMAN_REFERENCES_HEADER) === '1',
+        automation: request.headers.get(FOREMAN_AUTOMATION_HEADER) === '1',
+      })
     : null
   const threadCheckout = check.threadCheckout && device.enabled && threadWorktrees && await isLocalDevice()
     ? await (await import('@/lib/threads/thread-checkout')).readPendingThreadCheckout(pool, {

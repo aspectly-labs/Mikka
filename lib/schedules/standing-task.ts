@@ -5,7 +5,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { db, pool } from '@/lib/db'
 import { threads } from '@/lib/db/schema'
 import { factoryEventId } from '@/lib/factory/event-id'
-import type { FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
+import { buildFactoryExecutionEnvelope, type FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 import { lockResourceAccess } from '@/lib/resource-access/store'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { factoryReplyTarget } from '@/lib/tenant-data/standalone-replies'
@@ -15,7 +15,7 @@ import { queueThreadReply, readQueuedReplyReceipt, threadRequestIds } from '@/li
 import { replyFactoryThread, startFactoryThread } from '@/lib/threads/foreman-intake'
 import { threadTitle } from '@/lib/threads/foreman-home'
 import { ScheduleError } from './contract'
-import type { DispatchInput } from './store-types'
+import type { DispatchInput, DispatchReadInput } from './store-types'
 
 /** Reusing a private thread must retain its Workspace and Task steering authority through admission. */
 function withSteering<T>(ownerId: string, workspaceId: string, taskId: string, send: () => Promise<T>) {
@@ -25,6 +25,55 @@ function withSteering<T>(ownerId: string, workspaceId: string, taskId: string, s
       return send()
     }),
   )
+}
+
+async function verifyAcceptedTurn(
+  requestId: string,
+  ownerId: string,
+  workspaceId: string,
+  botId: string,
+  threadId: string,
+) {
+  const { rows: [turn] } = await pool.query<{ outcome: string | null }>(`
+    SELECT outcome FROM factory_thread_turns WHERE request_id=$1 AND owner_id=$2 AND workspace_id=$3 AND bot_id=$4 AND thread_id=$5`,
+    [requestId, ownerId, workspaceId, botId, threadId])
+  if (!turn || turn.outcome === 'failed' || turn.outcome === 'cancelled')
+    throw new ScheduleError('scheduleDispatchUnavailable', 403)
+}
+
+/** Route a scheduled read on a Device Foreman Bot through the unified sealed read-only Foreman envelope. */
+export async function submitScheduledRead(input: DispatchReadInput) {
+  const { ownerId, workspaceId, botId, scheduleId, occurrenceId, task } = input
+  const requestId = factoryEventId('schedule-foreman', occurrenceId)
+  const factoryExecution = buildFactoryExecutionEnvelope({
+    entrypoint: 'automation',
+    taskKind: 'agent_read',
+    readOnly: true,
+    hasRepository: false,
+  })
+  const automation = {
+    scheduleId,
+    occurrenceId,
+    source: 'schedule' as const,
+    event: `<scheduled_read>\nallowedActions: ${task.allowedActions.join(', ')}\nreadOnly: true\n</scheduled_read>`,
+    readOnly: true,
+    factoryExecution,
+  }
+  const result = { requestedBy: ownerId, title: threadTitle(task.prompt) }
+  try {
+    const started = await startFactoryThread(
+      { ownerId, workspaceId },
+      { expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId, botId, message: task.prompt },
+      { automation },
+    )
+    await verifyAcceptedTurn(requestId, ownerId, workspaceId, botId, started.threadId)
+    return { ...result, threadId: started.threadId, turnRequestId: requestId }
+  } catch (error) {
+    if (!(error instanceof ActionFailureError)) throw error
+    if (['workspaceAccessDenied', 'issueNotFound', 'runNotFound'].includes(error.code))
+      throw new ScheduleError('scheduleConversationUnavailable', 403, { cause: error })
+    throw new ScheduleError(error.code, 403, { cause: error })
+  }
 }
 
 /** No worker, account or execution authority comes from a schedule. Use
@@ -56,13 +105,9 @@ export async function submitAutomation(
     ...(repositoryKey ? { repositoryKey } : {}),
     factoryExecution,
   } : undefined
-  const accepted = async (threadId: string) => {
-    const { rows: [turn] } = await pool.query<{outcome:string|null}>(`
-      SELECT outcome FROM factory_thread_turns WHERE request_id=$1 AND owner_id=$2 AND workspace_id=$3 AND bot_id=$4 AND thread_id=$5`,
-      [requestId,ownerId,workspaceId,botId,threadId])
-    if (!turn || turn.outcome === 'failed' || turn.outcome === 'cancelled')
-      throw new ScheduleError('scheduleDispatchUnavailable', 403)
-    return { ...result, threadId, turnRequestId: requestId }
+  const accepted = async (targetThreadId: string) => {
+    await verifyAcceptedTurn(requestId, ownerId, workspaceId, botId, targetThreadId)
+    return { ...result, threadId: targetThreadId, turnRequestId: requestId }
   }
   try {
     if (!threadId) {

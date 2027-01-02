@@ -22,6 +22,7 @@ export type DispatchResult = { title: string; requestedBy: string } & (
   | { id: string; status: string; identifier: string | null; eventId: string; threadId?: never }
 )
 export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'composio' | 'webhook'; single?: true; thread?: string; environmentId?: string; /** Host-derived, never a schedule form field. */ codeReview?: true; /** Host-derived from the trigger or review repository, never a form field. */ repositoryKey?: string }
+export type DispatchReadInput = { ownerId: string; workspaceId: string; botId: string; scheduleId: string; occurrenceId: string; task: Extract<Definition['task'], { kind: 'agent_read' }> }
 /** What started a run: an external event and the indexes of the triggers that took it, or the webhook requests it batched. */
 export type OccurrenceTrigger = { event: GitHubAutomationEvent | LinearAutomationEvent | SlackAutomationEvent | ComposioAutomationEvent; triggers: number[] } | { webhook: { requests: WebhookRequest[] } }
 /** One finished run to post: the automation, how it ended, and the task it made or added to. */
@@ -39,6 +40,8 @@ type RunWhenInput = { ownerId: string; workspaceId: string; condition: string; e
 export type AutomationSeams = {
   check?: (tx: PoolClient, ownerId: string, workspaceId: string, task: DispatchTask, environmentId?: string) => Promise<void>
   dispatch?: (input: DispatchInput) => Promise<DispatchResult>
+  usesForemanRead?: (tx: PoolClient, ownerId: string, workspaceId: string, botId: string) => Promise<boolean>
+  dispatchRead?: (input: DispatchReadInput) => Promise<DispatchResult>
   changed?: (tx: PoolClient, workspaceId: string) => Promise<void>
   /** The Linear team IDs the person's own Linear connection can see, or null without one. */
   linearTeams?: (ownerId: string) => Promise<Set<string> | null>

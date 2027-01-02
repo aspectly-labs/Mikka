@@ -80,7 +80,14 @@ async function fixture(options: { signedOut?: boolean; offline?: boolean; regist
   const job: DeviceForemanCommand = { ownerId, workspaceId: randomUUID(), botId: randomUUID(), threadId: randomUUID(), attemptId: randomUUID(),
     model: other, message: 'Can you help?' }
   const requests: DeviceForemanRequest[] = []
-  const server = { model: null as string | null, configured: Promise.resolve(), reject: false, retryFinish: false, auth: [] as string[] }
+  const server = {
+    model: null as string | null,
+    configured: Promise.resolve(),
+    reject: false,
+    retryFinish: false,
+    streamHandler: undefined as ((request: Extract<DeviceForemanRequest, { action: 'stream' }>, signal?: AbortSignal | null) => Promise<Response> | Response) | undefined,
+    auth: [] as string[],
+  }
   const fetcher = vi.fn(async (raw: string | URL | Request, init?: RequestInit) => {
     const url = String(raw)
     expect(init?.redirect).toBe('manual')
@@ -100,6 +107,10 @@ async function fixture(options: { signedOut?: boolean; offline?: boolean; regist
         memory.pushWork(memory.deviceId)
         await server.configured
         return Response.json({ configured: Boolean(request.model) })
+      case 'stream': {
+        if (server.streamHandler) return server.streamHandler(request, init?.signal)
+        return Response.json({ accepted: memory.foreman?.attemptId === request.attemptId })
+      }
       case 'finish': {
         if (server.retryFinish) { server.retryFinish = false; return new Response('', { status: 503 }) }
         const accepted = memory.foreman?.attemptId === request.attemptId
@@ -237,7 +248,7 @@ it('runs the assigned model locally and retries only the same finish on the regi
   const { model: selected, ...input } = f.job
   expect(run).toHaveBeenCalledTimes(1)
   expect(run).toHaveBeenCalledWith(input, { model: selected, baseURL: f.modelUrl }, {
-    resources: f.resources, dataDir: f.directory, signal: expect.any(AbortSignal),
+    resources: f.resources, dataDir: f.directory, signal: expect.any(AbortSignal), onStream: expect.any(Function),
   })
   expect(f.requests.filter(r => r.action === 'finish')).toEqual(Array(2).fill({
     action: 'finish', attemptId: input.attemptId, result: { kind: 'answer', text: 'local answer' },
@@ -521,4 +532,85 @@ it('rejects gateways on other hosts and aborts both queued and active requests a
   await pending
   await expect(link.report('device', {})).rejects.toThrow('Server unreachable')
   expect(fetcher).toHaveBeenCalledTimes(2)
+})
+
+it('preserves active work against foreign commands and recovers cleanly across connected disable and re-enable', async () => {
+  const f = await fixture()
+  runUntilAborted()
+  await local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)
+  await f.push(f.job)
+  await waitFor(() => run.mock.calls.length === 1)
+  const firstSignal = run.mock.calls[0]![2].signal
+  // A foreign-owner command must be ignored without aborting this owner's active attempt.
+  await f.push({ ...f.job, attemptId: randomUUID(), ownerId: 'someone-else' })
+  expect(firstSignal.aborted).toBe(false)
+  // Server disable withdraws active work; stale re-offer after re-enable must not replay.
+  await f.push(null)
+  expect(firstSignal.aborted).toBe(true)
+  await f.push(f.job)
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(f.requests.some(r => r.action === 'finish')).toBe(false)
+  // Fresh turn after re-enable executes exactly once.
+  const fresh = { ...f.job, attemptId: randomUUID() }
+  run.mockResolvedValueOnce({ kind: 'answer', text: 'fresh after re-enable' })
+  await f.push(fresh)
+  await waitFor(() => f.requests.some(r => r.action === 'finish' && r.attemptId === fresh.attemptId))
+  await f.push(fresh)
+  expect(run).toHaveBeenCalledTimes(2)
+  expect(f.requests.filter(r => r.action === 'finish')).toEqual([
+    { action: 'finish', attemptId: fresh.attemptId, result: { kind: 'answer', text: 'fresh after re-enable' } },
+  ])
+})
+
+it('relays ordered coalesced stream chunks before finish and never lets a slow or rejecting stream stall completion', async () => {
+  const f = await fixture()
+  await local(f.profile, 'start', '--model', model, '--model-url', f.modelUrl)
+  let releaseFirstStream!: () => void
+  const firstStreamPaused = new Promise<void>(resolve => { releaseFirstStream = resolve })
+  let streamCalls = 0
+  f.server.streamHandler = async (req) => {
+    streamCalls++
+    if (streamCalls === 1) await firstStreamPaused
+    return Response.json({ accepted: f.memory.foreman?.attemptId === req.attemptId })
+  }
+  run.mockImplementationOnce(async (_input, _model, opts) => {
+    opts.onStream?.([{ type: 'reasoning-delta', delta: 'Think ' }])
+    opts.onStream?.([{ type: 'text-delta', delta: 'Hel' }, { type: 'text-delta', delta: 'lo ' }])
+    opts.onStream?.([{ type: 'text-delta', delta: 'world' }, { type: 'text-end' }])
+    releaseFirstStream()
+    return { kind: 'answer', text: 'Hello world' }
+  })
+  await f.push(f.job)
+  await waitFor(() => f.requests.some(r => r.action === 'finish' && r.attemptId === f.job.attemptId))
+  const actions = f.requests.filter(r => r.action !== 'configure')
+  const finishIndex = actions.findIndex(r => r.action === 'finish')
+  expect(finishIndex).toBeGreaterThan(0)
+  const streamedChunks = actions
+    .slice(0, finishIndex)
+    .flatMap(r => r.action === 'stream' ? r.chunks : [])
+  expect(streamedChunks).toEqual([
+    { type: 'reasoning-delta', delta: 'Think ' },
+    { type: 'text-delta', delta: 'Hello world' },
+    { type: 'text-end' },
+  ])
+
+  // Slow/unresponsive stream endpoint must abort on bounded drain without stalling finishAttempt.
+  const slowJob = { ...f.job, attemptId: randomUUID() }
+  let slowStreamAborted = false
+  f.server.streamHandler = (_req, signal) => new Promise<Response>((_resolve, reject) => {
+    signal?.addEventListener('abort', () => {
+      slowStreamAborted = true
+      reject(new Error('aborted'))
+    }, { once: true })
+  })
+  run.mockImplementationOnce(async (_input, _model, opts) => {
+    opts.onStream?.([{ type: 'text-delta', delta: 'slow chunk' }])
+    return { kind: 'answer', text: 'completed despite slow stream' }
+  })
+  await f.push(slowJob)
+  await waitFor(() => f.requests.some(r => r.action === 'finish' && r.attemptId === slowJob.attemptId), 2_000)
+  expect(slowStreamAborted).toBe(true)
+  expect(f.requests.find(r => r.action === 'finish' && r.attemptId === slowJob.attemptId)).toEqual({
+    action: 'finish', attemptId: slowJob.attemptId, result: { kind: 'answer', text: 'completed despite slow stream' },
+  })
 })
