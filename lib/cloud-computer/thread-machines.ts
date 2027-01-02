@@ -1,10 +1,10 @@
 import 'server-only'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { Sandbox } from 'e2b'
-import { alias } from 'drizzle-orm/pg-core'
+import { alias, PgDialect } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { sql } from 'drizzle-orm'
-import { agentRuns } from '../db/schema'
+import { sql, type SQL } from 'drizzle-orm'
+import { agentRuns, issues, runCheckpoints } from '../db/schema'
 import { attachThreadSandbox } from '../tenant-data/thread-bindings'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
@@ -161,107 +161,176 @@ const unconfirmedNativeExitSql = `((m.lifecycle->>'requiresNativeExit' IS NOT DI
     AND (r."startedAt" IS NOT NULL OR r."sessionId" IS NOT NULL OR r."deviceTokenId" IS NOT NULL)))
   IS TRUE AND r.report->'safePoint'->>'session' IS DISTINCT FROM 'exited')`
 
+type QuestionSourceParams = {
+  questionId: string; userId: string; runId: string; originRunId: string; originSessionId: string
+  agentId: string; deviceId: string; deviceRepoId: string; workspaceId: string; botId: string
+  issueId: string; snapshotId: string; refreshRuntime: boolean
+}
+
+const pgDialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(client: Pick<PoolClient, 'query'>, statement: SQL) => {
+  const { sql: text, params } = pgDialect.sqlToQuery(statement)
+  return client.query<T>(text, params)
+}
+
 export const THREAD_MACHINE_SQL = {
   unconfirmedNativeExitSql,
-  restoreRun: `SELECT r.*,b."workspaceId",repo."repoPath",repo."remoteUrl"
-      FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
+  restoreRun: (client: PoolClient, runId: string, userId: string, workspaceId: string) =>
+    querySql<typeof agentRuns.$inferSelect & { workspaceId: string; repoPath: string; remoteUrl: string | null }>(client, sql`
+      SELECT r.*,b."workspaceId",repo."repoPath",repo."remoteUrl"
+      FROM ${agentRuns} r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
-      WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 FOR UPDATE OF r`,
-  stopQueuedRun: `UPDATE agent_runs SET status='stopped',"finishedAt"=COALESCE("finishedAt",now()),"updatedAt"=now() WHERE id=$1 AND "userId"=$2 AND status='queued' RETURNING id`,
-  lockQueuedStopRun: `SELECT r.*,b."botId" AS "runtimeBotId"
-      FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-      WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r`,
-  lockParkRun: 'SELECT status,"leaseExpiresAt","stopRequestedAt","stopReason","startedAt","sessionId","deviceTokenId","pauseReason",report,"agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
-  activeReviewHold: `SELECT max(s."expiresAt") AS until FROM coding_review_sessions s
-        JOIN issues i ON i.id=s."taskId" WHERE s."runId"=$1 AND s."ownerId"=$2 AND s."workspaceId"=$3
-          AND s."sandboxId"=$4 AND s."machineEpoch"=$5 AND s."machineOperationId"=$6
-          AND s."revokedAt" IS NULL AND s."expiresAt">clock_timestamp()
-          AND i."ownershipState"='bound' AND i."workspaceId"=s."workspaceId"
-          AND i.status NOT IN ('done','canceled','duplicate')
-          AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL`,
-  questionUpgradeDetails: `SELECT to_jsonb(q) AS question,to_jsonb(r) AS run,to_jsonb(origin.*) AS origin,e."eventId",e.request,e.result
-    FROM factory_questions q
-    JOIN factory_attempts a ON a.id=$4 AND a."taskId"=q."taskId" AND a.stage=$5 AND a.status='running'
-    JOIN agent_runs r ON r.id=a."runId" AND r.id=q."continuationRunId" AND r."userId"=q."userId" AND r."issueId"=q."issueId"
-    JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=$7
-    JOIN agent_runs origin ON origin.id=q."originRunId" AND origin."userId"=q."userId" AND origin."issueId"=q."issueId"
-    JOIN factory_events e ON e."taskId"=q."taskId" AND e.request->>'kind' IN ('question_resume','question_recover') AND e.result->>'continuationRunId'=r.id::text
-    WHERE q.id=$1 AND q."userId"=$2 AND q."taskId"=$3 AND q.stage=$5 AND q.status='resuming'
-      AND q."candidateId" IS NOT DISTINCT FROM $6::uuid AND a."candidateId" IS NOT DISTINCT FROM $6::uuid
-      AND (q."expiresAt" IS NULL OR q."expiresAt">clock_timestamp()) AND q."answerId" IS NOT NULL
-      AND r.id=$8 AND r.status='queued' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."stopRequestedAt" IS NULL
-      AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=clock_timestamp())
-      AND r."questionContinuation"->>'questionId'=q.id::text AND r."questionContinuation"->>'requireSessionResume'='true'
-      AND r."questionContinuation"->>'originRunId'=origin.id::text AND r."questionContinuation"->>'originSessionId'=q."originSessionId"
-      AND origin.status='stopped' AND origin."stopRequestedAt" IS NULL AND origin."sessionId"=q."originSessionId"
-      AND origin."deviceId"=r."deviceId" AND origin."deviceRepoId"=r."deviceRepoId" AND origin."agentId"=r."agentId"
-    FOR SHARE OF q,a,origin,e`,
-  unclaimedQuestionTask: `SELECT t.* FROM factory_tasks t
-    JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id AND a.stage='spec' AND a.status='blocked' AND a."candidateId" IS NULL
-    JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
-    JOIN factory_questions q ON q."taskId"=t.id AND q."userId"=t."userId" AND q."issueId"=t."issueId"
-      AND q.id::text=r."questionContinuation"->>'questionId' AND q."continuationRunId"=r.id
-    JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=t."userId"
-    WHERE r.id=$1 AND t."userId"=$2 AND b."workspaceId"=$3
-      AND t.stage='spec' AND t.status='blocked' AND t."candidateId" IS NULL
-      AND q.stage='spec' AND q.status='blocked' AND q."candidateId" IS NULL
-      AND r.status='failed' AND r."sessionId" IS NULL AND r."startedAt" IS NULL
-    FOR UPDATE OF t`,
-  unclaimedQuestionDevice: `SELECT 1 FROM devices d JOIN agent_runs r ON r."deviceId"=d.id AND r."userId"=d."ownerId"
-    WHERE r.id=$1 AND d."ownerId"=$2 AND d.kind='cloud' AND d.enabled=true FOR SHARE OF d`,
-  ensureLookupRun: `SELECT r.* FROM agent_runs r
-    JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId"`,
-  provisionRun: (refreshRuntime: boolean) => `SELECT r.*${refreshRuntime ? ',r."stopRequestedAt"::text AS "registrationStopRequestedAt"' : ''},r."baseBranch" AS "runBaseBranch",COALESCE(r."agentDefinition"->>'harness',agent.harness) AS "runHarness",b."workspaceId",b."botId" AS "runtimeBotId",repo."repoPath",repo."remoteUrl",repo."baseBranch",repo."verifyCommand"
-      FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
+      WHERE r.id=${runId} AND r."userId"=${userId} AND b."workspaceId"=${workspaceId} FOR UPDATE OF r`),
+  stopQueuedRun: (client: PoolClient, runId: string, userId: string) =>
+    querySql<{ id: string }>(client, sql`
+      UPDATE ${agentRuns} SET status='stopped',"finishedAt"=COALESCE("finishedAt",now()),"updatedAt"=now()
+      WHERE id=${runId} AND "userId"=${userId} AND status='queued' RETURNING id`),
+  lockQueuedStopRun: (client: PoolClient, runId: string, userId: string, workspaceId: string) =>
+    querySql<typeof agentRuns.$inferSelect & { runtimeBotId: string }>(client, sql`
+      SELECT r.*,b."botId" AS "runtimeBotId"
+      FROM ${agentRuns} r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
+      WHERE r.id=${runId} AND r."userId"=${userId} AND b."workspaceId"=${workspaceId} AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r`),
+  lockParkRun: (client: PoolClient, runId: string, userId: string) =>
+    querySql<Omit<Pick<typeof agentRuns.$inferSelect, 'status' | 'leaseExpiresAt' | 'stopRequestedAt' | 'stopReason' | 'startedAt' | 'sessionId' | 'deviceTokenId' | 'pauseReason' | 'agentDefinition'>, never> & {
+      report: { safePoint?: { session?: string } } | null
+    }>(client, sql`
+      SELECT status,"leaseExpiresAt","stopRequestedAt","stopReason","startedAt","sessionId","deviceTokenId","pauseReason",report,"agentDefinition"
+      FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId} FOR UPDATE`),
+  activeReviewHold: (client: PoolClient, runId: string, ownerId: string, workspaceId: string, sandboxId: string, epoch: number, operationId: string) =>
+    querySql<{ until: Date | null }>(client, sql`
+      SELECT max(s."expiresAt") AS until FROM coding_review_sessions s
+      JOIN ${issues} i ON i.id=s."taskId" WHERE s."runId"=${runId} AND s."ownerId"=${ownerId} AND s."workspaceId"=${workspaceId}
+        AND s."sandboxId"=${sandboxId} AND s."machineEpoch"=${epoch} AND s."machineOperationId"=${operationId}
+        AND s."revokedAt" IS NULL AND s."expiresAt">clock_timestamp()
+        AND i."ownershipState"='bound' AND i."workspaceId"=s."workspaceId"
+        AND i.status NOT IN ('done','canceled','duplicate')
+        AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL`),
+  questionUpgradeDetails: (client: PoolClient, questionId: string, userId: string, taskId: string, attemptId: string, stage: string, candidateId: string | null, workspaceId: string, runId: string) =>
+    querySql<Record<string, any>>(client, sql`
+      SELECT to_jsonb(q) AS question,to_jsonb(r) AS run,to_jsonb(origin.*) AS origin,e."eventId",e.request,e.result
+      FROM factory_questions q
+      JOIN factory_attempts a ON a.id=${attemptId} AND a."taskId"=q."taskId" AND a.stage=${stage} AND a.status='running'
+      JOIN ${agentRuns} r ON r.id=a."runId" AND r.id=q."continuationRunId" AND r."userId"=q."userId" AND r."issueId"=q."issueId"
+      JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=${workspaceId}
+      JOIN ${agentRuns} origin ON origin.id=q."originRunId" AND origin."userId"=q."userId" AND origin."issueId"=q."issueId"
+      JOIN factory_events e ON e."taskId"=q."taskId" AND e.request->>'kind' IN ('question_resume','question_recover') AND e.result->>'continuationRunId'=r.id::text
+      WHERE q.id=${questionId} AND q."userId"=${userId} AND q."taskId"=${taskId} AND q.stage=${stage} AND q.status='resuming'
+        AND q."candidateId" IS NOT DISTINCT FROM ${candidateId}::uuid AND a."candidateId" IS NOT DISTINCT FROM ${candidateId}::uuid
+        AND (q."expiresAt" IS NULL OR q."expiresAt">clock_timestamp()) AND q."answerId" IS NOT NULL
+        AND r.id=${runId} AND r.status='queued' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."stopRequestedAt" IS NULL
+        AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=clock_timestamp())
+        AND r."questionContinuation"->>'questionId'=q.id::text AND r."questionContinuation"->>'requireSessionResume'='true'
+        AND r."questionContinuation"->>'originRunId'=origin.id::text AND r."questionContinuation"->>'originSessionId'=q."originSessionId"
+        AND origin.status='stopped' AND origin."stopRequestedAt" IS NULL AND origin."sessionId"=q."originSessionId"
+        AND origin."deviceId"=r."deviceId" AND origin."deviceRepoId"=r."deviceRepoId" AND origin."agentId"=r."agentId"
+      FOR SHARE OF q,a,origin,e`),
+  unclaimedQuestionTask: <T extends Record<string, unknown>>(client: PoolClient, runId: string, userId: string, workspaceId: string) =>
+    querySql<T>(client, sql`
+      SELECT t.* FROM factory_tasks t
+      JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id AND a.stage='spec' AND a.status='blocked' AND a."candidateId" IS NULL
+      JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
+      JOIN factory_questions q ON q."taskId"=t.id AND q."userId"=t."userId" AND q."issueId"=t."issueId"
+        AND q.id::text=r."questionContinuation"->>'questionId' AND q."continuationRunId"=r.id
+      JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=t."userId"
+      WHERE r.id=${runId} AND t."userId"=${userId} AND b."workspaceId"=${workspaceId}
+        AND t.stage='spec' AND t.status='blocked' AND t."candidateId" IS NULL
+        AND q.stage='spec' AND q.status='blocked' AND q."candidateId" IS NULL
+        AND r.status='failed' AND r."sessionId" IS NULL AND r."startedAt" IS NULL
+      FOR UPDATE OF t`),
+  unclaimedQuestionDevice: (client: PoolClient, runId: string, ownerId: string) =>
+    querySql(client, sql`
+      SELECT 1 FROM devices d JOIN ${agentRuns} r ON r."deviceId"=d.id AND r."userId"=d."ownerId"
+      WHERE r.id=${runId} AND d."ownerId"=${ownerId} AND d.kind='cloud' AND d.enabled=true FOR SHARE OF d`),
+  ensureLookupRun: (client: Pick<Pool, 'query'>, runId: string, userId: string, workspaceId: string) =>
+    querySql<typeof agentRuns.$inferSelect>(client, sql`
+      SELECT r.* FROM ${agentRuns} r
+      JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
+      WHERE r.id=${runId} AND r."userId"=${userId} AND b."workspaceId"=${workspaceId} AND r."workspaceId"=b."workspaceId"`),
+  provisionRun: (client: PoolClient, refreshRuntime: boolean, runId: string, userId: string, workspaceId: string) =>
+    querySql<typeof agentRuns.$inferSelect & {
+      registrationStopRequestedAt?: string | null; runBaseBranch: string | null; runHarness: string | null
+      workspaceId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null
+      baseBranch: string | null; verifyCommand: string | null
+    }>(client, sql`
+      SELECT r.*${refreshRuntime ? sql`,r."stopRequestedAt"::text AS "registrationStopRequestedAt"` : sql``},
+        r."baseBranch" AS "runBaseBranch",COALESCE(r."agentDefinition"->>'harness',agent.harness) AS "runHarness",
+        b."workspaceId",b."botId" AS "runtimeBotId",repo."repoPath",repo."remoteUrl",repo."baseBranch",repo."verifyCommand"
+      FROM ${agentRuns} r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       LEFT JOIN agents agent ON agent.id=r."agentId"
       JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
       JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId"
-      WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r FOR SHARE OF repo`,
-  questionSource: `SELECT 1 FROM factory_questions q
-        JOIN agent_runs origin ON origin.id=q."originRunId" AND origin."userId"=q."userId" AND origin."issueId"=q."issueId"
-        JOIN computer_run_bindings b ON b."runId"=origin.id AND b."ownerId"=origin."userId"
-        JOIN thread_machines m ON m."runId"=origin.id AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId"
-        WHERE q.id=$1 AND q."userId"=$2 AND q."continuationRunId"=$3
-          AND q.status=CASE WHEN $13::boolean THEN 'blocked' ELSE 'resuming' END
-          AND q."originRunId"=$4 AND q."originSessionId"=$5 AND origin."sessionId"=$5
-          AND origin.status='stopped' AND origin."agentId"=$6 AND origin."deviceId"=$7 AND origin."deviceRepoId"=$8
-          AND b."workspaceId"=$9 AND b."botId"=$10 AND m.state='ended' AND m."sandboxId" IS NULL
-          AND m."deviceId"=$7 AND m."repoId"=$8 AND m."issueId"=$11 AND m."snapshotId"=$12
-          AND (NOT $13::boolean OR EXISTS (SELECT 1 FROM factory_tasks t
-            JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-            WHERE t.id=q."taskId" AND t."userId"=q."userId" AND t."issueId"=q."issueId" AND t.status='blocked'
-              AND a."runId"=$3 AND t."candidateId" IS NOT DISTINCT FROM q."candidateId"))
-        FOR SHARE OF q,origin,b,m`,
-  refreshIdleDevice: `SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='cloud' AND d.enabled=true
-        AND NOT EXISTS(SELECT 1 FROM agent_runs r WHERE r."deviceId"=d.id AND r.status NOT IN ('succeeded','failed','stopped','cancelled'))`,
-  retainedIdleDevice: `SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='cloud' AND d.enabled=true
-        AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=d.id AND active.id<>$3
-          AND active.status NOT IN ('succeeded','failed','stopped','cancelled'))`,
-  postConnectRun: 'SELECT status,"stopRequestedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
-  lockRun: 'SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
-  questionUpgradeFence: `UPDATE thread_machines m SET state=CASE WHEN state='running' THEN 'error' ELSE state END
-          WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."deviceId"=$5
-            AND m."workerLeaseId"=$6 AND m."workerLeaseUntil">now() AND m.state<>'ended'
-            AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=m."deviceId" AND active.id<>$1
-              AND active.status NOT IN ('succeeded','failed','stopped','cancelled')) RETURNING m."runId"`,
-  maintenanceHeld: `SELECT 1 FROM thread_machines m JOIN devices d ON d.id=m."deviceId" AND d."ownerId"=m."ownerId" AND d.kind='cloud' AND (d.enabled=true OR $8::boolean)
-            WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."deviceId"=$5
-              AND m."workerLeaseId"=$6 AND m."workerLeaseUntil">now() AND m.state<>'ended'
-              AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=m."deviceId" AND active."userId"=m."ownerId"
-                AND (NOT $7::boolean OR active.id<>$1) AND active.status NOT IN ('succeeded','failed','stopped','cancelled')) FOR UPDATE OF m`,
-  maintenanceIdle: `SELECT 1 FROM thread_machines m JOIN agent_runs current ON current.id=m."runId" AND current."userId"=m."ownerId"
-        WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."workerLeaseId"=$5 AND m."workerLeaseUntil">now() AND m.state<>'ended'
-          AND (NOT $6::boolean OR (current.status='queued' AND current."stopRequestedAt" IS NULL AND (current."leaseExpiresAt" IS NULL OR current."leaseExpiresAt"<=now())))
-          AND NOT EXISTS(SELECT 1 FROM agent_runs r WHERE r."deviceId"=m."deviceId" AND r."userId"=m."ownerId"
-            AND (NOT $6::boolean OR r.id<>$1) AND r.status NOT IN ('succeeded','failed','stopped','cancelled'))`,
-  lockRunWithStop: 'SELECT *,"stopRequestedAt"::text AS "registrationStopRequestedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
-  updateQueuedRunBinding: 'UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,"agentDefinition"=COALESCE($5::jsonb,"agentDefinition") WHERE id=$1 AND "userId"=$4 AND status=\'queued\'',
-  lockEndIssue: 'SELECT status,content FROM issues WHERE id=$1 FOR SHARE',
-  lockEndRun: 'SELECT status,report FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
-  endCheckpoint: 'SELECT "takenAt","unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2',
-  endStopRun: `UPDATE agent_runs SET status='stopped',"stopRequestedAt"=COALESCE("stopRequestedAt",now()),"finishedAt"=COALESCE("finishedAt",now())
-        WHERE id=$1 AND "userId"=$2 AND status NOT IN ('succeeded','failed','stopped','cancelled') RETURNING id`,
+      WHERE r.id=${runId} AND r."userId"=${userId} AND b."workspaceId"=${workspaceId} AND r."workspaceId"=b."workspaceId"
+      FOR UPDATE OF r FOR SHARE OF repo`),
+  questionSource: (client: PoolClient, p: QuestionSourceParams) =>
+    querySql(client, sql`
+      SELECT 1 FROM factory_questions q
+      JOIN ${agentRuns} origin ON origin.id=q."originRunId" AND origin."userId"=q."userId" AND origin."issueId"=q."issueId"
+      JOIN computer_run_bindings b ON b."runId"=origin.id AND b."ownerId"=origin."userId"
+      JOIN thread_machines m ON m."runId"=origin.id AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId"
+      WHERE q.id=${p.questionId} AND q."userId"=${p.userId} AND q."continuationRunId"=${p.runId}
+        AND q.status=CASE WHEN ${p.refreshRuntime}::boolean THEN 'blocked' ELSE 'resuming' END
+        AND q."originRunId"=${p.originRunId} AND q."originSessionId"=${p.originSessionId} AND origin."sessionId"=${p.originSessionId}
+        AND origin.status='stopped' AND origin."agentId"=${p.agentId} AND origin."deviceId"=${p.deviceId} AND origin."deviceRepoId"=${p.deviceRepoId}
+        AND b."workspaceId"=${p.workspaceId} AND b."botId"=${p.botId} AND m.state='ended' AND m."sandboxId" IS NULL
+        AND m."deviceId"=${p.deviceId} AND m."repoId"=${p.deviceRepoId} AND m."issueId"=${p.issueId} AND m."snapshotId"=${p.snapshotId}
+        AND (NOT ${p.refreshRuntime}::boolean OR EXISTS (SELECT 1 FROM factory_tasks t
+          JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
+          WHERE t.id=q."taskId" AND t."userId"=q."userId" AND t."issueId"=q."issueId" AND t.status='blocked'
+            AND a."runId"=${p.runId} AND t."candidateId" IS NOT DISTINCT FROM q."candidateId"))
+      FOR SHARE OF q,origin,b,m`),
+  refreshIdleDevice: (client: PoolClient, deviceId: string, ownerId: string) =>
+    querySql(client, sql`
+      SELECT 1 FROM devices d WHERE d.id=${deviceId} AND d."ownerId"=${ownerId} AND d.kind='cloud' AND d.enabled=true
+      AND NOT EXISTS(SELECT 1 FROM ${agentRuns} r WHERE r."deviceId"=d.id AND r.status NOT IN ('succeeded','failed','stopped','cancelled'))`),
+  retainedIdleDevice: (client: PoolClient, deviceId: string | null, ownerId: string, runId: string) =>
+    querySql(client, sql`
+      SELECT 1 FROM devices d WHERE d.id=${deviceId} AND d."ownerId"=${ownerId} AND d.kind='cloud' AND d.enabled=true
+      AND NOT EXISTS(SELECT 1 FROM ${agentRuns} active WHERE active."deviceId"=d.id AND active.id<>${runId}
+        AND active.status NOT IN ('succeeded','failed','stopped','cancelled'))`),
+  postConnectRun: (client: PoolClient, runId: string, userId: string) =>
+    querySql<{ status: string; stopRequestedAt: Date | null }>(client, sql`
+      SELECT status,"stopRequestedAt" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId} FOR UPDATE`),
+  lockRun: (client: PoolClient, runId: string, userId: string) =>
+    querySql<typeof agentRuns.$inferSelect & { registrationStopRequestedAt?: string | null }>(client, sql`
+      SELECT * FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId} FOR UPDATE`),
+  questionUpgradeFence: (client: PoolClient, runId: string, ownerId: string, workspaceId: string, sandboxId: string | null, deviceId: string | null, leaseId: string) =>
+    querySql<{ runId: string }>(client, sql`
+      UPDATE thread_machines m SET state=CASE WHEN state='running' THEN 'error' ELSE state END
+      WHERE m."runId"=${runId} AND m."ownerId"=${ownerId} AND m."workspaceId"=${workspaceId} AND m."sandboxId"=${sandboxId} AND m."deviceId"=${deviceId}
+        AND m."workerLeaseId"=${leaseId} AND m."workerLeaseUntil">now() AND m.state<>'ended'
+        AND NOT EXISTS(SELECT 1 FROM ${agentRuns} active WHERE active."deviceId"=m."deviceId" AND active.id<>${runId}
+          AND active.status NOT IN ('succeeded','failed','stopped','cancelled')) RETURNING m."runId"`),
+  maintenanceHeld: (client: PoolClient, runId: string, ownerId: string, workspaceId: string, sandboxId: string | null, deviceId: string | null, leaseId: string, upgradeRetainedRuntime: boolean, allowDisabledDevice: boolean) =>
+    querySql(client, sql`
+      SELECT 1 FROM thread_machines m JOIN devices d ON d.id=m."deviceId" AND d."ownerId"=m."ownerId" AND d.kind='cloud' AND (d.enabled=true OR ${allowDisabledDevice}::boolean)
+      WHERE m."runId"=${runId} AND m."ownerId"=${ownerId} AND m."workspaceId"=${workspaceId} AND m."sandboxId"=${sandboxId} AND m."deviceId"=${deviceId}
+        AND m."workerLeaseId"=${leaseId} AND m."workerLeaseUntil">now() AND m.state<>'ended'
+        AND NOT EXISTS(SELECT 1 FROM ${agentRuns} active WHERE active."deviceId"=m."deviceId" AND active."userId"=m."ownerId"
+          AND (NOT ${upgradeRetainedRuntime}::boolean OR active.id<>${runId}) AND active.status NOT IN ('succeeded','failed','stopped','cancelled')) FOR UPDATE OF m`),
+  maintenanceIdle: (client: Pick<Pool, 'query'>, runId: string, ownerId: string, workspaceId: string, sandboxId: string | null, leaseId: string, upgradeRetainedRuntime: boolean) =>
+    querySql(client, sql`
+      SELECT 1 FROM thread_machines m JOIN ${agentRuns} current ON current.id=m."runId" AND current."userId"=m."ownerId"
+      WHERE m."runId"=${runId} AND m."ownerId"=${ownerId} AND m."workspaceId"=${workspaceId} AND m."sandboxId"=${sandboxId} AND m."workerLeaseId"=${leaseId} AND m."workerLeaseUntil">now() AND m.state<>'ended'
+        AND (NOT ${upgradeRetainedRuntime}::boolean OR (current.status='queued' AND current."stopRequestedAt" IS NULL AND (current."leaseExpiresAt" IS NULL OR current."leaseExpiresAt"<=now())))
+        AND NOT EXISTS(SELECT 1 FROM ${agentRuns} r WHERE r."deviceId"=m."deviceId" AND r."userId"=m."ownerId"
+          AND (NOT ${upgradeRetainedRuntime}::boolean OR r.id<>${runId}) AND r.status NOT IN ('succeeded','failed','stopped','cancelled'))`),
+  lockRunWithStop: (client: PoolClient, runId: string, userId: string) =>
+    querySql<typeof agentRuns.$inferSelect & { registrationStopRequestedAt: string | null }>(client, sql`
+      SELECT *,"stopRequestedAt"::text AS "registrationStopRequestedAt" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId} FOR UPDATE`),
+  updateQueuedRunBinding: (client: PoolClient, runId: string, deviceId: string, repoId: string, userId: string, definitionJson: string | null) =>
+    querySql(client, sql`
+      UPDATE ${agentRuns} SET "deviceId"=${deviceId},"deviceRepoId"=${repoId},"agentDefinition"=COALESCE(${definitionJson}::jsonb,"agentDefinition")
+      WHERE id=${runId} AND "userId"=${userId} AND status='queued'`),
+  lockEndIssue: (client: PoolClient, issueId: string) =>
+    querySql<{ status: string; content: { attrs?: { mikka?: { deletedAt?: unknown } } } | null }>(client, sql`
+      SELECT status,content FROM ${issues} WHERE id=${issueId} FOR SHARE`),
+  endCheckpoint: (client: PoolClient, runId: string, userId: string) =>
+    querySql<{ takenAt: Date | string; unavailableReason: string | null }>(client, sql`
+      SELECT "takenAt","unavailableReason" FROM ${runCheckpoints} WHERE "runId"=${runId} AND "userId"=${userId}`),
+  endStopRun: (client: PoolClient, runId: string, userId: string) =>
+    querySql<{ id: string }>(client, sql`
+      UPDATE ${agentRuns} SET status='stopped',"stopRequestedAt"=COALESCE("stopRequestedAt",now()),"finishedAt"=COALESCE("finishedAt",now())
+      WHERE id=${runId} AND "userId"=${userId} AND status NOT IN ('succeeded','failed','stopped','cancelled') RETURNING id`),
 } as const
 
 /** Register only while this provisioning lease still owns a non-ended row. */

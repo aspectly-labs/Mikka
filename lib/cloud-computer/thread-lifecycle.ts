@@ -3,6 +3,7 @@ import { allocatedTaskProvider } from './task-compute-provider'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, issues, runCheckpoints } from '@/lib/db/schema'
 import { withPoolTransaction } from '../db/pool-transaction'
@@ -68,7 +69,10 @@ async function keepAliveThreadMachine(ctx: ReconcileCtx, due: number, reason: st
   try {
     await prepared?.begin()
     const next = await withPoolTransaction(pool, async client => {
-      const run = (await client.query('SELECT status,"stopRequestedAt","stopReason" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [runId, actor.userId])).rows[0]
+      const runStmt = new PgDialect().sqlToQuery(
+        sql`SELECT status,"stopRequestedAt","stopReason" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${actor.userId} FOR UPDATE`,
+      )
+      const run = (await client.query<{ status: string; stopRequestedAt: Date | null; stopReason: string | null }>(runStmt.sql, runStmt.params)).rows[0]
       const current = (await client.query(`SELECT state,epoch,"sandboxId",lifecycle FROM thread_machines
         WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
       if (!current || current.epoch !== row.epoch || current.sandboxId !== row.sandboxId || current.lifecycle.reconcileId !== token || ['paused', 'ended'].includes(current.state))
@@ -153,19 +157,20 @@ async function recoverPendingThreadCreation(ctx: ReconcileCtx): Promise<{ done: 
   // Discovery proves the allocation identity, not that this callback still
   // owns it. Clear the expired bootstrap token only with the same operation
   // and claim so a late create response cannot finish a replacement epoch.
-  const restored = await pool.query(`WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR KEY SHARE)
-    UPDATE thread_machines m SET "sandboxId"=$7,
-      state=CASE WHEN state='ended' THEN state ELSE $8::text END,
-      "runningSince"=CASE WHEN $8::text='running' THEN COALESCE("runningSince",to_timestamp($9::double precision/1000)) ELSE NULL END,
+  const restoredStmt = new PgDialect().sqlToQuery(sql`WITH parent AS MATERIALIZED (SELECT id FROM ${agentRuns} WHERE id=${runId} AND "userId"=${actor.userId} FOR KEY SHARE)
+    UPDATE thread_machines m SET "sandboxId"=${created.sandboxId},
+      state=CASE WHEN state='ended' THEN state ELSE ${created.state}::text END,
+      "runningSince"=CASE WHEN ${created.state}::text='running' THEN COALESCE("runningSince",to_timestamp(${created.startedAt}::double precision/1000)) ELSE NULL END,
       "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"restoreStartedAt"=NULL,
       "snapshotState"=CASE WHEN state='restore' AND "snapshotState"='ready' THEN 'failed' ELSE "snapshotState" END,
-      lifecycle=(lifecycle-'creationMissingAt')||$10::jsonb||CASE WHEN state='ended' THEN '{"phase":"retire_requested"}'::jsonb ELSE '{}'::jsonb END
-    FROM parent WHERE m."runId"=parent.id AND "ownerId"=$2 AND "workspaceId"=$3 AND epoch=$4 AND lifecycle->>'reconcileId'=$5
-      AND "operationId"=$6 AND "sandboxId" IS NULL
-      AND ("workerLeaseUntil" IS NULL OR "workerLeaseUntil"<=to_timestamp($11::double precision/1000))
-    RETURNING state,"runningSince","computeSeconds",lifecycle`,
-  [runId, actor.userId, actor.workspaceId, row.epoch, token, row.operationId, created.sandboxId, created.state, created.startedAt,
-    JSON.stringify(metadata), deps.now()])
+      lifecycle=(lifecycle-'creationMissingAt')||${JSON.stringify(metadata)}::jsonb||CASE WHEN state='ended' THEN '{"phase":"retire_requested"}'::jsonb ELSE '{}'::jsonb END
+    FROM parent WHERE m."runId"=parent.id AND "ownerId"=${actor.userId} AND "workspaceId"=${actor.workspaceId} AND epoch=${row.epoch} AND lifecycle->>'reconcileId'=${token}
+      AND "operationId"=${row.operationId} AND "sandboxId" IS NULL
+      AND ("workerLeaseUntil" IS NULL OR "workerLeaseUntil"<=to_timestamp(${deps.now()}::double precision/1000))
+    RETURNING state,"runningSince","computeSeconds",lifecycle`)
+  const restored = await pool.query<{
+    state: ThreadLifecycleRow['state']; runningSince: Date | null; computeSeconds: number; lifecycle: ThreadLifecycleMetadata
+  }>(restoredStmt.sql, restoredStmt.params)
   if (!restored.rowCount) return { done: true, result: now + 1 }
   row.sandboxId = created.sandboxId
   Object.assign(row, restored.rows[0], { workerLeaseId: null, workerLeaseUntil: null })
@@ -391,13 +396,14 @@ async function reconcileClaimedMachine(ctx: ReconcileCtx): Promise<false | numbe
     if (provider && provider.state !== 'missing' && !isTimestampLive(row.workerLeaseUntil, now) && row.state !== 'ended' && row.state !== provider.state) {
       // Resume/pause may have succeeded before the response or DB commit was
       // lost. Observe control-plane state without connect or identity changes.
-      const updated = await pool.query(`WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$6 FOR KEY SHARE)
-        UPDATE thread_machines m SET state=$5,
-          "computeSeconds"="computeSeconds"+CASE WHEN $5='paused' THEN COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0) ELSE 0 END,
-          "runningSince"=CASE WHEN $5='paused' THEN NULL ELSE COALESCE("runningSince",now()) END,
-          lifecycle=CASE WHEN $5='running' THEN lifecycle-'pausedAt' ELSE lifecycle END
-        FROM parent WHERE m."runId"=parent.id AND epoch=$2 AND "sandboxId"=$3 AND lifecycle->>'reconcileId'=$4 AND state<>'ended' RETURNING "runningSince","computeSeconds"`,
-      [runId, row.epoch, row.sandboxId, token, provider.state, actor.userId])
+      const updatedStmt = new PgDialect().sqlToQuery(sql`
+        WITH parent AS MATERIALIZED (SELECT id FROM ${agentRuns} WHERE id=${runId} AND "userId"=${actor.userId} FOR KEY SHARE)
+        UPDATE thread_machines m SET state=${provider.state},
+          "computeSeconds"="computeSeconds"+CASE WHEN ${provider.state}::text='paused' THEN COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0) ELSE 0 END,
+          "runningSince"=CASE WHEN ${provider.state}::text='paused' THEN NULL ELSE COALESCE("runningSince",now()) END,
+          lifecycle=CASE WHEN ${provider.state}::text='running' THEN lifecycle-'pausedAt' ELSE lifecycle END
+        FROM parent WHERE m."runId"=parent.id AND epoch=${row.epoch} AND "sandboxId"=${row.sandboxId} AND lifecycle->>'reconcileId'=${token} AND state<>'ended' RETURNING "runningSince","computeSeconds"`)
+      const updated = await pool.query<{ runningSince: Date | null; computeSeconds: number }>(updatedStmt.sql, updatedStmt.params)
       if (!updated.rowCount) return now + 1
       row.state = provider.state; row.runningSince = updated.rows[0].runningSince; row.computeSeconds = updated.rows[0].computeSeconds
       taskActivityChanged(pool, runId)

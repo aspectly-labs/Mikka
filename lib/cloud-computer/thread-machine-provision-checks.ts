@@ -28,10 +28,13 @@ export async function validateExactQuestionMachine(st: ProvisionContext, run: an
   if (st.refreshRuntime && (run.status !== 'failed' || (run.sessionId !== continuation.originSessionId &&
     !(run.sessionId === null && st.unclaimedQuestionRecovery)))) throw new ComputerError(409, 'Original question machine unavailable')
   st.refreshPhase = st.timings.next('question_source')
-  const source = await st.client.query(THREAD_MACHINE_SQL.questionSource, [
-    continuation.questionId, st.actor.userId, st.runId, continuation.originRunId, continuation.originSessionId,
-    run.agentId, run.deviceId, run.deviceRepoId, st.actor.workspaceId, run.runtimeBotId, run.issueId, machine.snapshotId, st.refreshRuntime,
-  ])
+  const source = await THREAD_MACHINE_SQL.questionSource(st.client, {
+    questionId: continuation.questionId, userId: st.actor.userId, runId: st.runId,
+    originRunId: continuation.originRunId, originSessionId: continuation.originSessionId,
+    agentId: run.agentId, deviceId: run.deviceId, deviceRepoId: run.deviceRepoId,
+    workspaceId: st.actor.workspaceId, botId: run.runtimeBotId, issueId: run.issueId,
+    snapshotId: machine.snapshotId, refreshRuntime: st.refreshRuntime,
+  })
   if (!source.rowCount) throw new ComputerError(409, 'Original question machine unavailable')
   st.refreshPhase = st.timings.next('question_machine')
   // A live worker may have claimed between answer commit and this wake.
