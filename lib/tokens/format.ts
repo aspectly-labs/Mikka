@@ -57,8 +57,8 @@ export const createTokenInput = z.object({
   scopes: apiScopesSchema.optional(),
 }).strict()
 
-/** Name/expiry only: the legacy test/backfill helper chooses `legacy:full` itself. */
-export const legacyTokenInput = createTokenInput.omit({ scopes: true })
+/** Name/expiry only: the internal pre-M4 test/backfill helper assigns `legacy:full` itself. */
+export const unscopedTokenInput = createTokenInput.omit({ scopes: true })
 
 export const revokeTokenInput = z.object({ id: z.uuid() }).strict()
 

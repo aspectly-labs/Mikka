@@ -110,7 +110,7 @@ export const RULE_ALLOWLISTS = Object.freeze({
     'app/actions/projects.test.ts',
   ]),
   'no-direct-low-level-client': Object.freeze([
-    'lib/db/**', 'scripts/**', 'tests/**', '**/test/**', '**/tests/**', '**/fixtures/**',
+    'lib/db/**', 'services/credential-broker/src/db.ts', 'scripts/**', 'tests/**', '**/test/**', '**/tests/**', '**/fixtures/**',
     '**/*.test.*', '**/*.db.test.*', '**/*.spec.*', '**/*.fixture.*', '**/*.bench.*', '**/testing/**',
     'apps/api/scripts/**', 'apps/desktop/scripts/**',
   ]),

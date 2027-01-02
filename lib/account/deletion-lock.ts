@@ -1,4 +1,5 @@
-import { Pool, type PoolConfig } from 'pg'
+import type { Pool, PoolConfig } from 'pg'
+import { createPostgresPool } from '@/lib/db/client'
 import { directPoolOptions } from '../../scripts/postgres-connection.mjs'
 
 export class AccountDeletionBusy extends Error {
@@ -18,7 +19,7 @@ export function deletionLockPoolOptions(options: PoolConfig): PoolConfig {
  * I/O. Destroying it releases every session lock, even when work throws. Never
  * return a locked backend to a reusable pool. Contention leaves the job alone. */
 export async function acquireAccountDeletionLock(database: Pool, id: string) {
-  const sessions = new Pool(deletionLockPoolOptions(database.options))
+  const sessions = createPostgresPool(deletionLockPoolOptions(database.options))
   const client = await sessions.connect().catch(async error => { await sessions.end(); throw error })
   let lost = false, closed: Promise<void> | undefined
   const invalidate = () => { lost = true }
