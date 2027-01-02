@@ -1602,12 +1602,6 @@
       "fb80ec97a7a74483d54d3b0c": 1
     }
   },
-  "lib/live/project-map.ts": {
-    "fingerprints": {
-      "2263b86689aa5b77200e599f": 1,
-      "c040a7f8dcedb06ae214d5e5": 1
-    }
-  },
   "lib/model-admission/store.ts": {
     "fingerprints": {
       "f7f88d2023b5c1fb06cfdc5b": 1
@@ -1683,18 +1677,6 @@
       "8bd25cca5d9575d7e47cd290": 1,
       "c7ab234c51e6fd8461c02e38": 2,
       "e7071293f0e12b3abbb8292b": 1
-    }
-  },
-  "lib/project-map/sources.ts": {
-    "fingerprints": {
-      "1d74975808c8f6da55b8a64a": 1,
-      "3e0d23aa2c2eb63561d5b5ac": 1,
-      "60da7a511f131544f84828ce": 1,
-      "8e61362a4887aed616b89c15": 1,
-      "90affff37ac1c3fce1bae156": 1,
-      "c6adb81bbe40d81030b0865d": 1,
-      "d7f38b44f475c696435af16e": 1,
-      "df40e213d955b797d5c3fe98": 1
     }
   },
   "lib/reconcile-due.ts": {

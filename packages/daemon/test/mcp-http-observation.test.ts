@@ -13,9 +13,20 @@ import { runRuntimeTimings } from '../src/run-runtime-timing'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
 import { runDecisionCatalogueSchema } from '@mikka/protocol'
 
-// Load the real app claim catalogue without pulling app-only type aliases into the daemon typecheck.
-const claimCatalogueModule = await import(new URL('../../../lib/project-map/mcp-tool.ts', import.meta.url).href)
-const RUN_DECISION_CATALOGUE = runDecisionCatalogueSchema.parse(claimCatalogueModule.RUN_DECISION_CATALOGUE)
+const RUN_DECISION_CATALOGUE = runDecisionCatalogueSchema.parse({
+  version: 1,
+  tool: {
+    name: 'record_decision',
+    title: 'Record a project decision',
+    description: 'Legacy claim decision catalogue compatibility fixture.',
+    inputSchema: {
+      type: 'object',
+      properties: { idempotencyKey: { type: 'string' } },
+      required: ['idempotencyKey'],
+    },
+    annotations: { idempotentHint: true },
+  },
+})
 
 afterEach(() => { vi.restoreAllMocks(); cleanupTempDirs() })
 type Rpc = { jsonrpc: string; id: number; method: string; params?: { name?: string; arguments?: unknown } }

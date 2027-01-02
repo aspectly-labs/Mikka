@@ -52,7 +52,6 @@ async function lockPeople(tx: ProjectTransaction, workspaceId: string, people: R
 
 async function emitProjectChange(tx: ProjectTransaction, projectId: string, actorId: string, message: string) {
   await tx.insert(projectEvents).values({ id: crypto.randomUUID(), userId: actorId, projectId, message })
-  await (await import('@/lib/live/project-map')).projectMapChanged(tx, projectId)
 }
 
 async function readProject(tx: ProjectTransaction | typeof projectDb, reader: Parameters<typeof accessibleProjects>[0], workspaceId: string, projectId: string) {
@@ -238,8 +237,6 @@ export async function moveIssueToProject(input: { issueId: string; revision: num
             projectId: project.id,
             message: i18nText(project.id === parsed.data.projectId ? 'Projects.activity.tasksAdded' : 'Projects.activity.tasksRemoved'),
           })))
-          const { projectMapChanged } = await import('@/lib/live/project-map')
-          for (const project of orderedProjects) await projectMapChanged(tx, project.id)
         }
         const [saved] = await recordProjectTaskChanges(application, [task.id], context.user.id)
         return saved

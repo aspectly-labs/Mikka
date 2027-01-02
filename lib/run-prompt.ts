@@ -1,4 +1,3 @@
-import { PROJECT_DECISION_INSTRUCTIONS } from './project-decision-prompt'
 import { formatInstructionLayerSection, mergeInstructionLayers, type InstructionLayerInput } from './instructions/merge'
 import { assertContextScopeBoundary } from './instructions/context-scope'
 import type { RunInputBlock } from '@mikka/protocol/device'
@@ -36,7 +35,7 @@ export function workerInstructions(
 ): RunInputBlock[] {
   const blocks = workerRoleInstructions(worker)
   if (worker?.followUpControl?.kind !== 'plan')
-    blocks.unshift({ kind: 'instructions', text: DELIVERY_INSTRUCTIONS }, { kind: 'instructions', text: PROJECT_DECISION_INSTRUCTIONS })
+    blocks.unshift({ kind: 'instructions', text: DELIVERY_INSTRUCTIONS })
   if (scoped?.scopedLayers?.length) {
     if (scoped.scopedLayers.some(layer => layer.layer === 'thread')) {
       assertContextScopeBoundary({
