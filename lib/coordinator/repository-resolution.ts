@@ -1,6 +1,7 @@
 import { defaultAgentCopy } from '@/lib/agent-copy'
 import { isBareRepositoryName, relatedRepositories } from '@/lib/github/repository-match'
 import { recordRepositoryRefusal, timedPhase } from '@/lib/dispatch-timing'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 type Repository = { fullName: string; private?: boolean; description?: string | null; homepage?: string | null }
 /** Lists one user's own authorized repositories. The host passes the user id; a model never does. */
@@ -69,8 +70,8 @@ function candidatesOf(repositories: readonly Repository[], context: RepositoryCo
 
 function readOptionalContext(context?: () => Promise<RepositoryContext | null>): Promise<RepositoryContext | null> {
   if (!context) return Promise.resolve(null)
-  return context().catch(() => {
-    // boundary-fallback: optional workspace repository-usage query failure only omits candidate ordering hints
+  return context().catch((error: unknown) => {
+    console.warn('[coordinator/repository-resolution] Optional workspace repository context unavailable', safeErrorSummary(error))
     return null
   })
 }

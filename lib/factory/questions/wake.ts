@@ -9,6 +9,7 @@ import { factoryChanged } from '../../live/factory'
 import { questionExecutionContinuation } from './execution-continuation'
 import type { FactoryTask } from '../store'
 import type { QuestionWake } from './schema'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 type Actor = { userId: string; workspaceId: string }
 type Receipt = QuestionWake & { tries: number; state: 'pending' | 'started' | 'blocked'; nextAt: string; workflowRunId?: string; submittedWorkflowId?: string }
@@ -123,9 +124,12 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
     const { runId: submittedWorkflowId } = await start(factoryCloudStageHandoff, [launch.actor, null, runId, launch.wake])
     await pool.query(`UPDATE factory_events SET result=result || jsonb_build_object('submittedWorkflowId',$4::text)
       WHERE "taskId"=$1 AND "eventId"=$2 AND result->>'generation'=$3`, [launch.taskId, launch.wake.eventId, launch.wake.generation, submittedWorkflowId])
-  } catch {
-    // boundary-fallback: external workflow enqueue RPC or receipt update may fail with unknown delivery outcome; keep generation until deadline
-    // A late callback may still win; the next generation fences it before provider I/O.
+  } catch (error) {
+    // Keep generation until deadline; a late callback may still win, and the next generation fences it before provider I/O.
+    console.warn('[factory/questions] Wake enqueue or receipt update failed', {
+      taskId: launch.taskId,
+      ...safeErrorSummary(error),
+    })
   }
   return { handled: true, launched: true, recognized: true }
 }

@@ -2,6 +2,7 @@ import 'server-only'
 import { noteGitHubRequest } from '@/lib/dispatch-timing'
 import { remainingRequestBudget, requestBudgetSignal, type RequestBudget } from '../request-budget'
 import { GitHubAccessError } from './user-access-error'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 export type GitHubJsonObject = Record<string, unknown>
 const GITHUB_API = 'https://api.github.com'
@@ -44,9 +45,7 @@ export async function readBoundedJsonResponse(
     }
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
-    await reader.cancel().catch(() => {
-      // boundary-fallback: stream reader cancellation during error cleanup must not mask sanitized transport/parse error
-    })
+    await bestEffortCleanup('github.httpJson.cancelReader', () => reader.cancel())
     // error-cause: provider response bodies and parse errors can quote private source or credentials.
     throw options.onError()
   } finally {

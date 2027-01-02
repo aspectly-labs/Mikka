@@ -1,4 +1,5 @@
 import 'server-only'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   CHAT_FILE_BUFFERED_MAX_BYTES,
@@ -169,9 +170,11 @@ export async function completeChatFile(
     await client.query('COMMIT')
     // Retain the staging key in the row: a holder can PUT again until expiry.
     if (stagingKey) {
-      await deleteArtifactObject(stagingKey, AbortSignal.timeout(10_000)).catch(() => {
-        // boundary-fallback: committed attachment already uses its final key; durable cleanup retires expired R2 staging objects
-      })
+      const cleanupKey = stagingKey
+      await bestEffortCleanup(
+        'chat-attachments.upload.deleteStaging',
+        () => deleteArtifactObject(cleanupKey, AbortSignal.timeout(10_000)),
+      )
     }
     return publicFile({ ...row, mediaType })
   } catch (error) {

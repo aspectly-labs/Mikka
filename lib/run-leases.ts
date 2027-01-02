@@ -1,4 +1,5 @@
 import 'server-only'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 import { admitDirectTurn } from './factory/direct-turn-store'
 import { authorizeBlueprintWorker } from './factory/blueprint-authority'
 import { FactoryError } from './factory/contract'
@@ -362,8 +363,13 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
   if (!failed) return false
   // end() cannot overwrite this already-terminal failure. It still fences
   // provisioning and revokes/cleans only the machine that this run owns.
-  // boundary-fallback: best-effort thread-machine teardown after terminal failure has already committed
-  if (missing?.sandboxId !== null) await threadMachineAction(pool, actor, runId, 'end', missing).catch(() => undefined)
+  if (missing?.sandboxId !== null) {
+    await bestEffortCleanup(
+      'run-leases.endThreadMachine',
+      () => threadMachineAction(pool, actor, runId, 'end', missing),
+      { runId },
+    )
+  }
   // Admission may have failed before any machine row existed, so do not rely
   // on cleanup to reconcile the committed failure. This hook is idempotent.
   await afterRunEnded(actor.userId, runId)

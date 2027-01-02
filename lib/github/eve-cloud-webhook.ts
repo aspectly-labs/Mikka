@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { completedCiSuite } from './ci-suite-event'
 import { emitIntegrationEvent, eveEventSubscriptionsEnabled, sourceEvents } from '../eve/integration-events'
+import { parseJsonResult } from '@/lib/primitives/json'
 
 const eventName = z.enum(sourceEvents.github)
 const eventData = z.object({
@@ -12,11 +13,9 @@ const eventData = z.object({
 /** The cloud receiver has already authenticated the exact payload and delivery ID. */
 export async function emitCloudGitHubEvent(event: string | null, rawBody: string, deliveryId: string) {
   if (!eveEventSubscriptionsEnabled()) return false
-  let payload: unknown
-  try { payload = JSON.parse(rawBody) } catch {
-    // boundary-fallback: external GitHub webhook deliveries may have non-JSON bodies and are ignored as non-matching events
-    return false
-  }
+  const parsedJson = parseJsonResult(rawBody)
+  if (!parsedJson.ok) return false
+  const payload = parsedJson.value
   const parsed = eventData.safeParse(payload)
   if (!parsed.success) return false
   const name = eventName.safeParse(`github.${event}.${parsed.data.action}`)

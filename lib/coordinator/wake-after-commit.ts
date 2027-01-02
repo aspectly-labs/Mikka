@@ -1,4 +1,5 @@
 import { afterDatabaseCommit } from '../db/commit-effects'
+import { safeErrorSummary } from '@/lib/primitives/cleanup'
 
 /** Tests replace `wake` here to observe wakes without a Coordinator runtime. */
 export const coordinatorWakeTransport: { wake?: (userId: string) => Promise<unknown> } = {}
@@ -31,7 +32,8 @@ export function wakeCoordinatorAfterCommit(executor: object, userId: string, eve
       const { afterJob } = await import('../background')
       afterJob('after:coordinator-wake', () => wake(userId), { orRun: true })
     })
-  } catch {
-    // boundary-fallback: DB executor without commit-hook tracking falls back to the durable coordinator_events reconciliation sweep
+  } catch (error) {
+    // Unobserved executor falls back to the durable coordinator_events reconciliation sweep.
+    console.warn('[coordinator] Commit wake hook skipped; reconciliation sweep will deliver', safeErrorSummary(error))
   }
 }

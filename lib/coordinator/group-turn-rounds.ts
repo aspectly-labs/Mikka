@@ -9,7 +9,10 @@ import { groupCopy } from './group-copy'
 import { GROUP_MAX_RESPONDERS, type GroupDecisionRetain } from './group-decision-chain'
 import { recordGroupTraceEvent } from './group-decision-trace'
 import { appendGroupExchange } from './group-exchanges'
+import { channel } from 'node:diagnostics_channel'
 import { addsNothing, UnknownMentionError, type GroupDelegation, type GroupMessage, type GroupRoute, type GroupTaskReference, type RoutingCorrection, type RoutingMember } from './group-routing'
+
+const groupTurnLogFailureChannel = channel('mikka:coordinator:group-turn-log-failed')
 
 export type QueuedTurnRow = {
   messageId: string
@@ -76,7 +79,11 @@ export async function closeGroupTurnSession(
     log(JSON.stringify({ event: 'group_turn_terminal', conversationId: scope.conversationId, messageId: scope.messageId,
       started: counts.started, settled: counts.settled, aborted: counts.aborted, sessionLost, endedAt: now() }))
   } catch {
-    // boundary-fallback: terminal diagnostic logger failure must never replace the worker's result or original error
+    groupTurnLogFailureChannel.publish({
+      event: 'group_turn_terminal_log_failed',
+      conversationId: scope.conversationId,
+      messageId: scope.messageId,
+    })
   }
 }
 

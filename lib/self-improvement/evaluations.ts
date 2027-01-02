@@ -20,6 +20,7 @@ import { digest, ImprovementError } from './contract'
 import { BASELINE, type FailureQualityProvider, type ReportQualitySignals } from './regression'
 import { resolveSkillVersion, type CurrentSkillRun } from './registry'
 import { REPORT_BENCHMARK, buildTask, freezeBenchmarkInstance, evaluateTask, type ReportBenchmarkRun } from './report-benchmark'
+import { parseJsonResult } from '@/lib/primitives/json'
 
 const settingsSchema = z.object({ harness: z.string().trim().min(1), model: z.string().trim().min(1),
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/), fixtureDigest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -393,8 +394,10 @@ async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, us
     if (frozen) continue
     const outcome = evaluateTask(assignment.caseId, run.report.summary, instance.benchmark)
     if (outcome.passed) throw new ImprovementError('sourceMismatch')
-    let actual: Record<string, unknown> = {}
-    try { const parsed = JSON.parse(run.report.summary); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) actual = parsed } catch { /* boundary-fallback: untrusted model summary may be non-JSON; malformed output has no supported fields */ }
+    const parsedSummary = parseJsonResult(run.report.summary)
+    const actual: Record<string, unknown> = parsedSummary.ok && parsedSummary.value && typeof parsedSummary.value === 'object' && !Array.isArray(parsedSummary.value)
+      ? parsedSummary.value as Record<string, unknown>
+      : {}
     const schemaFailure = outcome.errors.some(error => /schema|bounded/.test(error))
     for (const field of Object.keys(fields) as (keyof typeof fields)[]) {
       if (schemaFailure || outcome.errors.some(error => error.includes(field))) {
