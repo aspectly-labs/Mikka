@@ -42,6 +42,7 @@ type RepositoryStart = Omit<StandaloneAdmission, 'sourceRun' | 'selection'> & {
   workerBrief?: string
   acceptedWork?: AcceptedWork
   automation?: ForemanAutomation
+  branchContext?: string
   key: string
   fingerprint: string
 }
@@ -165,6 +166,7 @@ export async function queueRepositoryThread(client: PoolClient, input: Repositor
     payload: {
       source: previous ? 'thread_continuation' : 'thread_start', text: input.ownerMessage ?? message,
       previousRunId: previous, foremanAttemptId: input.foremanAttemptId, workerBrief: input.workerBrief, acceptedWork:input.acceptedWork,
+      ...(input.branchContext ? { branchContext: input.branchContext } : {}),
       profileId: continuation ? continuation.dispatch.agentProfile?.profileId ?? BUILTIN_AGENT_PROFILE_ID : defaults?.defaultProfileId ?? BUILTIN_AGENT_PROFILE_ID,
       plannerId: planning ? defaults?.defaultPlannerId ?? BUILTIN_AGENT_PROFILE_ID : undefined,
       threadSubmission: continuation?.threadSubmission,

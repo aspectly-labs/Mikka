@@ -24,9 +24,25 @@ export const foremanAutomation = z.strictObject({
   factoryExecution: factoryExecutionEnvelopeSchema,
 })
 export type ForemanAutomation = z.infer<typeof foremanAutomation>
+export const threadBranchAnchor = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('foreman_turn'), attemptId: z.uuid() }),
+  z.strictObject({ kind: z.literal('worker_message'), messageId: z.uuid() }),
+  z.strictObject({ kind: z.literal('worker_run'), runId: z.uuid() }),
+])
+// Server-created from an authorized source Thread transcript slice; never client-supplied.
+export const foremanBranchContext = z.strictObject({
+  sourceThreadId: z.uuid(),
+  anchor: threadBranchAnchor,
+  transcript: z.string().min(1).max(64_000),
+  truncated: z.boolean(),
+  entryCount: z.number().int().min(1).max(100),
+})
+export type ForemanBranchContext = z.infer<typeof foremanBranchContext>
 export const foremanSettings = z.strictObject({
   // Server-created, after checking the parent thread and selected message.
   reference: z.strictObject({ threadId: z.uuid(), quote: z.string().max(100_000) }).optional(),
+  // Server-created, after checking the source thread and selected timeline anchor.
+  branchContext: foremanBranchContext.optional(),
   automation: foremanAutomation.optional(),
   foremanModel: foremanModel.optional(),
   workerModel: threadModelChoice.optional(),
@@ -46,7 +62,7 @@ export const factoryThreadStart = z.strictObject({
   requestId: z.uuid(), botId: z.uuid(), environmentId: z.uuid().nullish(),
   message: z.string().trim().min(1).max(10_000),
   repositoryKeys: z.array(projectRepositoryKey).min(1).max(100).refine(keys => new Set(keys).size === keys.length).optional(),
-  ...foremanSettings.omit({repositories:true,workerModel:true,reference:true,automation:true,machine:true,model:true}).shape,
+  ...foremanSettings.omit({repositories:true,workerModel:true,reference:true,branchContext:true,automation:true,machine:true,model:true}).shape,
 }).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey && !input.repositoryKeys) : input.expectedQuestionId === undefined)
   .refine(input => !input.repositoryKeys || !input.repositoryKey || input.repositoryKeys.includes(input.repositoryKey))
   .refine(input => !(input.delivery || input.needsSpec) || Boolean(input.repositoryKey && input.environmentId))
@@ -54,6 +70,7 @@ export const factoryThreadStart = z.strictObject({
   .refine(input => !input.expectedUnavailableDeviceId ||
     (!input.surface && !!input.foremanModel && !input.foremanModel.id.startsWith('device:')))
 export type FactoryThreadStart = z.infer<typeof factoryThreadStart>
+export type ForemanModel = z.infer<typeof foremanModel>
 export type ForemanSettings = z.infer<typeof foremanSettings>
 export const foremanReply = z.strictObject({
   attachmentDraftId: z.uuid().optional(),
