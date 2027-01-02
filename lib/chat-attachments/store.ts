@@ -1,7 +1,7 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import type { PoolClient } from 'pg'
-import { and, eq, getTableName, inArray, isNull, sql } from 'drizzle-orm'
+import type { Pool, PoolClient } from 'pg'
+import { and, desc, eq, getTableName, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core'
 import {
@@ -35,9 +35,11 @@ export {
 // buffered draft can return bytes. Full reads have separate group access rules.
 const attachment = pgTable('chat_attachments', {
   id: uuid().notNull(), userId: text().notNull(),
+  foremanDraftId: uuid(), foremanThreadId: uuid(), workspaceId: uuid(),
   botId: uuid(), conversationId: uuid(), runId: uuid(),
   name: text().notNull(), mediaType: text().notNull(), size: integer().notNull(),
-  state: text().$type<FileRow['state']>().notNull(),
+  state: text().$type<FileRow['state']>().notNull().default('uploading'),
+  createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   uploadKey: text(), storageKey: text(), textContent: text(),
   uploadExpiresAt: timestamp({ withTimezone: true }),
   usedAt: timestamp({ withTimezone: true }), removedAt: timestamp({ withTimezone: true }),
@@ -113,16 +115,27 @@ export async function assertChatFileDraftCapacity(client: PoolClient, userId: st
 }
 
 export async function insertChatFileDraft(client: PoolClient, draft: {
+  foremanDraft?: { id: string; threadId?: string }
   id: string; userId: string; scope: ChatFileScope; name: string; mediaType: string; size: number; uploadKey: string | null; expiresAt: Date
 }) {
   const { id, userId, scope, name, mediaType, size, uploadKey, expiresAt } = draft
-  await client.query(
-    `INSERT INTO chat_attachments(id,"userId","botId","conversationId","runId",name,"mediaType",size,"uploadKey","uploadExpiresAt") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-    [
-      id, userId, scope.kind === 'bot' ? scope.id : null, scope.kind === 'group' ? scope.id : null,
-      scope.kind === 'thread' ? scope.id : null, name, mediaType.slice(0, 100), size, uploadKey, expiresAt,
-    ],
-  )
+  await drizzle(client).insert(attachment).values({
+    id, userId, name, mediaType: mediaType.slice(0, 100), size, uploadKey, uploadExpiresAt: expiresAt,
+    botId: scope.kind === 'bot' ? scope.id : null,
+    conversationId: scope.kind === 'group' ? scope.id : null,
+    runId: scope.kind === 'thread' ? scope.id : null,
+    foremanDraftId: draft.foremanDraft?.id, foremanThreadId: draft.foremanDraft?.threadId,
+  })
+}
+
+export async function readSentBotChatFiles(database: Pool, input: { ownerId: string; workspaceId: string; botId: string }) {
+  return drizzle(database).select({
+    id: attachment.id, name: attachment.name, mediaType: attachment.mediaType,
+    size: attachment.size, createdAt: attachment.createdAt,
+  }).from(attachment).where(and(
+    eq(attachment.workspaceId, input.workspaceId), eq(attachment.userId, input.ownerId), eq(attachment.botId, input.botId),
+    isNull(attachment.foremanDraftId), eq(attachment.state, 'ready'), isNull(attachment.removedAt), isNotNull(attachment.usedAt),
+  )).orderBy(desc(attachment.createdAt), attachment.id).limit(200)
 }
 
 /** Same-origin parts stay below the platform's body limit; each accepted offset is immutable on retry. */
@@ -255,13 +268,19 @@ export async function validateChatFileIds(
   userId: string,
   scope: ChatFileScope,
   ids: readonly string[],
-  { executor, workspaceId: expectedWorkspaceId }: { executor?: PoolClient; workspaceId?: string } = {},
+  { executor, workspaceId: expectedWorkspaceId, foreman }: {
+    executor?: PoolClient
+    workspaceId?: string
+    foreman?: { draftId: string; threadId: string; reply: boolean; names: ReadonlyMap<string, string> }
+  } = {},
 ) {
   if (!ids.length) return
   if (ids.length > CHAT_FILE_MAX_COUNT) throw new ChatFileError('tooMany')
   const run = async (client: PoolClient) => {
     const workspaceId = await authorizeFileScope(userId, scope, client, expectedWorkspaceId)
     const files = await drizzle(client).select({
+      name: attachment.name, workspaceId: attachment.workspaceId,
+      draftId: attachment.foremanDraftId, threadId: attachment.foremanThreadId,
       ...scopeFields, id: attachment.id, userId: attachment.userId, usedAt: attachment.usedAt,
       size: attachment.size, textContent: attachment.textContent,
     }).from(attachment).where(and(
@@ -271,6 +290,9 @@ export async function validateChatFileIds(
     if (files.length !== ids.length) throw new ChatFileError('notFound')
     let textSize = 0
     for (const file of files) {
+      if (file.draftId !== (foreman?.draftId ?? null)) throw new ChatFileError('notFound')
+      if (foreman && (file.usedAt || file.workspaceId !== workspaceId || file.name !== foreman.names.get(file.id) ||
+          file.threadId !== (foreman.reply ? foreman.threadId : null))) throw new ChatFileError('notFound')
       const actual = fileScope(file)
       let same = actual.kind === scope.kind && actual.id === scope.id
       if (!same && actual.kind === 'thread' && scope.kind === 'thread')
@@ -279,7 +301,9 @@ export async function validateChatFileIds(
       textSize += file.textContent?.length ?? 0
     }
     if (textSize > CHAT_FILE_MAX_TEXT) throw new ChatFileError('tooLong')
-    await client.query('UPDATE chat_attachments SET "usedAt"=coalesce("usedAt",now()) WHERE "userId"=$1 AND id=ANY($2::uuid[])', [userId, ids])
+    await drizzle(client).update(attachment).set({
+      usedAt: sql`coalesce(${attachment.usedAt}, now())`, foremanThreadId: foreman?.threadId ?? null,
+    }).where(and(eq(attachment.userId, userId), inArray(attachment.id, [...ids])))
     const newlySentLarge = files.filter(file => file.size > LARGE_CHAT_ATTACHMENT_BYTES && !file.usedAt)
     if (newlySentLarge.length) {
       const { largeAttachmentRetentionDays } = await readStoragePolicy(client, workspaceId)
