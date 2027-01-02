@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { readEnv } from '@/lib/env/server'
 import { SearchProviderError, type SearchOptions, type SearchProvider } from './types'
 import { abortable, assertPublicWebUrl, webUrlSchema, type ResolveHost } from './url-policy'
+import { bestEffortCleanup, drainResponseBody } from '../primitives/cleanup'
 
 const ENDPOINT = 'https://api.firecrawl.dev/v2/'
 const FIRECRAWL_TIMEOUT_MS = 8000
@@ -31,7 +32,7 @@ async function readJson(response: Response, signal: AbortSignal) {
     }
   } finally {
     // A broken transport must not keep cleanup (or the caller) hanging.
-    void reader.cancel().catch(() => {})
+    void bestEffortCleanup('search.firecrawl.cancelReader', () => reader.cancel())
   }
 }
 
@@ -52,7 +53,7 @@ export function createFirecrawlProvider(fetchImpl: typeof fetch = fetch, options
           redirect: 'error', credentials: 'omit', cache: 'no-store',
         }), combined)
         if (!response.ok) {
-          void response.body?.cancel().catch(() => {})
+          void drainResponseBody(response, 'search.firecrawl.cancelErrorBody')
           const outcome = response.status === 429 ? 'rate_limited' : response.status >= 500 ? 'upstream_error' : 'error'
           throw new SearchProviderError(outcome, 'Firecrawl request failed')
         }

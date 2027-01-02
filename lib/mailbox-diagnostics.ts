@@ -1,6 +1,7 @@
 import { channel } from 'node:diagnostics_channel'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
+import { publishDiagnosticError } from './primitives/diagnostics'
 
 const events = channel('mikka.personal-mailbox.lifecycle')
 const context = new AsyncLocalStorage<{ requestId: string; runId: string }>()
@@ -9,7 +10,11 @@ const context = new AsyncLocalStorage<{ requestId: string; runId: string }>()
  * diagnostics_channel can surface their exceptions outside this call stack. */
 export function mailboxDiagnostic(stage: string, details: { backendPID?: number; sqlState?: string; aborted?: boolean; outcome?: string } = {}) {
   if (!events.hasSubscribers) return
-  try { events.publish({ at: new Date().toISOString(), sourcePID: process.pid, ...context.getStore(), stage, ...details }) } catch { /* best-effort publication; no authority or work inputs change */ }
+  try {
+    events.publish({ at: new Date().toISOString(), sourcePID: process.pid, ...context.getStore(), stage, ...details })
+  } catch (error) {
+    publishDiagnosticError('mailbox-diagnostics.publish', error, { stage })
+  }
 }
 export function withMailboxDiagnostics<T>(runId: string, signal: AbortSignal, work: () => Promise<T>) {
   const identity = { requestId: randomUUID(), runId }

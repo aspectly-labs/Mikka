@@ -97,3 +97,18 @@ export async function rollbackQuietly(
 ): Promise<void> {
   await bestEffortCleanup(label, () => client.query('ROLLBACK'), context)
 }
+
+/**
+ * Joins the settlement of a Promise whose rejection is already observed by its
+ * primary owner, notifying `onRejected` without creating an unhandled rejection.
+ */
+export async function joinSettlement(
+  work: unknown,
+  onRejected: (error: unknown) => void,
+): Promise<void> {
+  try {
+    await work
+  } catch (error) {
+    onRejected(error)
+  }
+}

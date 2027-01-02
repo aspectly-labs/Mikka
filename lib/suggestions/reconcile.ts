@@ -8,6 +8,7 @@ import { listComposioPages } from '@/lib/composio-pagination'
 import { redeliverFailedGitHubWebhooks, type RedeliveryResult } from './github-redelivery'
 import { gmailNotification, notionSearchNotification, type ExternalNotification } from './notification'
 import { ensureComposioTriggers } from './sources'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 import { TRIGGER_CHECK_INTERVAL_MS } from './triggers'
 import { ingestNotifications } from './store'
 import { clearComposioNeedsReconnect, markComposioNeedsReconnect } from '@/lib/composio-account-store'
@@ -130,7 +131,9 @@ async function ingestGmail(notifications: ExternalNotification[]): Promise<void>
       span?.setAttribute(prefix + 'failed', true)
       for (const reason of reasons) span?.setAttribute(prefix + reason, true)
       for (const code of billingCodes) span?.setAttribute(prefix + 'billing_code_' + code, true)
-    } catch { /* tracing never changes the failed pass */ }
+    } catch (traceError) {
+      publishDiagnosticError('suggestions.reconcile.trace', traceError)
+    }
     throw error
   }
 }

@@ -10,6 +10,7 @@ import { withoutDisabledFeatures } from './features'
 import { runtimeEnv } from '@/lib/env/server'
 import { gatewayLiteLlm } from './config'
 import type { CatalogModel } from '../model-catalog'
+import { drainResponseBody } from '../primitives/cleanup'
 import { readExecutionThreadId } from '@/lib/thread-lifecycle-owner'
 import { executionBillingScope } from '@/lib/billing/execution-scope'
 import { claimSubscriptionUsage, finishSubscriptionUsage, recordExternalModelUsage, type ModelReceipt } from './ledger'
@@ -135,7 +136,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
       trace.getActiveSpan()?.setAttribute('mikka.model.call_id', holdId)
       nativeReceipt = await dependencies.beginSubscriptionReceipt(grant, holdId)
     } finally {
-      if (!nativeReceipt) await response.body?.cancel().catch(() => undefined)
+      if (!nativeReceipt) await drainResponseBody(response, 'model-gateway.handler.cancelBody')
     }
   }
   const observable = Boolean(nativeReceipt) || (operation !== 'count_tokens' && !!dependencies.recordExternal && !!grant.workspaceId)

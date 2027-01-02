@@ -1,5 +1,6 @@
 import { boundedJson } from '@mikka/protocol/bounded-json'
 import { canonicalWebServer, WEB_CONNECTION_PROTOCOL } from './policy'
+import { safeErrorSummary } from '../primitives/cleanup'
 
 export type WebServer = { url: string; name: string; version: string; edition: 'cloud' | 'community'; signIn: { email: boolean; google: boolean; github: boolean } }
 export type WebServerProbe =
@@ -54,7 +55,10 @@ export async function probeWebServer(input: unknown, options: { fetch: WebFetch;
       }
       const legacy = record(await json(await get(`${candidate}/api/version`)))
       if (typeof legacy?.build === 'string' && 'minDesktopVersion' in legacy) older = true
-    } catch { /* A different base path may still identify this exact origin. */ }
+    } catch (error) {
+      // A different base path may still identify this exact origin.
+      console.warn('[web-connection] discovery probe candidate failed', { path, ...safeErrorSummary(error) })
+    }
   }
   return older ? { status: 'server_update_required', version: null } : { status: reachable ? 'not_mikka' : 'unreachable' }
 }

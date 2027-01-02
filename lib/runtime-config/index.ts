@@ -26,6 +26,7 @@ import {
   type RuntimeConfigKey,
   type RuntimeConfigValue,
 } from './schema'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 
 export * from './schema'
 export * from './adapters'
@@ -59,7 +60,8 @@ export function runtimeConfigEnvironment(env: EnvMap = runtimeEnv()): RuntimeCon
 function resolveRuntimeEnvironmentName(env: EnvMap): RuntimeConfigEnvironment | null {
   try {
     return runtimeConfigEnvironment(env)
-  } catch {
+  } catch (error) {
+    publishDiagnosticError('runtime-config.environment', error)
     return null
   }
 }
@@ -144,7 +146,10 @@ function refreshIfDue(env: EnvMap, now: number, environment = resolveRuntimeEnvi
       state.payloads = { ...payloads }
       return true
     })
-    .catch(() => false)
+    .catch(error => {
+      publishDiagnosticError('runtime-config.refresh', error, { adapter: adapter.name })
+      return false
+    })
     .finally(() => {
       if (state.pending === work) state.pending = null
     })

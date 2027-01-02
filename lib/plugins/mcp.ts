@@ -10,6 +10,7 @@ import {
   type McpAppResourceResult,
 } from './mcp-apps'
 import { abortable } from '@/lib/search/url-policy'
+import { bestEffortCleanup } from '../primitives/cleanup'
 import { catalogueToolDisplayName } from '@/lib/coordinator/tool-metadata'
 import { credentialMasker, maskDeep } from '@/lib/secrets/mask'
 
@@ -107,8 +108,8 @@ export async function runMcpCommand(target: () => Promise<McpTarget>, command: M
     return { error: 'mcpUnavailable' }
   } finally {
     // Cleanup cannot replace a confirmed result with a retryable failure.
-    if (client) await abortable(() => client!.close(), AbortSignal.timeout(2000)).catch(() => {})
-    await transport?.close().catch(() => {})
+    if (client) await bestEffortCleanup('plugins.mcp.closeClient', () => abortable(() => client!.close(), AbortSignal.timeout(2000)))
+    if (transport) await bestEffortCleanup('plugins.mcp.closeTransport', () => transport!.close())
   }
 }
 

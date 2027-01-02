@@ -6,6 +6,7 @@
  * offered. Logged for the platform route and for a person's subscription.
  */
 import type { SubscriptionCallTiming, SubscriptionStages, WorkerTransportTiming, WorkerServiceTier } from './subscription-worker-timing'
+import { publishDiagnosticError, runDiagnosticSafely } from './primitives/diagnostics'
 
 type ModelRoute = 'hosted' | 'subscription'
 
@@ -187,9 +188,11 @@ export function timedModelStream<P extends Part, Result extends { stream: Readab
         ...(start.codexLayoutApplied === undefined ? {} : { codexLayoutApplied: start.codexLayoutApplied }),
         ...(start.subscriptionTiming ? { subscriptionStages: start.subscriptionTiming.snapshot() } : {}),
       })
-    } catch { /* timing never fails the call */ }
-    try { logTransport(start, transportLog) } catch { /* a diagnostic cannot change a result or cancellation */ }
-    try { logServiceTier(start, serviceTierLog) } catch { /* a diagnostic cannot change a result or cancellation */ }
+    } catch (error) {
+      publishDiagnosticError('model-call-timing.emit', error)
+    }
+    runDiagnosticSafely('model-call-timing.transport', () => { logTransport(start, transportLog) }, undefined)
+    runDiagnosticSafely('model-call-timing.serviceTier', () => { logServiceTier(start, serviceTierLog) }, undefined)
   }
   const reader = result.stream.getReader()
   const stream = new ReadableStream<P>({

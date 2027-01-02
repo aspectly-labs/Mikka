@@ -10,6 +10,7 @@ import { LOCALHOST_HOSTNAME } from '@/lib/env/hosts'
 import { readEnv } from '@/lib/env/server'
 import { hashValue, seal, unseal } from './crypto'
 import { linearIdentity } from './client'
+import { bestEffortCleanup, drainResponseBody } from '../primitives/cleanup'
 import { linearAuthAttemptId } from './oauth-completion'
 import { oauthCredentials, postToken } from './tokens'
 export const LINEAR_OAUTH_STATE_COOKIE = 'linear-oauth-state'
@@ -107,15 +108,16 @@ export async function exchangeLinearCode(state: string, code: string, userId: st
 export async function disconnectLinear(userId: string) {
   const [row] = await db.select({ refreshToken: linearConnections.refreshToken }).from(linearConnections).where(eq(linearConnections.userId, userId)).limit(1)
   if (row) {
-    try {
+    await bestEffortCleanup('linear-sync.oauth.revokeRefreshToken', async () => {
       const { clientId, clientSecret } = oauthCredentials()
-      await fetch('https://api.linear.app/oauth/revoke', {
+      const response = await fetch('https://api.linear.app/oauth/revoke', {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, token: unseal(row.refreshToken), token_type_hint: 'refresh_token' }),
         signal: AbortSignal.timeout(5_000),
       })
-    } catch { /* Local disconnect still removes this app's stored access. */ }
+      await drainResponseBody(response, 'linear-sync.oauth.revokeBody')
+    })
   }
   await db.transaction(async tx => {
     await tx.update(linearTeamSyncs).set({ active: false, updatedAt: new Date() }).where(eq(linearTeamSyncs.ownerId, userId))

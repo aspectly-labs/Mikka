@@ -7,6 +7,8 @@ import { randomUUID } from "node:crypto"
 import { currentSubscriptionTiming, withSubscriptionWorkerTiming } from './subscription-worker-timing'
 import { captureRunFailure, type RunFailure } from "@mikka/protocol/run-failure"
 import { readEnv } from './env/server'
+import { bestEffortCleanup } from './primitives/cleanup'
+import { runDiagnosticSafely } from './primitives/diagnostics'
 
 export interface CredentialScope {
   ownerId: string
@@ -67,9 +69,9 @@ function recordMetadataFailure(value: unknown): void {
   const unknown = build.revision === 'unknown' && build.dirty === 'unknown'
   const known = typeof build.revision === 'string' && /^[a-f0-9]{40}$/.test(build.revision) && (build.dirty === 'clean' || build.dirty === 'dirty')
   if (!unknown && !known) return
-  try {
+  runDiagnosticSafely('subscription.workerClient.metadataFailureLog', () => {
     console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_worker_metadata_failure', phase: v.phase, sqlState: v.sqlState, buildRevision: build.revision, buildDirty: build.dirty }))
-  } catch { /* diagnostics cannot change the original metadata refusal */ }
+  }, undefined)
 }
 const STORE_FAILURE = /^(secret_store_failure (GET|POST|DELETE) (no_token|network|http_\d{3})|subscription_upstream_failure (claude|codex) (transport|response|event|incomplete|convert) \d{1,3} [a-z_]{1,40})$/
 const REQUEST_BYTES = '(0|[1-9]\\d{0,9})'
@@ -103,8 +105,9 @@ export class SubscriptionWorkerClient {
     // Never log raw CPA/provider errors or configuration: only the worker's fixed-shape line passes.
     createInterface({ input: child.stderr }).on("line", line => {
       if (STORE_FAILURE.test(line) || REQUEST_FAILURE.test(line)) {
-        try { console.warn(JSON.stringify({ level: "warn", msg: "subscription_worker", detail: line })) }
-        catch { /* diagnostics cannot change the worker result */ }
+        runDiagnosticSafely('subscription.workerClient.stderrLog', () => {
+          console.warn(JSON.stringify({ level: "warn", msg: "subscription_worker", detail: line }))
+        }, undefined)
       }
     })
     const lines = createInterface({ input: child.stdout })
@@ -234,7 +237,7 @@ export class SubscriptionWorkerClient {
       cancel: () => { closed = true; stop?.() }
     })
     try { const head = await ready; return { ...head, body } }
-    catch (error) { await body.cancel().catch(() => undefined); throw error }
+    catch (error) { await bestEffortCleanup('subscription.workerClient.cancelBody', () => body.cancel()); throw error }
   }
   private async streamIdentity(revision: number, signal: AbortSignal): Promise<StreamIdentity | undefined> {
     if (!this.resolveStreamIdentity || this.config.use?.runId) { await this.call('prepare', { revision }, signal); return }
