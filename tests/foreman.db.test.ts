@@ -71,7 +71,10 @@ test('Bot Home and isolated work threads share a source-bound, runless Factory i
   assert.equal(answered.issueId, null)
   assert.equal(answered.candidateId, null)
   assert.deepEqual(answered.output.blueprint.transitionIds, ['start', 'start:work', 'triage:0', 'work:2', 'handoff:1'])
-  assert.equal((await readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })).stageCounts.handoff.total, 1)
+  const homeGraph = await readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })
+  assert.equal(homeGraph.stageCounts.handoff.total, 1)
+  assert.equal(homeGraph.recentRuns[0].homeBotId, botId)
+  assert.equal(homeGraph.recentRuns[0].threadId, openedHome.threadId)
   assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "userId"=$1', [ownerId])).rowCount, 0)
   await t.test('hosted Bot answers require the still-waiting source under the chat lock', async () => {
     const first = await admit()
@@ -372,6 +375,7 @@ test('only the current Foreman execution can resume the latest finished native w
   const { readWorkspaceBlueprints } = await import('../lib/factory/blueprint-http')
   const { readFactoryFlow } = await import('../lib/factory/public-flow')
   const [execution] = (await readWorkspaceBlueprints(pool, { ownerId, workspaceId, botId })).recentRuns
+  assert.equal(execution.homeBotId, null)
   assert.equal(execution.stage, 'implement')
   assert.equal(execution.workStatus, 'done')
   assert.deepEqual(execution.transitionIds, ['start', 'start:work', 'triage:2', 'implement:0', 'work:0'])
