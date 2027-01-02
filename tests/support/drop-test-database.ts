@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { Client, Pool, QueryResultRow } from 'pg'
+import { disposableDatabase, E2E_DB_RULE } from '../helpers/e2e-target.mjs'
 
 type Admin = Pool | Client
 
@@ -101,9 +102,7 @@ export async function dropTestDatabase(admin: Admin, database: string, ...pools:
 export function requireDisposableDatabaseUrl(message = 'REQUIRE_DB=1 needs E2E_DATABASE_URL'): string | undefined {
   const url = process.env.E2E_DATABASE_URL
   if (url) {
-    const parsed = new URL(url)
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) throw new Error('loopback only')
-    if (!/^\/[a-z0-9_]+_e2e$/.test(parsed.pathname)) throw new Error('database name must end in _e2e')
+    if (!disposableDatabase(process.env, url)) throw new Error(E2E_DB_RULE)
     return url
   }
   if (process.env.REQUIRE_DB === '1') throw new Error(message)
