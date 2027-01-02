@@ -110,7 +110,7 @@ test('the actually seeded and later Bot have the same Environment authority befo
   assert.equal(seeded.id, seededId)
   assert.equal(seeded.name, 'Coordinator')
   const shared = seeded.environmentId
-  assert.ok(shared && ![existing, alternate, personal, foreign].includes(shared))
+  assert.ok(shared && !new Set<string>([existing, alternate, personal, foreign]).has(shared))
   const ordinaryName = 'Research fixture'
   type BotReply = { id?: string; name?: string; error?: string }
   const ordinary = actionResult(await owner<BotReply>('bots.createBot', [

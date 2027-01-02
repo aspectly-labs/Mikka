@@ -52,15 +52,18 @@ const database = {
   },
   session: { client },
   insert: () => ({ values: (row: Record<string, unknown>) => {
-    const run = async () => { inserted.push(row) }
-    return {
-      then: (resolve: (value: unknown) => unknown, reject?: (error: unknown) => unknown) => run().then(resolve, reject),
-      onConflictDoNothing: () => ({ returning: async () => {
-        if (inserted.some(item => item.id === row.id)) return []
-        inserted.push(row)
-        return [{ id: row.id }]
-      } }),
-    }
+    let handled = false
+    const pending = Promise.resolve().then(() => { if (!handled) inserted.push(row) })
+    return Object.assign(pending, {
+      onConflictDoNothing: () => {
+        handled = true
+        return { returning: async () => {
+          if (inserted.some(item => item.id === row.id)) return []
+          inserted.push(row)
+          return [{ id: row.id }]
+        } }
+      },
+    })
   } }),
   select: () => ({ from: () => ({ where: async (condition: SQL) => {
     const [id, ownerId, workspaceId, name, envId] = dialect.sqlToQuery(condition).params

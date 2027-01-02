@@ -44,7 +44,13 @@ export const automationSeams:AutomationSeams={
     const {issueMutationsEnabled}=await import('@/lib/coordinator/issue-tools-enabled')
     if(!issueMutationsEnabled())throw new ScheduleError('issueToolsDisabled',503)
     const botId=await dispatchBot(ownerId,workspaceId,task)
-    const bot=(await tx.query<{environmentId:string|null}>('SELECT "environmentId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL FOR SHARE',[botId,ownerId,workspaceId])).rows[0]
+    const [{ drizzle }, { and, eq, isNull }, { bots }] = await Promise.all([
+      import('drizzle-orm/node-postgres'), import('drizzle-orm'), import('@/lib/db/schema'),
+    ])
+    const [bot] = await drizzle(tx).select({ environmentId: bots.environmentId })
+      .from(bots)
+      .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
+      .for('share')
     if(!bot)throw new ScheduleError('scheduleBotUnavailable',403)
     if(environmentId && bot.environmentId!==environmentId)throw new ScheduleError('scheduleEnvironmentUnavailable',403)
     const repository=await (await import('@/lib/bot-environment')).botRepository({workspaceId,environmentId:bot.environmentId}).catch((error: unknown) => {

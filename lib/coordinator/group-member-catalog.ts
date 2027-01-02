@@ -1,7 +1,11 @@
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { bots } from '@/lib/db/schema'
 import type { RoutingMember } from './group-routing'
 import { AGENT_TOOL_IDS } from '@/lib/agent-kit/registry'
 
+const dialect = new PgDialect()
 type PublicBot = { id:string; name:string; publicRole:string; ownerId:string; environmentId:string|null; tools:unknown; skills:unknown }
 const executionTools = new Set(['dispatch_run','dispatch_factory_run','dispatch_factory_task','dispatch_bot_computer','intake_factory_request'])
 
@@ -9,12 +13,13 @@ const executionTools = new Set(['dispatch_run','dispatch_factory_run','dispatch_
  * instructions, skill bodies, account IDs or provider configuration. */
 export async function groupBotCatalog(client: Pick<PoolClient,'query'>, actorId:string, workspaceId:string, ids:string[], availability:(bot:Pick<PublicBot,'id'|'ownerId'|'environmentId'>)=>Promise<{available:boolean;reason?:string}>, ownerActive:(ownerId:string)=>Promise<boolean>): Promise<RoutingMember[]> {
   if (!ids.length) return []
-  const { rows } = await client.query<PublicBot>(`SELECT b.id,b.name,b."publicRole",b."ownerId",b."environmentId",
+  const stmt = dialect.sqlToQuery(sql`SELECT b.id,b.name,b."publicRole",b."ownerId",b."environmentId",
     v.definition->'tools' AS tools,
     (SELECT jsonb_agg(jsonb_build_object('name',s->>'name','description',s->>'description')) FROM jsonb_array_elements(COALESCE(v.definition->'skills','[]'::jsonb)) s) AS skills
-    FROM bots b LEFT JOIN agent_kit_heads h ON h.owner_id=b."ownerId" AND h.bot_id=b.id AND h.workspace_id=b."workspaceId"
+    FROM ${bots} b LEFT JOIN agent_kit_heads h ON h.owner_id=b."ownerId" AND h.bot_id=b.id AND h.workspace_id=b."workspaceId"
     LEFT JOIN agent_kit_versions v ON v.id=h.active_version AND v.owner_id=h.owner_id AND v.bot_key=h.bot_key
-    WHERE b."workspaceId"=$1 AND b.id=ANY($2::uuid[]) AND b."ownerId" IS NOT NULL AND b."archivedAt" IS NULL`,[workspaceId,ids])
+    WHERE b."workspaceId"=${workspaceId} AND b.id IN (${sql.join(ids.map(id => sql`${id}::uuid`), sql`, `)}) AND b."ownerId" IS NOT NULL AND b."archivedAt" IS NULL`)
+  const { rows } = await client.query<PublicBot>(stmt.sql, stmt.params)
   const result:RoutingMember[]=[]
   for (const id of ids) {
     const row=rows.find(row=>row.id===id)

@@ -15,9 +15,9 @@ import { recordGroupFeedback } from './group-decision-feedback'
 import { workspaceLink } from '@/lib/workspace-navigation'
 import { withBasePath } from '@/lib/base-path'
 import { ActionFailureError } from '@/lib/action-error'
-import { sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { agentRuns } from '@/lib/db/schema'
+import { agentRuns, bots } from '@/lib/db/schema'
 import { groupCopy, readGroupLocale, type GroupLocale } from './group-copy'
 import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
 import { buildFactoryExecutionEnvelope, type FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
@@ -229,11 +229,13 @@ export async function authorizeGroupFactoryActor(client:Query,scope:Pick<Scope,'
 }
 
 async function productionAdapters():Promise<GroupFactoryAdapters> {
-  const {pool}=await import('@/lib/db')
+  const {db,pool}=await import('@/lib/db')
   return {
     authorize:scope=>authorizeGroupFactoryActor(pool,scope),
     async executionBot(scope) {
-      const {rows:[bot]}=await pool.query(`SELECT id,"ownerId","environmentId" FROM bots WHERE id=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL`,[scope.reporter.id,scope.workspaceId])
+      const [bot]=await db.select({id:bots.id,ownerId:bots.ownerId,environmentId:bots.environmentId})
+        .from(bots)
+        .where(and(eq(bots.id,scope.reporter.id),eq(bots.workspaceId,scope.workspaceId),isNull(bots.archivedAt)))
       if (!bot) throw Error('group_task_not_authorized')
       // A shared Bot is the reporter. Execution stays on the requester's own
       // Coordinator/resources, never impersonating the reporter's owner.
