@@ -3004,6 +3004,16 @@
       "sourceHash": "121520dbacfdfd27f0516de67adf91585abdee7079e3ccb341ce6c02882fafe0"
     },
     {
+      "path": "/mikka/api/threads/[runId]/branch",
+      "template": "/api/threads/[runId]/branch",
+      "source": "app/api/threads/[runId]/branch/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "maxDuration": 60,
+      "sourceHash": "4e5f481c3e46725c0a4f1418bb51171d451c80a435d4dcb204ccc2c485f45fc2"
+    },
+    {
       "path": "/mikka/api/threads/[runId]/browser",
       "template": "/api/threads/[runId]/browser",
       "source": "app/api/threads/[runId]/browser/route.ts",
