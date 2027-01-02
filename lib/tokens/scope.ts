@@ -1,5 +1,7 @@
 import 'server-only'
-import { pool } from '@/lib/db'
+import { eq, inArray, sql } from 'drizzle-orm'
+import { db } from '@/lib/db'
+import { agentRuns, artifacts, issues, runCaptures } from '@/lib/db/schema'
 import { workspacePool } from '@/lib/workspace-db'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { effectiveRequestWorkspace, type RequestWorkspaceUser } from '@/lib/request-workspace'
@@ -50,7 +52,10 @@ async function runsOutsideWorkspace(workspaceId: string | null, runIds: readonly
   const result = new Set(runIds)
   if (!result.size) return result
   if (!workspaceId) return result
-  const { rows } = await pool.query<{ id: string; workspaceId: string | null }>('SELECT id,"workspaceId" FROM agent_runs WHERE id=ANY($1::uuid[])', [runIds])
+  const rows = await db
+    .select({ id: agentRuns.id, workspaceId: agentRuns.workspaceId })
+    .from(agentRuns)
+    .where(inArray(agentRuns.id, [...runIds]))
   for (const row of rows) {
     if (row.workspaceId === workspaceId) result.delete(row.id)
   }
@@ -63,18 +68,18 @@ export async function runOutsideToken(user: ApiUser, runId: string) {
 
 // The runs a self-improvement record was made from.
 const improvementSourceRuns = {
-  proposal: `SELECT s."runId",i."workspaceId",i."ownershipState" FROM improvement_proposals p
-    LEFT JOIN improvement_proposal_sources s ON s."proposalId"=p.id LEFT JOIN issues i ON i.id=p."issueId" WHERE p.id=$1`,
-  instance: `SELECT b."sourceRunId" AS "runId",i."workspaceId",i."ownershipState" FROM improvement_benchmark_instances b
-    LEFT JOIN issues i ON i.id=b."issueId" WHERE b.id=$1`,
-  evaluation: `SELECT b."sourceRunId" AS "runId",i."workspaceId",i."ownershipState" FROM improvement_skill_evaluations e
-    JOIN improvement_benchmark_instances b ON b.id=e."instanceId" LEFT JOIN issues i ON i.id=b."issueId" WHERE e.id=$1
+  proposal: (id: string) => sql`SELECT s."runId",i."workspaceId",i."ownershipState" FROM improvement_proposals p
+    LEFT JOIN improvement_proposal_sources s ON s."proposalId"=p.id LEFT JOIN ${issues} i ON i.id=p."issueId" WHERE p.id=${id}`,
+  instance: (id: string) => sql`SELECT b."sourceRunId" AS "runId",i."workspaceId",i."ownershipState" FROM improvement_benchmark_instances b
+    LEFT JOIN ${issues} i ON i.id=b."issueId" WHERE b.id=${id}`,
+  evaluation: (id: string) => sql`SELECT b."sourceRunId" AS "runId",i."workspaceId",i."ownershipState" FROM improvement_skill_evaluations e
+    JOIN improvement_benchmark_instances b ON b.id=e."instanceId" LEFT JOIN ${issues} i ON i.id=b."issueId" WHERE e.id=${id}
     UNION ALL SELECT s."runId",i."workspaceId",i."ownershipState" FROM improvement_skill_evaluations e
     LEFT JOIN improvement_proposals p ON p.id=e."proposalId" LEFT JOIN improvement_proposal_sources s ON s."proposalId"=p.id
-    LEFT JOIN issues i ON i.id=p."issueId" WHERE e.id=$1
+    LEFT JOIN ${issues} i ON i.id=p."issueId" WHERE e.id=${id}
     UNION ALL SELECT b."sourceRunId" AS "runId",i."workspaceId",i."ownershipState" FROM improvement_skill_evaluations e
     JOIN improvement_benchmark_instances b ON b.id=e."instanceId" LEFT JOIN improvement_skill_candidates c ON c."versionId"=e."candidateVersionId"
-    LEFT JOIN issues i ON i.id=c."issueId" WHERE e.id=$1`,
+    LEFT JOIN ${issues} i ON i.id=c."issueId" WHERE e.id=${id}`,
 }
 
 /** A self-improvement record belongs to its source runs; one whose source runs cannot be found is outside. */
@@ -82,7 +87,9 @@ export async function improvementRecordOutsideToken(user: ApiUser, record: { kin
   if (record.kind === 'run') return runOutsideToken(user, record.id)
   const workspaceId = await effectiveRequestWorkspace(user)
   if (!workspaceId) return true
-  const { rows } = await pool.query<{ runId: string; workspaceId: string | null; ownershipState: string | null }>(improvementSourceRuns[record.kind], [record.id])
+  const { rows } = await db.execute<{ runId: string; workspaceId: string | null; ownershipState: string | null }>(
+    improvementSourceRuns[record.kind](record.id),
+  )
   if (!rows.length || rows.some(row => !row.runId || row.ownershipState !== 'bound' || row.workspaceId !== workspaceId)) return true
   const runIds = [...new Set(rows.map(row => row.runId))]
   return (await runsOutsideWorkspace(workspaceId, runIds)).size > 0
@@ -90,7 +97,7 @@ export async function improvementRecordOutsideToken(user: ApiUser, record: { kin
 
 /** A capture belongs to its run. */
 export async function captureOutsideToken(user: ApiUser, captureId: string) {
-  const { rows: [capture] } = await pool.query<{ runId: string }>('SELECT "runId" FROM run_captures WHERE id=$1', [captureId])
+  const [capture] = await db.select({ runId: runCaptures.runId }).from(runCaptures).where(eq(runCaptures.id, captureId))
   return capture ? runOutsideToken(user, capture.runId) : true
 }
 
@@ -98,6 +105,6 @@ export async function captureOutsideToken(user: ApiUser, captureId: string) {
 export async function artifactOutsideToken(user: ApiUser, artifactId: string) {
   const workspaceId = await effectiveRequestWorkspace(user)
   if (!workspaceId) return true
-  const { rows: [artifact] } = await pool.query<{ workspaceId: string | null }>('SELECT "workspaceId" FROM artifacts WHERE id=$1', [artifactId])
+  const [artifact] = await db.select({ workspaceId: artifacts.workspaceId }).from(artifacts).where(eq(artifacts.id, artifactId))
   return artifact?.workspaceId !== workspaceId
 }

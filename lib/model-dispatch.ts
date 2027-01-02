@@ -150,6 +150,98 @@ async function resolveCodexPreferenceOverrides(
   return { pro: false, ...(tier ? { cyberProgram: cyberAccessProgram(tier) } : {}) }
 }
 
+type PlannedDispatch = ReturnType<typeof planDispatch>
+
+async function classifyDispatchFailure(
+  pool: Pool,
+  ownerId: string,
+  plan: Extract<PlannedDispatch, { kind: 'none' }>,
+  context: {
+    deviceId?: string
+    named?: { agent: string; model: string } | null
+    chosen?: OrderEntry
+    ordered: readonly OrderEntry[]
+    devices: readonly PoolDevice[]
+    places: RunLocation | 'cloudOnly'
+    ready: boolean
+  },
+): Promise<ModelDispatch> {
+  const { deviceId, named, chosen, ordered, devices, places, ready } = context
+  if (deviceId && plan.reason === 'noDevice') {
+    // What the named computer lacks for the model that would otherwise run (the thread's own model when it named one).
+    const wanted = chosen ?? plan.skipped.find(item => item.block.reason === 'noDevice')?.entry ?? ordered[0]
+    return namedDeviceUnavailable(devices, wanted)
+  }
+  if (plan.reason === 'noDevice' && !named) {
+    // 云端 with a key that should run: the cloud being off is the news, not the computers.
+    const keyFixes = places === 'cloud' && !ready && await e2bKeyWouldFix(pool, ownerId)
+    if (places === 'cloud' && !ready && !keyFixes) return { kind: 'none', reason: 'cloudTemporarilyUnavailable', card: modelUnavailableCard('cloudTemporarilyUnavailable') }
+    // What the computer closest to running the first allowed model lacks.
+    const first = plan.skipped.find(item => item.block.reason === 'noDevice')!.entry
+    return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { agent: HARNESS_NAMES[first.harness], model: first.model, device: whyNoDevice(devices, first) }, { offerE2B: keyFixes }) }
+  }
+  if (named && plan.reason !== 'cloudNotConfigured' && plan.reason !== 'checking' && plan.reason !== 'cloudModelsUnknown' && plan.reason !== 'cloudModelNotReported') {
+    const reason = plan.reason === 'noDevice' ? 'pickedNoDevice' : 'pickedUnavailable'
+    const block = plan.skipped[0]?.block
+    const rejection = block && modelRouteRejection(block.reason, 'resetsAt' in block ? block.resetsAt : null)
+    return { kind: 'none', reason, card: modelUnavailableCard(reason, { ...named, ...(plan.reason === 'noDevice' && chosen ? { device: whyNoDevice(devices, chosen) } : {}) }, { rejection }) }
+  }
+  return { kind: 'none', reason: plan.reason, card: modelUnavailableCard(plan.reason), skipped: plan.skipped }
+}
+
+async function finalizeDispatchTarget(
+  pool: Pool,
+  scope: OrderScope & { botId: string | null },
+  plan: Exclude<PlannedDispatch, { kind: 'none' }>,
+  context: {
+    dependencies: DispatchOptions
+    deferStaleQuota: boolean
+    states: Awaited<ReturnType<typeof credentialStates>>
+    byKey: Map<string, Awaited<ReturnType<typeof orderCandidates>>[number]>
+    offer: Awaited<ReturnType<typeof creditsModel>> | undefined
+    supports: (capabilities: ModelCapabilities | undefined, pro: boolean) => boolean | undefined
+    matchedCatalogId: string | undefined
+    defaultEffort: Awaited<ReturnType<typeof readOrder>>['defaultEffort']
+    defaultServiceTier: Awaited<ReturnType<typeof readOrder>>['defaultServiceTier']
+    seats: Awaited<ReturnType<typeof subscriptionCapabilityReader>> | undefined
+  },
+): Promise<ModelDispatch> {
+  const { dependencies, deferStaleQuota, states, byKey, offer, supports, matchedCatalogId, defaultEffort, defaultServiceTier, seats } = context
+  const { frozenEffort, requestedModel: request } = dependencies
+  const quotaCheckPending = deferStaleQuota && states.get(plan.entry.id)?.quotaCheckPending ? { quotaCheckPending: true as const } : {}
+  // A chat preference applies only to the exact route and model a task follows. Recheck the
+  // actual key provider or subscription epoch before the run gets its immutable gateway grant.
+  const selected = byKey.get(entryKey(plan.entry))
+  let capabilities = offer ? creditsCapabilities(offer) : selected?.capabilities
+  const codexOverrides = plan.entry.harness === 'codex'
+    ? await resolveCodexPreferenceOverrides(pool, scope, plan.entry, plan.model) : { pro: false, cyberProgram: undefined }
+  const { pro, cyberProgram } = codexOverrides
+  // A concurrent change to the exact Pro preference must not send the Profile effort to an incompatible key.
+  if (plan.entry.harness === 'codex' && plan.entry.source.kind !== 'subscription' && !supports(capabilities, pro)) {
+    return { kind: 'none', reason: 'pickedUnavailable', card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }) }
+  }
+  const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
+  const effort = (request?.id === (matchedCatalogId ?? plan.model) ? request.effort : undefined)
+    ?? (defaultEffort !== 'medium' ? defaultEffort : undefined)
+  const serviceTier = defaultServiceTier !== 'standard' ? defaultServiceTier : undefined
+  if (selected && plan.entry.source.kind === 'subscription' && (effort || serviceTier)) {
+    const { connectionId } = plan.entry.source
+    const read = seats ?? await subscriptionCapabilityReader(pool, [connectionId])
+    capabilities = read(connectionId, selected.provider, plan.model)
+  }
+  const options = pro ? { pro: true as const } : {
+    ...(!frozenEffort && effort && capabilities?.efforts.includes(effort) ? { effort } : {}),
+    ...(serviceTier && capabilities?.speedModes.includes(serviceTier) ? { serviceTier } : {}),
+  }
+  const target = { model: plan.model, entry: plan.entry, ...(matchedCatalogId ? { matchedCatalogId } : {}), ...options, ...daybreak, ...quotaCheckPending }
+  if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, apiKey: plan.entry.source.kind === 'api_key', ...target }
+  const { rows: [agent] } = await pool.query<{ id: string }>('SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2 AND harness=$3 AND ($4::text IS NULL OR id::text=$4) ORDER BY "createdAt",id LIMIT 1',
+    [scope.ownerId, plan.deviceId, plan.entry.harness, dependencies.agentId ?? null])
+  if (!agent) return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice') }
+  const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model) : undefined
+  return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, ...target, ...(subscriptionBindingId ? { subscriptionBindingId } : {}) }
+}
+
 export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: ModelRequest | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
   const exact = dependencies.exactEntry
   if (exact?.source.kind === 'local_cli') return localCliTarget(pool, scope, exact, dependencies, asked, location, deviceId)
@@ -204,7 +296,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // later source. Keep the dispatch spending fence through that pending entry.
   const pendingAt = deferStaleQuota ? entries.findIndex(entry => states.get(entry.id)?.quotaCheckPending) : -1
   const plannedEntries = pendingAt < 0 ? entries : entries.slice(0, pendingAt + 1)
-  const { frozenEffort, requestedModel: request } = dependencies
+  const { frozenEffort } = dependencies
   const seats = frozenEffort ? await subscriptionCapabilityReader(pool, plannedEntries.flatMap(entry =>
     entry.source.kind === 'subscription' && byKey.has(entryKey(entry)) ? [entry.source.connectionId] : [])) : undefined
   const preference = frozenEffort && targetHarness === 'codex' ? await botModelPreference(pool, scope, scope.botId) : undefined
@@ -222,59 +314,14 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     }
     return deferStaleQuota && state?.quotaCheckPending ? { usable: true } : state?.credential ?? { usable: false, reason: 'missing' }
   }, cloudReady: ready, cloudModel: entry => cloudModelSupport(entry, dependencies.cloudPurpose) })
-  if (plan.kind === 'none' && deviceId && plan.reason === 'noDevice') {
-    // What the named computer lacks for the model that would otherwise run (the thread's own model when it named one).
-    const wanted = chosen ?? plan.skipped.find(item => item.block.reason === 'noDevice')?.entry ?? ordered[0]
-    return namedDeviceUnavailable(devices, wanted)
+  if (plan.kind === 'none') {
+    return classifyDispatchFailure(pool, scope.ownerId, plan, { deviceId, named, chosen, ordered, devices, places, ready })
   }
-  if (plan.kind === 'none' && plan.reason === 'noDevice' && !named) {
-    // 云端 with a key that should run: the cloud being off is the news, not the computers.
-    const keyFixes = places === 'cloud' && !ready && await e2bKeyWouldFix(pool, scope.ownerId)
-    if (places === 'cloud' && !ready && !keyFixes) return { kind: 'none', reason: 'cloudTemporarilyUnavailable', card: modelUnavailableCard('cloudTemporarilyUnavailable') }
-    // What the computer closest to running the first allowed model lacks.
-    const first = plan.skipped.find(item => item.block.reason === 'noDevice')!.entry
-    return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { agent: HARNESS_NAMES[first.harness], model: first.model, device: whyNoDevice(devices, first) }, { offerE2B: keyFixes }) }
-  }
-  if (plan.kind === 'none' && named && plan.reason !== 'cloudNotConfigured' && plan.reason !== 'checking' && plan.reason !== 'cloudModelsUnknown' && plan.reason !== 'cloudModelNotReported') {
-    const reason = plan.reason === 'noDevice' ? 'pickedNoDevice' : 'pickedUnavailable'
-    const block = plan.skipped[0]?.block
-    const rejection = block && modelRouteRejection(block.reason, 'resetsAt' in block ? block.resetsAt : null)
-    return { kind: 'none', reason, card: modelUnavailableCard(reason, { ...named, ...(plan.reason === 'noDevice' && chosen ? { device: whyNoDevice(devices, chosen) } : {}) }, { rejection }) }
-  }
-  if (plan.kind === 'none') return { kind: 'none', reason: plan.reason, card: modelUnavailableCard(plan.reason), skipped: plan.skipped }
-  const quotaCheckPending = deferStaleQuota && states.get(plan.entry.id)?.quotaCheckPending ? { quotaCheckPending: true as const } : {}
-  // A chat preference applies only to the exact route and model a task follows. Recheck the
-  // actual key provider or subscription epoch before the run gets its immutable gateway grant.
-  const selected = byKey.get(entryKey(plan.entry))
-  let capabilities = offer ? creditsCapabilities(offer) : selected?.capabilities
-  const codexOverrides = plan.entry.harness === 'codex'
-    ? await resolveCodexPreferenceOverrides(pool, scope, plan.entry, plan.model) : { pro: false, cyberProgram: undefined }
-  const { pro, cyberProgram } = codexOverrides
-  // A concurrent change to the exact Pro preference must not send the Profile effort to an incompatible key.
-  if (plan.entry.harness === 'codex' && plan.entry.source.kind !== 'subscription' && !supports(capabilities, pro)) {
-    return { kind: 'none', reason: 'pickedUnavailable', card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }) }
-  }
-  const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
-  const matchedCatalogId = match && match.model !== model ? model : undefined
-  const effort = (request?.id === (matchedCatalogId ?? plan.model) ? request.effort : undefined)
-    ?? (stored.defaultEffort !== 'medium' ? stored.defaultEffort : undefined)
-  const serviceTier = stored.defaultServiceTier !== 'standard' ? stored.defaultServiceTier : undefined
-  if (selected && plan.entry.source.kind === 'subscription' && (effort || serviceTier)) {
-    const { connectionId } = plan.entry.source
-    const read = seats ?? await subscriptionCapabilityReader(pool, [connectionId])
-    capabilities = read(connectionId, selected.provider, plan.model)
-  }
-  const options = pro ? { pro: true as const } : {
-    ...(!frozenEffort && effort && capabilities?.efforts.includes(effort) ? { effort } : {}),
-    ...(serviceTier && capabilities?.speedModes.includes(serviceTier) ? { serviceTier } : {}),
-  }
-  const target = { model: plan.model, entry: plan.entry, ...(matchedCatalogId ? { matchedCatalogId } : {}), ...options, ...daybreak, ...quotaCheckPending }
-  if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, apiKey: plan.entry.source.kind === 'api_key', ...target }
-  const { rows: [agent] } = await pool.query<{ id: string }>('SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2 AND harness=$3 AND ($4::text IS NULL OR id::text=$4) ORDER BY "createdAt",id LIMIT 1',
-    [scope.ownerId, plan.deviceId, plan.entry.harness, dependencies.agentId ?? null])
-  if (!agent) return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice') }
-  const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model) : undefined
-  return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, ...target, ...(subscriptionBindingId ? { subscriptionBindingId } : {}) }
+  const matchedCatalogId = match && model && match.model !== model ? model : undefined
+  return finalizeDispatchTarget(pool, scope, plan, {
+    dependencies, deferStaleQuota, states, byKey, offer, supports, matchedCatalogId,
+    defaultEffort: stored.defaultEffort, defaultServiceTier: stored.defaultServiceTier, seats,
+  })
 }
 
 /**

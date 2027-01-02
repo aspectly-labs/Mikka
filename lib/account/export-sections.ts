@@ -30,6 +30,12 @@ export async function* streamJsonSection(name: string, source: AsyncGenerator<Ex
   yield encodeExport(']')
 }
 
+export async function* streamJsonSections(sections: Record<string, AsyncGenerator<ExportRow>>) {
+  for (const [name, source] of Object.entries(sections)) {
+    yield* streamJsonSection(name, source)
+  }
+}
+
 export async function* streamWorkspacesSection(
   userId: string,
   signal: AbortSignal,

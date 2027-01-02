@@ -14,6 +14,7 @@ import {
   encodeExport,
   streamConnectionsSection,
   streamJsonSection,
+  streamJsonSections,
   streamThreadsSection,
   streamWorkspacesSection,
 } from './export-sections'
@@ -187,7 +188,7 @@ async function* generateAccountExport(
   const [timeZone] = await rows('select "timeZone", "updatedAt" from user_time_zones where "userId" = $1', [userId])
   yield encodeExport(`,"timeZone":${JSON.stringify(timeZone ?? null)}`)
   yield* streamWorkspacesSection(userId, signal, markMetadataCleanupUnconfirmed)
-  yield* streamJsonSection('bots', scopedAccountExportBots(authorization))
+  yield* streamJsonSections({ bots: scopedAccountExportBots(authorization) })
   yield* streamJsonSection('agents', owned({
     select: 'id, name, harness, description, instructions, "createdAt"', from: 'agents', where: '"userId"=$1', order: ['"createdAt"', 'id'],
   }, row => [row.createdAt, row.id]))
@@ -198,7 +199,7 @@ async function* generateAccountExport(
     select: 'kind, subject, repository, value, confidence, state, "userEdited", "firstSeenAt", "lastSeenAt", "expiresAt", id', from: 'user_facts',
     where: '"userId"=$1 and state <> \'deleted\'', order: ['"firstSeenAt"', 'id'],
   }, row => [row.firstSeenAt, row.id]), ['id'])
-  yield* streamJsonSection('artifacts', scopedAccountExportArtifacts(authorization))
+  yield* streamJsonSections({ artifacts: scopedAccountExportArtifacts(authorization) })
   yield* streamJsonSection('savedLogins', owned({
     select: 'origin, alt_origins as "altOrigins", username, auth_kind as "authKind", created_at as "createdAt", last_used_at as "lastUsedAt", id', from: 'credentials',
     where: 'user_id=$1 and revoked_at is null', order: ['created_at', 'id'],

@@ -1,10 +1,13 @@
 import 'server-only'
+import { sql } from 'drizzle-orm'
 import { bindE2BResource, e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { isExternalE2BResource, killExternalSandbox } from './e2b-external-custody'
 import type { Pool } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { observePoolCommits } from '@/lib/db/commit-effects'
+import { agentRuns } from '@/lib/db/schema'
 import { machineChanged } from '@/lib/live/computer-state'
+import { querySql } from '@/lib/primitives/pg-sql'
 import { cleanupErrorIdentifier, type AccountCleanupOptions } from './cleanup-result'
 
 export interface AccountCloudProvider {
@@ -71,9 +74,9 @@ async function drain(ownerId: string, database: Pool, runtime: AccountCloudProvi
         !(grant && row.operationId && await isExternalE2BResource(ownerId, 'operation', row.operationId, client))
       if (!pending) {
         sandboxId = row.sandboxId
-        runs = (await client.query<{ id: string }>(`UPDATE agent_runs r SET status='stopped',"stopRequestedAt"=COALESCE(r."stopRequestedAt",now()),"finishedAt"=COALESCE(r."finishedAt",now())
-          WHERE r."userId"=$1 AND r.status=ANY($4::text[]) AND (
-            (r."deviceId"=$3 AND $3::uuid IS NOT NULL) OR EXISTS(SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=$1 AND b."workspaceId"=$2 AND NOT EXISTS(SELECT 1 FROM thread_machines t WHERE t."runId"=r.id))) RETURNING r.id`, [ownerId, machine.workspaceId, row.deviceId, ['queued','preparing','running','paused','waiting_input','finishing']])).rows.map(item => item.id)
+        runs = (await querySql<{ id: string }>(client, sql`UPDATE ${agentRuns} r SET status='stopped',"stopRequestedAt"=COALESCE(r."stopRequestedAt",now()),"finishedAt"=COALESCE(r."finishedAt",now())
+          WHERE r."userId"=${ownerId} AND r.status=ANY(${sql.param(['queued','preparing','running','paused','waiting_input','finishing'])}::text[]) AND (
+            (r."deviceId"=${row.deviceId} AND ${row.deviceId}::uuid IS NOT NULL) OR EXISTS(SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=${ownerId} AND b."workspaceId"=${machine.workspaceId} AND NOT EXISTS(SELECT 1 FROM thread_machines t WHERE t."runId"=r.id))) RETURNING r.id`)).rows.map(item => item.id)
         if (row.deviceId) await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "userId"=$1 AND "boundDeviceId"=$2', [ownerId, row.deviceId])
         await client.query('UPDATE cloud_machines SET state=\'error\',"runtimeReady"=false,"workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "workspaceId"=$1 AND "ownerId"=$2', [machine.workspaceId, ownerId])
       }

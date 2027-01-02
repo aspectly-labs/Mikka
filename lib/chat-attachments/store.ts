@@ -3,13 +3,12 @@ import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { and, desc, eq, getTableName, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core'
 import {
   CHAT_FILE_BUFFERED_MAX_BYTES, CHAT_FILE_CHUNK_BYTES, CHAT_FILE_MAX_COUNT, CHAT_FILE_MAX_TEXT,
   chatFileContentDisposition, chatFileScopeSchema, isChatInlineMediaType, splitChatFiles, type ChatFileScope,
 } from '@mikka/protocol/chat-attachments'
 import { db, pool } from '@/lib/db'
-import { agentRuns } from '@/lib/db/schema'
+import { agentRuns, bots } from '@/lib/db/schema'
 import { LARGE_CHAT_ATTACHMENT_BYTES } from '@/lib/billing/resource-plan'
 import { readStoragePolicy, storageTransaction } from '@/lib/workspace-storage/quota'
 import { workspaceListChanged } from '@/lib/live/lists'
@@ -25,6 +24,8 @@ import { readRunChain } from '@/lib/threads/read'
 import { boundedChatFileBytes, ChatFileError } from './extract'
 import { buildChatFileContent, chatFileExpired, expireWorkspaceAttachments, fileScope, type FileRow } from './content'
 import { safeErrorSummary } from '@/lib/primitives/cleanup'
+import { querySql } from '@/lib/primitives/pg-sql'
+import { chatAttachments as attachment } from './table'
 
 export {
   artifactStorage, canDirectUploadArtifactFromBrowser, chatFileExpired, copyArtifactObject, deleteArtifactObject,
@@ -32,19 +33,6 @@ export {
   type FileRow,
 }
 
-// The lock projections share the uploader and chat scope. Only completion of a
-// buffered draft can return bytes. Full reads have separate group access rules.
-const attachment = pgTable('chat_attachments', {
-  id: uuid().notNull(), userId: text().notNull(),
-  foremanDraftId: uuid(), foremanThreadId: uuid(), workspaceId: uuid(),
-  botId: uuid(), conversationId: uuid(), runId: uuid(),
-  name: text().notNull(), mediaType: text().notNull(), size: integer().notNull(),
-  state: text().$type<FileRow['state']>().notNull().default('uploading'),
-  createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-  uploadKey: text(), storageKey: text(), textContent: text(),
-  uploadExpiresAt: timestamp({ withTimezone: true }),
-  usedAt: timestamp({ withTimezone: true }), removedAt: timestamp({ withTimezone: true }),
-})
 const scopeFields = {
   botId: attachment.botId, conversationId: attachment.conversationId, runId: attachment.runId,
 }
@@ -65,9 +53,9 @@ export async function authorizeFileScope(
   let threadWorkspace: string | undefined
   if (kind === 'thread') {
     const run = (
-      await database.query<{ workspaceId: string | null; bindingWorkspace: string | null; issueId: string | null }>(
-        `SELECT b."workspaceId",c."workspaceId" AS "bindingWorkspace",r."issueId" FROM agent_runs r LEFT JOIN bots b ON b.id=r."botId" LEFT JOIN computer_run_bindings c ON c."runId"=r.id WHERE r.id=$1 AND r."userId"=$2`,
-        [id, userId],
+      await querySql<{ workspaceId: string | null; bindingWorkspace: string | null; issueId: string | null }>(
+        database,
+        sql`SELECT b."workspaceId",c."workspaceId" AS "bindingWorkspace",r."issueId" FROM ${agentRuns} r LEFT JOIN ${bots} b ON b.id=r."botId" LEFT JOIN computer_run_bindings c ON c."runId"=r.id WHERE r.id=${id} AND r."userId"=${userId}`,
       )
     ).rows[0]
     if (!run) throw new ChatFileError('notFound')
@@ -89,7 +77,7 @@ export async function authorizeFileScope(
   }
   const result =
     kind === 'bot'
-      ? await database.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2', [id, userId])
+      ? await querySql<{ workspaceId: string }>(database, sql`SELECT "workspaceId" FROM ${bots} WHERE id=${id} AND "ownerId"=${userId}`)
       : kind === 'group'
         ? await database.query<{ workspaceId: string }>(
             `SELECT c."workspaceId" FROM conversations c JOIN conversation_members m ON m."conversationId"=c.id
@@ -108,11 +96,11 @@ export async function authorizeFileScope(
 }
 
 export async function assertChatFileDraftCapacity(client: PoolClient, userId: string) {
-  const count = await client.query(
-    `SELECT count(*)::int AS n FROM chat_attachments WHERE "userId"=$1 AND "usedAt" IS NULL AND "removedAt" IS NULL AND "createdAt">now()-interval '1 day'`,
-    [userId],
+  const count = await querySql<{ n: number }>(
+    client,
+    sql`SELECT count(*)::int AS n FROM ${attachment} WHERE "userId"=${userId} AND "usedAt" IS NULL AND "removedAt" IS NULL AND "createdAt">now()-interval '1 day'`,
   )
-  if (count.rows[0].n >= 100) throw new ChatFileError('tooMany')
+  if (count.rows[0]!.n >= 100) throw new ChatFileError('tooMany')
 }
 
 export async function insertChatFileDraft(client: PoolClient, draft: {
@@ -163,16 +151,16 @@ export async function uploadChatFilePart(
       throw new ChatFileError('unreadable')
     if (offset < row.received) {
       const same = (
-        await client.query<{ same: boolean }>(
-          'SELECT substring("inlineData" FROM $2 FOR $3)=$4::bytea AS same FROM chat_attachments WHERE id=$1',
-          [id, offset + 1, bytes.length, Buffer.from(bytes)],
+        await querySql<{ same: boolean }>(
+          client,
+          sql`SELECT substring("inlineData" FROM ${offset + 1} FOR ${bytes.length})=${Buffer.from(bytes)}::bytea AS same FROM ${attachment} WHERE id=${id}`,
         )
       ).rows[0]?.same
       if (!same) throw new ChatFileError('unreadable')
     } else {
-      await client.query(
-        'UPDATE chat_attachments SET "inlineData"=coalesce("inlineData",\'\'::bytea)||$2::bytea WHERE id=$1',
-        [id, Buffer.from(bytes)],
+      await querySql(
+        client,
+        sql`UPDATE ${attachment} SET "inlineData"=coalesce("inlineData",''::bytea)||${Buffer.from(bytes)}::bytea WHERE id=${id}`,
       )
     }
     return { received: Math.max(row.received, offset + bytes.length) }
@@ -200,25 +188,25 @@ export async function lockChatFileForCompletion(
 }
 
 export async function updateChatFileDraftKey(client: PoolClient, id: string, key: string | null) {
-  await client.query('UPDATE chat_attachments SET "storageKey"=$2 WHERE id=$1', [id, key])
+  await drizzle(client).update(attachment).set({ storageKey: key }).where(eq(attachment.id, id))
 }
 
 export async function publishChatFileDraft(client: PoolClient, id: string, userId: string, content: {
   hash: string | null; key: string | null; inlineData: Buffer | null; text: string | null; mediaType: string
 }) {
   const { hash, key, inlineData, text, mediaType } = content
-  await client.query(
-    `UPDATE chat_attachments SET state='ready',sha256=$3,"storageKey"=$4,"inlineData"=$5,"textContent"=$6,"mediaType"=$7 WHERE id=$1 AND "userId"=$2`,
-    [id, userId, hash, key, inlineData, text, mediaType],
+  await querySql(
+    client,
+    sql`UPDATE ${attachment} SET state='ready',sha256=${hash},"storageKey"=${key},"inlineData"=${inlineData},"textContent"=${text},"mediaType"=${mediaType} WHERE id=${id} AND "userId"=${userId}`,
   )
 }
 
 export async function readChatFile(userId: string, id: string): Promise<FileRow> {
   let row = (
-    await pool.query<FileRow>(
-      `SELECT id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"
-       FROM chat_attachments WHERE id=$1 AND state='ready' AND "removedAt" IS NULL`,
-      [id],
+    await querySql<FileRow>(
+      pool,
+      sql`SELECT id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"
+       FROM ${attachment} WHERE id=${id} AND state='ready' AND "removedAt" IS NULL`,
     )
   ).rows[0]
   row ??= (await pool.query<FileRow>('SELECT * FROM mikka_storage_removed_sent_attachment($1)', [id])).rows[0]
@@ -253,7 +241,7 @@ export async function removeChatFile(userId: string, id: string, tokenWorkspaceI
       .where(and(ownedFile(userId, id), isNull(attachment.usedAt))).for('update')
     if (!row) return
     const workspace = await authorizeFileScope(userId, fileScope(row), client, tokenWorkspaceId)
-    await client.query('UPDATE chat_attachments SET "removedAt"=now() WHERE id=$1 AND "usedAt" IS NULL', [id])
+    await drizzle(client).update(attachment).set({ removedAt: sql`now()` }).where(and(eq(attachment.id, id), isNull(attachment.usedAt)))
     await workspaceListChanged(client, workspace, ['workspace_settings'])
     // A removed draft is cleaned up once its upload grant expires (#1371).
     armDueTimerAfterCommit(client, 'account-deletions')
@@ -319,17 +307,20 @@ export async function validateChatFileIds(
 export async function cleanupChatFiles() {
   // Removing an inline task file queues its object below, in the same pass.
   const taskInlineFiles = await (await import('@/lib/task-attachments/store')).cleanupTaskInlineFiles()
-  const availableDraft = chatStorageCleanupOwner(getTableName(attachment))
+  const availableDraft = sql.raw(chatStorageCleanupOwner(getTableName(attachment)))
   const availableRetirement = chatStorageCleanupOwner('chat_attachment_retirements')
   await storageTransaction(pool, async client => {
-    await client.query(
-      `DELETE FROM chat_attachments WHERE id IN (SELECT id FROM chat_attachments WHERE "usedAt" IS NULL AND ("removedAt" IS NOT NULL OR "createdAt"<now()-interval '1 day') AND ("uploadExpiresAt" IS NULL OR "uploadExpiresAt"<now()) AND ${availableDraft} LIMIT 50 FOR UPDATE SKIP LOCKED)`,
+    await querySql(
+      client,
+      sql`DELETE FROM ${attachment} WHERE id IN (SELECT id FROM ${attachment} WHERE "usedAt" IS NULL AND ("removedAt" IS NOT NULL OR "createdAt"<now()-interval '1 day') AND ("uploadExpiresAt" IS NULL OR "uploadExpiresAt"<now()) AND ${availableDraft} LIMIT 50 FOR UPDATE SKIP LOCKED)`,
     )
-    await client.query(
-      `INSERT INTO chat_attachment_retirements("storageKey","userId") SELECT "uploadKey","userId" FROM chat_attachments WHERE "uploadKey" IS NOT NULL AND "uploadExpiresAt"<now() AND ${availableDraft} ON CONFLICT DO NOTHING`,
+    await querySql(
+      client,
+      sql`INSERT INTO chat_attachment_retirements("storageKey","userId") SELECT "uploadKey","userId" FROM ${attachment} WHERE "uploadKey" IS NOT NULL AND "uploadExpiresAt"<now() AND ${availableDraft} ON CONFLICT DO NOTHING`,
     )
-    await client.query(
-      `UPDATE chat_attachments SET "uploadKey"=NULL,"uploadExpiresAt"=NULL WHERE "uploadExpiresAt"<now() AND ${availableDraft}`,
+    await querySql(
+      client,
+      sql`UPDATE ${attachment} SET "uploadKey"=NULL,"uploadExpiresAt"=NULL WHERE "uploadExpiresAt"<now() AND ${availableDraft}`,
     )
     await expireWorkspaceAttachments(client)
   })
