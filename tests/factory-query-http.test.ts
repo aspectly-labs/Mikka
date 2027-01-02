@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import type { FactoryTaskSummary } from "../lib/factory/store";
+import type { FactoryTaskSummary } from "../lib/factory/store-types";
 
 // Explicit disposable local target only. Never use application/Neon credentials.
 const enabled = process.env.FACTORY_QUERY_LOCAL_HTTP === "1";

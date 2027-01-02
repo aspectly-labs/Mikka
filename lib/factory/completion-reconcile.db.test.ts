@@ -18,7 +18,8 @@ import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, 
 import { createFactoryHumanStore } from './human-store';
 import { handleFactory } from './http';
 import { sweepFactoryWatchdog } from './watchdog';
-import { currentFactoryRequest, factoryCheckAssignment, factoryCheckGates } from './checks';
+import { currentFactoryRequest } from './check-repair';
+import { factoryCheckAssignment, factoryCheckGates } from './checks';
 import { approvalEvidence } from './evidence';
 import { createFactoryApprovalGates, createFactoryApprovals } from './approval';
 import { handleFactoryApproval } from './approval-http';

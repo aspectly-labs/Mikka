@@ -3,13 +3,11 @@ import { executionMembersActive, revalidateExecutionIdentity, ExecutionIdentityE
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool } from 'pg'
 import { z } from 'zod'
 import { gatewayFeaturesSchema, type GatewayFeatures } from './model-gateway/features'
 import { assertOrganizationModelProvider } from '@/lib/governance/resource-access'
-import { workspaceMemberCredentialsAllowed } from '@/lib/personal-policy'
 import { stopRunsUsingApiKeys, withKeyRunLock } from '@/lib/model-api-key-runs'
-import { openSecret, sealSecret, SecretsKeyMissingError, type Sealed } from '@/lib/secrets/crypto'
 import { WorkspaceError } from '@/lib/workspace-error'
 import {
   API_KEY_PRESET_ENDPOINTS, addApiKeyInput, updateApiKeyInput, apiKeyChatBaseUrl, modelId, gatewayKeyHarnesses,
@@ -17,42 +15,22 @@ import {
 } from './model-api-key-providers'
 import {
   checkBaseUrl, discoverDaybreak, keyView as view, usableKey, verifiedModels, verifyApiKey,
-  type KeyMetadata as Row, type ApiKeyVerifyResult, type ProviderOptions,
+  type ApiKeyVerifyResult, type ProviderOptions,
 } from './model-api-key-catalogue'
 import type { DaybreakAccess } from './model-capabilities'
 import { apiKeyCapabilities } from './model-capabilities-server'
+import {
+  API_KEY_COLUMNS as COLUMNS, keyAad, keyRows, memberKeysAllowed, openKey, ownedBy, providerSettings, readKey,
+  sameTarget, sealApiKeySecret, uuidOrNull,
+  type ApiKeyEnv as Env, type ApiKeyOwner, type ApiKeyQuery as Query, type ApiKeyRow as Row,
+} from './model-api-key-storage'
 
 /**
  * Model keys belong exclusively to one person or workspace (decision 2026-11-27-1740).
  * Only workspace admins manage its keys. Active members can use them in that workspace.
  * The server seals credentials after provider verification. Views expose only the last four.
  */
-type Query = Pick<Pool | PoolClient, 'query'>
-type Env = ProviderOptions['env']
-
-/** A string identifies the person. Workspace keys always name their workspace explicitly. */
-export type ApiKeyOwner = string | { workspaceId: string }
-const ownedBy = (owner: ApiKeyOwner) => typeof owner === 'string'
-  ? { column: '"ownerId"', value: owner }
-  : { column: '"workspaceId"', value: z.uuid().parse(owner.workspaceId) }
-
-/**
- * Binds a ciphertext to its row and owner: copied onto another row, or onto the
- * same row under another owner, it will not open. A person's key keeps the
- * original binding; a workspace key is bound to the workspace, never to whoever
- * added it.
- */
-const keyAad = (id: string, owner: { ownerId: string | null; workspaceId: string | null }) => owner.workspaceId
-  ? ['model_api_key_workspace', id.toLowerCase(), owner.workspaceId.toLowerCase()].join('\u0000')
-  : ['model_api_key', id.toLowerCase(), owner.ownerId ?? ''].join('\u0000')
-
-const COLUMNS = `id,"ownerId","workspaceId",provider,name,"baseUrl",protocol,last4,models,
-  "modelsError","responsesApi",features,"modelSettings","customHeaders",daybreak`
-
-const uuidOrNull = (value: string | null) => z.uuid().safeParse(value).success ? value : null
-/** The team admin switch for members' own keys in this workspace; a scope without a workspace has none. */
-const memberKeysAllowed = (query: Query, workspaceId: string | null) => workspaceId && uuidOrNull(workspaceId)
-  ? workspaceMemberCredentialsAllowed(query, workspaceId) : Promise.resolve(true)
+export type { ApiKeyOwner }
 
 /** Preserve the settings wire names (decision 2026-11-27-1740). An admin
  * manages workspace keys in `keys` with `shared: true`. Other members see
@@ -65,16 +43,6 @@ export interface ApiKeysPage {
   /** A team workspace's admin: 添加工作区连接 shows. */
   canShare: boolean
   apiKeyWebSearch: boolean
-}
-
-/** Settings and the picker see the same scoped rows, in personal-first order.
- * Only the picker filters personal keys by the workspace policy. */
-async function keyRows(query: Query, userId: string, workspaceId: string | null, selectedKeyId?: string) {
-  const { rows } = await query.query<Row>(`SELECT ${COLUMNS} FROM model_api_keys
-    WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)${selectedKeyId ? ' AND id=$3' : ''}
-    ORDER BY ("ownerId" IS NULL),"createdAt",id`,
-  [userId, workspaceId, ...(selectedKeyId ? [selectedKeyId] : [])])
-  return rows
 }
 
 export async function listApiKeys(
@@ -91,50 +59,6 @@ export async function listApiKeys(
   }
   return page
 }
-
-// Only the authenticated gateway can read by id alone. Chat and run admission
-// supply eligible owners. Management and refresh are bound to just one.
-async function readKey(query: Query, id: string, scope: ApiKeyOwner | { userId: string; workspaceId: string } | null) {
-  const owner = typeof scope === 'string' ? scope : scope && 'userId' in scope ? scope.userId : null
-  const workspace = scope && typeof scope !== 'string' ? z.uuid().parse(scope.workspaceId) : null
-  const { rows: [row] } = await query.query<Row & Sealed>(
-    `SELECT ${COLUMNS},ciphertext,iv,"keyVersion" FROM model_api_keys
-     WHERE id=$1${scope === null ? '' : ' AND ("ownerId"=$2 OR "workspaceId"=$3)'}`,
-    scope === null ? [id] : [id, owner, workspace],
-  )
-  if (!row) throw new WorkspaceError('apiKeyNotFound')
-  return row
-}
-
-/** Bind a provider result or run authorization to its owner, credential and endpoint. */
-function sameTarget(owner: ApiKeyOwner, row: Row & Sealed) {
-  const { column, value } = ownedBy(owner)
-  return {
-    sql: `id=$1 AND ${column}=$2 AND ciphertext=$3 AND iv=$4 AND "keyVersion"=$5
-      AND "baseUrl" IS NOT DISTINCT FROM $6 AND protocol=$7 AND "customHeaders" IS NOT DISTINCT FROM $8::jsonb`,
-    values: [row.id, value, row.ciphertext, row.iv, row.keyVersion, row.baseUrl, row.protocol, row.customHeaders],
-  }
-}
-
-function openKey(row: Row & Sealed, env: Env, forRun = false) {
-  if (forRun && row.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
-  try { return openSecret(row, keyAad(row.id, row), env) } catch (error) {
-    if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
-    console.error(`[model-api-keys] open_failed id=${row.id}`)
-    throw new WorkspaceError('apiKeyNotFound', { cause: error })
-  }
-}
-
-function sealApiKeySecret(secret: string, aad: string, env: Env) {
-  try { return sealSecret(secret, aad, env) } catch (error) {
-    if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
-    throw error
-  }
-}
-
-/** Change only provider evidence. A toggle made during provider IO must survive. */
-const providerSettings = (param: string) => `(COALESCE("modelSettings", '{"autoEnable":true,"models":{}}'::jsonb)
-  - 'speedModes' - 'modelInfo') || COALESCE(${param}::jsonb, '{}'::jsonb)`
 
 /** The caller checks workspace admin rights. Multiple keys per preset are
  * supported. Replacement retires an existing key of the same owner and
