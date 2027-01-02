@@ -72,7 +72,17 @@ export const GET = defineRoute(
       }
       if (error instanceof GitHubAccessError) {
         if (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured') {
-          const connection = personalConnectionView ? await githubConnection(viewerId).catch(() => undefined) : undefined
+          let connection: Awaited<ReturnType<typeof githubConnection>> | undefined
+          if (personalConnectionView) {
+            try {
+              connection = await githubConnection(viewerId)
+            } catch (lookupError) {
+              console.warn('[integrations/github] Personal connection lookup failed after access error', {
+                code: error.code,
+                errorName: lookupError instanceof Error ? lookupError.name : 'UnknownError',
+              })
+            }
+          }
           return Response.json(
             {
               viewerId,

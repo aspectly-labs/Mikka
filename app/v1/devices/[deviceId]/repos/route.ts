@@ -28,8 +28,11 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
     try {
       const repository = normalizeRepository(repo.remoteUrl, { allowFile: daemonTestMode(runtimeEnv()) })
       return [{ ...repo, repoPath: repository.key }]
-    } catch {
-      // boundary-fallback: skip legacy or unparseable remoteUrl rows rather than failing the device repository directory
+    } catch (error) {
+      console.warn('[devices/repos] Skipping legacy device repository with unparseable remoteUrl', {
+        repoId: repo.id,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      })
       return []
     }
   })

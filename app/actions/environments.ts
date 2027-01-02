@@ -114,7 +114,10 @@ export async function listEnvironments(workspaceId?: string): Promise<Environmen
       if (!row.remoteUrl) return []
       try {
         return [normalizeRepository(row.remoteUrl, normalizeOptions).key]
-      } catch {
+      } catch (error) {
+        console.warn('[environments] Skipping device repository with unparseable remoteUrl', {
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
         return []
       }
     })

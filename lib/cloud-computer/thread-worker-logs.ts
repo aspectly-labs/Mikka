@@ -48,8 +48,14 @@ export function logRuntimeRefreshFailure(runId: string, phase: RuntimeRefreshPha
       ...(status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
       ...(typeof exitCode === 'number' && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 ? { exitCode } : {}),
     }))
-  } catch {
-    // boundary-fallback: diagnostic log emission cannot replace the original refresh error or block lease rollback
+  } catch (logError) {
+    // Diagnostic emission cannot replace the original refresh error or block lease rollback.
+    process.stderr.write(`${JSON.stringify({
+      event: 'thread_runtime_log_emit_failed',
+      runId,
+      phase,
+      errorName: logError instanceof Error && REFRESH_ERROR_CLASSES.has(logError.name) ? logError.name : 'unknown',
+    })}\n`)
   }
 }
 
@@ -59,16 +65,21 @@ type TailSandbox = { commands: { run(cmd: string, opts: { user: 'root'; timeoutM
 export async function readWorkerTail(sandbox: TailSandbox): Promise<string | null> {
   const timeoutMs = 8_000
   let timer: ReturnType<typeof setTimeout> | undefined
-  const read = (async () => {
-    const { stdout } = await sandbox.commands.run(
-      `tail -n 200 ${THREAD_WORKER_LOG} 2>/dev/null; for f in ${DAEMON_LOGS}/*; do [ -f "$f" ] && echo "--- $f" && tail -n 200 "$f"; done 2>/dev/null; true`,
-      { user: 'root', timeoutMs },
-    )
-    const text = stdout.trim()
-    return text ? text.slice(-TAIL_MAX) : null
+  const read = (async (): Promise<string | null> => {
+    try {
+      const { stdout } = await sandbox.commands.run(
+        `tail -n 200 ${THREAD_WORKER_LOG} 2>/dev/null; for f in ${DAEMON_LOGS}/*; do [ -f "$f" ] && echo "--- $f" && tail -n 200 "$f"; done 2>/dev/null; true`,
+        { user: 'root', timeoutMs },
+      )
+      const text = stdout.trim()
+      return text ? text.slice(-TAIL_MAX) : null
+    } catch (error) {
+      console.warn('[cloud-computer] Failed to read worker log tail', {
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      })
+      return null
+    }
   })()
-    // boundary-fallback: E2B sandbox may already be stopped, expired, or unreachable when reading worker log tail
-    .catch(() => null)
   try {
     return await Promise.race([read, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs) })])
   } finally {

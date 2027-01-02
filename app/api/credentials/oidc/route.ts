@@ -6,6 +6,18 @@ import { checkCredentialRequest, credentialFailure, privateHeaders } from '@mikk
 import { defineRoute } from '@/lib/primitives/define-route'
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 
+async function probeRoleAssumption(
+  role: 'app' | 'broker',
+  env: ReturnType<typeof runtimeEnv>,
+): Promise<{ ok: true } | { ok: false; error: unknown }> {
+  try {
+    await assumeVercelRole(role, env)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error }
+  }
+}
+
 export const maxDuration = 60
 /** Vercel deployment protection controls access to this Preview-only probe.
  * It returns four authorization booleans, no credentials or account data. */
@@ -17,8 +29,15 @@ export const POST = defineRoute(
       if (readEnv('VERCEL_ENV') !== 'preview') throw new CredentialError('credential_denied', 404)
       checkCredentialRequest(request)
       const env = runtimeEnv()
-      const ownRole = await assumeVercelRole('app', env).then(() => true, () => false)
-      const crossRole = await assumeVercelRole('broker', env).then(() => true, () => false)
+      const ownProbe = await probeRoleAssumption('app', env)
+      if (!ownProbe.ok) {
+        console.warn('[credentials/oidc] Own role assumption probe failed', {
+          errorName: ownProbe.error instanceof Error ? ownProbe.error.name : 'UnknownError',
+        })
+      }
+      const crossProbe = await probeRoleAssumption('broker', env)
+      const ownRole = ownProbe.ok
+      const crossRole = crossProbe.ok
       const context = { userId: 'preview-kms-probe', credentialId: randomUUID(), origin: 'https://example.com' }
       const envelope = await seal(awsKms('app', env), context, Buffer.from('mikka-preview-kms-probe'))
       const brokerUrl = new URL(readEnv('CREDENTIAL_BROKER_URL') ?? '')

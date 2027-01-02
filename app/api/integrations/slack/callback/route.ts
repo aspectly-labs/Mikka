@@ -93,8 +93,11 @@ async function handle(request: Request) {
       back.searchParams.set('installation', 'connected')
       if (!returnsToSettings) back.searchParams.set('workspaceId', workspace)
     }
-  } catch {
-    /* The state is single-use. An installation conflict cannot overwrite a previous grant. */
+  } catch (error) {
+    // The state is single-use; an installation conflict cannot overwrite a previous grant.
+    console.warn('[integrations/slack] OAuth callback did not complete', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    })
   }
   return redirect()
 }

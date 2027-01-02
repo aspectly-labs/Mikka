@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { effectiveRequestWorkspace } from '@/lib/request-workspace'
 import { changeThreadRead, threadReadReceipts, type ThreadReadChange } from '@/lib/thread-reads'
 import { defineRoute, routeJson as json } from '@/lib/primitives/define-route'
+import { readJsonBodyResult } from '@/lib/primitives/http-body'
 
 const change = z.union([
   z.strictObject({ action: z.literal('unread'), runId: z.uuid() }),
@@ -16,7 +17,8 @@ const change = z.union([
 export const POST = defineRoute<'session', 'pat-scoped'>(
   { auth: 'session', origin: 'native-mobile-allowed', workspace: 'pat-scoped' },
   async ({ request, user }) => {
-    const parsed = change.safeParse(await request.json().catch(() => null))
+    const rawBody = await readJsonBodyResult(request)
+    const parsed = change.safeParse(rawBody.ok ? rawBody.value : null)
     if (!parsed.success) return json({ error: 'invalidInput' }, 422)
     const workspaceId = await effectiveRequestWorkspace(user)
     if (!workspaceId) return json({ error: 'conversationNotFound' }, 404)

@@ -284,8 +284,13 @@ export async function reconcileE2BKeepAlivePayments() {
           WHERE "operationId"=$1 AND "ownerId"=$2 AND "activeChunkIndex"=$3 AND "renewalDispatchId"=$4`,
         [operationId, ownerId, index, renewalDispatchId])
       }
-    } catch {
-      // boundary-fallback: missing or failed E2B Sandbox.getInfo read does not prove a renewal failed; next 30s review cycle retries
+    } catch (error) {
+      // A failed Sandbox.getInfo read does not prove a renewal failed; the next 30s review cycle retries.
+      console.warn('[cloud-computer] E2B renewal inspection failed; deferring to next review cycle', {
+        operationId,
+        sandboxId: row.sandboxId,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      })
     }
   }
 }

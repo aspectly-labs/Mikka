@@ -81,7 +81,15 @@ async function shareKey(read: string, query: URLSearchParams, session: ApiSessio
     const { loadWorkspaceContext } = await import('@/lib/workspace-access')
     const context = await loadWorkspaceContext(workspaceId, user)
     return ['/api/settings', read, user.id, context.workspace.id, context.role, normalizedQuery]
-  } catch { return null }
+  } catch (error) {
+    if (!(error instanceof WorkspaceError)) {
+      console.warn('[settings] Failed to derive single-flight share key; reading unshared', {
+        read,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      })
+    }
+    return null
+  }
 }
 
 /** Reads of the signed-in account alone, with no workspace input. */

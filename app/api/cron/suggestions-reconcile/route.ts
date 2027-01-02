@@ -87,7 +87,12 @@ function recordOutcome(
     }
     span.setAttributes(attributes)
     if (status === 502) span.setStatus({ code: SpanStatusCode.ERROR })
-  } catch { /* Observing a result never changes the completed work or its response. */ }
+  } catch (error) {
+    // Log only the error name (never message, which may carry sensitive details); observing never changes the response.
+    console.warn('[cron:suggestions-reconcile] Failed to record outcome span attributes', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    })
+  }
 }
 
 export const GET = withRequestLog('/api/cron/suggestions-reconcile', cronJob('suggestions-reconcile', handleGET))

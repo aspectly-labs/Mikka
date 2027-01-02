@@ -6,6 +6,7 @@ import { listTaskFiles, readTaskFile, removeTaskFile, requireTaskFileDownload, s
 import { resolveTaskIdentifierAlias } from '@/lib/task-identity-store'
 import { loadWorkspaceContext, WorkspaceError } from '@/lib/workspace-access'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { readFormDataResult } from '@/lib/primitives/http-body'
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 const failure = (error: string, status: number) => Response.json({ error }, { status, headers })
@@ -65,8 +66,9 @@ async function attachments(request: Request, reference: string, session: ApiSess
         controller.enqueue(chunk)
       },
     }))
-    const data = await new Response(body, { headers: { 'content-type': request.headers.get('content-type')! } }).formData().catch(() => null)
+    const parsedForm = await readFormDataResult(new Response(body, { headers: { 'content-type': request.headers.get('content-type')! } }))
     if (received > limit) return failure('tooLarge', 413)
+    const data = parsedForm.ok ? parsedForm.value : null
     const file = data?.get('file')
     if (!(file instanceof File) || [...data!.keys()].length !== 1 || !file.size) return failure('invalid', 400)
     if (file.size > TASK_FILE_MAX_BYTES) return failure('tooLarge', 413)

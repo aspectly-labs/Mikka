@@ -15,7 +15,13 @@ async function liveWorkspace(issueId: string, viewerId: string) {
   try {
     const [{ documentLiveWorkspace }, { pool }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/db'), import('@/lib/workspace-db')])
     return await documentLiveWorkspace(pool, workspacePool, issueId, viewerId)
-  } catch { return null }
+  } catch (error) {
+    console.warn('[live] Pull request live workspace scope unavailable', {
+      issueId,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    })
+    return null
+  }
 }
 
 export const POST = defineRoute(

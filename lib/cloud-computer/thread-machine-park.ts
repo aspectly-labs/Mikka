@@ -176,16 +176,23 @@ async function lockMachineForPark(
 
 async function recordParkFailure(pool: Pool, runId: string, intent: ParkIntent, archiveAttemptId?: string) {
   const failures = Math.min(intent.failures + 1, 16), delay = lifecycleRetryDelayMs(failures)
-  const failed = await pool.query(`UPDATE thread_machines SET lifecycle=(CASE WHEN lifecycle->>'portableWorkspaceCaptureId'=$6
-    THEN lifecycle-'portableWorkspaceCaptureId'-'portableWorkspaceCaptureUntil' ELSE lifecycle END)
-    ||jsonb_build_object('phase','pause_failed','owner','run-recovery','failures',$4::int),
-    "lifecycleAt"=now()+$5::double precision*interval '1 millisecond'
-    WHERE "runId"=$1 AND "sandboxId"=$2 AND epoch=$3 AND state NOT IN ('ended','paused')
-      AND ($6::text IS NULL OR lifecycle->>'portableWorkspaceCaptureId' IS NULL OR lifecycle->>'portableWorkspaceCaptureId'=$6)
-    RETURNING "issueId","computeSeconds"`, [runId, intent.sandboxId, intent.epoch, failures, delay, archiveAttemptId ?? null])
-    // boundary-fallback: committed pause intent remains due if DB is temporarily unavailable
-    .catch(() => undefined)
-  if (failed?.rowCount) logThreadLifecycle({ runId, issueId: failed.rows[0].issueId, ...intent }, { phase: 'pause_failed', reason: 'operation_failed', provider: 'unavailable', deadline: Date.now() + delay, computeSeconds: failed.rows[0].computeSeconds })
+  try {
+    const failed = await pool.query(`UPDATE thread_machines SET lifecycle=(CASE WHEN lifecycle->>'portableWorkspaceCaptureId'=$6
+      THEN lifecycle-'portableWorkspaceCaptureId'-'portableWorkspaceCaptureUntil' ELSE lifecycle END)
+      ||jsonb_build_object('phase','pause_failed','owner','run-recovery','failures',$4::int),
+      "lifecycleAt"=now()+$5::double precision*interval '1 millisecond'
+      WHERE "runId"=$1 AND "sandboxId"=$2 AND epoch=$3 AND state NOT IN ('ended','paused')
+        AND ($6::text IS NULL OR lifecycle->>'portableWorkspaceCaptureId' IS NULL OR lifecycle->>'portableWorkspaceCaptureId'=$6)
+      RETURNING "issueId","computeSeconds"`, [runId, intent.sandboxId, intent.epoch, failures, delay, archiveAttemptId ?? null])
+    if (failed.rowCount) logThreadLifecycle({ runId, issueId: failed.rows[0].issueId, ...intent }, { phase: 'pause_failed', reason: 'operation_failed', provider: 'unavailable', deadline: Date.now() + delay, computeSeconds: failed.rows[0].computeSeconds })
+  } catch (error) {
+    // Committed pause intent remains due in thread_machines if DB is temporarily unavailable.
+    console.warn('[cloud-computer] Failed to record park failure backoff', {
+      runId,
+      epoch: intent.epoch,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    })
+  }
   armDueTimerSoon('run-recovery')
 }
 

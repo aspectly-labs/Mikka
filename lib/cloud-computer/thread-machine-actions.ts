@@ -23,6 +23,7 @@ import { COMPUTE_SECONDS_SQL, releaseOwnedCloudflareTaskMachine, revokeDeviceTok
 import { releaseEndedThreadSnapshot } from './thread-machine-snapshots'
 import { cancelledBeforeLaunch, standaloneMachineSource, transferStandaloneMachine } from './thread-machine-handoff'
 import { isSafePointSettled, safePointSettledSql } from '../run-safe-point'
+import { bestEffortCleanup } from '@/lib/primitives/cleanup'
 
 export async function requestLifecycleStop(pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: ThreadLifecycleStopCause, claimId: string, now: number): Promise<boolean> {
   const { notifyDeviceWork, runControlChanged } = await import('@/lib/device-gateway-notify')
@@ -403,11 +404,13 @@ export async function finalizeEndedThreadMachine(
       if (filesystemSnapshotId) await releaseEndedThreadSnapshot(pool, actor, runId, filesystemSnapshotId)
     }
   } catch (error) {
-    // boundary-fallback: preserve primary retirement error if backoff write fails; committed retirement intent remains due
-    await pool.query(`UPDATE thread_machines SET "lifecycleAt"=now()+interval '30 seconds',
-      lifecycle=lifecycle||jsonb_build_object('phase','retire_failed','owner','run-recovery')
-      WHERE "runId"=$1 AND "sandboxId" IS NOT DISTINCT FROM $2::text AND epoch=$3 AND state='ended'`, [runId, sandboxId, epoch])
-      .catch(() => {})
+    await bestEffortCleanup(
+      'cloud-computer.retire.recordBackoff',
+      () => pool.query(`UPDATE thread_machines SET "lifecycleAt"=now()+interval '30 seconds',
+        lifecycle=lifecycle||jsonb_build_object('phase','retire_failed','owner','run-recovery')
+        WHERE "runId"=$1 AND "sandboxId" IS NOT DISTINCT FROM $2::text AND epoch=$3 AND state='ended'`, [runId, sandboxId, epoch]),
+      { runId, epoch },
+    )
     armDueTimerSoon('run-recovery')
     throw error
   }
