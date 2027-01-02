@@ -667,6 +667,12 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const leaving = await seedUser(pool, 'transfer-leaving')
     users.push(leaving)
     await pool.query(`INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,'member','active')`, [admin.workspaceId, leaving, `${leaving}@example.invalid`])
+    assert.deepEqual(await bots.listOwnerBots(leaving, admin.workspaceId), [])
+    const { saveEnvironment } = await import('../lib/project-resources/store')
+    const { createOwnedBot } = await import('../lib/bot-create')
+    const environment = await saveEnvironment(admin.id, { workspaceId: admin.workspaceId, name: 'Shared', configuration: {} })
+    await createOwnedBot({ ownerId: leaving, workspaceId: admin.workspaceId },
+      { name: 'Coordinator', shape: 'cercle', environmentId: environment.id }, { seed: true })
     const coordinator = await bots.coordinatorBot(leaving, admin.workspaceId)
     const helper = await seedBot(pool, admin.workspaceId, leaving, 'Helper')
     assert.equal(coordinator.workspaceId, admin.workspaceId, 'the team workspace holds their Coordinator there')

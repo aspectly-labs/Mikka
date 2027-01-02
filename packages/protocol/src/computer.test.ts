@@ -3,8 +3,10 @@ import { createBotSchema, viewerGrantSchema, viewerRequestSchema, computerEventS
 
 describe('computer wire contract', () => {
   it('rejects ownership injection when creating a Bot or requesting a viewer', () => {
-    expect(createBotSchema.parse({ name: ' Bot ' })).toEqual({ name: 'Bot' })
-    expect(createBotSchema.safeParse({ name: 'Bot', ownerId: 'other' }).success).toBe(false)
+    const environmentId = '33333333-3333-4333-8333-333333333333'
+    expect(createBotSchema.parse({ name: ' Bot ', environmentId })).toEqual({ name: 'Bot', environmentId })
+    expect(createBotSchema.safeParse({ name: 'Bot' }).success).toBe(false)
+    expect(createBotSchema.safeParse({ name: 'Bot', environmentId, ownerId: 'other' }).success).toBe(false)
     expect(viewerRequestSchema.safeParse({ mode: 'control', userId: 'other' }).success).toBe(false)
   })
   it('requires an encrypted WebSocket grant with an expiration', () => {

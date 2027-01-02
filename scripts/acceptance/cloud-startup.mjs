@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createFixtureBot } from './fixture-bot.mjs'
 import { matchesRunProfile, matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { observeEveSession } from './eve-session.mjs'
 /** #1505: real, normal-session repository dispatch. No provider tokens or DB access.
@@ -307,7 +308,7 @@ export async function restoreAcceptanceWorkspace(client, ownerId, workspaceId) {
   }
 }
 
-export async function acceptanceBot(client, botId, fixtureId, { issue = 1505, rememberCreated, mode } = {}) {
+export async function acceptanceBot(client, botId, fixtureId, { issue = 1505, rememberCreated, mode, workspaceId, rememberEnvironment } = {}) {
   assert([1505, 1593].includes(issue), 'fixture_scope_invalid')
   let created = false
   const canaryName = `测试${issue} cloud-run-canary`
@@ -320,7 +321,7 @@ export async function acceptanceBot(client, botId, fixtureId, { issue = 1505, re
     if (matches.length) assert(UUID.test(botId ?? ''), 'bot_invalid')
   }
   if (!botId) {
-    const value = await client.rpc('bots.createBot', [{ name: mode === 'canary' ? canaryName : `测试${issue} ${fixtureId.slice(0, 8)}`, color: 'gris', shape: 'cercle', model: null, repository: null }])
+    const value = await createFixtureBot(client.rpc, workspaceId, { name: mode === 'canary' ? canaryName : `测试${issue} ${fixtureId.slice(0, 8)}`, color: 'gris', shape: 'cercle', model: null }, rememberEnvironment)
     assert(UUID.test(value.id ?? ''), 'bot_create_failed')
     botId = value.id; created = true
     rememberCreated?.(botId)
@@ -1214,7 +1215,8 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
       }
     }
     report.phase = 'bot_create'
-    const fixture = await acceptanceBot(client, botId, fixtureId, { mode: options.mode })
+    const fixture = await acceptanceBot(client, botId, fixtureId, { mode: options.mode, workspaceId: scope.workspaceId,
+      rememberEnvironment: id => { report.createdEnvironmentId = id } })
     botId = fixture.botId
     if (fixture.created) await onFixture?.({ kind: 'bot', id: botId })
     if (fixture.created) report.createdBotId = botId
