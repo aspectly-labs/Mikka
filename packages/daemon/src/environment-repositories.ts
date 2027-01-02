@@ -5,7 +5,8 @@ import { execa } from 'execa'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { assertBranchName } from './agents/publish'
 import { preparedTokenEnvironment } from './agents/github-runtime'
-import { FETCH_GIT, FETCH_TIMEOUT_MS } from './worktrees'
+import { EmptyRepositoryError, type RepositoryCache } from './repositories'
+import { FETCH_GIT, FETCH_TIMEOUT_MS, type WorktreeManager } from './worktrees'
 import type { RunAssignment } from './server-link'
 
 type StartupRepository = NonNullable<NonNullable<RunAssignment['projectEnvironment']>['startupRepositories']>[number]
@@ -30,6 +31,37 @@ async function checkoutStopped(pid: number | undefined) {
   return false
 }
 
+export function startupRepository(key: string) {
+  const prefix = 'v2/github.com/'
+  const repo = normalizeRepository(key.slice(prefix.length))
+  if (!key.startsWith(prefix) || repo.key !== key) throw new Error('Invalid environment repository')
+  const [owner, name] = key.slice(prefix.length).split('/')
+  return { remoteUrl: repo.remoteUrl, owner: owner!, name: name! }
+}
+
+/** Partial preparation is resumable. Never clean a thread's existing files on failure. */
+export async function prepareThreadRepositories(worktrees: WorktreeManager, cache: RepositoryCache,
+  threadId: string, repositories: StartupRepository[], readToken: (key: string) => Promise<string>,
+  signal: AbortSignal, requireExisting: boolean) {
+  for (const { key, baseBranch } of repositories) {
+    signal.throwIfAborted()
+    const { remoteUrl } = startupRepository(key)
+    if (baseBranch) await assertBranchName(baseBranch, signal)
+    const token = await readToken(key)
+    signal.throwIfAborted()
+    try {
+      await cache.prepare(remoteUrl, signal, preparedTokenEnvironment(token))
+    } catch (error) {
+      // error-cause: a Git transport error can carry credential diagnostics.
+      if (!(error instanceof EmptyRepositoryError)) throw new Error('Environment repository checkout failed')
+      signal.throwIfAborted()
+      await cache.localEmptyBase(remoteUrl)
+    }
+    const base = await cache.baseRef(remoteUrl, baseBranch ?? undefined)
+    await worktrees.prepareThreadWorktree(threadId, remoteUrl, cache.pathFor(remoteUrl), base, requireExisting, signal)
+  }
+}
+
 /** Only this invocation owns the new directory. Never reuse credential or Git configuration from a previous checkout. */
 export async function checkoutEnvironmentRepositories(root: string, repositories: StartupRepository[],
   readToken: (key: string) => Promise<string>, signal: AbortSignal) {
@@ -39,19 +71,16 @@ export async function checkoutEnvironmentRepositories(root: string, repositories
   try {
     for (const { key, baseBranch } of repositories) {
       signal.throwIfAborted()
-      const prefix = 'v2/github.com/'
-      const repo = normalizeRepository(key.slice(prefix.length))
-      if (!key.startsWith(prefix) || repo.key !== key) throw new Error('Invalid environment repository')
+      const { remoteUrl, owner, name } = startupRepository(key)
       if (baseBranch) await assertBranchName(baseBranch, signal)
-      const [owner, name] = key.slice(prefix.length).split('/')
-      const ownerDirectory = join(root, owner!)
+      const ownerDirectory = join(root, owner)
       await mkdir(ownerDirectory, { recursive: true, mode: 0o700 })
       signal.throwIfAborted()
       const token = await readToken(key)
       signal.throwIfAborted()
       try {
         const checkout = execa('git', [...FETCH_GIT, '-c', 'protocol.file.allow=never', 'clone', '--depth=1', '--no-tags',
-          '--no-recurse-submodules', ...(baseBranch ? ['--branch', baseBranch] : []), '--', repo.remoteUrl, join(ownerDirectory, name!)],
+          '--no-recurse-submodules', ...(baseBranch ? ['--branch', baseBranch] : []), '--', remoteUrl, join(ownerDirectory, name)],
         { env: preparedTokenEnvironment(token), stdin: 'ignore', cancelSignal: signal, killDescendants: true, timeout: FETCH_TIMEOUT_MS })
         try { await checkout }
         finally { stopped = await checkoutStopped(checkout.pid) }

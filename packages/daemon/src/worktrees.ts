@@ -1,16 +1,8 @@
 import { withTaskEnv } from '@mikka/protocol/task-env'
-// One `git worktree` per run under the daemon's data dir (R4, R11, R12).
+// Tasks own run worktrees. Standalone threads retain one worktree per repository.
 // Local callers pass daemon-owned clone caches, never user checkouts.
 import {
-  appendFileSync,
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  realpathSync,
-  readFileSync,
-  rmSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, rmSync,
 } from "node:fs"
 import { lstat, readdir, rm } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -22,6 +14,7 @@ import { assertBranchName, worktreeGitDir } from "./agents/publish"
 import { buildChildEnv } from "./env"
 import { assertSafeId } from "./ids"
 import type { SetupRecipe } from "./server-link"
+import { excludeVerifyArtifacts, prepareScopedThreadWorktree, resolveThreadRoot, resolveThreadWorktree } from './thread-worktrees'
 import { recordTaskArchiveBase, restoreTaskArchive } from '@mikka/protocol/node-task-workspace-archive'
 
 /** Repo-root file listing gitignored local files to copy into fresh worktrees (Claude Code / Orca convention). */
@@ -214,6 +207,16 @@ export class WorktreeManager {
       throw new Error(`worktree path escapes ${root}: ${runId}`)
     }
     return path
+  }
+
+  threadRoot(threadId: string) { return resolveThreadRoot(this.root, threadId) }
+
+  threadWorktree(threadId: string, remoteUrl?: string) { return resolveThreadWorktree(this.root, threadId, remoteUrl) }
+
+  prepareThreadWorktree(threadId: string, remoteUrl: string | undefined, repoPath: string,
+    baseRef: string, requireExisting: boolean, signal: AbortSignal,
+    primary?: { ownedRunIds: string[]; publishRunId?: string }) {
+    return prepareScopedThreadWorktree(this.root, excludeVerifyArtifacts, threadId, remoteUrl, repoPath, baseRef, requireExisting, signal, primary)
   }
 
   async portableWorktreeBase(repoPath: string, authorizedBase: string, headSha: string) {
@@ -587,7 +590,7 @@ export class WorktreeManager {
   /** Run ids of worktrees on disk. */
   list(): string[] {
     try {
-      return readdirSync(this.root)
+      return readdirSync(this.root).filter(name => name !== '.threads')
     } catch {
       return []
     }
@@ -635,20 +638,6 @@ export class WorktreeManager {
     }
     return removed
   }
-}
-
-/** Daemon-owned clone metadata applies to every worktree, including resumed runs. */
-async function excludeVerifyArtifacts(repoPath: string): Promise<void> {
-  await withRepoConfig(repoPath, async () => {
-    const common = (await simpleGit(repoPath).raw(['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim()
-    const info = join(common, 'info')
-    mkdirSync(info, { recursive: true })
-    const file = join(info, 'exclude')
-    if (existsSync(file) && !lstatSync(file).isFile()) throw new Error('Invalid repository exclude file')
-    const existing = existsSync(file) ? readFileSync(file, 'utf8') : ''
-    const missing = ['/.verify/', '/.mikka-repositories-*/'].filter(pattern => !existing.split(/\r?\n/).includes(pattern))
-    if (missing.length) appendFileSync(file, '\n' + missing.join('\n') + '\n')
-  })
 }
 
 async function du(path: string): Promise<number> {

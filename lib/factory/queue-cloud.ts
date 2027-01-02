@@ -27,6 +27,6 @@ export async function queueFactoryCloudRun(pool: Parameters<typeof queueCloudRun
       readOnly: context.stage === 'spec' || Boolean(input.readOnly) || Boolean(context.readOnly),
       allowGitHubWrite: input.allowGitHubWrite === false ? false : context.allowGitHubWrite,
       factoryExecution: context.factoryExecution,
-      sourceEventId: context.sourceEventId, idempotencyKey: `factory:${context.attemptId}` }, tx, context),
+      sourceEventId: context.sourceEventId, idempotencyKey: `factory:${context.attemptId}` }, tx, { ...context, threadRepositories: existing?.threadRepositories }),
   }, existing)
 }

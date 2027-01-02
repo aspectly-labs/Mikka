@@ -1,4 +1,5 @@
 import 'server-only'
+import { frozenThreadRepositories } from '../project-resources/startup-repositories'
 import { sql } from 'drizzle-orm'
 import type { Pool, PoolClient } from 'pg'
 import { queueFactoryRun } from '@/lib/agent-runs'
@@ -165,7 +166,7 @@ export function automaticFactoryDispatch(pool: Pool) {
           ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
           ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
       }
-      const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, { ...context, repositoryThread }, undefined, { ...selection, origin, originRef, threadRunId: previousRunId, pinnedDeviceId: deviceId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly) }),
+      const dispatch = createFactoryDispatch(pool, store, (client, userId, input, botId, context) => queueFactoryRun(client, userId, input, botId, { ...context, repositoryThread, threadRepositories: frozenThreadRepositories(source.agentDefinition?.projectExecution) }, undefined, { ...selection, origin, originRef, threadRunId: previousRunId, pinnedDeviceId: deviceId, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly) }),
         checkStart ? { ...defaultFactoryDispatchAdapters, configure: { ...defaultFactoryDispatchAdapters.configure,
           review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart.selection.policyCeiling),
         } } : { ...defaultFactoryDispatchAdapters, previousRunId })
@@ -205,7 +206,7 @@ export function automaticFactoryDispatch(pool: Pool) {
       withoutBot: task.botId === null, threadRunId: previousRunId, retry, readOnly: check || (previousRunId !== undefined && source.agentDefinition?.readOnly), idempotencyKey: `factory:${context.attemptId}`,
       sourceEventId: context.sourceEventId,
       origin, originRef,
-    }, client, { ...context, repositoryThread }), { ...defaultFactoryDispatchAdapters, previousRunId, configure: {
+    }, client, { ...context, repositoryThread, threadRepositories: frozenThreadRepositories(source.agentDefinition?.projectExecution) }), { ...defaultFactoryDispatchAdapters, previousRunId, configure: {
       ...defaultFactoryDispatchAdapters.configure,
       review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
     } })

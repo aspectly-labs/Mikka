@@ -68,9 +68,9 @@ test('accepted work stays immutable when its owner sends a new instruction', {sk
       t.id AS "taskId",t."attemptId",t."sourceEventId",t."candidateId",t.revision,t.stage,t.status,t.route,e.payload
     FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id JOIN factory_tasks t ON t.id=a."taskId"
     JOIN coordinator_events e ON t."sourceEventId"=e.id WHERE r.id=$1`,[runId])).rows[0]
-  async function start() {
+  async function start(repositoryKeys?: string[]) {
     const message='Implement email sign-in'
-    const {threadId}=await startFactoryThread(owner,{...identity,requestId:randomUUID(),botId,environmentId,repositoryKey,foremanModel,
+    const {threadId}=await startFactoryThread(owner,{...identity,requestId:randomUUID(),botId,environmentId,repositoryKey,repositoryKeys,foremanModel,
       message,delivery:'pull_request'})
     const turn=await finish(threadId,'execution',message)
     assert.equal(turn.outcome,'execution',JSON.stringify(turn))
@@ -209,7 +209,11 @@ test('accepted work stays immutable when its owner sends a new instruction', {sk
   })
 
   await t.test('a revision before acceptance stays on its original task and run chain',async()=>{
-    const original=await start()
+    const excluded = 'v2/github.com/example/excluded'
+    await pool.query('UPDATE workspace_environments SET configuration=$2,repositories=$3 WHERE id=$1', [environmentId,
+      { repositoryKeys: [excluded] }, JSON.stringify([{ key: excluded, primary: true }, { key: repositoryKey, clone: 'demand' }])])
+    const original=await start([repositoryKey])
+    assert.deepEqual(original.run.worker.projectExecution.environment.repositoryKeys, [repositoryKey])
     await handoff(original.run,'pending')
     const text='Fix the sign-in error message'
     await replyFactoryThread(owner,{...identity,foremanModel,text,threadId:original.threadId,
@@ -221,5 +225,6 @@ test('accepted work stays immutable when its owner sends a new instruction', {sk
     assert.equal(next.issueId,original.run.issueId)
     assert.equal(next.taskId,original.run.taskId)
     assert.equal(next.continuesRunId,original.run.id)
+    assert.deepEqual(next.worker.projectExecution, original.run.worker.projectExecution)
   })
 })

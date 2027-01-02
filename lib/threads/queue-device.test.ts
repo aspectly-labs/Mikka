@@ -120,3 +120,19 @@ test('missing thread, overlapping run, foreign device or workspace, and reposito
   await assert.rejects(admission({ ...request, repositoryKey: 'v2/github.com/example/app' }, [[[threadId]], [], source]), /threadCannotContinue/)
   await assert.rejects(admission(request, [[[threadId]], [], source, [[repoId, null, '/another/checkout', null]]]), /projectRepositoryDenied/)
 })
+
+test('a frozen multi-repository thread without a primary never picks the first configured checkout', async () => {
+  const repositories = ['app', 'api'].map(name => ({ key: 'v2/github.com/example/' + name, baseBranch: null }))
+  assert.deepEqual(await admission({ ...input, repositories }, [[[threadId]], [], [], [[repoId, null, null, null]]]),
+    { id: repoId, repositoryKey: null, baseBranch: null })
+})
+
+test('new thread repository keys are canonical, unique and cover the explicit target', async () => {
+  const { factoryThreadStart } = await import('./foreman-input')
+  const start = { expectedOwnerId: 'owner', expectedWorkspaceId: workspaceId, botId, environmentId, requestId: randomUUID(), message: 'test' }
+  const app = 'v2/github.com/example/app', api = 'v2/github.com/example/api'
+  assert.deepEqual(factoryThreadStart.parse({ ...start, repositoryKeys: [app.toUpperCase(), api] }).repositoryKeys, [app, api])
+  for (const extra of [{ repositoryKeys: [] }, { repositoryKeys: [app, app.toUpperCase()] }, { repositoryKeys: [api], repositoryKey: app },
+    { repositoryKeys: [app], surface: 'bot' }, { repositories: [{ key: app, baseBranch: 'main' }] }])
+    assert.equal(factoryThreadStart.safeParse({ ...start, ...extra }).success, false)
+})
