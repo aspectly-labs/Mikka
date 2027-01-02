@@ -195,7 +195,7 @@ function createThreadSseStream(options: {
 }
 
 /**
- * Event-driven multi-instance SSE stream for `mikka thread <id> --follow` (zero DB polling).
+ * Event-driven multi-instance SSE stream for `/api/v1/threads/[runId]/stream` clients (zero DB polling).
  * Subscribes and awaits PG `LISTEN` readiness BEFORE reading the initial snapshot to eliminate
  * missed-event races, masks split secrets via `maskStreamStep`, drains >400-chunk bursts cleanly,
  * tracks monotonic `run_chunks.seq` and `(createdAt, id)` message cursors, and fails closed if `LISTEN` drops.

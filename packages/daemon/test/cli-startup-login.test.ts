@@ -379,3 +379,17 @@ it('does not report success when a live holder never opens its RPC socket', asyn
   expect(existsSync(daemonPaths(root).device)).toBe(false)
   expect(existsSync(daemonPaths(root).deviceStatus)).toBe(false)
 }, 10_000)
+
+it('rejects retired thread CLI commands and omits them from CLI usage', async () => {
+  const helpOut: string[] = []
+  expect(await runCli(['--help'], { out: line => helpOut.push(line), err: () => {} })).toBe(0)
+  const helpText = helpOut.join('\n')
+  expect(helpText).toContain('mikka daemon')
+  expect(helpText).not.toMatch(/mikka (?:threads|thread|send)\b/)
+
+  for (const argv of [['threads'], ['thread', '11111111-1111-4111-8111-111111111111'], ['send', '11111111-1111-4111-8111-111111111111', 'hello']]) {
+    const out: string[] = []
+    expect(await runCli(argv, { out: line => out.push(line), err: () => {} })).toBe(2)
+    expect(out.join('\n')).toContain('Usage:')
+  }
+})
