@@ -31,6 +31,7 @@ const JSON_QUERY_KEYS = new Set(['transport'])
 const init = z.object({
   operation: z.literal('init'),
   scope: chatFileScopeSchema,
+  foremanDraft: z.strictObject({ id: z.uuid(), threadId: z.uuid().optional() }).optional(),
   name: z.string().max(255),
   size: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   mediaType: z.string().max(100),

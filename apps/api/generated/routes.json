@@ -437,7 +437,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "9f159a7642e85a231ecf37d91e521d06f6549eeac0d146c65955828a1b9fbd9c"
+      "sourceHash": "deee3183b60c389544b3ec23c0efbfe9b9905212cc472397e35c5674c41ee4a7"
     },
     {
       "path": "/mikka/api/chat/attachments/[id]",
@@ -447,7 +447,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "24b626491be8154ed52b9e2d376427a551e08a3838d878f0486ed8fc60ab7bfd"
+      "sourceHash": "2135f298f7fae310058509898480bbbd54800b0e374dab9eabacca5933771c9b"
     },
     {
       "path": "/mikka/api/chat/dictation",
@@ -3891,7 +3891,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "57d334814eccab838a22c4375a5fb55270e40ea5824fa2167fcfe14338a81feb"
+      "sourceHash": "d1619da6acfdf49765a192fcd420d87a07dfe1d7008b71de81962188fef0e338"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",
