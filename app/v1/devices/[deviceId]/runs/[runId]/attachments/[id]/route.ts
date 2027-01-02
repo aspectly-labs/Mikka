@@ -5,7 +5,7 @@ import { pool } from '@/lib/db'
 import { bufferedDeviceTransfer, withDeviceRoute } from '@/lib/device-route'
 import { admitsRunDeviceTokenSql, authenticateDevice } from '@/lib/device-link'
 import { chatAttachmentStorageEtag } from '@/lib/chat-attachments/storage-version'
-import { referencesRunFile } from '@/lib/chat-attachments/run-reference'
+import { foremanThreadsSql, referencesChatFile, referencesRunFile } from '@/lib/chat-attachments/run-reference'
 import { isDeviceAuthorityError } from '@/lib/db/device-scope'
 import { authorizeBlueprintWorker } from '@/lib/factory/blueprint-authority'
 import { readFactoryInput } from '@/lib/factory/worker-input'
@@ -34,10 +34,10 @@ async function handleGET(
     return Response.json({ error: 'Unavailable' }, { status: 404, headers })
   const { deviceId, runId, id } = parsed.data
   const run = (
-    await pool.query<{ prompt: string; inputDigest: string | null; messages: string[]; name: string; fileRunId: string | null }>(
+    await pool.query<{ prompt: string; inputDigest: string | null; messages: string[]; name: string; fileRunId: string | null; delegated: string[] | null }>(
       `SELECT CASE WHEN r."promptTaskLength" IS NULL THEN r.prompt
         ELSE substring(r.prompt FROM coalesce(r."promptTaskStart",0)+1 FOR r."promptTaskLength") END AS prompt,
-        r."agentDefinition"->>'inputDigest' AS "inputDigest", f.name, f."runId" AS "fileRunId",
+        r."agentDefinition"->>'inputDigest' AS "inputDigest", f.name, f."runId" AS "fileRunId", foreman.messages AS delegated,
         ARRAY(SELECT m.text FROM run_messages m
           WHERE m."runId"=r.id AND m."userId"=r."userId" AND m.origin='owner' AND m.failure IS NULL
             AND position(f.id::text in lower(m.text))>0
@@ -49,7 +49,9 @@ async function handleGET(
     JOIN devices d ON d.id=r."deviceId"
     JOIN chat_attachments f ON f.id=$5::uuid AND f."userId"=r."userId" AND f."usedAt" IS NOT NULL
       AND (f."runId" IS NOT NULL OR f."botId"=r."botId")
+    LEFT JOIN ${foremanThreadsSql} ON foreman.thread_id=f."foremanThreadId"
     WHERE r.id=$1 AND r."userId"=$2 AND r."deviceId"=$3 AND d."ownerId"=$2 AND d.enabled=true AND d."removedAt" IS NULL
+      AND (f."foremanDraftId" IS NULL OR (f."workspaceId"=r."workspaceId" AND foreman.thread_id IS NOT NULL))
       AND ${admitsRunDeviceTokenSql('r', '$4')} AND r.status IN ('preparing','running','waiting_input','paused')`,
       [runId, actor.userId, deviceId, actor.tokenId, id.toLowerCase()],
     )
@@ -59,6 +61,7 @@ async function handleGET(
     const workspace = await authorizeFileScope(actor.userId, { kind: 'thread', id: runId })
     if (actor.scopeWorkspaceId && actor.scopeWorkspaceId !== workspace) throw Error('scope')
     const fileRef = { id, name: run.name }
+    if (run.delegated && !run.delegated.some(text => referencesChatFile(fileRef, text))) throw Error('scope')
     let sourceRunId: string | undefined
     if (run.fileRunId && run.fileRunId !== runId) {
       const chain = await readThreadRunIds(pool, actor.userId, runId)

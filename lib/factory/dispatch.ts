@@ -21,6 +21,7 @@ import { factoryDispatchSchema, type FactoryDispatchInput } from './dispatch-sch
 export { factoryBinding, factoryDispatchSchema, type FactoryDispatchInput };
 export type QueueFactoryRun = (tx: PoolClient, userId: string, input: DispatchInput, sourceRunId?: string) => Promise<DispatchResult>;
 export type FactoryQueueContext = {
+  threadRepositories?: import('../project-resources/contracts').ThreadRepository[]
   sourceEventId: string
   attemptId: string
   stage?: FactoryStage

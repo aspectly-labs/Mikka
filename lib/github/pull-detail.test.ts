@@ -69,11 +69,27 @@ test("one PR reads its summary, its current head's checks and its reviews, with 
   assert.deepEqual(variables, { owner: "Owner", name: "Repo", number: 7 });
   assert.equal(detail.url, "https://github.com/Owner/Repo/pull/7");
   assert.equal(detail.headSha, sha);
+  assert.equal(detail.baseSha, undefined);
   assert.equal(detail.head, "fix");
   assert.deepEqual(detail.checkRuns.map((check) => [check.name, check.state]), [["unit", "failure"], ["lint", "pending"], ["deploy", "success"]]);
   assert.equal(detail.moreChecks, true);
   assert.deepEqual(detail.reviews, [{ author: "alex", state: "APPROVED", submittedAt: "2026-11-18T00:00:00Z" }]);
   assert.ok(!JSON.stringify(detail).includes("test-private-token"));
+});
+
+test("exposes optional baseSha from baseRefOid and rejects malformed baseRefOid values", async () => {
+  const baseSha = "b".repeat(40);
+  body = () => response({ ...pull(), baseRefOid: baseSha });
+  const detail = await read();
+  assert.ok(lastQuery.includes("baseRefOid"));
+  assert.equal(detail.baseSha, baseSha);
+
+  body = () => response({ ...pull(), baseRefOid: null });
+  const nullBase = await read();
+  assert.equal(nullBase.baseSha, null);
+
+  body = () => response({ ...pull(), baseRefOid: "not-a-sha" });
+  await assert.rejects(read(), { message: "githubUnavailable" });
 });
 
 test("checks of an older head are not reported as this head's", async () => {

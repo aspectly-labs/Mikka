@@ -32,7 +32,7 @@ export async function beginAgentExecution(userId: string, botId: string, executi
   const selectModel = () => freezeBotModel(scope, { service: () => subscriptionRuntime(), workspace: authorizeSubscriptionWorkspace })
   return refusalIsFinal(agentKitStore.beginExecution(
     scope, executionKey, formatBotInstructions(COORDINATOR_INSTRUCTIONS, bot), frozenRuntime ?? selectModel,
-    agentKitDefaults(), client => personalPlugins.snapshotForBot(userId, scope.botId, scope.workspaceId, client)))
+    agentKitDefaults(), client => personalPlugins.snapshot(userId, client, scope.workspaceId)))
 }
 /** Durable model selection also applies when versioned definitions are disabled. */
 export async function botRuntime(userId:string,botId:string|null,expectedModelId?:string|null) {

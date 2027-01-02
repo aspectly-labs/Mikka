@@ -196,10 +196,10 @@ export async function tokenActsAsDevice(caller: Pick<DeviceCaller, 'userId' | 't
  * statement also returns the oldest pending device command outside that list:
  * only its id and kind, which the report hands over too.
  */
-export async function deviceMayHaveWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; goalTokenId?: string; inputTokenId?: string; queued?: boolean; skipDeviceCommands?: readonly string[] } = {}): Promise<{ work: boolean; foreman: boolean; deviceCommand: { id: string; kind: DeviceCommandKind } | null }> {
+export async function deviceMayHaveWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; goalTokenId?: string; inputTokenId?: string; queued?: boolean; threadWorktrees?: boolean; skipDeviceCommands?: readonly string[] } = {}): Promise<{ work: boolean; foreman: boolean; threadCheckout: boolean; deviceCommand: { id: string; kind: DeviceCommandKind } | null }> {
   const uuid = (id: string) => z.uuid().safeParse(id).success
   const { readUnderDeviceAuthority } = await import('@/lib/db')
-  const [work, deviceCommand, foreman] = await readUnderDeviceAuthority<[boolean, { id: string; kind: DeviceCommandKind } | null, boolean]>(`json_build_array(EXISTS (SELECT 1 FROM agent_runs r WHERE r."deviceId"=$1 AND NOT (r.id = ANY($3::uuid[]))
+  const [work, deviceCommand, foreman, threadCheckout] = await readUnderDeviceAuthority<[boolean, { id: string; kind: DeviceCommandKind } | null, boolean, boolean]>(`json_build_array(EXISTS (SELECT 1 FROM agent_runs r WHERE r."deviceId"=$1 AND NOT (r.id = ANY($3::uuid[]))
     AND (r.status = ANY($2::text[]) OR ${takenBackSql('r')})
     AND (r.status <> 'queued' OR r."deletedAt" IS NULL)
     AND (r."stopRequestedAt" IS NOT NULL OR ${takenBackSql('r')} OR ($4 AND r.status='queued' AND r."deletedAt" IS NULL)
@@ -215,11 +215,12 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
     EXISTS (SELECT 1 FROM device_foremen f
       JOIN device_token_devices d ON d."tokenId"=f.token_id AND d."deviceId"=f.device_id AND d."userId"=f.owner_id
       JOIN factory_thread_turns t ON t.execution_device_id=f.device_id AND t.execution_token_id=f.token_id AND t.outcome IS NULL
-      WHERE f.device_id=$1 AND f.token_id=$10))`,
+      WHERE f.device_id=$1 AND f.token_id=$10),
+    ${options.threadWorktrees ? `EXISTS (SELECT 1 FROM thread_checkout_attempts c WHERE c.device_id=$1 AND c.state='pending')` : 'false'})`,
   [deviceId, [...UNFINISHED_RUN_STATUSES], skip.filter(uuid), Boolean(options.queued), Boolean(options.mailboxNotices), Boolean(options.skipDeviceCommands),
     (options.skipDeviceCommands ?? []).filter(uuid), Boolean(options.activeTurnSteer), Boolean(options.runControlCommands),
     options.inputTokenId ?? null, ...(options.goalTokenId ? [options.goalTokenId] : [])])
-  return { work, deviceCommand, foreman }
+  return { work, deviceCommand, foreman, threadCheckout }
 }
 
 /**

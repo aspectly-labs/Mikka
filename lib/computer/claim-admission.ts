@@ -14,7 +14,7 @@ import { localExecutionHarnesses } from '@/lib/device-agents'
 import {
   runModelCredentialSchema, type RunModelCredential, SESSION_LEASE_MS,
   STANDALONE_THREAD_HEADER, MIN_DAEMON_VERSION, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER,
-  ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER,
+  THREAD_WORKTREES_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER,
   RUN_CREDENTIALS_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER,
 } from '@mikka/protocol/device'
 import { codexGoalBindingSchema } from '@mikka/protocol/run'
@@ -297,6 +297,8 @@ async function admitProjectRun(ctx: QueuedClaim) {
   const { issueId, agentDefinition: definition } = run
   if (projectEnvironment && request.headers.get(PROJECT_ENVIRONMENT_HEADER) !== '1')
     return conflict('Device update required for the selected environment.', 'projectEnvironmentUnavailable')
+  if (projectEnvironment?.threadScoped && (!run.threadId || request.headers.get(THREAD_WORKTREES_HEADER) !== '1'))
+    return conflict('Device update required for thread worktrees.', 'projectEnvironmentUnavailable')
   const continuation = await readClaimContinuation(ctx)
   if (continuation.error !== undefined) return RouteResponse.json(continuation, { status: 409 })
   const { earlier, freshEnvironmentCheckout, resumeSessionId } = continuation
@@ -365,7 +367,7 @@ async function admitProjectRun(ctx: QueuedClaim) {
   let servers: TaskMcpServer[] = [], mcpAuthority: McpAuthority | undefined
   if (definition?.customMcp && ['claude_code', 'codex', 'cursor'].includes(harness)) {
     try {
-      const assignment = await (await import('@/lib/plugins/runtime')).personalPlugins.nativeMcpAssignment(caller.userId, definition.customMcp, projectEnvironment?.id ?? null)
+      const assignment = await (await import('@/lib/plugins/runtime')).personalPlugins.nativeMcpAssignment(caller.userId, definition.customMcp)
       servers = taskMcpForDaemon(assignment.servers, ctx.mcpToolFilters)
       if (servers.length !== assignment.servers.length)
         return daemonUpgradeError('Upgrade the Mikka daemon before using MCP tool filters.', { fail: ctx })

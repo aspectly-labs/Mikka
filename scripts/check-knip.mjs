@@ -1,6 +1,6 @@
-// Shrink-only Knip dead-code / unused-export / unused-dependency gate for Mikka.
+// Knip dead-code / unused-export / unused-dependency gate for Mikka.
 // Runs BOTH:
-//   1. Standard `knip` (`files,dependencies,devDependencies,exports,types`) against `scripts/knip-baseline.json`
+//   1. Standard `knip` (`files,dependencies,devDependencies,exports,types`) at strict zero (baseline retired)
 //   2. Production `knip --production` (`files,dependencies,exports,types`) against `scripts/knip-production-baseline.json`
 //      to block test-only orphan modules/exports that have zero production callers.
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -187,6 +187,22 @@ function checkGate(root, { label, baselineRelPath, actualKeys, strictRatchet = f
   return true
 }
 
+function checkStrictZeroGate(root, { label, retiredBaselineRelPath, actualKeys }) {
+  if (existsSync(resolve(root, retiredBaselineRelPath))) {
+    console.error(`${label}: retired baseline ${retiredBaselineRelPath} must remain deleted (strict zero)`)
+    return false
+  }
+  if (actualKeys.length > 0) {
+    console.error(`${label}: found ${actualKeys.length} finding(s) (strict zero):`)
+    for (const key of actualKeys.slice(0, 50)) console.error(`  + ${key}`)
+    if (actualKeys.length > 50) console.error(`  ... and ${actualKeys.length - 50} more`)
+    console.error('Wire, configure dynamic runtime dependencies in knip.json, or delete the dead code.')
+    return false
+  }
+  console.log(`${label}: pass (strict zero, 0 findings)`)
+  return true
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = process.cwd()
   const { writeMode, strictRatchet, baseRef } = parseCheckKnipArgs(process.argv.slice(2))
@@ -194,25 +210,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const productionKeys = extractKnipKeys(runKnipReport(root, { production: true }))
 
   if (writeMode) {
-    writeBaselineFile(
-      root,
-      KNIP_BASELINE_PATH,
-      'Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.',
-      standardKeys,
-    )
-    writeBaselineFile(
-      root,
-      KNIP_PRODUCTION_BASELINE_PATH,
-      'Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.',
-      productionKeys,
-    )
-  } else {
-    const okStandard = checkGate(root, {
+    if (!checkStrictZeroGate(root, {
       label: 'knip',
-      baselineRelPath: KNIP_BASELINE_PATH,
+      retiredBaselineRelPath: KNIP_BASELINE_PATH,
       actualKeys: standardKeys,
-      strictRatchet,
-      baseRef,
+    })) {
+      process.exitCode = 1
+    } else {
+      writeBaselineFile(
+        root,
+        KNIP_PRODUCTION_BASELINE_PATH,
+        'Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.',
+        productionKeys,
+      )
+    }
+  } else {
+    const okStandard = checkStrictZeroGate(root, {
+      label: 'knip',
+      retiredBaselineRelPath: KNIP_BASELINE_PATH,
+      actualKeys: standardKeys,
     })
     const okProduction = checkGate(root, {
       label: 'knip --production',

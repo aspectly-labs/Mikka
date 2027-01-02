@@ -18,7 +18,7 @@ if (url) {
 }
 else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("list: candidate sha and completed activation of the current candidate only", { skip: !url, timeout: 180000 }, async () => {
+test("list: candidate sha and completed activation of the current candidate only", { skip: !url }, async () => {
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `fac_list_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');

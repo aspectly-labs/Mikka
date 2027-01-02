@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg'
 import { ActionFailureError } from '@/lib/action-error'
 import { standaloneRunBound } from '@/lib/tenant-data/thread-bindings'
 import type { agentRuns } from '@/lib/db/schema'
+import { frozenThreadRepositories } from './startup-repositories'
 import type { ProjectExecutionSnapshot } from './contracts'
 import { assertFrozenProjectExecution, requireProjectResourceLease, withProjectExecution, withProjectResourceLease, type ProjectExecutionInput } from './store'
 
@@ -30,7 +31,7 @@ export async function withRunProjectExecution<T>(input: ProjectExecutionInput, f
   // Factory checks execute an independently verified candidate SHA in
   // Run.baseBranch. The resource snapshot still names the Project checkout
   // target; current Project bindings may override and revoke that target.
-  return withProjectExecution({ ...input, botId: frozen?.environment ? input.botId : undefined, baseBranch: frozen ? frozen.baseBranch : input.baseBranch,
+  return withProjectExecution({ ...input, threadRepositories: frozenThreadRepositories(frozen), botId: frozen?.environment ? input.botId : undefined, baseBranch: frozen ? frozen.baseBranch : input.baseBranch,
     ...(frozen ? { environmentId: frozen.environment?.id ?? null, preserveChosen: Boolean(frozen.environment?.chosen), frozenCheckout: true } : {}) }, async admitted => {
     assertRunProjectExecution(input, frozen, admitted)
     return operation()

@@ -26,7 +26,7 @@ export async function enqueueThreadWorker(client: PoolClient, input: StandaloneA
   foremanAttemptId?: string) {
   if (!input.sourceRun && !foremanAttemptId) throw new ActionFailureError('threadCannotContinue')
   const {rows:[proof]}=await client.query(`SELECT a.output->'delegation' AS delegation,
-      f.attempt_id AS submission, f.settings->'workerModel' AS choice
+      f.attempt_id AS submission, f.settings->'workerModel' AS choice, f.settings ? 'automation' AS automated
     FROM factory_tasks ft JOIN factory_attempts a ON ft."attemptId"=a.id AND a."taskId"=ft.id
     LEFT JOIN factory_thread_turns f ON f.attempt_id=a.id AND f.thread_id=ft."threadId" AND f.owner_id=ft."userId"
       AND f.workspace_id=ft."workspaceId" AND f.bot_id=ft."botId" AND f.request_hash=$7 AND f.outcome IS NULL
@@ -67,7 +67,7 @@ export async function enqueueThreadWorker(client: PoolClient, input: StandaloneA
   )).returning({ id: agentRuns.id, prompt: agentRuns.prompt, agentDefinition: agentRuns.agentDefinition })
   if (!saved) throw new ActionFailureError('runInvalid')
   await admitDirectTurn(client, runId, input.userId, input.workspaceId, foremanAttemptId)
-  await freezeDirectInput(client, input.userId, input.workspaceId, saved, input.workerBrief, input.scheduleEvidence)
+  await freezeDirectInput(client, input.userId, input.workspaceId, saved, input.workerBrief, input.scheduleEvidence, proof.automated ? undefined : input.message)
   return runId
 }
 

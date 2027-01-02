@@ -456,17 +456,26 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal(await claim(result.worker_run_id),'unavailable')
   assert.equal(await claim(active.id),'claimed')
   const {sendThreadMessage}=await import('../lib/thread-continue')
-  const {deliverQueuedThreadReply,threadDeliveryView,cancelQueuedThreadReply}=await import('../lib/thread-delivery-queue')
+  const {deliverQueuedThreadReply,threadDeliveryView,cancelQueuedThreadReply,moveQueuedThreadReply}=await import('../lib/thread-delivery-queue')
   const queuedId = randomUUID()
   const followUp = randomUUID()
   const discard = randomUUID()
   const queueView = () => threadDeliveryView(pool,p.id,active.id,active.id)
-  await sendThreadMessage(p.id,active.id,'Explain the document.','user',queuedId)
-  await sendThreadMessage(p.id,active.id,'Explain the document.','user',queuedId)
   await sendThreadMessage(p.id,active.id,'Which section?','user',followUp,'queue')
+  await sendThreadMessage(p.id,active.id,'Explain the document.','user',queuedId)
+  await sendThreadMessage(p.id,active.id,'Explain the document.','user',queuedId)
   await sendThreadMessage(p.id,active.id,'Never mind','user',discard,'queue')
   const pending = await queueView()
-  assert.deepEqual(pending.queued.map(q=>q.text),['Explain the document.','Which section?','Never mind'])
+  assert.deepEqual(pending.queued.map(q=>q.text),['Which section?','Explain the document.','Never mind'])
+  const [,draft] = pending.queued
+  assert.ok(draft?.moveUpToken)
+  const moveUp = () => moveQueuedThreadReply(pool,p.id,active.id,draft.id,'moveUp',draft.moveUpToken!)
+  assert.deepEqual((await Promise.all([moveUp(),moveUp()])).sort(),['moved','tooLate'])
+  const reordered = (await queueView()).queued
+  assert.deepEqual(reordered.map(q=>q.requestId),[queuedId,followUp,discard])
+  assert.equal(await moveQueuedThreadReply(pool,p.id,active.id,draft.id,'moveDown',reordered[0]!.moveDownToken!), 'moved')
+  assert.equal(await moveUp(),'tooLate', 'returning to the same order cannot revive a stale request')
+  assert.equal(await moveQueuedThreadReply(pool,p.id,active.id,draft.id,'moveUp',(await queueView()).queued[1]!.moveUpToken!), 'moved')
   assert.equal(await cancelQueuedThreadReply(pool,p.id,active.id,pending.queued[2]!.id),'cancelled')
   assert.equal((await pool.query('SELECT id FROM run_messages WHERE "runId"=$1 AND text=$2',[active.id,'Explain the document.'])).rowCount,0)
   await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),report=$2 WHERE id=$1`,
@@ -505,6 +514,82 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[replied.threadId])).rowCount,1)
   const {rows:[sent]}=await pool.query('SELECT status,"sentRunId" FROM thread_queued_messages WHERE "userId"=$1 AND "requestId"=$2',[p.id,queuedId])
   assert.deepEqual(sent,{status:'sent',sentRunId:null})
+
+  await t.test('new threads freeze the authorized checkout set before an answer and retain it across delegation', async t => {
+    const { githubAppStub, connectGitHub } = await import('./support/github-app-stub')
+    const { startupRepositories } = await import('../lib/project-resources/startup-repositories')
+    const { withRunProjectExecution } = await import('../lib/project-resources/run-lease')
+    const github = githubAppStub()
+    t.after(() => github.restore())
+    const names = ['example/client', 'example/server', 'example/docs']
+    const token = await connectGitHub(github, p.id, '9100001', names)
+    const [client, server, docs] = names.map(name => 'v2/github.com/' + name)
+    const { rows: [env] } = await pool.query(`SELECT id,configuration,repositories FROM workspace_environments
+      WHERE id=(SELECT "environmentId" FROM bots WHERE id=$1)`, [botId])
+    const configure = async (branch: string, extra = false) => {
+      const repositories = [{ key: client, clone: 'start', baseBranch: 'main' }, { key: server, clone: 'demand', baseBranch: branch }]
+      if (extra) repositories.push({ key: docs, clone: 'start', baseBranch: 'main' })
+      await pool.query(`UPDATE workspace_environments SET configuration=$2,repositories=$3,revision=revision+1 WHERE id=$1`,
+        [env.id, { repositoryKeys: extra ? [client, docs] : [client] }, JSON.stringify(repositories)])
+    }
+    t.after(async () => {
+      await pool.query('UPDATE workspace_environments SET configuration=$2,repositories=$3,revision=revision+1 WHERE id=$1',
+        [env.id, env.configuration, JSON.stringify(env.repositories)])
+    })
+    await configure('release')
+    const implicit = await startFactoryThread(owner, { ...submission, requestId: randomUUID() })
+    await complete((await readCommand())!, 'answer', 'Only the startup checkout.')
+    const start = { ...submission, requestId: randomUUID(), message: 'Compare these services', repositoryKeys: [client, server] }
+    await assert.rejects(startFactoryThread(owner, { ...start, botId: other.botId }), { code: 'threadModelUnavailable' })
+    await assert.rejects(startFactoryThread(owner, { ...start, environmentId: randomUUID() }), { code: 'botEnvironmentUnavailable' })
+    await assert.rejects(startFactoryThread(owner, { ...start, repositoryKeys: [docs] }), { code: 'projectRepositoryDenied' })
+    const [first, duplicate] = await Promise.all([startFactoryThread(owner, start), startFactoryThread(owner, start)])
+    assert.equal(duplicate.threadId, first.threadId)
+    assert.notEqual(duplicate.duplicate, first.duplicate)
+    await assert.rejects(startFactoryThread(owner, { ...start, repositoryKeys: [client] }), { code: 'submissionConflict' })
+    const question = (await readCommand())!
+    await complete(question, 'answer', 'Ready to compare.')
+    const expected = [{ key: client, baseBranch: 'main' }, { key: server, baseBranch: 'release' }]
+    const settings = async (id: string) => (await pool.query('SELECT settings FROM factory_thread_turns WHERE thread_id=$1 ORDER BY created_at', [id])).rows.map(row => row.settings)
+    assert.deepEqual((await settings(implicit.threadId))[0].repositories, [expected[0]])
+    assert.deepEqual((await settings(first.threadId))[0].repositories, expected)
+    await configure('release', true)
+    assert.equal((await startFactoryThread(owner, start)).duplicate, true)
+    const second = await startFactoryThread(owner, { ...start, requestId: randomUUID(), repositoryKeys: [server] })
+    assert.notEqual(second.threadId, first.threadId)
+    await complete((await readCommand())!, 'answer', 'Only the server.')
+    assert.partialDeepStrictEqual((await settings(second.threadId))[0], { repositoryKey: server, repositories: [expected[1]] })
+    await replyFactoryThread(owner, { ...identity, threadId: first.threadId, expectedTurnId: question.attemptId,
+      requestId: randomUUID(), text: 'Inspect both now' })
+    await complete((await readCommand())!, 'research', 'Compare them')
+    const turn = (await outcomes()).at(-1)
+    assert.equal(turn.outcome, 'execution', turn.failure_code)
+    const frozen = (await definition(turn.worker_run_id)).projectExecution
+    assert.equal(frozen.repositoryKey, null)
+    assert.deepEqual(startupRepositories(frozen.environment, null), expected)
+    const next = await afterLookup(turn.worker_run_id, 'research', 'Compare them again')
+    assert.deepEqual(next.worker.projectExecution, frozen)
+    assert.deepEqual((await settings(first.threadId)).map(row => row.repositories), [expected, expected, expected])
+    const claimScope = { userId: p.id, workspaceId, issueId: null, botId, environmentId: env.id, repositoryKey: null,
+      baseBranch: null, runtime: 'local' as const, harness: 'codex' }
+    const check = () => withRunProjectExecution(claimScope, frozen, async () => true)
+    assert.equal(await check(), true)
+    await pool.query(`INSERT INTO workspace_repository_policies ("workspaceId",mode,"repositoryKeys",revision,"updatedBy")
+      VALUES ($1,'restricted',$2,1,$3)`, [workspaceId, JSON.stringify([client, docs]), p.id])
+    await assert.rejects(check(), { code: 'projectRepositoryDenied' })
+    await pool.query('DELETE FROM workspace_repository_policies WHERE "workspaceId"=$1', [workspaceId])
+    await configure('changed', true)
+    await assert.rejects(check(), { code: 'projectRepositoryDenied' })
+    const pending = await startFactoryThread(owner, { ...start, requestId: randomUUID(), repositoryKeys: [client, server] })
+    github.authorize(token, '9100001', [names[0]])
+    await complete((await readCommand())!, 'research', 'Check both repositories')
+    const failed = (await outcomes()).at(-1)
+    assert.equal(failed.failure_code, 'projectRepositoryDenied')
+    assert.equal(failed.worker_run_id, null)
+    assert.equal((await settings(pending.threadId)).length, 1)
+    await assert.rejects(startFactoryThread(owner, { ...start, requestId: randomUUID(), repositoryKeys: [server] }),
+      { code: 'projectRepositoryDenied' })
+  })
 
   const { getBotModelMenu, chooseBotModel } = await import('../app/actions/execution-settings')
   const secondBot = await seedBoundBot(pool,workspaceId,p.id)

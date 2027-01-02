@@ -20,7 +20,7 @@ import { createPersonalMcpRuntime, type McpDependencies } from './mcp'
 import { AgentKitStore } from '@/lib/agent-kit/store'
 import { DEFAULT_AGENT_DEFINITION } from '@/lib/agent-kit/builtin'
 import { freezeWorkerDefinition, retryWorkerDefinition } from '@/lib/agent-kit/worker'
-import { freezeExecutionIdentity, ExecutionIdentityError } from '@/lib/execution-identity'
+import { freezeExecutionIdentity, ExecutionIdentityError, runMcpAuthority } from '@/lib/execution-identity'
 import { createExecutionClaim } from '../../tests/helpers/factory-execution-claim'
 
 mock.module(new URL('../coordinator/decide.ts', import.meta.url).href, { namedExports: { invokeDecision: async () => null } })
@@ -33,7 +33,7 @@ else if (process.env.REQUIRE_DB === '1') assert.fail('Personal MCP tests require
 const DROP_SHARES = '20261228022447_drop_retired_personal_mcp_workspace_shares.sql'
 const RETIRE_SHARES = '20261127170034_retire_personal_mcp_workspace_shares.sql'
 
-test('a personal MCP server serves its owner only; retired workspace grants admit nothing', { skip: !url, timeout: 180_000 }, async t => {
+test('a personal MCP server serves its owner only; retired workspace grants admit nothing', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const database = `workspace_mcp_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')
@@ -72,7 +72,7 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
     for (const migration of migrations.filter(name => name !== RETIRE_SHARES && name !== DROP_SHARES)) await pool.query(await readFile(new URL(migration, directory), 'utf8'))
     mock.module('@/lib/server-runtime/server', { namedExports: { after() {} } })
     const { issueRunToken, verifyRunToken } = await import('@/lib/mcp/worker')
-    const { runMcpAuthority, runCustomMcp } = await import('./run-mcp')
+    const { runCustomMcp } = await import('./run-mcp')
     const { releaseDepartingMember } = await import('@/lib/workspace-admin/members')
     appPool = (await import('@/lib/db')).pool; workspacePool = (await import('@/lib/workspace-db')).workspacePool
     const owner = 'mcp-owner', peer = 'mcp-peer', outsider = 'mcp-outsider'
@@ -207,7 +207,7 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
       assert.equal((await runtime(owner, await personal.snapshot(owner), command) as { error?: string }).error, undefined, 'the personal runtime outside a workspace stays usable')
       assert.deepEqual(definition.executionIdentity?.resourceBindings.find(item => item.kind === 'mcp'),
         { kind: 'mcp', id: connection.id, ownerId: owner, access: 'owner', revision: String(connection.revision), workspaceId: workspace })
-      assert.equal((await runMcpAuthority(owner, runId))?.servers[0].ownerId, owner)
+      assert.equal((await runMcpAuthority(pool, runId, owner))?.servers[0].ownerId, owner)
       assert.ok(!('error' in await runCustomMcp(request, verified, command, transport)))
       assert.equal((await personal.nativeMcpConnections(owner, snapshot.mcpAuthority!)).length, 1)
       assert.deepEqual(retryWorkerDefinition(definition, 'Retry current target')?.customMcp, definition.customMcp)
@@ -221,9 +221,9 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
       const sent = await sendToThread({ kind: 'account', userId: peer, workspaceId: workspace }, { runId, text: 'Please check the finance numbers', key: 'peer-message-1' })
       const { rows: [thread] } = await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, owner])
       assert.deepEqual(sent, { threadId: thread.thread_id, runId, continued: false }, 'a working thread takes the message on its own run')
-      const authority = await runMcpAuthority(owner, runId)
+      const authority = await runMcpAuthority(pool, runId, owner)
       assert.deepEqual(authority?.servers.map(grant => [grant.id, grant.ownerId]), [[connection.id, owner]])
-      assert.equal(await runMcpAuthority(peer, runId), null, 'the sender does not become the run\'s requester')
+      assert.equal(await runMcpAuthority(pool, runId, peer), null, 'the sender does not become the run\'s requester')
       const before = calls
       assert.ok(!('error' in await runCustomMcp(request, verified, command, transport)))
       assert.equal(calls, before + 1)

@@ -148,7 +148,6 @@ let skillsSearchRoute: typeof import('../app/api/skills/search/route')
 let skillsShareRoute: typeof import('../app/api/skills/share/route')
 let mcpRoute: typeof import('../app/api/integrations/mcp/route')
 let mcpSearchRoute: typeof import('../app/api/integrations/mcp/search/route')
-let mcpEnvironmentsRoute: typeof import('../app/api/integrations/mcp/[id]/environments/route')
 let workspaceMcpRoute: typeof import('../app/api/workspaces/[workspaceId]/mcp-servers/route')
 let workspaceMcpDetailRoute: typeof import('../app/api/workspaces/[workspaceId]/mcp-servers/[serverId]/route')
 
@@ -370,14 +369,9 @@ before(async () => {
             servers: [{
               id: MCP_1, name: 'Docs', url: 'https://mcp.example.test', transport: 'http',
               enabled: true, revision: 1, authKind: 'none', createdAt: '2026-12-25T00:00:00.000Z',
-              environmentIds: [ENV_1],
             }],
             count: 1,
           }
-        },
-        setEnvironments: async (userId: string, serverId: string, input: { workspaceId: string; environmentIds: string[] }) => {
-          actionCalls.push(['mcpConnections.setEnvironments', userId, serverId, input])
-          return { id: serverId, environmentIds: input.environmentIds }
         },
       },
       workspaceMcpServers: {
@@ -389,7 +383,7 @@ before(async () => {
             canAdd: true,
             servers: [{
               id: WS_MCP_1, workspaceId, serverKey: 'sentry', name: 'Sentry', url: 'https://mcp.sentry.test/sse',
-              transport: 'sse', environmentId: null, connectionMode: 'shared', authKind: 'oauth',
+              transport: 'sse', connectionMode: 'shared', authKind: 'oauth',
               enabled: true, revision: 1, connected: true, toolCount: 4,
             }],
             count: 1,
@@ -399,7 +393,7 @@ before(async () => {
           actionCalls.push(['workspaceMcpServers.create', userId, workspaceId, input])
           return {
             id: WS_MCP_1, workspaceId, serverKey: 'sentry', name: input.name, url: input.url,
-            transport: input.transport, environmentId: null, connectionMode: 'shared', authKind: 'header',
+            transport: input.transport, connectionMode: 'shared', authKind: 'header',
             enabled: input.enabled, revision: 1, connected: true, toolCount: 0,
           }
         },
@@ -407,7 +401,7 @@ before(async () => {
           actionCalls.push(['workspaceMcpServers.detail', userId, workspaceId, serverId])
           return {
             id: serverId, workspaceId, serverKey: 'sentry', name: 'Sentry', url: 'https://mcp.sentry.test/sse',
-            transport: 'sse', environmentId: null, connectionMode: 'shared', authKind: 'oauth',
+            transport: 'sse', connectionMode: 'shared', authKind: 'oauth',
             enabled: true, revision: 1, connected: true, toolCount: 4,
           }
         },
@@ -415,7 +409,7 @@ before(async () => {
           actionCalls.push(['workspaceMcpServers.update', userId, workspaceId, serverId, input])
           return {
             id: serverId, workspaceId, serverKey: 'sentry', name: 'Sentry', url: 'https://mcp.sentry.test/sse',
-            transport: 'sse', environmentId: null, connectionMode: 'shared', authKind: 'oauth',
+            transport: 'sse', connectionMode: 'shared', authKind: 'oauth',
             enabled: input.enabled ?? true, revision: (input.expectedRevision ?? 1) + 1, connected: true, toolCount: 4,
           }
         },
@@ -459,7 +453,6 @@ before(async () => {
   skillsShareRoute = await import('../app/api/skills/share/route')
   mcpRoute = await import('../app/api/integrations/mcp/route')
   mcpSearchRoute = await import('../app/api/integrations/mcp/search/route')
-  mcpEnvironmentsRoute = await import('../app/api/integrations/mcp/[id]/environments/route')
   workspaceMcpRoute = await import('../app/api/workspaces/[workspaceId]/mcp-servers/route')
   workspaceMcpDetailRoute = await import('../app/api/workspaces/[workspaceId]/mcp-servers/[serverId]/route')
 })
@@ -891,7 +884,6 @@ test('skills CRUD, search, and share enforce Stripe validation, 16KB body cap, P
 })
 
 test('personal and workspace MCP routes enforce human-only/PAT boundaries, zero secret leakage, honest idempotency, and flat workspace PATCH contract', async () => {
-  const envParams = { params: Promise.resolve({ id: MCP_1 }) }
   const wsParams = { params: Promise.resolve({ workspaceId: WS_A }) }
   const wsServerParams = { params: Promise.resolve({ workspaceId: WS_A, serverId: WS_MCP_1 }) }
 
@@ -907,13 +899,6 @@ test('personal and workspace MCP routes enforce human-only/PAT boundaries, zero 
 
   // Human-session-only routes reject PAT bearers (even with cookie!) fail-closed with 403 patNotAllowed
   const patHeaders = { authorization: `Bearer mkp_${'a'.repeat(43)}` }
-  const patEnv = await mcpEnvironmentsRoute.PATCH(makeReq(`/api/integrations/mcp/${MCP_1}/environments`, {
-    method: 'PATCH', headers: patHeaders, body: { workspaceId: WS_A, environmentIds: [ENV_1] },
-  }), envParams)
-  assert.equal(patEnv.status, 403)
-  assertStripeHeaders(patEnv)
-  assert.deepEqual(await patEnv.json(), { error: 'patNotAllowed' })
-
   const patWsList = await workspaceMcpRoute.GET(makeReq(`/api/workspaces/${WS_A}/mcp-servers`, { headers: patHeaders }), wsParams)
   assert.equal(patWsList.status, 403)
   assertStripeHeaders(patWsList)
@@ -940,15 +925,13 @@ test('personal and workspace MCP routes enforce human-only/PAT boundaries, zero 
   })), IDEMPOTENCY_KEY_HEADER)
   await assertValidationError(await mcpSearchRoute.GET(makeReq('/api/integrations/mcp/search?workspaceId=bad')), 'workspaceId')
   await assertValidationError(await mcpSearchRoute.GET(makeReq('/api/integrations/mcp/search?q=a&q=b')), 'q')
-  await assertValidationError(await mcpEnvironmentsRoute.PATCH(makeReq('/api/integrations/mcp/not-uuid/environments', {
-    method: 'PATCH', body: { workspaceId: WS_A, environmentIds: [ENV_1] },
-  }), { params: Promise.resolve({ id: 'not-uuid' }) }), 'id')
-  await assertValidationError(await mcpEnvironmentsRoute.PATCH(makeReq(`/api/integrations/mcp/${MCP_1}/environments`, {
-    method: 'PATCH', body: { workspaceId: WS_A, environmentIds: [ENV_1, ENV_1] },
-  }), envParams), 'body')
-  await assertValidationError(await mcpEnvironmentsRoute.PATCH(makeReq(`/api/integrations/mcp/${MCP_1}/environments`, {
-    method: 'PATCH', headers: { [IDEMPOTENCY_KEY_HEADER]: 'bad\x7fkey' }, body: { workspaceId: WS_A, environmentIds: [ENV_1] },
-  }), envParams), IDEMPOTENCY_KEY_HEADER)
+  await assertValidationError(await mcpSearchRoute.GET(makeReq(`/api/integrations/mcp/search?environmentId=${ENV_1}`)), 'environmentId')
+  await assertValidationError(await workspaceMcpRoute.POST(makeReq(`/api/workspaces/${WS_A}/mcp-servers`, {
+    method: 'POST', body: { name: 'Scoped', url: 'https://mcp.example.com', environmentId: ENV_1 },
+  }), wsParams), 'environmentId')
+  await assertValidationError(await workspaceMcpDetailRoute.PATCH(makeReq(`/api/workspaces/${WS_A}/mcp-servers/${WS_MCP_1}`, {
+    method: 'PATCH', body: { enabled: true, environmentId: ENV_1 },
+  }), wsServerParams), 'body')
 
   await assertValidationError(await workspaceMcpRoute.GET(makeReq('/api/workspaces/not-uuid/mcp-servers'), {
     params: Promise.resolve({ workspaceId: 'not-uuid' }),
@@ -988,18 +971,6 @@ test('personal and workspace MCP routes enforce human-only/PAT boundaries, zero 
   assertStripeHeaders(mcpSearchUnscoped)
   assert.equal(((await mcpSearchUnscoped.json()) as { count: number }).count, 1)
 
-  // Naturally idempotent MCP environments PATCH echoes Idempotency-Key and passes same-payload retry cleanly
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const mcpEnvOk = await mcpEnvironmentsRoute.PATCH(makeReq(`/api/integrations/mcp/${MCP_1}/environments`, {
-      method: 'PATCH',
-      headers: { [IDEMPOTENCY_KEY_HEADER]: 'idem-mcp-env-1' },
-      body: { workspaceId: WS_A, environmentIds: [ENV_1] },
-    }), envParams)
-    assert.equal(mcpEnvOk.status, 200)
-    assertStripeHeaders(mcpEnvOk, undefined, 'idem-mcp-env-1')
-    assert.deepEqual(await mcpEnvOk.json(), { id: MCP_1, environmentIds: [ENV_1] })
-  }
-
   const wsListOk = await workspaceMcpRoute.GET(makeReq(`/api/workspaces/${WS_A}/mcp-servers`), wsParams)
   assert.equal(wsListOk.status, 200)
   assertStripeHeaders(wsListOk)
@@ -1009,9 +980,10 @@ test('personal and workspace MCP routes enforce human-only/PAT boundaries, zero 
   const wsCreateOk = await workspaceMcpRoute.POST(makeReq(`/api/workspaces/${WS_A}/mcp-servers`, {
     method: 'POST',
     headers: { [IDEMPOTENCY_KEY_HEADER]: 'idem-wsmcp-create-1' },
-    body: { name: 'Sentry', url: 'https://mcp.sentry.io/sse', transport: 'sse', enabled: true, auth: { name: 'Authorization', value: SYNTHETIC_SECRET } },
+    body: { name: 'Sentry', url: 'https://mcp.sentry.io/sse', transport: 'sse', enabled: true, environmentId: null, auth: { name: 'Authorization', value: SYNTHETIC_SECRET } },
   }), wsParams)
   assert.equal(wsCreateOk.status, 201)
+  assert.equal(Object.hasOwn(actionCalls.at(-1)![3] as object, 'environmentId'), false)
   assertStripeHeaders(wsCreateOk, undefined, null)
   const wsCreateText = await wsCreateOk.text()
   assert.equal(wsCreateText.includes(SYNTHETIC_SECRET), false)

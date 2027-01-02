@@ -14,7 +14,7 @@ import type { WebhookBatch, WebhookBatchClosure } from './automation-view'
 type Schedule = { id: string; version: number; status: string; owner_id?: string; bot_id?: string | null; source_event_id: string | null; next_at: Date | null }
 type Occurrence = { id: string; status: string; error: string | null; result: { threadId: string; id: string; title: string; identifier: string | null; eventId: string; runId?: string } | null }
 
-test('dispatch_task automations run as their creator through their Factory', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('dispatch_task automations run as their creator through their Factory', { skip: !dbUrl }, async t => {
   // Own the database: the store sweeps every due occurrence it can see.
   const database = `schedule_dispatch_${randomUUID().replaceAll('-', '')}_e2e`
   const target = new URL(dbUrl!)

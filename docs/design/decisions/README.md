@@ -21,12 +21,13 @@ Every dated ADR (`20*.md`) carries a canonical status line within its first 15 l
 
 ## Inventory summary
 
-All `241` dated decision records here carry verified `Status:` headers (`164` Accepted, `15` Superseded, `62` Superseded in part). UI-only records are listed in `mikka-hosted-ui/docs/design/decisions/README.md`.
+All `243` dated decision records here carry verified `Status:` headers (`161` Accepted, `15` Superseded, `67` Superseded in part). UI-only records are listed in `mikka-hosted-ui/docs/design/decisions/README.md`.
 
 ### Key active architectural decisions
 
 | Area | Decision record | Status | Owning Tier 1 standard |
 | --- | --- | --- | --- |
+| **MCP connection scope** | [Global MCP connections](2027-01-01-0228-global-mcp-connections.md) | Accepted | [Handbook](../../engineering/HANDBOOK.md#factory-execution-and-account-selection) |
 | **Executable Blueprint and execution accounts** | [2026-12-30-0524-blueprint-worker-authority.md](2026-12-30-0524-blueprint-worker-authority.md) | Accepted | [Handbook](../../engineering/HANDBOOK.md#factory-execution-and-account-selection) |
 | **Sign-in and self-hosted account isolation** | [2026-12-30-0158-sign-in-before-work.md](2026-12-30-0158-sign-in-before-work.md) | Accepted | [Handbook](../../engineering/HANDBOOK.md#sign-in-before-product-use) |
 | **One Factory = One Bot + `Bot Chat` dispatcher home, 5-item Factory / 2-item Home sidebar (`Threads` unified directory with `All \| Pull requests` tab + ultra-quiet `Pinned`/`Recents`, zero user-facing `Run`/`New run`/`Work item`), live Steer + split-pane `Step details`, & Phase 2 `@xyflow/react` Blueprints / unified Workers (Option A)** | [2026-12-28-1417-unify-bot-factory-flatten-tree.md](2026-12-28-1417-unify-bot-factory-flatten-tree.md) (supersedes in part [2026-12-06-1325](2026-12-06-1325-product-architecture-subtraction.md); extends [2026-12-17-1800](2026-12-17-1800-one-bot-model.md), [2026-12-25-0600](2026-12-25-0600-unify-warp-factory-and-stripe-standards.md)) | Accepted | [`docs/design/glossary.md`](../glossary.md), [`AGENTS.md`](../../../AGENTS.md) |

@@ -29,7 +29,7 @@ async function loadRuntime() {
 
 after(() => mock.restoreAll())
 
-test('real PG: computer changes publish committed owner state without heartbeat polling', { skip: !url, timeout: 120_000 }, async t => {
+test('real PG: computer changes publish committed owner state without heartbeat polling', { skip: !url }, async t => {
   const edition = process.env.MIKKA_EDITION
   const authUrl = process.env.BETTER_AUTH_URL
   process.env.MIKKA_EDITION = 'community'

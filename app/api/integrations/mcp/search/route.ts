@@ -8,7 +8,6 @@ import { workspaceIdQuery } from '@/lib/workspace-selection'
 
 const searchQuerySchema = z.strictObject({
   workspaceId: z.uuid().optional(),
-  environmentId: z.uuid().optional(),
   query: z.string().max(200).optional(),
 })
 
@@ -23,12 +22,11 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
   async ({ request, session, requestId }) => {
     const query = new URL(request.url).searchParams
     const workspaceIds = query.getAll('workspaceId')
-    const environmentIds = query.getAll('environmentId')
     const queries = query.getAll('q')
     if (workspaceIds.length > 1) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
-    if (environmentIds.length > 1) {
+    if (query.has('environmentId')) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'environmentId' })
     }
     if (queries.length > 1) {
@@ -36,7 +34,6 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
     }
     const parsed = searchQuerySchema.safeParse({
       workspaceId: workspaceIds[0],
-      environmentId: environmentIds[0],
       query: queries[0],
     })
     if (!parsed.success) {

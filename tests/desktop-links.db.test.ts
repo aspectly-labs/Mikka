@@ -9,7 +9,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs isolated PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('desktop links preserve real workspace membership and public share permissions', { skip: !url, timeout: 120_000 }, async t => {
+test('desktop links preserve real workspace membership and public share permissions', { skip: !url }, async t => {
   const database = new Pool({ connectionString: url, max: 2 })
   const client = await database.connect()
   const stream = (client as unknown as { connection: { stream: { bytesRead: number } } }).connection.stream

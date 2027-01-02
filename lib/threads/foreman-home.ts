@@ -1,4 +1,5 @@
 import 'server-only'
+import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { sql } from 'drizzle-orm'
@@ -219,7 +220,9 @@ export async function admitDeviceHome(client: PoolClient, scope: Home, requestId
 }
 
 export function threadTitle(message: string) {
-  return cleanShortTitle(message, isCjk(message)) ?? Array.from(message).slice(0, 36).join('')
+  const { text, files } = splitChatFiles(message)
+  const title = text.trim() || files[0]?.name || message
+  return cleanShortTitle(title, isCjk(title)) ?? Array.from(title).slice(0, 36).join('')
 }
 
 // The dispatch gets a real, separate work thread. A failed dispatch rolls

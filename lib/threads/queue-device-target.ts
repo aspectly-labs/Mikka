@@ -69,7 +69,7 @@ export async function deviceThreadRepository(client: PoolClient, input: Standalo
   const { userId, repositoryKey, threadId } = input
   const selected = repositoryKey === undefined ? undefined : projectRepositoryKey.safeParse(repositoryKey)
   if (selected && !selected.success) throw new ActionFailureError('repoPathInvalid')
-  const key = source ? source.execution.repositoryKey : selected?.data ?? await environmentDefault(input)
+  const key = source ? source.execution.repositoryKey : selected?.data ?? (input.repositories ? null : await environmentDefault(input))
   if (selected && selected.data !== key) throw new ActionFailureError('threadCannotContinue')
 
   const repoPath = key ?? `thread:${threadId}`

@@ -143,6 +143,7 @@ export type GitHubPullSummary = z.infer<typeof pullSummarySchema>;
 
 const pullNodeSchema = pullSummarySchema.extend({
   id: z.string().max(256).optional(),
+  baseRefOid: z.string().regex(/^[0-9a-f]{40}$/).nullable().optional(),
   body: z.string().max(200000).optional(),
   changedFiles: nonNegativeInt,
   mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),

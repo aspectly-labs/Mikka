@@ -147,16 +147,23 @@ async function ownedReplyThread(input: { issueId: string | null; runId: string }
   return { row, user: session.user }
 }
 
-export async function changeQueuedThreadReply(input: { expectedOwnerId: string; expectedWorkspaceId: string; issueId: string | null; runId: string; messageId: string; action: 'cancel' | 'sendNow' | 'edit'; text?: string }) {
+export async function changeQueuedThreadReply(input: { expectedOwnerId: string; expectedWorkspaceId: string; issueId: string | null; runId: string; messageId: string } & (
+  | { action: 'cancel' | 'sendNow' | 'edit'; text?: string }
+  | { action: 'moveUp' | 'moveDown'; neighborToken: string }
+)) {
   return runAction(async () => {
-    if (!z.uuid().safeParse(input.messageId).success || !['cancel', 'sendNow', 'edit'].includes(input.action)
+    if (!z.uuid().safeParse(input.messageId).success || !['cancel', 'sendNow', 'edit', 'moveUp', 'moveDown'].includes(input.action)
+      || ((input.action === 'moveUp' || input.action === 'moveDown') && !z.uuid().safeParse(input.neighborToken).success)
       || (input.action === 'edit' && !z.string().min(1).max(10_000).safeParse(input.text).success)) throw new ActionFailureError('validationGeneric')
     const { row, user } = await ownedReplyThread(input)
     if (user.id !== input.expectedOwnerId) throw new ActionFailureError('authRequired')
     if (row.workspaceId !== input.expectedWorkspaceId ||
         (await loadWorkspaceContext(undefined, user)).workspace.id !== input.expectedWorkspaceId)
       throw new ActionFailureError('workspaceAccessDenied')
-    const { cancelQueuedThreadReply, deliverQueuedThreadReply, editQueuedThreadReply } = await import('@/lib/thread-delivery-queue')
+    const { cancelQueuedThreadReply, deliverQueuedThreadReply, editQueuedThreadReply, moveQueuedThreadReply } = await import('@/lib/thread-delivery-queue')
+    if (input.action === 'moveUp' || input.action === 'moveDown') {
+      return { status: await moveQueuedThreadReply(pool, user.id, row.id, input.messageId, input.action, input.neighborToken) }
+    }
     if (input.action === 'cancel') return { status: await cancelQueuedThreadReply(pool, user.id, row.id, input.messageId) }
     if (input.action === 'edit') {
       const text = typeof input.text === 'string' ? input.text : ''

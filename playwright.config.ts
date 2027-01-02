@@ -6,7 +6,8 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
   workers: 1,
-  timeout: 90000,
+  // Full-stack Next.js + PG17 + Chromium E2E flows on CI runners.
+  timeout: 180_000,
   expect: { timeout: 15000 },
   // Keep commit provenance without copying fixture credentials from a PR diff
   // into the HTML report's embedded metadata.

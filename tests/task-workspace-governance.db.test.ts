@@ -15,7 +15,7 @@ const url = process.env.E2E_DATABASE_URL
 if (url && !disposableDatabase()) throw new Error('Workspace governance tests require a loopback *_e2e database')
 if (process.env.REQUIRE_DB === '1' && !url) throw new Error('Workspace governance database tests cannot skip in required CI')
 
-test('workspace ownership: real split-database migration, ACL, immutable provenance and membership races', { skip: !url, timeout: 240_000 }, async t => {
+test('workspace ownership: real split-database migration, ACL, immutable provenance and membership races', { skip: !url }, async t => {
   let selectedWorkspace: string | undefined
   let requestBearer: string | undefined
   const framework = await import('@/lib/server-runtime/headers')

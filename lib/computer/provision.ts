@@ -1,7 +1,15 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import * as provider from './e2b-provider'
+import {
+  computerGone,
+  computerWorkerSha,
+  connectComputer,
+  createComputer,
+  installComputerRuntime,
+  killComputer,
+  observeComputerWorker,
+} from './e2b-provider'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { machineChanged, machineCommitted } from '@/lib/live/computer-state'
 import { armDueTimerSoon } from '@/lib/due-timer'
@@ -12,14 +20,24 @@ import { isTimestampLive } from '@/lib/cloud-computer/machine-types'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { readEnv } from '@/lib/env/server'
 
+const defaultProvider = {
+  computerGone,
+  computerWorkerSha,
+  connectComputer,
+  createComputer,
+  installComputerRuntime,
+  killComputer,
+  observeComputerWorker,
+}
+
 type Actor={userId:string;workspaceId:string}
-type Runtime=Pick<typeof provider,'createComputer'|'connectComputer'|'installComputerRuntime'>&Partial<Pick<typeof provider,'computerGone'|'computerWorkerSha'|'killComputer'|'observeComputerWorker'>>
+type Runtime=Pick<typeof defaultProvider,'createComputer'|'connectComputer'|'installComputerRuntime'>&Partial<Pick<typeof defaultProvider,'computerGone'|'computerWorkerSha'|'killComputer'|'observeComputerWorker'>>
 // Runs that live on the machine's worker; a run still queued starts on whichever worker is there.
 const LIVE_RUNS=['preparing','running','paused','waiting_input','finishing']
 /** Reserve an owned machine durably, release SQL locks, then call the provider.
  * Provider idempotency uses the persisted operationId across process loss.
  * The provision lease is not the daemon/worker lease or a permission grant. */
-export async function ensureCloudMachine(pool:Pool,actor:Actor,runtime:Runtime=provider) {
+export async function ensureCloudMachine(pool:Pool,actor:Actor,runtime:Runtime=defaultProvider) {
   const { taskMachinePlanLimit } = await import('@/lib/cloud-computer/task-provider-admission')
   if (await taskMachinePlanLimit(actor.workspaceId) === null) {
     const { ComputerError } = await import('./store')

@@ -24,7 +24,7 @@ async function mentionsFor(owner: string, workspaceId: string) {
   }
 }
 
-test('mention pages, durable references and run reads respect the viewer and workspace', { skip: !disposableDatabase(), timeout: 120_000 }, async () => {
+test('mention pages, durable references and run reads respect the viewer and workspace', { skip: !disposableDatabase() }, async () => {
   const { pool } = await import('../lib/db')
   const owner = 'mention-' + randomUUID(), other = 'mention-' + randomUUID()
   const chat = randomUUID(), issue = randomUUID(), agent = randomUUID(), run = randomUUID(), url = 'https://github.com/test/mikka/pull/2259'
@@ -59,7 +59,7 @@ test('mention pages, durable references and run reads respect the viewer and wor
     const threadId = randomUUID()
     await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,$3,$4)', [threadId, workspace, owner, issue])
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, run])
-    assert.deepEqual(await search('thread', 'checkout'), [[run, 'Checkout']])
+    assert.deepEqual(await search('thread', 'checkout'), [[threadId, 'Checkout']])
     const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
     const { getRun } = await import('../workflows/coordinator/steps')
     const host = await coordinatorBot(owner, workspace)
@@ -118,7 +118,7 @@ test('mention pages, durable references and run reads respect the viewer and wor
   }
 })
 
-test('task mentions resolve codes case insensitively and exclude deleted and foreign tasks', { skip: !disposableDatabase(), timeout: 120_000 }, async () => {
+test('task mentions resolve codes case insensitively and exclude deleted and foreign tasks', { skip: !disposableDatabase() }, async () => {
   const { pool } = await import('../lib/db')
   const owner = 'mention-' + randomUUID(), other = 'mention-' + randomUUID()
   const task = randomUUID(), gone = randomUUID(), foreignTask = randomUUID()

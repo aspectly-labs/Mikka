@@ -1,22 +1,15 @@
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { createServer, type Server } from 'node:http'
-import test, { mock } from 'node:test'
-import { serve } from 'srvx/node'
-import { createApiHandler } from '../apps/api/src/application'
-import { createWebTransport } from '../lib/web-connection/transport'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
 import { OFFICIAL_WEB_URL } from '../lib/web-connection/policy'
 import { WORKSPACE_SELECTION_HEADER } from '../lib/workspace-selection'
 import { withBasePath } from '../lib/base-path'
 import { decode, encode } from '../lib/desktop-rpc/wire'
 import { WORKSPACE_NAME } from '../lib/workspace-defaults'
-import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
+import { signInFixtureUser, startWorkspaceSelectionServer, workspaceSelectionDatabases } from './support/workspace-selection-http'
 
-const appUrl = process.env.MIKKA_DATABASE_URL ?? process.env.E2E_DATABASE_URL
-const workspaceUrl = process.env.DATABASE_URL ?? appUrl
-const enabled = Boolean(appUrl && workspaceUrl && disposableDatabase(process.env, appUrl, workspaceUrl))
-if (process.env.REQUIRE_DB === '1' && !enabled) throw new Error('Project Workspace HTTP tests require loopback *_e2e application and Workspace databases')
+const { appUrl, workspaceUrl, enabled } = workspaceSelectionDatabases('Project Workspace HTTP tests require loopback *_e2e application and Workspace databases')
 const officialOrigin = new URL(OFFICIAL_WEB_URL).origin
 
 type Project = { id: string; revision: number; userId: string }
@@ -24,52 +17,24 @@ type ProjectEvent = { id: string; projectId: string; userId: string }
 type ProjectTeam = { projectId: string; teamId: string; workspaceId: string }
 type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string }
 
-test('registered Project RPC reads and writes stay inside a native human session\'s selected Workspace', { skip: !enabled, timeout: 120_000 }, async t => {
-  const oldEnvironment = { BETTER_AUTH_URL: process.env.BETTER_AUTH_URL, NODE_ENV: process.env.NODE_ENV,
-    MIKKA_DATABASE_URL: process.env.MIKKA_DATABASE_URL, DATABASE_URL: process.env.DATABASE_URL }
-  Object.assign(process.env, { NODE_ENV: 'development' })
-  process.env.MIKKA_DATABASE_URL = appUrl
-  process.env.DATABASE_URL = workspaceUrl
-  let application: ReturnType<typeof createApiHandler> | undefined
-  const runtime = serve({ manual: true, gracefulShutdown: false, silent: true, trustProxy: false,
-    fetch: request => { assert.ok(application); return application.fetch(request) },
-  })
-  const server: Server = createServer(runtime.node!.handler)
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
-  const address = server.address(); assert.ok(address && typeof address !== 'string')
-  const origin = `http://127.0.0.1:${address.port}`
-  process.env.BETTER_AUTH_URL = origin
+test('registered Project RPC reads and writes stay inside a native human session\'s selected Workspace', { skip: !enabled }, async t => {
   // Reuse the API build's framework adapters. Auth, registry/actions, request
   // Workspace selection, resource ACLs and both PostgreSQL pools remain real.
-  const framework = [
-    mock.module('@/lib/server-runtime/headers', { namedExports: await import('../lib/server-runtime/headers') }),
-    mock.module('@/lib/intl/i18n-server', { namedExports: await import('../lib/intl/i18n-server') }),
-  ]
+  const harness = await startWorkspaceSelectionServer({ appUrl, workspaceUrl })
+  const { origin } = harness
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { auth } = await import('../lib/auth')
   const users: string[] = [], tenants: string[] = []
   try {
-    const { routes } = await import('../apps/api/generated/routes')
-    const paths = new Set(['/api/auth/[...all]', '/api/desktop/rpc', '/api/workspace'])
-    const selected = routes.filter(route => paths.has(route.template)).map(route => ({ ...route, path: withBasePath(route.template) }))
-    assert.equal(selected.length, paths.size, 'load the actual generated route modules')
-    application = createApiHandler(selected, undefined, createWebTransport({
-      authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-    }))
+    await harness.mountRoutes(
+      ['/api/auth/[...all]', '/api/desktop/rpc', '/api/workspace'],
+      headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
+    )
 
-    const userId = `project-workspace-${randomUUID()}`, email = `${userId}@example.invalid`, password = randomBytes(32).toString('base64url')
+    const userId = `project-workspace-${randomUUID()}`
     users.push(userId)
-    await pool.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$2,true,now(),now())', [userId, email])
-    const authContext = await auth.$context
-    await authContext.internalAdapter.createAccount({ userId, accountId: userId, providerId: 'credential', password: await authContext.password.hash(password) })
-    const signin = await fetch(`${origin}${withBasePath('/api/auth/sign-in/email')}`, { method: 'POST',
-      headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) })
-    // A failed login reports only its status. Never attach its body or headers.
-    assert.equal(signin.status, 200, 'real HTTP email sign-in succeeds')
-    const identity = await signin.json() as { token?: string; user?: { id: string } }
-    assert.equal(identity.user?.id, userId); assert.ok(identity.token)
-    const token = identity.token
+    const { token } = await signInFixtureUser(origin, pool, auth, userId)
     const personal = await seedFixtureWorkspace(workspacePool, userId)
     tenants.push(personal)
     const alpha = await seedFixtureWorkspace(workspacePool, userId, 'team')
@@ -219,15 +184,10 @@ test('registered Project RPC reads and writes stay inside a native human session
       }
     })
   } finally {
-    try {
-      try {
-        server.closeAllConnections()
-        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-      } finally {
-        await runtime.close()
-      }
-    } finally {
-      try {
+    await harness.close({
+      pool,
+      workspacePool,
+      async cleanupRows() {
         // Only this random fixture's rows in guarded disposable databases.
         await workspacePool.query('DELETE FROM mikka_team_projects WHERE "userId"=ANY($1::text[])', [users])
         await workspacePool.query('DELETE FROM workspace_project_events WHERE "userId"=ANY($1::text[])', [users])
@@ -239,18 +199,8 @@ test('registered Project RPC reads and writes stay inside a native human session
         // until its lifecycle ends; never disable their audit trigger.
         await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [users])
         await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [tenants])
-      } finally {
-        try {
-          await Promise.all([pool.end(), workspacePool.end()])
-        } finally {
-          try {
-            for (const module of framework) module.restore()
-          } finally {
-            for (const [key, value] of Object.entries(oldEnvironment)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
-          }
-        }
-      }
-    }
+      },
+    })
   }
 })
 

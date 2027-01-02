@@ -7,7 +7,7 @@ import type { RunInputBlock } from '@mikka/protocol/device'
 import { readFactoryInput } from './worker-input'
 import { configureFactoryCheck, producerCommandObservations } from './checks'
 
-test('isolated PG: direct question recovery exposes historical native observations without rewriting or passing the producer', { skip: !url, timeout: 180_000 }, async t => {
+test('isolated PG: direct question recovery exposes historical native observations without rewriting or passing the producer', { skip: !url }, async t => {
   await nativeReviewSuite(t, async ({ pool, nativeReview }) => {
     const f = await nativeReview()
     const result = await f.store.read('owner', f.task.id)

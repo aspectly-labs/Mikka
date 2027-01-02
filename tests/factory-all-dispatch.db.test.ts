@@ -18,7 +18,7 @@ mock.module(new URL('../lib/coordinator/decide.ts', import.meta.url).href, { nam
 const REPO = 'acme-corp/storefront'
 const codex = [{ harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'gpt-5', model: 'gpt-5', name: 'gpt-5' }] }]
 
-test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl, timeout: 180_000 }, async t => {
+test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl }, async t => {
   await ownLiveRuntime(t)
   const prior = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'

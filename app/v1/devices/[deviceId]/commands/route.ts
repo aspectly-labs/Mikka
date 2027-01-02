@@ -1,6 +1,6 @@
 import { withDeviceRoute } from '@/lib/device-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
-import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVICE_COMMANDS, COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_SKIP_PARAM, ACTIVE_TURN_STEER_HEADER, CODEX_GOAL_HEADER, MAILBOX_NOTICE_HEADER, RUN_CONTROL_COMMANDS_HEADER } from '@mikka/protocol/device'
+import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVICE_COMMANDS, COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_SKIP_PARAM, ACTIVE_TURN_STEER_HEADER, FOREMAN_REFERENCES_HEADER, CODEX_GOAL_HEADER, MAILBOX_NOTICE_HEADER, RUN_CONTROL_COMMANDS_HEADER, THREAD_WORKTREES_HEADER } from '@mikka/protocol/device'
 import { daemonVersions } from '@/lib/daemon-release'
 import { authenticateDevice, deviceMayHaveWork, deviceWork, ownsDevice, tokenActsAsDevice } from '@/lib/device-link'
 import { noteLogOutcome, withRequestLog } from '@/lib/request-log'
@@ -32,6 +32,7 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
   const list = (name: string, max: number) => (search.get(name) ?? '').split(',').filter(Boolean).slice(0, max)
   const skip = list(COMMANDS_SKIP_PARAM, COMMANDS_MAX_SKIP)
   const knownRelease = search.get(COMMANDS_DAEMON_LATEST_PARAM)
+  const threadWorktrees = request.headers.get(THREAD_WORKTREES_HEADER) === '1'
   // A device with scheduling off gets no work (as GET .../runs).
   const options = {
     ...(request.headers.get(ACTIVE_TURN_STEER_HEADER) === '1' ? { activeTurnSteer: true } : {}),
@@ -41,8 +42,13 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
     inputTokenId: caller.tokenId,
     queued: device.enabled,
   }
+  const checkOptions = {
+    ...options,
+    ...(threadWorktrees && device.enabled ? { threadWorktrees: true } : {}),
+    ...(knownRelease ? { skipDeviceCommands: list(COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_MAX_SKIP_DEVICE_COMMANDS) } : {}),
+  }
   // The cheap check also refuses a revoked credential; the full read hands over work.
-  const check = await deviceMayHaveWork(deviceId, skip, knownRelease ? { ...options, skipDeviceCommands: list(COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_MAX_SKIP_DEVICE_COMMANDS) } : options)
+  const check = await deviceMayHaveWork(deviceId, skip, checkOptions)
   const { commands, queuedRuns: queued } = check.work ? await deviceWork(deviceId, skip, options) : { commands: [], queuedRuns: [] }
   const workspaceRequests = request.headers.get(WORKSPACE_REQUEST_HEADER) === '1'
     ? await pendingWorkspaceReads(pool, workspacePool, caller, deviceId, list('skipWorkspaceRequests', 8).filter(id => z.uuid().safeParse(id).success),
@@ -56,11 +62,18 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
   const foreman = check.foreman && device.enabled && !caller.scopeDeviceId && !caller.removingDeviceId
     ? await (await import('@/lib/threads/device-relay')).readDeviceForemanCommand({
         ownerId: caller.userId, tokenId: caller.tokenId, deviceId,
+      }, request.headers.get(FOREMAN_REFERENCES_HEADER) === '1')
+    : null
+  const threadCheckout = check.threadCheckout && device.enabled && !caller.scopeDeviceId && !caller.removingDeviceId
+    && threadWorktrees && await tokenActsAsDevice(caller, deviceId)
+    ? await (await import('@/lib/threads/thread-checkout')).readPendingThreadCheckout(pool, {
+        ownerId: caller.userId, deviceId,
       })
     : null
-  noteLogOutcome(foreman || commands.length > 0 || queued.length > 0 || workspaceRequests.length > 0 || mcpChecks.length > 0 || check.deviceCommand !== null ? 'work' : 'empty')
+  noteLogOutcome(foreman || threadCheckout || commands.length > 0 || queued.length > 0 || workspaceRequests.length > 0 || mcpChecks.length > 0 || check.deviceCommand !== null ? 'work' : 'empty')
   return RouteResponse.json({
     commands, foreman,
+    ...(threadCheckout ? { threadCheckout } : {}),
     ...(workspaceRequests.length ? { workspaceRequests } : {}),
     ...(queued.length > 0 ? { queuedRuns: queued } : {}),
     ...(check.deviceCommand ? { deviceCommands: [check.deviceCommand] } : {}),

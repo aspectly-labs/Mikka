@@ -12,6 +12,7 @@ import {
 import { pool } from '@/lib/db'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { workspaceListChanged } from '@/lib/live/lists'
+import { readThreadScope } from '@/lib/threads/thread-context'
 import { lockWorkspaceStorage, readStoragePolicy, reserveWorkspaceUpload, storageTransaction } from '@/lib/workspace-storage/quota'
 import {
   binaryChatFileMediaType,
@@ -44,10 +45,17 @@ const publicFile = ({ id, name, size, mediaType }: ChatFile): ChatFile => ({ id,
 export async function beginChatFile(
   userId: string,
   scope: ChatFileScope,
-  input: { name: string; size: number; mediaType: string },
+  input: { name: string; size: number; mediaType: string; foremanDraft?: { id: string; threadId?: string } },
   allowDirect = true,
 ) {
   const workspaceId = await authorizeFileScope(userId, scope)
+  if (input.foremanDraft) {
+    if (scope.kind !== 'bot') throw new ChatFileError('notFound')
+    if (input.foremanDraft.threadId) {
+      const thread = await readThreadScope(pool, { ownerId: userId, workspaceId }, input.foremanDraft.threadId)
+      if (!thread || thread.botId !== scope.id || thread.kind !== 'work') throw new ChatFileError('notFound')
+    }
+  }
   const name =
     [...input.name]
       .filter((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)
@@ -72,7 +80,7 @@ export async function beginChatFile(
     await assertChatFileDraftCapacity(client, userId)
     await reserveWorkspaceUpload(client, workspaceId, input.size, 'attachment', policy)
     await insertChatFileDraft(client, {
-      id, userId, scope, name, mediaType: input.mediaType, size: input.size, uploadKey, expiresAt,
+      id, userId, scope, foremanDraft: input.foremanDraft, name, mediaType: input.mediaType, size: input.size, uploadKey, expiresAt,
     })
     await client.query('SELECT mikka_storage_attribute_attachment($1,$2)', [id, workspaceId])
     await workspaceListChanged(client, workspaceId, ['workspace_settings'])

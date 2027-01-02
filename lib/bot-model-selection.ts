@@ -22,7 +22,7 @@ export async function freezeBotModel(
   pick?: TurnModelPreference,
 ): Promise<HostedRuntimeSnapshot> {
   const workspaceId = scope.workspaceId ?? (await executionWorkspace(scope.ownerId, scope.botId));
-  const botId = scope.botId ?? await (await import("./coordinator/coordinator-bot")).chatBotId(scope.ownerId, null, workspaceId, { backfill: false });
+  const botId = scope.botId ?? await (await import("./coordinator/coordinator-bot")).chatBotId(scope.ownerId, null, workspaceId);
   const { snapshot, capabilities: selected, chat } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies, pick);
   const { rows: [orderRow] } = await pool.query<{ effort: string | null; tier: string | null }>(
     `SELECT to_jsonb(model_order_settings)->>'defaultEffort' AS effort,

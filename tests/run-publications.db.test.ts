@@ -47,7 +47,7 @@ function deferred() {
   return { promise, resolve }
 }
 
-test('run result publication commits one owner-scoped result through retries and races', { skip: !enabled, timeout: 180_000 }, async t => {
+test('run result publication commits one owner-scoped result through retries and races', { skip: !enabled }, async t => {
   const { db, pool } = await import('../lib/db')
   const { prepareRunPublication, persistRunCompletion, publishRunResult, failRunPublication } = await import('../lib/run-publications')
   const { PublicationError } = await import('../lib/run-publication-result')

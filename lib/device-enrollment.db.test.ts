@@ -36,6 +36,7 @@ before(async () => {
     CREATE TABLE agents (id uuid PRIMARY KEY,"userId" text,"deviceId" uuid,"updatedAt" timestamptz);
     CREATE TABLE device_foremen (device_id uuid PRIMARY KEY,owner_id text);
     CREATE TABLE factory_thread_turns (workspace_id uuid,thread_id uuid,bot_id uuid,environment_id uuid,attempt_id uuid,execution_device_id uuid,owner_id text,outcome text);
+    CREATE TABLE thread_checkout_attempts (id uuid PRIMARY KEY,device_id uuid,owner_id text,state text,settled_at timestamptz);
     CREATE TABLE threads (id uuid PRIMARY KEY,owner_id text,bot_id uuid,workspace_id uuid,environment_id uuid,archived_at timestamptz);
     CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"environmentId" uuid,"archivedAt" timestamptz);
     CREATE TABLE factory_attempts (id uuid PRIMARY KEY,"taskId" uuid,"runId" uuid,stage text);

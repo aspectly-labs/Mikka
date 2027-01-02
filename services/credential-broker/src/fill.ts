@@ -1,14 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { Pool } from 'pg'
 import { fillCredential } from '@mikka/credential-security/fill'
 import { verifyAppOidc } from './app-oidc'
 import { credentialBody, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { credentialRuntimeEnvironment } from '@mikka/protocol/credential-identity'
 import { awsKms } from '@mikka/credential-security/kms'
+import { brokerPool as pool } from './db'
 import { brokerEnv, readBrokerEnv } from './env'
 
-const pool = new Pool({ connectionString: readBrokerEnv('MIKKA_DATABASE_URL'), max: 3, connectionTimeoutMillis: 10_000 })
 async function fill(request: IncomingMessage, response: ServerResponse, privateTransport: boolean) {
   let result: Response
   try {

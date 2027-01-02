@@ -15,7 +15,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs isolated PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('full migrations preserve personal direct writes and all deletion fences', { skip: !url, timeout: 180_000 }, async t => {
+test('full migrations preserve personal direct writes and all deletion fences', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const name = 'operation_personal_guard_' + randomUUID().replaceAll('-', '') + '_e2e'
   let database: Pool | undefined

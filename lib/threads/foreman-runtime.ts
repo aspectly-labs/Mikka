@@ -2,6 +2,7 @@ import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
+import { ownerReferences } from '../factory/worker-input'
 import { FactoryError } from '../factory/contract'
 import { AgentProfileError } from '../factory/agent-profile-definition'
 import type { PoolClient } from 'pg'
@@ -23,6 +24,7 @@ import { assertNoSecret } from '../credentials/fingerprint'
 import { credentialMasker, maskDeep } from '../secrets/mask'
 import { writeTransaction } from '../operations/write-transaction'
 import { withProjectResourceLease } from '../project-resources/store'
+import { readThreadRepositories } from '../project-resources/thread-repositories'
 import { requireTaskWorkspace } from '../task-workspace'
 import { copyThreadOrganization } from '../tenant-data/work-thread-state'
 import { failRemainingReplies } from '../tenant-data/standalone-replies'
@@ -33,6 +35,7 @@ import { runSecretMasker } from '../secrets/runtime'
 import { foremanSettings } from './foreman-input'
 import { admitChildThread, projectHomeResult } from './foreman-home'
 import { extractValidForemanCards, reduceForemanStream } from './foreman-stream'
+import { enqueueChildThreadCheckout } from './thread-checkout'
 import { enqueueForemanWork, type WorkerRequest } from './foreman-work'
 
 type Turn = WorkerRequest & {
@@ -81,7 +84,9 @@ export async function readForemanTurn(input: ThreadForemanInput) {
   if (row.execution_device_id || row.outcome || row.runtime.harness !== 'ai_sdk' || !row.runtime.model) throw new ActionFailureError('threadCannotContinue')
   const parsed = foremanSettings.parse(row.settings)
   const automation = parsed.automation
+  const [reference] = automation ? [] : await ownerReferences(input.ownerId, input.workspaceId, row.message)
   return {
+    ...(reference ? { referenceContext: reference.text } : {}),
     ...await previousWorkForEve(pool, input, parsed.reference?.quote),
     ...(automation?.event ? { event: automation.event, eventSource: automation.source } : {}),
     ...(automation ? {
@@ -151,6 +156,19 @@ async function persistSettledForemanOutput(
   await client.query(`UPDATE factory_attempts SET output=output - 'foremanStream' WHERE id=$1`, [input.attemptId])
 }
 
+async function prepareChildThreadSettings(input: ThreadForemanInput, row: Turn): Promise<Record<string, unknown>> {
+  const stripped = row.settings && typeof row.settings === 'object'
+    ? Object.fromEntries(Object.entries(row.settings as Record<string, unknown>).filter(([key]) => key !== 'machine' && key !== 'model'))
+    : {}
+  if (row.home_event_id && !stripped.repositories) {
+    const parsed = foremanSettings.parse(stripped)
+    const scope = await readThreadRepositories(input.ownerId, input.workspaceId, row.environment_id, undefined,
+      parsed.repositoryKey, Boolean(parsed.delivery || parsed.needsSpec))
+    if (scope) Object.assign(stripped, scope)
+  }
+  return stripped
+}
+
 async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: string | null,
   result: ThreadForemanResult, authority?: Authority, failureCode?: string) {
   if (authority && authority !== 'stop') {
@@ -211,6 +229,7 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
   const child = work.threadId !== input.threadId
   // Worker selection and queueing must observe one snapshot and must not
   // wait for a second connection while holding the parent's task locks.
+  let childSettings: Record<string, unknown> | undefined
   const worker = decision ? await withDatabaseClient(client, async () => {
     if (child && previous?.accepted) {
       const {issueId,runId,title,summary} = await acceptedWorkerResult(client,input,previous)
@@ -218,10 +237,8 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
       row.acceptedWork = {issueId,runId,title:maskFactoryNote(title,mask),
         ...(summary ? {summary:maskFactoryNote(summary,mask)} : {})}
     }
-    const workRow = child && row.settings && typeof row.settings === 'object'
-      ? { ...row, settings: Object.fromEntries(Object.entries(row.settings as Record<string, unknown>).filter(([key]) => key !== 'machine' && key !== 'model')) }
-      : row
-    return enqueueForemanWork(client,work,workRow,decision,result.text)
+    if (child) childSettings = await prepareChildThreadSettings(input, row)
+    return enqueueForemanWork(client, work, child && childSettings ? { ...row, settings: childSettings } : row, decision, result.text)
   }) : null
   if (worker) await client.query(...copyThreadOrganization(work, worker.runId))
   const response = kind === 'answer' || kind === 'question' ? result.text : null
@@ -240,11 +257,16 @@ async function settle(client: PoolClient, input: ThreadForemanInput, sessionId: 
         AND a.output#>>'{continuation,runId}'=q."claimRunId"::text)`,
     [row.request_id,input.ownerId,input.workspaceId,worker?.runId ?? null,input.attemptId])
   if (child && worker) {
+    const persistedSettings = childSettings ?? {}
     await client.query(`INSERT INTO factory_thread_turns (attempt_id,thread_id,owner_id,workspace_id,bot_id,environment_id,
         request_id,request_hash,message,settings,runtime,execution_device_id,outcome,worker_run_id,created_at,finished_at)
-      SELECT $2,$3,owner_id,workspace_id,bot_id,environment_id,$2,request_hash,message,settings - 'machine' - 'model',runtime,execution_device_id,
+      SELECT $2,$3,owner_id,workspace_id,bot_id,environment_id,$2,request_hash,message,$5::jsonb,runtime,execution_device_id,
         'execution',$4,created_at,finished_at FROM factory_thread_turns WHERE attempt_id=$1`,
-    [input.attemptId,work.attemptId,work.threadId,worker.runId])
+    [input.attemptId,work.attemptId,work.threadId,worker.runId,JSON.stringify(persistedSettings)])
+    await enqueueChildThreadCheckout(client, {
+      attemptId: work.attemptId, threadId: work.threadId, ownerId: input.ownerId, workspaceId: input.workspaceId,
+      botId: input.botId, environmentId: row.environment_id, workerDeviceId: worker.deviceId, settings: persistedSettings,
+    })
   }
   if(row.home_event_id) await projectHomeResult(client,input,
     kind==='cancelled'?{kind,text:''}:kind==='execution'?{kind,text:result.text}:result, row.runtime.model, worker?.runId, failureCode)

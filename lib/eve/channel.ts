@@ -94,7 +94,7 @@ async function handleEveMessage(ctx: EveMessageCtx, message: EveMessageInput) {
   const accepted = await acceptEveMessage(scope, message, ctx.eve.clientContext, ctx.eve.request,
     steeringRequests.has(ctx.eve.request) ? 'steer' : undefined, ctx.eve.sessionId, goalSessions.get(ctx.eve.request)).catch(error => {
     const code = error instanceof SubmissionConflictError ? 'submissionConflict' : error instanceof ActionFailureError ? error.code : undefined
-    if (code === 'messageRequired' || code === 'validationGeneric') throw new HttpError(400, { code, message: code })
+    if (code === 'messageRequired' || code === 'validationGeneric' || code === 'referenceBroken') throw new HttpError(400, { code, message: code })
     if (code === 'submissionConflict' || code === 'threadModelUnavailable' || code === 'threadDeliveryUnavailable' || code === 'threadReplaced') {
       const reason = error instanceof ActionFailureError ? hostedModelRefusal(error) ?? code : code
       throw new HttpError(409, { code: reason, message: reason })

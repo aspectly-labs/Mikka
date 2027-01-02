@@ -23,7 +23,7 @@ async function close(server: Server) {
   await new Promise<void>(resolve => server.close(() => resolve()))
 }
 
-test('a transient missing decision must remain recoverable through the same authenticated webhook delivery', { timeout: 90_000 }, async t => {
+test('a transient missing decision must remain recoverable through the same authenticated webhook delivery', async t => {
   let answerLevel: 'high' | 'low' | null = null
   let attentionCalls = 0
   let claimDuringTitle = false

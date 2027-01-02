@@ -16,7 +16,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('an artifact key reaches only its owner home, after the real artifact writers commit', { skip: !url, timeout: 180_000 }, async t => {
+test('an artifact key reaches only its owner home, after the real artifact writers commit', { skip: !url }, async t => {
   const wakes: string[] = []
   const receive = async (userId: string) => { wakes.push(userId) }
   const { coordinatorWakeTransport } = await import('../coordinator/wake-after-commit')

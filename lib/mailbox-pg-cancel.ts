@@ -1,5 +1,6 @@
-import { Client, type PoolClient } from 'pg'
+import type { ClientConfig, PoolClient } from 'pg'
 import type { EventEmitter } from 'node:events'
+import { createPostgresClient } from './db/client'
 import { mailboxDiagnostic } from './mailbox-diagnostics'
 
 type Wire = EventEmitter & {
@@ -19,7 +20,7 @@ type Result = 'closed-after-send' | 'unavailable' | 'failed' | 'timeout'
  * The driver handles SSL negotiation/CA verification; never downgrade to plain.
  * Server EOF is not a cancellation ACK: the original query still decides outcome.
  */
-export async function cancelMailboxBackend(client: PoolClient, makeWire: (options: Record<string, unknown>) => Wire = options => (new Client(options) as unknown as { connection: Wire }).connection): Promise<Result> {
+export async function cancelMailboxBackend(client: PoolClient, makeWire: (options: Record<string, unknown>) => Wire = options => (createPostgresClient(options as ClientConfig) as unknown as { connection: Wire }).connection): Promise<Result> {
   const raw = client as unknown as Connected, p = raw.connectionParameters
   const pid = raw.processID, key = raw.secretKey
   if (!p || typeof p.host !== 'string' || !p.host || !Number.isInteger(p.port) || p.port! < 1 || p.port! > 65535

@@ -21,7 +21,7 @@ import { seedAgent, seedIssue, seedUser, seedWorkspace } from '../../tests/suppo
 const available = disposableDatabase()
 if (!available && process.env.REQUIRE_DB === '1') throw new Error('Park regression requires disposable PostgreSQL')
 
-test('production park saves the continued worktree and preserves its prior archive on a failed upload with one APP connection', { skip: !available, timeout: 120_000 }, async t => {
+test('production park saves the continued worktree and preserves its prior archive on a failed upload with one APP connection', { skip: !available }, async t => {
   const target = new URL(process.env.E2E_DATABASE_URL!)
   const admin = new Pool({ connectionString: target.href })
   const database = `archive_park_${randomUUID().replaceAll('-', '')}_e2e`

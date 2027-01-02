@@ -46,24 +46,43 @@ async function exportOutcome(database: Pool, userId: string, beforeTenantRead?: 
   return { text, error, json: error ? null : JSON.parse(text) }
 }
 
-test('canonical ACL visibility, not row ownership alone, governs exported tenant metadata', { skip: !dbUrl, timeout: 120_000 }, async t => {
+async function openExportFixture(t: import('node:test').TestContext, prefix: string, withTeam?: 'owner-admin' | 'with-peer') {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
-  const owner = await seedUser(database, 'export-acl-owner')
-  const admin = await seedUser(database, 'export-acl-admin')
-  const peer = await seedUser(database, 'export-acl-peer')
+  const owner = await seedUser(database, `${prefix}-owner`)
   const personal = await seedPersonalWorkspace(database, owner)
-  const team = await seedWorkspace(database, admin, [
-    { userId: admin, role: 'admin' }, { userId: owner, role: 'member' }, { userId: peer, role: 'member' },
-  ])
-  t.after(async () => { await cleanup(database, [owner, admin, peer], [personal, team.id]); await database.end() })
+  const users = [owner]
+  const workspaces = [personal]
+  let admin = ''
+  let peer = ''
+  let teamId = ''
+  if (withTeam) {
+    admin = await seedUser(database, `${prefix}-admin`)
+    users.push(admin)
+    const members: Array<{ userId: string; role: 'admin' | 'member' }> = [
+      { userId: admin, role: 'admin' }, { userId: owner, role: 'member' },
+    ]
+    if (withTeam === 'with-peer') {
+      peer = await seedUser(database, `${prefix}-peer`)
+      users.push(peer)
+      members.push({ userId: peer, role: 'member' })
+    }
+    teamId = (await seedWorkspace(database, admin, members)).id
+    workspaces.push(teamId)
+  }
+  t.after(async () => { await cleanup(database, users, workspaces); await database.end() })
+  return { database, owner, admin, peer, personal, teamId }
+}
+
+test('canonical ACL visibility, not row ownership alone, governs exported tenant metadata', { skip: !dbUrl }, async t => {
+  const { database, owner, peer, teamId } = await openExportFixture(t, 'export-acl', 'with-peer')
 
   const ownerAgent = await seedAgent(database, owner)
   const peerAgent = await seedAgent(database, peer)
-  const quarantinedThread = await seedRun(database, { userId: owner, agentId: ownerAgent, workspaceId: team.id })
-  const privatePeerThread = await seedRun(database, { userId: peer, agentId: peerAgent, workspaceId: team.id })
-  const sharedPeerThread = await seedRun(database, { userId: peer, agentId: peerAgent, workspaceId: team.id })
-  const quarantinedTask = await seedIssue(database, owner, team.id)
-  const sharedPeerTask = await seedIssue(database, peer, team.id)
+  const quarantinedThread = await seedRun(database, { userId: owner, agentId: ownerAgent, workspaceId: teamId })
+  const privatePeerThread = await seedRun(database, { userId: peer, agentId: peerAgent, workspaceId: teamId })
+  const sharedPeerThread = await seedRun(database, { userId: peer, agentId: peerAgent, workspaceId: teamId })
+  const quarantinedTask = await seedIssue(database, owner, teamId)
+  const sharedPeerTask = await seedIssue(database, peer, teamId)
   await database.query('UPDATE resource_access_policies SET visibility=$3 WHERE kind=$1 AND id=$2', ['thread', quarantinedThread, 'quarantined'])
   await database.query('UPDATE resource_access_policies SET visibility=$3 WHERE kind=$1 AND id=$2', ['thread', sharedPeerThread, 'shared'])
   await database.query('UPDATE resource_access_policies SET visibility=$3 WHERE kind=$1 AND id=$2', ['task', quarantinedTask, 'quarantined'])
@@ -80,32 +99,22 @@ test('canonical ACL visibility, not row ownership alone, governs exported tenant
   assert.equal(taskIds.includes(sharedPeerTask), true)
 })
 
-test('workspace revocation after export start but before tenant enumeration fails instead of false-completing', { skip: !dbUrl, timeout: 120_000 }, async t => {
-  const database = new Pool({ connectionString: dbUrl, max: 3 })
-  const owner = await seedUser(database, 'export-revoke-owner')
-  const admin = await seedUser(database, 'export-revoke-admin')
-  const personal = await seedPersonalWorkspace(database, owner)
-  const team = await seedWorkspace(database, admin, [{ userId: admin, role: 'admin' }, { userId: owner, role: 'member' }])
-  t.after(async () => { await cleanup(database, [owner, admin], [personal, team.id]); await database.end() })
+test('workspace revocation after export start but before tenant enumeration fails instead of false-completing', { skip: !dbUrl }, async t => {
+  const { database, owner, teamId } = await openExportFixture(t, 'export-revoke', 'owner-admin')
   const agent = await seedAgent(database, owner)
-  await seedRun(database, { userId: owner, agentId: agent, workspaceId: team.id })
+  await seedRun(database, { userId: owner, agentId: agent, workspaceId: teamId })
 
   const result = await exportOutcome(database, owner, async () => {
-    await database.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [team.id, owner])
+    await database.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [teamId, owner])
   })
   assert.match(String(result.error ?? ''), /workspace access revoked|authorization revoked|resource access revoked/i, 'revocation after the export-start snapshot must fail the stream')
   assert.equal(result.json, null)
 })
 
-test('workspace revocation between thread message pages stops the nested stream', { skip: !dbUrl, timeout: 120_000 }, async t => {
-  const database = new Pool({ connectionString: dbUrl, max: 3 })
-  const owner = await seedUser(database, 'export-message-owner')
-  const admin = await seedUser(database, 'export-message-admin')
-  const personal = await seedPersonalWorkspace(database, owner)
-  const team = await seedWorkspace(database, admin, [{ userId: admin, role: 'admin' }, { userId: owner, role: 'member' }])
-  t.after(async () => { await cleanup(database, [owner, admin], [personal, team.id]); await database.end() })
+test('workspace revocation between thread message pages stops the nested stream', { skip: !dbUrl }, async t => {
+  const { database, owner, teamId } = await openExportFixture(t, 'export-message', 'owner-admin')
   const agent = await seedAgent(database, owner)
-  const thread = await seedRun(database, { userId: owner, agentId: agent, workspaceId: team.id })
+  const thread = await seedRun(database, { userId: owner, agentId: agent, workspaceId: teamId })
   for (let index = 0; index < 205; index++) {
     await database.query('INSERT INTO run_messages(id,"runId","userId",text,"createdAt") VALUES(gen_random_uuid(),$1,$2,$3,$4)',
       [thread, owner, `thread-message-${String(index).padStart(3, '0')}`, new Date(Date.UTC(2026, 0, 1, 0, 0, 0, index))])
@@ -127,7 +136,7 @@ test('workspace revocation between thread message pages stops the nested stream'
       text += textDecoder.decode(next.value, { stream: true })
       if (!revoked && text.includes('thread-message-000')) {
         revoked = true
-        await database.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [team.id, owner])
+        await database.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [teamId, owner])
       }
     }
   } catch (caught) { error = caught } finally { reader.releaseLock() }
@@ -136,18 +145,10 @@ test('workspace revocation between thread message pages stops the nested stream'
 })
 
 
-test('the export epoch distinguishes an ACL restriction from wider access before enumeration', { skip: !dbUrl, timeout: 120_000 }, async t => {
-  const database = new Pool({ connectionString: dbUrl, max: 3 })
-  const owner = await seedUser(database, 'export-epoch-owner')
-  const admin = await seedUser(database, 'export-epoch-admin')
-  const peer = await seedUser(database, 'export-epoch-peer')
-  const personal = await seedPersonalWorkspace(database, owner)
-  const team = await seedWorkspace(database, admin, [
-    { userId: admin, role: 'admin' }, { userId: owner, role: 'member' }, { userId: peer, role: 'member' },
-  ])
-  t.after(async () => { await cleanup(database, [owner, admin, peer], [personal, team.id]); await database.end() })
+test('the export epoch distinguishes an ACL restriction from wider access before enumeration', { skip: !dbUrl }, async t => {
+  const { database, owner, peer, teamId } = await openExportFixture(t, 'export-epoch', 'with-peer')
   const peerAgent = await seedAgent(database, peer)
-  const sharedThread = await seedRun(database, { userId: peer, agentId: peerAgent, workspaceId: team.id })
+  const sharedThread = await seedRun(database, { userId: peer, agentId: peerAgent, workspaceId: teamId })
   await database.query("UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=$1", [sharedThread])
 
   const result = await exportOutcome(database, owner, async () => {
@@ -163,28 +164,23 @@ test('the export epoch distinguishes an ACL restriction from wider access before
   assert.ok(expanded.json.threads.some((row: { id: string }) => row.id === sharedThread))
 })
 
-test('historical NULL-bot coordinator history is bound through the canonical migration instead of silently omitted', { skip: !dbUrl, timeout: 120_000 }, async t => {
-  const database = new Pool({ connectionString: dbUrl, max: 3 })
-  const owner = await seedUser(database, 'export-nullbot-owner')
-  const personal = await seedPersonalWorkspace(database, owner)
-  t.after(async () => { await cleanup(database, [owner], [personal]); await database.end() })
+test('unassigned history blocks incomplete export without creating a Bot or moving messages', { skip: !dbUrl }, async t => {
+  const { database, owner } = await openExportFixture(t, 'export-nullbot')
   const sentinel = `legacy-null-bot-${randomUUID()}`
   await database.query('INSERT INTO coordinator_messages(id,"userId","botId",position,message) VALUES($1,$2,NULL,1,$3)',
     [randomUUID(), owner, JSON.stringify({ role: 'user', content: sentinel })])
 
   const result = await exportOutcome(database, owner)
-  assert.equal(result.error, undefined)
-  assert.equal(JSON.stringify(result.json.botMessages).includes(sentinel), true, 'legacy personal Coordinator history must remain in the export')
-  assert.equal((await database.query('SELECT count(*)::text AS n FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL', [owner])).rows[0].n, '0',
-    'the canonical Coordinator binding migration must complete before export')
+  assert.match(String(result.error), /unassigned chat history/i)
+  assert.equal(result.json, null)
+  assert.ok(!result.text.includes(sentinel))
+  assert.deepEqual((await database.query('SELECT "botId" FROM coordinator_messages WHERE "userId"=$1', [owner])).rows, [{ botId: null }])
+  assert.equal((await database.query('SELECT 1 FROM bots WHERE "ownerId"=$1', [owner])).rowCount, 0)
 })
 
 
-test('export-start authorization uses one repeatable-read linearization point for tenant epochs and grants', { skip: !dbUrl, timeout: 120_000 }, async t => {
-  const database = new Pool({ connectionString: dbUrl, max: 3 })
-  const owner = await seedUser(database, 'export-snapshot-owner')
-  const personal = await seedPersonalWorkspace(database, owner)
-  t.after(async () => { await cleanup(database, [owner], [personal]); await database.end() })
+test('export-start authorization uses one repeatable-read linearization point for tenant epochs and grants', { skip: !dbUrl }, async t => {
+  const { database, owner, personal } = await openExportFixture(t, 'export-snapshot')
   const observe = (client: import('pg').PoolClient) => t.mock.method(client, 'query')
   let trace!: ReturnType<typeof observe>
   database.once('acquire', client => { trace = observe(client) })

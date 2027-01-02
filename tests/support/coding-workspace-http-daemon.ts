@@ -43,7 +43,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
   const title = kind === 'shared'
     ? 'Files/Diff/Task review HTTP API → commands → full daemon → receipt → HTTP response on PostgreSQL 17'
     : 'Personal Workspace Files/Diff/Task review keeps one Run source through real HTTP and the full daemon'
-  test(title, { skip: !databaseURL, timeout: 240_000 }, async t => {
+  test(title, { skip: !databaseURL }, async t => {
   const admin = new Pool({ connectionString: databaseURL, max: 1, connectionTimeoutMillis: 5000 })
   const version = Number((await admin.query('SHOW server_version_num')).rows[0].server_version_num)
   assert.ok(version >= 170000 && version < 180000, 'HTTP/daemon acceptance requires PostgreSQL 17')

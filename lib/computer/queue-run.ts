@@ -14,6 +14,7 @@ import type { Pool, PoolClient } from 'pg'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, agents, deviceRepos, issues } from '../db/schema'
+import { frozenThreadRepositories } from '@/lib/project-resources/startup-repositories'
 import { checkoutSourceForIssue, runCheckoutColumns } from '../project-resources/run-checkout'
 import { continuationCheckout, resolveContinuationEnvironment } from '../project-resources/continuation-environment'
 import { connectForCommitEffects } from '../db/commit-effects'
@@ -347,7 +348,8 @@ async function resolveProjectExecutionAndQueue(
   } else {
     environmentId = (await requestedRunSettings(existing ?? pool, actor.userId, input.sourceEventId)).environmentId
   }
-  return withProjectExecution({ userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch, runtime: 'cloud', harness: target.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
+  return withProjectExecution({ threadRepositories: frozenThreadRepositories(target.sourceExecution) ?? factoryContext?.threadRepositories,
+      userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch, runtime: 'cloud', harness: target.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
     snapshot => queueCloudRun(pool, actor, input, existing, factoryContext, snapshot), Boolean(existing)).catch((error: unknown) => {
       if (error instanceof ActionFailureError && error.code === 'botEnvironmentUnavailable')
         throw new ComputerError(409, 'Bot computer task is unavailable', { cause: error })

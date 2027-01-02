@@ -37,8 +37,9 @@ async function sessionConnected(deviceId: string, report: DeviceSessionReport): 
       "lastSeenAt"=GREATEST(coalesce(d."lastSeenAt",$2::timestamptz),$2::timestamptz), "updatedAt"=now()
     FROM prior WHERE d.id=prior.id AND (d."sessionOpenedAt" IS NULL OR d."sessionOpenedAt" < $2::timestamptz
       OR (d."sessionOpenedAt"=$2::timestamptz AND d."sessionClosedAt" IS NULL))
-    RETURNING d."ownerId", d.enabled, prior."wasOnline", EXISTS (
-      SELECT 1 FROM factory_thread_turns f WHERE f.execution_device_id=d.id AND f.outcome IS NULL
+    RETURNING d."ownerId", d.enabled, prior."wasOnline", (
+      EXISTS (SELECT 1 FROM factory_thread_turns f WHERE f.execution_device_id=d.id AND f.outcome IS NULL)
+      OR EXISTS (SELECT 1 FROM thread_checkout_attempts c WHERE c.device_id=d.id AND c.state='pending')
     ) AS pending`, [deviceId, report.at, report.socketId])
   if (!device) return { applied: false }
   // The gateway's open report can arrive after the first commands read.

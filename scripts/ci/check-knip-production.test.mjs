@@ -42,13 +42,12 @@ test('compareKnipFindings flags new test-only orphan modules and tracks shrunk e
   assert.deepEqual(stale, ['file::lib/cleaned-up.ts'])
 })
 
-test('both standard and production knip baselines load and production tracks test-only orphans', () => {
+test('standard knip baseline is retired at strict zero while production baseline tracks test-only orphans', () => {
   const standard = loadKnipBaseline(process.cwd(), KNIP_BASELINE_PATH)
   const production = loadKnipBaseline(process.cwd(), KNIP_PRODUCTION_BASELINE_PATH)
-  assert.equal(standard.exists, true)
+  assert.equal(standard.exists, false, 'scripts/knip-baseline.json must stay deleted once burned down to zero')
   assert.equal(production.exists, true)
-  assert.ok(standard.entries.length > 0)
-  assert.ok(production.entries.length > standard.entries.length)
+  assert.ok(production.entries.length > 0)
   assert.ok(
     production.entries.some(entry => entry.startsWith('file::lib/')),
     'knip --production baseline must capture test-only orphan modules under lib/',

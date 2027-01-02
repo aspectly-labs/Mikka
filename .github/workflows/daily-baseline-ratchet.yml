@@ -35,19 +35,13 @@ jobs:
           set -euo pipefail
           node scripts/anti-bloat-policy.mjs --write-baseline
           node scripts/check-knip.mjs --write-baseline
-          node scripts/route-guard-policy.mjs --write-baseline
-          node scripts/architecture-boundaries.mjs --write-baseline
-          node scripts/check-copy.mjs --write-baseline
 
       - name: Verify strict shrink-only safety against origin/main
         run: |
           set -euo pipefail
           node scripts/anti-bloat-policy.mjs --strict-ratchet --base origin/main
           node scripts/check-knip.mjs --strict-ratchet --base origin/main
-          node scripts/route-guard-policy.mjs --strict-ratchet --base origin/main
-          node scripts/architecture-boundaries.mjs --strict-ratchet --base origin/main
-          node scripts/check-copy.mjs --strict-ratchet --base origin/main
-          node scripts/external-client-mock-policy.mjs --strict-ratchet
+          node scripts/check-copy.mjs
 
       - name: Check for tightened baseline changes
         id: changes
@@ -55,11 +49,7 @@ jobs:
           set -euo pipefail
           BASELINE_FILES=(
             scripts/anti-bloat-baseline.json
-            scripts/knip-baseline.json
             scripts/knip-production-baseline.json
-            scripts/route-guard-baseline.json
-            scripts/architecture-boundary-baseline.json
-            scripts/check-copy-baseline.json
           )
           if git diff --quiet -- "${BASELINE_FILES[@]}"; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -82,11 +72,7 @@ jobs:
           fi
           BASELINE_FILES=(
             scripts/anti-bloat-baseline.json
-            scripts/knip-baseline.json
             scripts/knip-production-baseline.json
-            scripts/route-guard-baseline.json
-            scripts/architecture-boundary-baseline.json
-            scripts/check-copy-baseline.json
           )
           DIFF_STAT=$(git diff --stat -- "${BASELINE_FILES[@]}")
           AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"

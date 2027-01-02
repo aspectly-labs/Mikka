@@ -49,7 +49,7 @@ const rejects = (fn: () => Promise<unknown>, code: string) =>
 
 test(
   "PG17 check integration: atomic dispatch, read-only review, independent provenance, repair/new SHA, restart and closed downstream gates (fixture run reports)",
-  { skip: !dbURL, timeout: 120000 },
+  { skip: !dbURL },
   async (t) => {
     const previousWake = coordinatorWakeTransport.wake;
     coordinatorWakeTransport.wake = async () => undefined;

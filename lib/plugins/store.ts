@@ -8,7 +8,7 @@ import type { z } from 'zod'
 import { taskMcpServerSchema, type TaskMcpServer } from '@mikka/protocol/task-mcp'
 import type { McpAuthority } from './contracts'
 import type { McpOAuthStore } from './mcp-oauth'
-import { scopedMcpAuthority, singleMcpAuthority, WorkspaceMcpStore } from './workspace-mcp'
+import { singleMcpAuthority, WorkspaceMcpStore } from './workspace-mcp'
 import { nativeMcpName } from './native-mcp'
 import type { WorkspaceMcpServers } from './workspace-servers'
 import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
@@ -124,16 +124,15 @@ export class PersonalPluginStore {
     return { ...mcpView(row), headers, disabledTools, ...(native ? { native: { ...native, ...(disabledTools.length ? { disabledTools } : {}) } } : {}) }
   }
   /** One admission-time export to the authorized task/eve runtime. No secret enters its snapshot. */
-  async nativeMcpConnections(userId: string, authority: McpAuthority, environmentId?: string | null): Promise<TaskMcpServer[]> {
-    return (await this.nativeMcpAssignment(userId, authority, environmentId)).servers
+  async nativeMcpConnections(userId: string, authority: McpAuthority): Promise<TaskMcpServer[]> {
+    return (await this.nativeMcpAssignment(userId, authority)).servers
   }
 
   /** The tool switches exported here are read before the claim locks them: the claim response
    * takes them again from `lockNativeMcpAuthority` (`withLockedToolSwitches`). */
-  async nativeMcpAssignment(userId: string, authority: McpAuthority, environmentId?: string | null): Promise<{ authority: McpAuthority; servers: TaskMcpServer[] }> {
+  async nativeMcpAssignment(userId: string, authority: McpAuthority): Promise<{ authority: McpAuthority; servers: TaskMcpServer[] }> {
     const store = new WorkspaceMcpStore(this.pool,this.membership)
-    const requested = environmentId === undefined ? authority : { ...authority, environmentId }
-    const authorized = await store.validate(userId,await scopedMcpAuthority(this.pool,requested))
+    const authorized = await store.validate(userId, authority)
     const servers = await Promise.all(authorized.servers.map(async grant => {
       const connection = await this.mcpConnection(userId,grant.id,grant.revision,authorized)
       return connection.native ?? taskMcpServerSchema.parse({ name:nativeMcpName(grant.id), transport:connection.transport,url:connection.url,headers:connection.headers,...(connection.disabledTools.length ? { disabledTools:connection.disabledTools } : {}) })
@@ -209,18 +208,6 @@ export class PersonalPluginStore {
     if (!(await this.pool.query('DELETE FROM personal_skills WHERE id=$1 AND user_id=$2', [id, userId])).rowCount) throw new PluginError('skillNotFound', 404)
     await ownerIntegrationSettingsChanged(this.pool, userId)
   }
-  /** Resolve the bot's existing runtime environment before freezing connection scope. */
-  async snapshotForBot(userId: string, botId: string | null, workspaceId: string | null, client: Pick<PoolClient, 'query'> = this.pool) {
-    const { rows: [bot] } = botId ? await client.query<{ environmentId: string | null }>('SELECT "environmentId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3', [botId, userId, workspaceId]) : { rows: [] }
-    let environmentId = bot?.environmentId ?? null
-    if (environmentId) {
-      const membership = this.membership ?? (await import('@/lib/workspace-db')).workspacePool
-      const { rowCount } = await membership.query(`SELECT 1 FROM workspace_environments WHERE id=$1 AND "workspaceId"=$2
-        AND "archivedAt" IS NULL AND scope='workspace'`, [environmentId, workspaceId])
-      if (!rowCount) environmentId = null
-    }
-    return this.snapshot(userId, client, workspaceId, environmentId)
-  }
   /**
    * One enabled skill's body, for `read_personal_skill` (ALE-75).
    *
@@ -236,10 +223,10 @@ export class PersonalPluginStore {
       'SELECT id,name,body FROM personal_skills WHERE id=$1 AND user_id=$2 AND enabled=true', [id, userId])).rows[0]
     return row ?? null
   }
-  async snapshot(userId: string, client: Pick<PoolClient, 'query'> = this.pool, workspaceId?: string | null, environmentId?: string | null): Promise<PersonalPluginSnapshot> {
-    const mcpAuthority = workspaceId ? await new WorkspaceMcpStore(this.pool, this.membership).freeze(userId, workspaceId, client, environmentId) : undefined
+  async snapshot(userId: string, client: Pick<PoolClient, 'query'> = this.pool, workspaceId?: string | null): Promise<PersonalPluginSnapshot> {
+    const mcpAuthority = workspaceId ? await new WorkspaceMcpStore(this.pool, this.membership).freeze(userId, workspaceId, client) : undefined
     const servers = mcpAuthority ? mcpAuthority.servers.map(({ id, name, revision }) => ({ id, name, revision }))
-      : (await client.query<PersonalPluginSnapshot['servers'][number]>('SELECT id,name,revision FROM personal_mcp_servers WHERE user_id=$1 AND enabled=true AND NOT EXISTS (SELECT 1 FROM mcp_server_environments b WHERE b.server_id=personal_mcp_servers.id) ORDER BY created_at,id', [userId])).rows
+      : (await client.query<PersonalPluginSnapshot['servers'][number]>('SELECT id,name,revision FROM personal_mcp_servers WHERE user_id=$1 AND enabled=true ORDER BY created_at,id', [userId])).rows
     const skills = (await client.query<PersonalPluginSnapshot['skills'][number]>(`SELECT id,name,source,slug,source_kind AS "sourceKind",source_revision AS "sourceRevision",source_path AS "sourcePath",sha256,body FROM personal_skills WHERE user_id=$1 AND enabled=true ORDER BY created_at,id`, [userId])).rows
     const accounts = (await client.query<{ toolkit: string }>('SELECT DISTINCT toolkit FROM composio_accounts WHERE "userId"=$1 AND toolkit=\'googledrive\'', [userId])).rows
     return { servers, skills, toolkits: accounts.map(row => row.toolkit), ...(mcpAuthority ? { mcpAuthority } : {}) }

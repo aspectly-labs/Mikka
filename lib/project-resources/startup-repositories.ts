@@ -9,3 +9,7 @@ export function startupRepositories(environment: ProjectExecutionSnapshot['envir
     key: projectRepositoryKey.parse(key), baseBranch: settings.get(key) ?? null,
   }))
 }
+
+export function frozenThreadRepositories(snapshot: ProjectExecutionSnapshot | null | undefined) {
+  return snapshot?.environment?.threadScoped ? startupRepositories(snapshot.environment, null) : undefined
+}

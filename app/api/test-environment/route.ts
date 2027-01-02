@@ -1,4 +1,5 @@
-import { Pool } from 'pg'
+import type { Pool } from 'pg'
+import { createPostgresPool } from '@/lib/db/client'
 import { deploymentAttestation, environmentFingerprint, loadEnvironment, readIdentityMaterial } from '@/scripts/test-accounts/environment.mjs'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { getTestBuildSha } from '@/lib/env/public'
@@ -16,7 +17,7 @@ async function handleGET(request: Request) {
     if (url.origin !== environment.origin) throw new Error('origin mismatch')
     const challenge = url.searchParams.get('challenge')
     if (!challenge || !/^[a-f0-9]{64}$/.test(challenge)) throw new Error('invalid challenge')
-    pool = new Pool({ connectionString: readEnv('E2E_DATABASE_URL'), max: 1, connectionTimeoutMillis: 3000, statement_timeout: 3000 })
+    pool = createPostgresPool({ connectionString: readEnv('E2E_DATABASE_URL'), max: 1, connectionTimeoutMillis: 3000, statement_timeout: 3000 })
     const key = await readIdentityMaterial(pool, environment)
     return Response.json({
       environmentId: environment.id, instanceId: environment.instanceId,

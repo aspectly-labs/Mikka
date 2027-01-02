@@ -127,7 +127,11 @@ export const GET = defineRoute<'session', 'pat-scoped', P>(
       if (chatFileExpired(file)) return routeJson({ error: 'expired' }, 410, headers)
 
       const download = query.has('download') || query.has('download-url')
-      const candidateUrl = await chatFileBrowserDownloadUrl(file, download)
+      // Bundled desktop and connected Web connections refuse redirects at their authenticated boundary.
+      const candidateUrl = request.headers.get('x-mikka-desktop-protocol') === '1'
+        || (request.redirect === 'error' && !query.has('download-url'))
+        ? null
+        : await chatFileBrowserDownloadUrl(file, download)
       const downloadUrl = candidateUrl && isSafeDownloadRedirectUrl(candidateUrl) ? candidateUrl : null
 
       if (query.has('download-url')) {

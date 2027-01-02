@@ -11,7 +11,7 @@ import { agentProfileSkillAvailability, agentProfileSkillCatalog, resolveAgentPr
 
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 
-test('Profile Skills: personal and workspace sources stay owner/workspace scoped and profiles pin the saved body', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('Profile Skills: personal and workspace sources stay owner/workspace scoped and profiles pin the saved body', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
   const [{ pool: appPool }, { workspacePool }] = await Promise.all([import('@/lib/db'), import('@/lib/workspace-db')])
   const migrations = ['20261104231000_agent_profiles.sql', '20261031040000_personal_plugins.sql', '20261110235900_agent_profile_skill_shares.sql']

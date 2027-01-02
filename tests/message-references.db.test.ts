@@ -6,9 +6,9 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { createThread } from '../lib/threads/store'
-import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 
-test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('typed message references', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { pool: appPool } = await import('../lib/db')
@@ -74,6 +74,11 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
     const continuation = { ...work, status: 'running', continuesRunId: run }
     await seedRun(pool, continuation)
     const reader = { userId: owner, workspaceId: workspace.id }
+    const { searchThreadMentions } = await import('../lib/conversation-directory')
+    const hits = await searchThreadMentions(pool, owner, workspace.id, '')
+    assert.deepEqual(hits.map(hit => hit.id), [threadId])
+    assert.deepEqual(await searchThreadMentions(pool, owner, other.id, ''), [])
+    assert.deepEqual(await searchThreadMentions(pool, teammate, workspace.id, ''), [])
     const marker = `[[run:${threadId}]]`
     const both = await resolveMessageReferences(reader, `${marker} [[run:${run}]]`)
     assert.deepEqual(both.map(ref => [ref.id, ref.status]), [[threadId, 'running'], [run, 'running']])
@@ -86,6 +91,27 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
     assert.equal((await resolveThreadReferences(pool, teammate, workspace.id, [reference]))[0].state, 'broken')
     await seedRun(pool, work) // Two roots make this binding ambiguous.
     assert.equal((await unavailableReferences(reader, marker)).length, 1)
+  })
+
+  await t.test('Bot references resolve only active, owned Bots in this workspace', async () => {
+    const bot = await seedBot(pool, workspace.id, owner, 'Review')
+    const { resolveThreadReferences, resolveStructuredMentions } = await import('../lib/thread-references-server')
+    const structured = async (id: string) => (await resolveStructuredMentions(pool, id, workspace.id,
+      [{ kind: 'bot', id: bot, start: 0, end: 7 }]))[0]
+    const history = async (id: string) => (await resolveThreadReferences(pool, id, workspace.id, [{ type: 'bot', id: bot }]))[0]
+    assert.equal((await history(teammate)).state, 'broken')
+    assert.equal((await structured(owner)).title, 'Review')
+    assert.equal((await structured(teammate)).state, 'broken')
+    const text = `Ask [[bot:${bot}]]`
+    const reader = { userId: owner, workspaceId: workspace.id }
+    assert.equal((await resolveMessageReferences(reader, text))[0].title, 'Review')
+    assert.equal((await unavailableReferences({ ...reader, userId: teammate }, text)).length, 1)
+    assert.equal((await unavailableReferences({ ...reader, workspaceId: other.id }, text)).length, 1)
+    await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [bot])
+    assert.equal((await history(owner)).detail, 'archived')
+    assert.equal((await history(teammate)).state, 'broken')
+    assert.equal((await structured(owner)).state, 'broken')
+    assert.equal((await unavailableReferences(reader, text)).length, 1)
   })
 
   await t.test('a deleted task becomes unavailable', async () => {

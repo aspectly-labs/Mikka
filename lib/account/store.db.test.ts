@@ -310,9 +310,10 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
 
     // Nothing with Alice as its owner is left, in any table (bar the append-only skill ledgers),
     // except her bot in the shared workspace and its threads, which stay for the team.
+    const { OWNER_COLUMNS } = await import('./delete')
     const { rows: columns } = await pool.query<{ table: string; column: string }>(
       `select table_name as "table", column_name as "column" from information_schema.columns
-       where table_schema = current_schema() and column_name = any($1::text[]) and table_name not like 'improvement\\_%'`, [deletion.OWNER_COLUMNS])
+       where table_schema = current_schema() and column_name = any($1::text[]) and table_name not like 'improvement\\_%'`, [OWNER_COLUMNS])
     const left: string[] = []
     for (const { table, column } of columns) {
       // Team issues of the shared workspace keep their owner column; they stay on purpose.

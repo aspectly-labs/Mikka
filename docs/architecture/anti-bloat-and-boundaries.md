@@ -85,7 +85,7 @@ Anti-bloat and hard-boundary hygiene follow Mikka's [escalation ladder](../engin
      3. **Zero new silent catches:** bans empty `catch {}` and `catch { return null | undefined | [] | false }` without an explicit `// boundary-fallback: <real reason>` comment immediately above or inside the `catch` block (existing occurrences locked shrink-only in `silentCatches`).
      4. **Zero new `// boundary-fallback:` comment-padding:** per-file counts of `// boundary-fallback:` annotations across all five roots are locked shrink-only in `boundaryFallbacks`, blocking silent-catch gaming via speculative annotations.
      5. **Zero new discarded `Promise.allSettled(...)`:** bans statement-level or `void`-wrapped `Promise.allSettled(...)` calls whose settled results are never inspected or returned (existing occurrences locked shrink-only in `discardedAllSettled`).
-   - **`pnpm test:knip`** (`scripts/check-knip.mjs`): enforces both standard `knip` and `knip --production` shrink-only baselines to reject unused files, dead exports, unused types, and unwired orphan helpers.
+   - **`pnpm test:knip`** (`scripts/check-knip.mjs`): enforces standard `knip` at strict zero (baseline retired) and `knip --production` shrink-only baseline to reject unused files, dead exports, unused types, and unwired orphan helpers.
    - **Companion frontend gate (`Mikka-frontend/`):** `pnpm anti-bloat` (`Mikka-frontend/scripts/anti-bloat.mjs`) enforces the matching 450-line / 120-line / nesting-5 / silent-catch invariants across `Mikka-frontend/packages/` and `Mikka-frontend/apps/`.
    - **Complementary hard-boundary gates:** `pnpm check:route-guard`, `pnpm check:stripe-api-contract`, `pnpm check:sql-safety`, `pnpm check:architecture-boundaries`, `pnpm test:anti-hardcoding`, `pnpm lint:semantic`, and `scripts/error-cause-policy.mjs`.
 3. **Layer 3 — Tier 1 Living Standard:** This document (`docs/architecture/anti-bloat-and-boundaries.md`), indexed from [`docs/engineering/HANDBOOK.md`](../engineering/HANDBOOK.md), [`docs/README.md`](../README.md), and [`AGENTS.md`](../../AGENTS.md).
@@ -107,7 +107,7 @@ Apply Standing Rules #8–#9 in [`AGENTS.md`](../../AGENTS.md): separate researc
 ### 7.2 Pre-Flight: Zero-Overlap Scoping
 
 1. Fetch the **full paginated** changed-file set across all open PRs (`gh api --paginate repos/<owner>/<repo>/pulls/<n>/files --jq '.[].filename'`) before selecting a module. Pick untouched verticals with zero overlap on module files.
-2. Leave shared shrink-only baseline JSONs (`scripts/anti-bloat-baseline.json`, `scripts/knip-baseline.json`, `scripts/knip-production-baseline.json`, `scripts/semantic-lint/tenant-sql-baseline.json`) untouched unless a gate requires an update, so parallel PRs never collide in the merge queue.
+2. Leave shared shrink-only baseline JSONs (`scripts/anti-bloat-baseline.json`, `scripts/knip-production-baseline.json`, `scripts/semantic-lint/tenant-sql-baseline.json`) untouched unless a gate requires an update, so parallel PRs never collide in the merge queue.
 3. Isolate parallel write subagents in separate git worktrees created from latest `origin/main`, keeping each worktree's `node_modules/@mikka/*` symlinks pointed at its own workspace packages (never another worktree) so `pnpm typecheck` checks the right tree.
 
 ### 7.3 Caller Proof & False-Positive Guardrails

@@ -235,6 +235,7 @@ test('redirect loops stop after three redirects for each fixed source', async t 
   assert.equal(f.requests.length, 8)
 })
 
+// Exercises two real consecutive 30s stalled-response deadlines (~60s total).
 test('the real 30 second deadline cancels a response stalled after headers', { timeout: 75_000 }, async t => {
   const f = await fixture(t, { binary: 'valid', readme: true, stall: true })
   const started = Date.now()

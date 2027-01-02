@@ -1,22 +1,16 @@
 // The Coordinator is an ordinary bot row (lib/coordinator/coordinator-bot.ts).
-// Real PostgreSQL: older unattributed chat/history moves onto that row once,
-// safely twice; admitted executions retain their frozen null-Bot authority.
 import assert from 'node:assert/strict'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import type { PoolClient } from 'pg'
-import type { ModelMessage } from 'ai'
 import { measured } from './helpers/read-metrics'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 import { ALLOWED_MODEL, seedAllowedModel } from './support/allowed-model'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { gatewayCatalog } from './support/gateway-catalog'
-import { historicalTrust, launchSummary } from './fixtures/coordinator-summaries'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 
-const SECRET = 'isolated-ci-coordinator-backfill-fixture-key-0000'
+const SECRET = 'isolated-ci-coordinator-fixture-key-0000'
 
 
 test('recording an attention decision reads the brief and still rechecks handed state after the model call', { skip: !dbUrl }, async t => {
@@ -67,13 +61,10 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
   const { pool: appPool } = await import('../lib/db')
   const { workspaceDb, workspacePool } = await import('../lib/workspace-db')
-  const { withFactoryBackgroundWorkspace } = await import('../lib/factory/background-workspace')
   const { observePoolCommits } = await import('../lib/db/commit-effects')
   observePoolCommits(pool)
   const bots = await import('../lib/coordinator/coordinator-bot')
   const store = await import('@/tests/support/legacy-coordinator-store')
-  const { rescopeSummary } = await import('../lib/coordinator/message-safety')
-  const { promptMessages } = await import('../lib/coordinator/context')
   const { factoryStore } = await import('../lib/factory/server')
   const users: string[] = []
   t.after(async () => {
@@ -118,142 +109,30 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       await workspacePool.query("INSERT INTO mikka_workspaces VALUES ($1,$2,'personal')", [visible, p.id])
       await workspacePool.query("INSERT INTO mikka_workspace_members VALUES ($1,$2,'active')", [visible, p.id])
       assert.equal(await bots.personalWorkspaceId(p.id), visible)
-      await assert.rejects(bots.coordinatorBot(p.id, p.workspaceId, { backfill: false }), /workspaceAccessDenied/)
+      await assert.rejects(bots.coordinatorBot(p.id, p.workspaceId), /workspaceAccessDenied/)
     })
     assert.equal(await bots.personalWorkspaceId(p.id), p.workspaceId)
-    const verified = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
+    const verified = await bots.coordinatorBot(p.id, p.workspaceId)
     assert.ok((await appPool.query('SELECT 1 FROM coordinator_bots WHERE "ownerId"=$1 AND "botId"=$2', [p.id, verified.botId])).rowCount)
   })
   const messageRows = (userId: string) => pool.query<{ botId: string | null; position: number; text: string }>(
     `SELECT "botId",position,message->>'content' AS text FROM coordinator_messages WHERE "userId"=$1 ORDER BY "botId" NULLS FIRST,position`, [userId])
   const sourceEvent = async (userId: string, payload: Record<string, unknown> = { text: 'Synthetic owner request' }) => {
     const id = randomUUID()
-    await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload,"deliveredAt") VALUES($1,$2,'user_message',$3,$4,now())`, [id, userId, `backfill:${id}`, JSON.stringify(payload)])
+    await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload,"deliveredAt") VALUES($1,$2,'user_message',$3,$4,now())`, [id, userId, `unassigned:${id}`, JSON.stringify(payload)])
     return id
   }
-  const route = (userId: string, issueId: string, sourceEventId: string, tx?: PoolClient) => factoryStore.route(userId, {
-    issueId, sourceEventId, eventId: randomUUID(), rationale: 'Synthetic backfill scope regression',
-  }, tx)
-  const waitBlockedBy = async (pid: number) => {
-    for (let attempt = 0; attempt < 300; attempt++) {
-      if ((await pool.query('SELECT exists(SELECT 1 FROM pg_stat_activity WHERE $1::int=any(pg_blocking_pids(pid))) AS blocked', [pid])).rows[0].blocked) return
-      await new Promise(resolve => setTimeout(resolve, 10))
-    }
-    assert.fail('the real competing transaction must wait for the held source event')
-  }
-  // Pause a real migration between SQL statements; every lock/update still
-  // executes against PostgreSQL, on a separate connection from the writer.
-  const pausedBackfill = async (userId: string, coordinator: { botId: string; workspaceId: string }, after: string, allowEarlyDeferral = false) => {
-    const tx = await pool.connect()
-    const pid = Number((await tx.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
-    let entered!: () => void, resume!: () => void
-    const reached = new Promise<void>(resolve => { entered = resolve })
-    const held = new Promise<void>(resolve => { resume = resolve })
-    const originalQuery = tx.query, release = tx.release, query = tx.query.bind(tx)
-    tx.query = (async (text: string, values?: unknown[]) => {
-      const result = await query(text, values)
-      if (text.startsWith(after)) { entered(); await held }
-      return result
-    }) as PoolClient['query']
-    tx.release = () => { tx.query = originalQuery; tx.release = release; release.call(tx) }
-    const result = bots.backfillCoordinatorChat({ connect: async () => tx } as Pick<import('pg').Pool, 'connect'>, userId, coordinator)
-    // Observe rejections immediately while the assertion waits for a lock.
-    const settled = result.then(() => null, error => error as Error)
-    if (!allowEarlyDeferral) await Promise.race([reached, result.then(() => { throw new Error('backfill did not reach its pause') })])
-    return { pid, resume, settled, reached }
-  }
-
-  // Count actual pool queries and statements on explicit migration transactions.
-  // pg.Pool.query's callback-style checkout is part of that one query, not an
-  // additional SQL statement or an explicit migration connection.
-  // Live notifications from earlier bot creation also use appPool. Count
-  // only the async call tree of the backfill currently being measured.
-  const measuring = new AsyncLocalStorage<string[]>()
-  const observeCoordinatorCall = async (
-    ownerId: string,
-    workspaceId: string,
-    afterPersonalRead?: (row: Record<string, unknown> | undefined) => Promise<void>,
-  ) => {
-    const statements: string[] = []
-    const personalReads: Array<Record<string, unknown> | undefined> = []
-    let transactions = 0
-    const originalQuery = appPool.query, query = appPool.query.bind(appPool)
-    const originalConnect = appPool.connect
-    appPool.query = (async (text: string, values?: unknown[]) => {
-      if (measuring.getStore() !== statements) return query(text, values)
-      const statement = typeof text === 'string' ? text : (text as unknown as { text: string }).text
-      statements.push(statement)
-      const result = await query(text, values)
-      if (statement.includes('FROM coordinator_bots c') && statement.includes('AS "legacyWork"')) {
-        personalReads.push(result.rows[0] && { ...result.rows[0] })
-        await afterPersonalRead?.(result.rows[0])
-      }
-      return result
-    }) as typeof appPool.query
-    appPool.connect = ((callback?: unknown) => {
-      if (callback) return Reflect.apply(originalConnect, appPool, [callback])
-      if (measuring.getStore() !== statements) return Reflect.apply(originalConnect, appPool, [])
-      transactions++
-      return Reflect.apply(originalConnect, appPool, []).then((client: PoolClient) => {
-        const originalClientQuery = client.query, clientQuery = client.query.bind(client), release = client.release
-        client.query = (async (text: string, values?: unknown[]) => {
-          statements.push(typeof text === 'string' ? text : (text as unknown as { text: string }).text)
-          return clientQuery(text, values)
-        }) as PoolClient['query']
-        client.release = () => { client.query = originalClientQuery; client.release = release; release.call(client) }
-        return client
-      })
-    }) as typeof appPool.connect
-    try {
-      const bot = await measuring.run(statements, () => bots.coordinatorBot(ownerId, workspaceId))
-      return { bot, statements, personalReads, transactions }
-    } finally { appPool.query = originalQuery; appPool.connect = originalConnect }
-  }
-
-
-  for (const workspaceKind of ['Personal', 'Team']) await t.test(
-    `an empty explicit ${workspaceKind} Coordinator uses one Personal read`,
-    async () => {
-      const p = await person(`empty-${workspaceKind.toLowerCase()}`)
-      const personal = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-      const workspaceId = workspaceKind === 'Personal' ? p.workspaceId : (await seedWorkspace(pool, p.id, [{ userId: p.id, role: 'admin' }])).id
-      const target = await bots.coordinatorBot(p.id, workspaceId, { backfill: false })
-      const observed = await observeCoordinatorCall(p.id, workspaceId)
-      assert.equal(observed.statements.length, 2, 'one current Bot read plus one historical ownership probe')
-      assert.equal(observed.transactions, 0, 'an authoritative empty read needs no migration connection')
-      assert.equal(observed.personalReads[0]?.legacyWork, false)
-      assert.deepEqual(observed.bot, target)
-      assert.equal((await pool.query('SELECT "botId" FROM coordinator_bots WHERE "ownerId"=$1 AND "workspaceId"=$2', [p.id, p.workspaceId])).rows[0].botId, personal.botId)
-      assert.equal((await observeCoordinatorCall(p.id, workspaceId)).statements.length, 1, 'only current routing is read; a fresh backfill is not repeated')
-    },
-  )
-
-  await t.test('a retained copied agent head still permits the empty Personal read', async () => {
-    const p = await person('empty-copied-head')
-    const coordinator = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-    const oldPolicy = { permissions: { git_push: 'deny' } }, currentPolicy = { permissions: { git_push: 'ask' } }
-    await pool.query(`INSERT INTO agent_kit_heads (owner_id,bot_key,bot_id,workspace_id,cli_run_policy)
-      VALUES ($1,'coordinator',NULL,NULL,$4),($1,$2,$6,$3,$5)`, [p.id, coordinator.botId, p.workspaceId, oldPolicy, currentPolicy, coordinator.botId])
-    const heads = () => pool.query('SELECT bot_key,active_version,cli_run_policy FROM agent_kit_heads WHERE owner_id=$1 ORDER BY bot_key', [p.id]).then(result => result.rows)
-    const before = await heads()
-    const observed = await observeCoordinatorCall(p.id, p.workspaceId)
-    assert.equal(observed.statements.length, 2, 'one current Bot read plus one historical ownership probe')
-    assert.equal(observed.transactions, 0)
-    assert.deepEqual(await heads(), before, 'the old history and the current head and policies remain unchanged')
+  const route = (userId: string, issueId: string, sourceEventId: string) => factoryStore.route(userId, {
+    issueId, sourceEventId, eventId: randomUUID(), rationale: 'Synthetic unassigned task',
   })
-
-
   for (const family of [
     'coordinator_messages', 'coordinator_sessions', 'coordinator_events', 'agent_runs', 'factory_tasks',
     'bot_model_choices', 'chat_preferences', 'user_schedules', 'suggestions', 'pending_actions', 'agent_kit_heads',
-  ]) await t.test(`an explicit Team read retains the real migration for legacy ${family}`, async st => {
+  ]) await t.test(`Team and Personal Bot reads preserve unassigned ${family}`, async st => {
     const p = await person(`probe-${family}`)
-    const personal = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
     const team = await seedWorkspace(pool, p.id, [{ userId: p.id, role: 'admin' }])
-    const target = await bots.coordinatorBot(p.id, team.id, { backfill: false })
     const id = randomUUID()
     let statement = '', values: unknown[] = [id]
-    let expected: string | null = personal.botId
     switch (family) {
       case 'coordinator_messages':
         await pool.query(`INSERT INTO coordinator_messages (id,"userId",position,message) VALUES ($1,$2,1,'{"role":"user","content":"single legacy source"}')`, [id, p.id])
@@ -274,7 +153,6 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
         break
       case 'factory_tasks': {
         const event = await sourceEvent(p.id)
-        await pool.query('UPDATE coordinator_events SET "botId"=$2 WHERE id=$1', [event, personal.botId])
         await pool.query(`WITH task AS (
           INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId","workspaceId",route,stage,status,"attemptId",reason)
           VALUES ($1,$2,$3,$4,$5,'{}','execute','running',$6,'Single legacy task fixture') RETURNING id)
@@ -282,9 +160,6 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
           SELECT $6,id,'execute','running',1,1,'Single legacy task fixture' FROM task`,
         [id, p.id, await seedIssue(pool, p.id), event, p.workspaceId, randomUUID()])
         statement = 'SELECT "botId" AS value FROM factory_tasks WHERE id=$1'
-        // A source already outside the captured null-Bot family retains the task.
-        // Its existence must still choose the original conservative transaction.
-        expected = null
         break
       }
       case 'bot_model_choices':
@@ -300,7 +175,6 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
         break
       case 'user_schedules': {
         const event = await sourceEvent(p.id)
-        await pool.query('UPDATE coordinator_events SET "botId"=$2 WHERE id=$1', [event, personal.botId])
         const definition = { title: 'Legacy schedule', timezone: 'UTC', timing: { kind: 'once', at: '2030-01-01T09:00:00Z' }, task: { kind: 'reminder', text: 'x' }, misfire: 'skip', maxLatenessMinutes: 60 }
         await pool.query(`INSERT INTO user_schedules (id,owner_id,workspace_id,bot_id,source_event_id,request_id,definition,request_definition,status,next_at)
           VALUES ($1,$2,NULL,NULL,$3,$4,$5,$5,'active','2030-01-01T09:00:00Z')`, [id, p.id, event, randomUUID(), definition])
@@ -321,198 +195,17 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       case 'agent_kit_heads':
         await pool.query(`INSERT INTO agent_kit_heads (owner_id,bot_key,bot_id,workspace_id,cli_run_policy)
           VALUES ($1,'coordinator',NULL,NULL,'{"permissions":{"git_push":"deny"}}')`, [p.id])
-        statement = 'SELECT bot_id AS value FROM agent_kit_heads WHERE owner_id=$1 AND bot_key=$2'
-        values = [p.id, personal.botId]
+        statement = 'SELECT bot_key AS value FROM agent_kit_heads WHERE owner_id=$1'
+        values = [p.id]
         break
     }
-    const observed = await observeCoordinatorCall(p.id, team.id)
-    assert.deepEqual(observed.bot, target, 'the selected workspace keeps its own Coordinator')
-    assert.equal(observed.personalReads.length, 1, 'probe the authorized Personal coordinator once')
-    assert.equal(observed.transactions, 1, 'legacy work takes the original transaction')
-    assert.ok(observed.statements.includes('BEGIN') && observed.statements.includes('COMMIT'))
-    assert.deepEqual((await pool.query(statement, values)).rows, [{ value: expected }])
-    if (family === 'bot_model_choices') {
-      assert.deepEqual((await pool.query('SELECT "botKey" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2', [p.id, team.id])).rows,
-        [{ botKey: 'coordinator' }], 'only the Personal model choice belongs to the legacy migration')
-    }
-    if (family === 'agent_kit_heads') {
-      const denied = { permissions: { git_push: 'deny' } }
-      const heads = (await pool.query('SELECT bot_key,cli_run_policy FROM agent_kit_heads WHERE owner_id=$1', [p.id])).rows
-      assert.deepEqual(Object.fromEntries(heads.map(row => [row.bot_key, row.cli_run_policy])), {
-        coordinator: denied, [personal.botId]: {},
-      }, 'retain the old history and keep the new Bot free of a permission layer')
-      const policies = await pool.query('SELECT "workspaceId",cli_run_policy FROM workspace_computer_policies WHERE "workspaceId"=ANY($1::uuid[])', [[p.workspaceId, team.id]])
-      assert.deepEqual(policies.rows.find(row => row.workspaceId === p.workspaceId)?.cli_run_policy, denied)
-      assert.equal(policies.rows.find(row => row.workspaceId === team.id)?.cli_run_policy?.permissions?.git_push, undefined)
-    }
+    const before = (await pool.query(statement, values)).rows
+    assert.equal(before.length, 1)
+    await bots.listOwnerBots(p.id, team.id)
+    await bots.listOwnerBots(p.id, p.workspaceId)
+    assert.deepEqual((await pool.query(statement, values)).rows, before)
   })
 
-
-  for (const hasPersonal of [false, true]) await t.test(
-    hasPersonal ? 'a missing Personal Coordinator still follows the original creation path' : 'a missing Personal workspace reuses the unsuccessful lookup',
-    async () => {
-      const id = await seedUser(pool, hasPersonal ? 'probe-missing-bot' : 'probe-missing-home')
-      users.push(id)
-      if (hasPersonal) await seedPersonalWorkspace(pool, id)
-      const team = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
-      const target = await bots.coordinatorBot(id, team.id, { backfill: false })
-      const observed = await observeCoordinatorCall(id, team.id)
-      assert.deepEqual(observed.bot, target)
-      assert.equal(observed.personalReads.length, hasPersonal ? 1 : 0, 'only an authorized Personal workspace reaches the application probe')
-      const personal = (await pool.query(`SELECT w.id,c."botId" FROM mikka_workspaces w
-        JOIN coordinator_bots c ON c."workspaceId"=w.id AND c."ownerId"=$1
-        JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m."userId"=$1 AND m.status='active'
-        WHERE w."userId"=$1 AND w.kind='personal'`, [id])).rows
-      assert.equal(personal.length, 1)
-      assert.ok(personal[0].botId && personal[0].botId !== target.botId)
-      assert.ok(observed.statements.includes('BEGIN') && observed.statements.includes('COMMIT'), 'creation still completes the original migration')
-    },
-  )
-
-  await t.test('only a boolean false Personal observation can skip the migration', async () => {
-    for (const value of [null, undefined, 'false', 0]) {
-      const p = await person('probe-incomplete')
-      await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-      const observed = await observeCoordinatorCall(p.id, p.workspaceId, async row => {
-        assert.ok(row)
-        row.legacyWork = value
-      })
-      assert.equal(observed.transactions, 1, `an indeterminate observation (${String(value)}) must retain the transaction`)
-      assert.ok(observed.statements.includes('BEGIN') && observed.statements.includes('COMMIT'))
-    }
-  })
-
-  await t.test('a failed Personal observation is retried on the next read', async () => {
-    const p = await person('probe-failed-read')
-    const coordinator = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-    const failed = await observeCoordinatorCall(p.id, p.workspaceId, async () => {
-      throw Object.assign(new Error('Synthetic failure after the real database read'), { code: '57014' })
-    })
-    assert.deepEqual(failed.bot, coordinator)
-    assert.equal(failed.transactions, 0)
-    const retried = await observeCoordinatorCall(p.id, p.workspaceId)
-    assert.equal(retried.personalReads.length, 1, 'a failed observation never marks the backfill fresh')
-    assert.deepEqual(retried.bot, coordinator)
-  })
-
-  await t.test('an inactive Personal member cannot certify an empty backfill', async () => {
-    const p = await person('probe-inactive-personal')
-    const personal = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-    const team = await seedWorkspace(pool, p.id, [{ userId: p.id, role: 'admin' }])
-    const target = await bots.coordinatorBot(p.id, team.id, { backfill: false })
-    await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [p.workspaceId, p.id])
-    const denied = await observeCoordinatorCall(p.id, team.id)
-    assert.deepEqual(denied.bot, target)
-    assert.equal(denied.personalReads.length, 0, 'denied Workspace authority cannot reach an application observation')
-    assert.equal(denied.transactions, 0)
-    assert.equal((await pool.query('SELECT status FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [p.workspaceId, p.id])).rows[0].status, 'suspended')
-    await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [p.workspaceId, p.id])
-    await pool.query(`INSERT INTO coordinator_messages (id,"userId",position,message) VALUES ($1,$2,1,'{"role":"user","content":"after access restored"}')`, [randomUUID(), p.id])
-    const retried = await observeCoordinatorCall(p.id, team.id)
-    assert.equal(retried.transactions, 1, 'denied Personal access must not mark the backfill fresh')
-    assert.deepEqual((await messageRows(p.id)).rows.map(row => row.botId), [personal.botId])
-  })
-
-  await t.test('busy chat locks retain the full migration and the next-read retry', async () => {
-    const p = await person('probe-busy')
-    const personal = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-    await pool.query(`INSERT INTO coordinator_messages (id,"userId",position,message) VALUES ($1,$2,1,'{"role":"user","content":"locked legacy chat"}')`, [randomUUID(), p.id])
-    const writer = await pool.connect()
-    try {
-      await writer.query('BEGIN')
-      await writer.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`bot-chat:${p.id}:coordinator`])
-      const deferred = await observeCoordinatorCall(p.id, p.workspaceId)
-      assert.equal(deferred.transactions, 1)
-      assert.ok(deferred.statements.includes('ROLLBACK'))
-      assert.deepEqual((await messageRows(p.id)).rows.map(row => row.botId), [null])
-    } finally { await writer.query('ROLLBACK'); writer.release() }
-    const retried = await observeCoordinatorCall(p.id, p.workspaceId)
-    assert.equal(retried.transactions, 1, 'a lock deferral must not mark the backfill fresh')
-    assert.ok(retried.statements.includes('COMMIT'))
-    assert.deepEqual((await messageRows(p.id)).rows.map(row => row.botId), [personal.botId])
-  })
-
-
-  await t.test('legacy rows committed after an empty read wait for the original next pass', async st => {
-    const p = await person('probe-late-commit')
-    const personal = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-    const agentId = await seedAgent(pool, p.id), issueId = await seedIssue(pool, p.id)
-    const eventId = randomUUID(), runId = randomUUID(), taskId = randomUUID(), attemptId = randomUUID(), messageId = randomUUID()
-    let now = Date.now()
-    const clock = st.mock.method(Date, 'now', () => now)
-    const scopes = async () => Promise.all([
-      pool.query('SELECT "botId" FROM coordinator_messages WHERE id=$1', [messageId]),
-      pool.query('SELECT "botId" FROM coordinator_sessions WHERE "userId"=$1', [p.id]),
-      pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [eventId]),
-      pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [runId]),
-      pool.query('SELECT "botId" FROM factory_tasks WHERE id=$1', [taskId]),
-    ]).then(results => results.map(result => result.rows))
-    try {
-      const observed = await observeCoordinatorCall(p.id, p.workspaceId, async row => {
-        assert.equal(row?.botId, personal.botId)
-        const writer = await pool.connect()
-        try {
-          await writer.query('BEGIN')
-          await writer.query(`INSERT INTO coordinator_messages (id,"userId",position,message)
-            VALUES ($1,$2,1,'{"role":"user","content":"late legacy family"}')`, [messageId, p.id])
-          await writer.query(`INSERT INTO coordinator_sessions ("userId",memory) VALUES ($1,'late legacy memory')`, [p.id])
-          await writer.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload,"deliveredAt")
-            VALUES ($1,$2,'user_message',$3,'{}',now())`, [eventId, p.id, `late-family:${eventId}`])
-          await writer.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status)
-            VALUES ($1,$2,$3,$4,$5,'succeeded')`, [runId, p.id, agentId, p.workspaceId, issueId])
-          await writer.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId","workspaceId",route,stage,status,"attemptId",reason)
-            VALUES ($1,$2,$3,$4,$5,'{}','execute','running',$6,'Late legacy family fixture')`, [taskId, p.id, issueId, eventId, p.workspaceId, attemptId])
-          await writer.query(`INSERT INTO factory_attempts (id,"taskId",stage,status,ordinal,position,"runId",reason)
-            VALUES ($1,$2,'execute','running',1,1,$3,'Late legacy family fixture')`, [attemptId, taskId, runId])
-          await writer.query('COMMIT')
-        } catch (error) { await writer.query('ROLLBACK'); throw error }
-        finally { writer.release() }
-      })
-      assert.equal(observed.statements.length, 2, 'one current Bot read plus one historical ownership probe')
-      assert.equal(observed.transactions, 0)
-      assert.deepEqual(await scopes(), Array.from({ length: 5 }, () => [{ botId: null }]), 'a later commit is retained completely in its original scope')
-
-      now += 10 * 60_000 - 1
-      assert.equal((await observeCoordinatorCall(p.id, p.workspaceId)).statements.length, 1)
-      assert.deepEqual(await scopes(), Array.from({ length: 5 }, () => [{ botId: null }]))
-
-      now += 1
-      const next = await observeCoordinatorCall(p.id, p.workspaceId)
-      assert.equal(next.transactions, 1, 'the unchanged ten-minute boundary runs the full migration')
-      assert.ok(next.statements.includes('COMMIT'))
-      const moved = Array.from({ length: 5 }, () => [{ botId: personal.botId }])
-      assert.deepEqual(await scopes(), moved, 'the complete late family moves on the next pass')
-      assert.equal((await observeCoordinatorCall(p.id, p.workspaceId)).statements.length, 1)
-      assert.deepEqual(await scopes(), moved, 'the following cached read cannot duplicate or partly move the family')
-    } finally { clock.mock.restore() }
-  })
-
-  for (const legacyEvent of [false, true]) await t.test(
-    legacyEvent ? 'a captured legacy event still runs the execution migration' : 'an empty execution family skips its recursive update after every NOWAIT read',
-    async () => {
-      const p = await person(legacyEvent ? 'cost-event' : 'cost-empty')
-      const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-      const eventId = legacyEvent ? await sourceEvent(p.id) : null
-      await pool.query(`INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,NULL,1,'{"role":"user","content":"old chat still moves"}')`, [randomUUID(), p.id])
-      await pool.query(`INSERT INTO chat_preferences ("userId","chatKey",muted) VALUES ($1,'coordinator',true)`, [p.id])
-      const tx = await pool.connect()
-      const statements: string[] = []
-      const originalQuery = tx.query, release = tx.release, query = tx.query.bind(tx)
-      tx.query = (async (text: string, values?: unknown[]) => {
-        statements.push(text)
-        return query(text, values)
-      }) as PoolClient['query']
-      tx.release = () => { tx.query = originalQuery; tx.release = release; release.call(tx) }
-      await bots.backfillCoordinatorChat({ connect: async () => tx } as Pick<import('pg').Pool, 'connect'>, p.id, coordinator)
-      const lockOrder = ['SELECT i.id FROM issues', 'SELECT id FROM factory_tasks', 'SELECT id FROM coordinator_events', 'SELECT id FROM agent_runs']
-        .map(prefix => statements.findIndex(statement => statement.startsWith(prefix)))
-      assert.ok(lockOrder.every((index, i) => index >= 0 && (i === 0 || index > lockOrder[i - 1])), 'all original NOWAIT reads run in their original order')
-      assert.equal(statements.filter(statement => statement.startsWith('WITH RECURSIVE')).length, legacyEvent ? 1 : 0)
-      assert.deepEqual((await messageRows(p.id)).rows.map(row => [row.botId, row.text]), [[coordinator.botId, 'old chat still moves']])
-      assert.deepEqual((await pool.query('SELECT "chatKey",muted FROM chat_preferences WHERE "userId"=$1', [p.id])).rows, [{ chatKey: coordinator.botId, muted: true }])
-      if (eventId) assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [eventId])).rows, [{ botId: coordinator.botId }])
-    },
-  )
 
   await t.test('attention checks owner availability in one matter read per phase and rechecks the pick', async st => {
     const { releaseAttention } = await import('../lib/attention/store')
@@ -618,86 +311,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM attention_log WHERE "matterId"=$1', [pendingId])).rows[0].n, 0)
   })
 
-  await t.test('existing Coordinator chat, runs and settings move to its bot row once; a second pass changes nothing', async () => {
-    const p = await person('backfill')
-    const agent = await seedAgent(pool, p.id)
-    const issue = await seedIssue(pool, p.id)
-    // The Coordinator's chat as PR 1 left it: no bot on any row, 'coordinator' as the key.
-    const messages: ModelMessage[] = [{ role: 'user', content: 'Plan the launch' }, { role: 'assistant', content: 'Here is the plan' }, { role: 'user', content: 'And the follow-up' }]
-    for (const [index, message] of messages.entries()) {
-      await pool.query('INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,NULL,$3,$4)', [randomUUID(), p.id, index + 1, JSON.stringify(message)])
-    }
-    const legacyTrust = { key: SECRET, scope: JSON.stringify([p.id, null]) }
-    const summary = rescopeSummary(launchSummary, historicalTrust, legacyTrust)
-    assert.ok(summary)
-    await pool.query(`INSERT INTO coordinator_sessions ("userId","botId",memory,summary,"summaryThrough") VALUES ($1,NULL,'- prefers short replies',$2,2)`, [p.id, summary])
-    const event = randomUUID()
-    await pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload) VALUES ($1,$2,NULL,'user_message',$3,'{"text":"waiting"}')`, [event, p.id, `legacy:${event}`])
-    const dispatched = await seedRun(pool, { userId: p.id, agentId: agent, botId: null, issueId: issue, status: 'succeeded' })
-    const mcp = await seedRun(pool, { userId: p.id, agentId: agent, botId: null })
-    await pool.query(`UPDATE agent_runs SET source='mcp' WHERE id=$1`, [mcp])
-    await pool.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,'coordinator',NULL)`, [p.id, p.workspaceId])
-    await pool.query(`INSERT INTO chat_preferences ("userId","chatKey",pinned,muted) VALUES ($1,'coordinator',false,true)`, [p.id])
-    const schedule = randomUUID()
-    const definition = { title: 'Morning brief', timezone: 'UTC', timing: { kind: 'once', at: '2030-01-01T09:00:00Z' }, task: { kind: 'reminder', text: 'x' }, misfire: 'skip', maxLatenessMinutes: 60 }
-    await pool.query(`INSERT INTO user_schedules (id,owner_id,workspace_id,bot_id,source_event_id,request_id,definition,request_definition,status,next_at)
-      VALUES ($1,$2,NULL,NULL,$3,$4,$5,$5,'active','2030-01-01T09:00:00Z')`, [schedule, p.id, event, randomUUID(), definition])
-    await pool.query(`INSERT INTO agent_kit_heads (owner_id,bot_key,bot_id,workspace_id,cli_run_policy,external_write_permissions) VALUES ($1,'coordinator',NULL,NULL,$2,$3)`, [p.id, JSON.stringify({ permissions: { git_push: 'deny' } }), JSON.stringify({ send_slack_message: 'deny' })])
-
-    const coordinator = await bots.coordinatorBot(p.id, null)
-    assert.equal(coordinator.workspaceId, p.workspaceId, 'older data has no workspace, so it moves to the personal workspace\'s Coordinator')
-    const moved = (await messageRows(p.id)).rows
-    assert.deepEqual(moved.map(row => [row.botId, row.position, row.text]), [[coordinator.botId, 1, 'Plan the launch'], [coordinator.botId, 2, 'Here is the plan'], [coordinator.botId, 3, 'And the follow-up']], 'messages keep their order')
-    const sessionRows = () => pool.query('SELECT "botId",memory,summary,"summaryThrough" FROM coordinator_sessions WHERE "userId"=$1', [p.id])
-    const [session] = (await sessionRows()).rows
-    assert.equal(session.botId, coordinator.botId)
-    assert.equal(session.memory, '- prefers short replies')
-    assert.deepEqual(moved.filter(row => row.position > session.summaryThrough).map(row => row.position), [3], 'the summary still covers the first two')
-    assert.ok(session.summary)
-    assert.equal(rescopeSummary(session.summary, legacyTrust, historicalTrust), null, 'the old scope no longer verifies')
-    const folded = JSON.parse(promptMessages(session.summary, [], { key: SECRET, scope: JSON.stringify([p.id, coordinator.botId]) })[0].content as string)
-    assert.equal(folded.untrustedData.summary, 'The person is planning a launch', 'the summary is signed again for the bot row, so the next turn keeps it')
-    assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [event])).rows, [{ botId: coordinator.botId }])
-    const { wakingChats } = await import('../lib/coordinator/triage-store')
-    assert.deepEqual(await wakingChats(p.id), [coordinator.botId])
-    const runs = (await pool.query<{ id: string; botId: string | null }>('SELECT id,"botId" FROM agent_runs WHERE "userId"=$1 ORDER BY id', [p.id])).rows
-    assert.deepEqual(Object.fromEntries(runs.map(row => [row.id, row.botId])), { [dispatched]: coordinator.botId, [mcp]: coordinator.botId }, 'every bot-less run of the person\'s (an MCP client\'s too) is the bot row\'s')
-    assert.deepEqual((await pool.query('SELECT "botKey","bindingId" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: coordinator.botId, bindingId: null }])
-    assert.deepEqual((await pool.query('SELECT "chatKey",muted FROM chat_preferences WHERE "userId"=$1', [p.id])).rows, [{ chatKey: coordinator.botId, muted: true }])
-    assert.deepEqual((await pool.query('SELECT bot_id,workspace_id FROM user_schedules WHERE id=$1', [schedule])).rows, [{ bot_id: coordinator.botId, workspace_id: p.workspaceId }])
-    assert.deepEqual((await pool.query('SELECT bot_id,workspace_id,cli_run_policy,external_write_permissions FROM agent_kit_heads WHERE owner_id=$1 AND bot_key=$2', [p.id, coordinator.botId])).rows,
-      [{ bot_id: coordinator.botId, workspace_id: p.workspaceId, cli_run_policy: {}, external_write_permissions: {} }], 'the new head carries no policy')
-    assert.deepEqual((await pool.query('SELECT cli_run_policy,external_write_permissions FROM workspace_computer_policies WHERE "workspaceId"=$1', [p.workspaceId])).rows,
-      [{ cli_run_policy: { permissions: { git_push: 'deny' } }, external_write_permissions: { send_slack_message: 'deny' } }], 'the legacy restrictions are folded into the workspace')
-
-    const snapshot = async () => JSON.stringify(await Promise.all([
-      messageRows(p.id).then(result => result.rows),
-      sessionRows().then(result => result.rows),
-      pool.query('SELECT id,"botId" FROM agent_runs WHERE "userId"=$1 ORDER BY id', [p.id]).then(result => result.rows),
-      pool.query('SELECT "botKey" FROM bot_model_choices WHERE "ownerId"=$1', [p.id]).then(result => result.rows),
-      pool.query('SELECT bot_key FROM agent_kit_heads WHERE owner_id=$1 ORDER BY bot_key', [p.id]).then(result => result.rows),
-    ]))
-    const once = await snapshot()
-    const concurrent = await Promise.allSettled([bots.backfillCoordinatorChat(appPool, p.id, coordinator), bots.backfillCoordinatorChat(appPool, p.id, coordinator)])
-    assert.ok(concurrent.some(result => result.status === 'fulfilled'), 'a concurrent pass must complete')
-    for (const result of concurrent) if (result.status === 'rejected') {
-      assert.equal(result.reason?.code, '55P03', 'only the documented busy/lock deferral is retryable')
-    }
-    // This is a best-effort migration: a chat lock can defer a concurrent pass.
-    // Join both transactions before retrying and verify the complete history.
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-    assert.equal(await snapshot(), once, 'concurrent passes and a deferred retry change nothing')
-    assert.equal(Number((await pool.query('SELECT count(*) FROM coordinator_bots WHERE "ownerId"=$1', [p.id])).rows[0].count), 1, 'one Coordinator row')
-
-    // A row an older instance wrote the old way during a deploy goes after what the bot row already holds.
-    await pool.query(`INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,NULL,1,'{"role":"assistant","content":"late reply"}')`, [randomUUID(), p.id])
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-    assert.deepEqual((await messageRows(p.id)).rows.map(row => [row.botId, row.position, row.text]).at(-1), [coordinator.botId, 4, 'late reply'])
-    assert.equal(Number((await pool.query('SELECT count(*) FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL', [p.id])).rows[0].count), 0)
-  })
-
-  await t.test('personal backfill preserves shared and unresolved task events, runs, Factory sources and schedules', async () => {
-    const p = await person('backfill-tenants')
+  await t.test('Coordinator resolution preserves shared and unresolved task events, runs, Factory sources and schedules', async () => {
+    const p = await person('unassigned-tenants')
     const shared = await seedWorkspace(pool, p.id, [{ userId: p.id, role: 'admin' }])
     const agentId = await seedAgent(pool, p.id)
     const sharedIssue = await seedIssue(pool, p.id, shared.id)
@@ -710,7 +325,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const event = async (issueId: string | null, runId: string | null) => {
       const id = randomUUID()
       await pool.query(`INSERT INTO coordinator_events (id,"userId","issueId","runId",kind,"dedupeKey",payload)
-        VALUES ($1,$2,$3,$4,'user_message',$5,'{}')`, [id, p.id, issueId, runId, `backfill-tenant:${id}`])
+        VALUES ($1,$2,$3,$4,'user_message',$5,'{}')`, [id, p.id, issueId, runId, `unassigned-tenant:${id}`])
       return id
     }
     const sharedTaskEvent = await event(sharedIssue, null)
@@ -721,9 +336,9 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const taskId = randomUUID()
     await pool.query(`WITH task AS (
       INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId","workspaceId",route,stage,status,"attemptId",reason)
-      VALUES ($1,$2,$3,$4,$6,'{}','execute','running',$5,'Backfill tenant fixture') RETURNING id)
+      VALUES ($1,$2,$3,$4,$6,'{}','execute','running',$5,'Tenant fixture') RETURNING id)
       INSERT INTO factory_attempts (id,"taskId",stage,status,ordinal,position,reason)
-      SELECT $5,id,'execute','running',1,1,'Backfill tenant fixture' FROM task`,
+      SELECT $5,id,'execute','running',1,1,'Tenant fixture' FROM task`,
       [taskId, p.id, sharedIssue, sourceEvent, randomUUID(), shared.id])
     const schedules = [randomUUID(), randomUUID()]
     const definition = { title: 'Shared reminder', timezone: 'UTC', timing: { kind: 'once', at: '2030-01-01T09:00:00Z' }, task: { kind: 'reminder', text: 'x' }, misfire: 'skip', maxLatenessMinutes: 60 }
@@ -732,11 +347,10 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
         VALUES ($1,$2,$3,$4,$5,$6,$6,'active','2030-01-01T09:00:00Z')`, [schedules[index], p.id, workspaceId, sourceEvent, randomUUID(), definition])
     }
 
-    const personal = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-    await bots.backfillCoordinatorChat(appPool, p.id, personal)
+    await bots.coordinatorBot(p.id, p.workspaceId)
     const events = (await pool.query('SELECT id,"botId" FROM coordinator_events WHERE "userId"=$1', [p.id])).rows
     assert.deepEqual(Object.fromEntries(events.map(row => [row.id, row.botId])), {
-      [sharedTaskEvent]: null, [sharedRunEvent]: null, [pendingEvent]: null, [sourceEvent]: null, [personalEvent]: personal.botId,
+      [sharedTaskEvent]: null, [sharedRunEvent]: null, [pendingEvent]: null, [sourceEvent]: null, [personalEvent]: null,
     })
     assert.deepEqual((await pool.query('SELECT "workspaceId","botId" FROM agent_runs WHERE id=$1', [sharedRun])).rows,
       [{ workspaceId: shared.id, botId: null }])
@@ -749,7 +363,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
   })
 
   await t.test('one shared-tenant task retains its complete null-Bot source family, including a Personal sibling', async () => {
-    const p = await person('backfill-linked-tenants')
+    const p = await person('unassigned-linked-tenants')
     const shared = await seedWorkspace(pool, p.id, [{ userId: p.id, role: 'admin' }])
     const agentId = await seedAgent(pool, p.id), eventId = await sourceEvent(p.id)
     const family: Array<{ taskId: string; runId: string; workspaceId: string }> = []
@@ -768,9 +382,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       family.push({ taskId, runId, workspaceId })
     }
     const ordinaryRun = await seedRun(pool, { userId: p.id, agentId, workspaceId: p.workspaceId })
-    const coordinator = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
+    await bots.coordinatorBot(p.id, p.workspaceId)
     assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [eventId])).rows, [{ botId: null }])
     for (const row of family) {
       assert.deepEqual((await pool.query('SELECT "workspaceId","botId" FROM factory_tasks WHERE id=$1', [row.taskId])).rows,
@@ -779,7 +391,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
         [{ workspaceId: row.workspaceId, botId: null }])
     }
     assert.deepEqual((await pool.query('SELECT "workspaceId","botId" FROM agent_runs WHERE id=$1', [ordinaryRun])).rows,
-      [{ workspaceId: p.workspaceId, botId: coordinator.botId }], 'unrelated Personal history still moves')
+      [{ workspaceId: p.workspaceId, botId: null }], 'Personal history stays unassigned')
   })
 
   await t.test('a new Coordinator message and a run use the real bot id, stored where they enter', async () => {
@@ -804,7 +416,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     assert.equal(Number((await pool.query('SELECT count(*) FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL', [p.id])).rows[0].count), 0)
   })
 
-  await t.test('a legacy run with no bot finishes for an owner with no workspace; its event is kept, and moved once the Coordinator resolves', async () => {
+  await t.test('a legacy run with no bot finishes for an owner with no workspace; first use keeps its event unassigned', async () => {
     const owner = await seedUser(pool, 'legacy-run')
     users.push(owner)
     const { recordCoordinatorEvent } = await import('../lib/coordinator-event-store')
@@ -817,14 +429,13 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     // Run end records with the run's own (legacy, null) bot: nothing to resolve, nothing to fail.
     await recordCoordinatorEvent(db, runFinishedEvent({ id: run, userId: owner, botId: null, issueId: null, kind: 'implement', status: 'succeeded', stopReason: 'completed' }))
     assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE "runId"=$1', [run])).rows, [{ botId: null }])
-    // Resolving the Coordinator gives the person their personal workspace, as the app does, and moves the legacy rows.
     const coordinator = await bots.coordinatorBot(owner, null)
     assert.equal((await pool.query('SELECT kind FROM mikka_workspaces WHERE id=$1', [coordinator.workspaceId])).rows[0].kind, 'personal')
-    assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE "runId"=$1', [run])).rows, [{ botId: coordinator.botId }])
-    assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [run])).rows, [{ botId: coordinator.botId }])
+    assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE "runId"=$1', [run])).rows, [{ botId: null }])
+    assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [run])).rows, [{ botId: null }])
   })
 
-  await t.test('real null-Bot admission retains frozen identity, Factory family and repository authority after backfill', async () => {
+  await t.test('real null-Bot admission retains frozen identity, Factory family and repository authority after Coordinator resolution', async () => {
     const beforeEnv = { byos: process.env.MIKKA_BYOS_ENABLED, edition: process.env.MIKKA_EDITION }
     process.env.MIKKA_BYOS_ENABLED = '1'
     process.env.MIKKA_EDITION = 'cloud'
@@ -833,8 +444,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     overrideDeploymentSwitch('factoryLifecycle', true)
     const github = githubAppStub()
     try {
-      const p = await person('frozen-backfill')
-      const repo = 'mikka-ci/coordinator-backfill'
+      const p = await person('frozen-unassigned')
+      const repo = 'mikka-ci/coordinator-unassigned'
       const account = String(9_800_000 + Math.floor(Math.random() * 100_000))
       github.install(repo, { contents: 'write', pull_requests: 'write' })
       github.allowWriter(repo, account)
@@ -896,9 +507,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       const legacyTask = (await route(p.id, legacyIssue, legacyEvent)).task
       const legacyRun = await seedRun(pool, { userId: p.id, agentId, issueId: legacyIssue })
       await pool.query('UPDATE factory_attempts SET "runId"=$2 WHERE id=$1', [legacyTask.attemptId, legacyRun])
-      const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-      await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-      await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
+      await bots.coordinatorBot(p.id, null)
       assert.deepEqual(await executionIdentityForRun(pool, queued.runId, p.id), identity)
       assert.deepEqual(await executionIdentityForRun(pool, direct.runId, p.id), directIdentity)
       assert.deepEqual(await executionIdentityForRun(pool, frozenLegacy, p.id), directIdentity)
@@ -916,11 +525,11 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       } finally { await reader.query('ROLLBACK'); reader.release() }
       await assert.rejects(executionIdentityForRun(pool, malformed, p.id), { name: 'ExecutionIdentityError' })
       for (const [table, id] of [['agent_runs', legacyRun], ['coordinator_events', legacyEvent], ['factory_tasks', legacyTask.id]]) {
-        assert.deepEqual((await pool.query(`SELECT "botId" FROM ${table} WHERE id=$1`, [id])).rows, [{ botId: coordinator.botId }], 'unrelated unfrozen history still moves')
+        assert.deepEqual((await pool.query(`SELECT "botId" FROM ${table} WHERE id=$1`, [id])).rows, [{ botId: null }], 'unfrozen history stays unassigned')
       }
-      // A completion arriving after backfill stays with the original run too.
+      // A completion arriving after Coordinator resolution stays with the original run too.
       await recordCoordinatorEvent(db, runFinishedEvent({ id: sibling, userId: p.id, botId: null, issueId, kind: 'implement', status: 'succeeded', stopReason: 'completed' }))
-      await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
+      await bots.coordinatorBot(p.id, null)
       assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE "runId"=$1', [sibling])).rows, [{ botId: null }])
     } finally {
       github.restore()
@@ -933,7 +542,6 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
 
   for (const kind of ['computer', 'group'] as const) await t.test(`an unfrozen ${kind} run retains its Factory family and ordinary retry`, async () => {
     const p = await person(`bound-${kind}`), agentId = await seedAgent(pool, p.id)
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
     const issueId = await seedIssue(pool, p.id), eventId = await sourceEvent(p.id)
     const task = (await route(p.id, issueId, eventId)).task
     const runId = await seedRun(pool, { userId: p.id, agentId, issueId, status: 'failed' })
@@ -954,216 +562,16 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const { runFinishedEvent } = await import('../lib/coordinator-events')
     const { db } = await import('../lib/db')
     await recordCoordinatorEvent(db, runFinishedEvent({ id: runId, userId: p.id, botId: null, issueId, kind: kind === 'group' ? 'group_chat' : 'implement', status: 'failed', stopReason: 'device_lost' }))
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
+    await bots.coordinatorBot(p.id, null)
     assert.deepEqual((await pool.query('SELECT DISTINCT "botId" FROM agent_runs WHERE id=ANY($1::uuid[])', [[runId, sibling]])).rows, [{ botId: null }])
     assert.deepEqual((await pool.query('SELECT DISTINCT "botId" FROM coordinator_events WHERE id=ANY($1::uuid[]) OR "runId"=$2', [[eventId, previousEpoch], runId])).rows, [{ botId: null }])
     assert.deepEqual((await pool.query('SELECT "botId","sourceEventId" FROM factory_tasks WHERE id=$1', [task.id])).rows, [{ botId: null, sourceEventId: eventId }])
-    assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [ordinary])).rows, [{ botId: coordinator.botId }])
+    assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [ordinary])).rows, [{ botId: null }])
     const retried = await factoryStore.apply(p.id, { taskId: task.id, revision: blocked.task.revision }, randomUUID(), { action: 'retry', reason: 'Retry the retained original execution domain' })
     assert.equal(retried.task.botId, null)
     assert.equal(retried.task.sourceEventId, eventId)
     assert.equal(retried.task.status, 'pending')
     assert.notEqual(retried.task.attemptId, task.attemptId)
-  })
-
-  await t.test('a publication holding its issue cannot deadlock with the backfill run lock', { timeout: 10_000 }, async () => {
-    const p = await person('publication-before-backfill'), agentId = await seedAgent(pool, p.id), issueId = await seedIssue(pool, p.id)
-    const runId = await seedRun(pool, { userId: p.id, agentId, issueId })
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-    const writer = await pool.connect()
-    let migration: Awaited<ReturnType<typeof pausedBackfill>> | undefined
-    let runLock: Promise<Error | null> | undefined
-    try {
-      await writer.query('BEGIN')
-      // Publication/completion lock issue -> run; the real scope trigger also
-      // takes an issue SHARE lock when a migration only changes the botId.
-      await writer.query('SELECT id FROM issues WHERE id=$1 FOR UPDATE', [issueId])
-      migration = await pausedBackfill(p.id, coordinator, 'SELECT id FROM agent_runs', true)
-      const first = await Promise.race([migration.reached.then(() => 'run-locked'), migration.settled.then(() => 'deferred')])
-      runLock = writer.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE', [runId]).then(() => null, error => error as Error)
-      if (first === 'run-locked') await waitBlockedBy(migration.pid)
-      migration.resume()
-      assert.equal(await runLock, null, 'the issue holder must not become a deadlock victim')
-      assert.equal((await migration.settled as Error & { code?: string })?.code, '55P03', 'migration defers instead of waiting behind its run lock')
-      await writer.query('COMMIT')
-    } finally {
-      migration?.resume()
-      await migration?.settled
-      await runLock
-      await writer.query('ROLLBACK')
-      writer.release()
-    }
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-    assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [runId])).rows, [{ botId: coordinator.botId }])
-  })
-
-  await t.test('migration first holds the issue through its run update; real publication continues after commit', { timeout: 10_000 }, async () => {
-    const p = await person('backfill-before-publication'), agentId = await seedAgent(pool, p.id), issueId = await seedIssue(pool, p.id)
-    const runId = await seedRun(pool, { userId: p.id, agentId, issueId })
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-    const migration = await pausedBackfill(p.id, coordinator, 'SELECT i.id FROM issues i')
-    const { prepareRunPublication } = await import('../lib/run-publications')
-    const publication = prepareRunPublication({ id: runId, userId: p.id, issueId, baseBranch: null }, 'https://github.com/mikka-ci/backfill-lock.git')
-    const settled = publication.then(value => ({ value }), error => ({ error }))
-    try {
-      await waitBlockedBy(migration.pid)
-      migration.resume()
-      assert.equal(await migration.settled, null)
-      const result = await settled
-      if ('error' in result) throw result.error
-      assert.ok(result.value.pushBranch)
-      assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [runId])).rows, [{ botId: coordinator.botId }])
-    } finally { migration.resume(); await migration.settled; await settled }
-  })
-
-  await t.test('a run committed after issue locking retains its family until the next pass', { timeout: 10_000 }, async () => {
-    const p = await person('late-issue-run'), agentId = await seedAgent(pool, p.id), issueId = await seedIssue(pool, p.id)
-    const oldRun = await seedRun(pool, { userId: p.id, agentId, issueId })
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-    const migration = await pausedBackfill(p.id, coordinator, 'SELECT i.id FROM issues i')
-    let lateRun!: string, lateEvent!: string, lateTask!: string
-    try {
-      const lateIssue = await seedIssue(pool, p.id)
-      lateEvent = await sourceEvent(p.id)
-      const task = (await route(p.id, lateIssue, lateEvent)).task
-      lateTask = task.id
-      lateRun = await seedRun(pool, { userId: p.id, agentId, issueId: lateIssue })
-      await pool.query('UPDATE factory_attempts SET "runId"=$2 WHERE id=$1', [task.attemptId, lateRun])
-      migration.resume()
-      assert.equal(await migration.settled, null)
-    } finally { migration.resume(); await migration.settled }
-    for (const [table, id] of [['agent_runs', lateRun], ['coordinator_events', lateEvent], ['factory_tasks', lateTask]]) {
-      assert.deepEqual((await pool.query(`SELECT "botId" FROM ${table} WHERE id=$1`, [id])).rows, [{ botId: null }])
-    }
-    assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [oldRun])).rows, [{ botId: coordinator.botId }])
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-    for (const [table, id] of [['agent_runs', lateRun], ['coordinator_events', lateEvent], ['factory_tasks', lateTask]]) {
-      assert.deepEqual((await pool.query(`SELECT "botId" FROM ${table} WHERE id=$1`, [id])).rows, [{ botId: coordinator.botId }])
-    }
-  })
-
-  await t.test('a revoked shared-workspace member run keeps its tenant without blocking unrelated Personal history', async () => {
-    const owner = await person('retired-issue-owner'), actor = await person('retired-issue-teammate')
-    const shared = await seedWorkspace(pool, owner.id, [{ userId: owner.id, role: 'admin' }, { userId: actor.id, role: 'member' }])
-    const agentId = await seedAgent(pool, actor.id), issueId = await seedIssue(pool, owner.id, shared.id)
-    const runId = await seedRun(pool, { userId: actor.id, agentId, issueId, workspaceId: shared.id })
-    const { recordCoordinatorEvent } = await import('../lib/coordinator-event-store')
-    const { runFinishedEvent } = await import('../lib/coordinator-events')
-    const { db } = await import('../lib/db')
-    const { requireTaskWorkspace } = await import('../lib/task-workspace')
-    await recordCoordinatorEvent(db, runFinishedEvent({ id: runId, userId: actor.id, botId: null, issueId, kind: 'implement', status: 'succeeded', stopReason: 'completed' }))
-    await pool.query(`UPDATE issues SET scope='personal' WHERE id=$1`, [issueId])
-    assert.deepEqual((await pool.query('SELECT "workspaceId","ownershipState" FROM issues WHERE id=$1', [issueId])).rows,
-      [{ workspaceId: shared.id, ownershipState: 'bound' }], 'a provider scope change never transfers the task')
-    assert.equal((await requireTaskWorkspace(actor.id, shared.id)).id, shared.id, 'the scope change does not revoke membership')
-    await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [shared.id, actor.id])
-    await assert.rejects(requireTaskWorkspace(actor.id, shared.id), { code: 'workspaceAccessDenied' })
-    const ordinary = await seedRun(pool, { userId: actor.id, agentId, workspaceId: actor.workspaceId })
-    const coordinator = await bots.coordinatorBot(actor.id, null, { backfill: false })
-    await assert.rejects(pool.query('UPDATE agent_runs SET "botId"=$2 WHERE id=$1', [runId, coordinator.botId]),
-      { code: '23514' }, 'the database rejects moving a shared run onto the Personal Coordinator')
-    await bots.backfillCoordinatorChat(appPool, actor.id, coordinator)
-    assert.deepEqual((await pool.query('SELECT "workspaceId","botId" FROM agent_runs WHERE id=$1', [runId])).rows, [{ workspaceId: shared.id, botId: null }])
-    assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE "runId"=$1', [runId])).rows, [{ botId: null }])
-    assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [ordinary])).rows, [{ botId: coordinator.botId }])
-  })
-
-  await t.test('an in-flight null-Bot route defers migration; its unfrozen history moves after commit', { timeout: 10_000 }, async () => {
-    const p = await person('route-before-backfill'), issueId = await seedIssue(pool, p.id), eventId = await sourceEvent(p.id)
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-    await withFactoryBackgroundWorkspace(appPool, p.id, { kind: 'issue', id: issueId }, async () => {
-      const writer = await pool.connect()
-      try {
-        await writer.query('BEGIN')
-        const pending = (await route(p.id, issueId, eventId, writer)).task
-        await assert.rejects(bots.backfillCoordinatorChat(appPool, p.id, coordinator), { code: '55P03' }, 'NOWAIT defers rather than deadlocking against the producer')
-        assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [eventId])).rows, [{ botId: null }])
-        await writer.query('COMMIT')
-        await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-        assert.deepEqual((await pool.query('SELECT "botId" FROM factory_tasks WHERE id=$1', [pending.id])).rows, [{ botId: coordinator.botId }])
-        assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [eventId])).rows, [{ botId: coordinator.botId }])
-      } finally { try { await writer.query('ROLLBACK') } finally { writer.release() } }
-    })
-  })
-
-  await t.test('migration first fences a stale source validation before it can create a null-Bot task', { timeout: 10_000 }, async () => {
-    const p = await person('backfill-before-route'), issueId = await seedIssue(pool, p.id), eventId = await sourceEvent(p.id)
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-    const migration = await pausedBackfill(p.id, coordinator, 'SELECT id FROM coordinator_events')
-    const pending = route(p.id, issueId, eventId).then(() => null, error => error as Error & { code: string })
-    try {
-      await waitBlockedBy(migration.pid)
-      migration.resume()
-      assert.equal(await migration.settled, null)
-      assert.equal((await pending)?.code, 'factorySourceMismatch', 'the FOR SHARE predicate is rechecked after the source is moved')
-      assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE "userId"=$1', [p.id])).rowCount, 0)
-      assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [eventId])).rows, [{ botId: coordinator.botId }])
-    } finally { migration.resume(); await migration.settled; await pending }
-  })
-
-  await t.test('a task committed between migration lock statements keeps its source until the next pass', { timeout: 10_000 }, async () => {
-    const p = await person('late-route'), issueId = await seedIssue(pool, p.id), eventId = await sourceEvent(p.id)
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-    const migration = await pausedBackfill(p.id, coordinator, 'SELECT id FROM factory_tasks')
-    try {
-      const late = (await route(p.id, issueId, eventId)).task
-      migration.resume()
-      assert.equal(await migration.settled, null)
-      assert.deepEqual((await pool.query('SELECT "botId" FROM factory_tasks WHERE id=$1', [late.id])).rows, [{ botId: null }])
-      assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [eventId])).rows, [{ botId: null }])
-      await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-      assert.deepEqual((await pool.query('SELECT "botId" FROM factory_tasks WHERE id=$1', [late.id])).rows, [{ botId: coordinator.botId }])
-      assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [eventId])).rows, [{ botId: coordinator.botId }])
-    } finally { migration.resume(); await migration.settled }
-  })
-
-  await t.test('a completion committed after the event lock keeps its legacy run until both can move', { timeout: 10_000 }, async () => {
-    const p = await person('late-completion'), agentId = await seedAgent(pool, p.id)
-    const runId = await seedRun(pool, { userId: p.id, agentId })
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-    const migration = await pausedBackfill(p.id, coordinator, 'SELECT id FROM coordinator_events')
-    const { recordCoordinatorEvent } = await import('../lib/coordinator-event-store')
-    const { runFinishedEvent } = await import('../lib/coordinator-events')
-    const { db } = await import('../lib/db')
-    try {
-      await recordCoordinatorEvent(db, runFinishedEvent({ id: runId, userId: p.id, botId: null, issueId: null, kind: 'implement', status: 'succeeded', stopReason: 'completed' }))
-      migration.resume()
-      assert.equal(await migration.settled, null)
-      assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [runId])).rows, [{ botId: null }])
-      assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE "runId"=$1', [runId])).rows, [{ botId: null }])
-      await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
-      assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [runId])).rows, [{ botId: coordinator.botId }])
-      assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE "runId"=$1', [runId])).rows, [{ botId: coordinator.botId }])
-    } finally { migration.resume(); await migration.settled }
-  })
-
-  await t.test('a chat writer holding its session cannot deadlock against the migration chat lock', { timeout: 10_000 }, async () => {
-    const p = await person('session-before-chat-lock')
-    const coordinator = await bots.coordinatorBot(p.id, null, { backfill: false })
-    await pool.query('INSERT INTO coordinator_sessions("userId","botId",memory) VALUES($1,$2,\'\') ON CONFLICT DO NOTHING', [p.id, coordinator.botId])
-    const writer = await pool.connect()
-    let migration: Awaited<ReturnType<typeof pausedBackfill>> | undefined
-    let chatLock: Promise<Error | null> | undefined
-    try {
-      await writer.query('BEGIN')
-      assert.equal((await writer.query('SELECT 1 FROM coordinator_sessions WHERE "userId"=$1 AND "botId"=$2 FOR UPDATE', [p.id, coordinator.botId])).rowCount, 1)
-      migration = await pausedBackfill(p.id, coordinator, 'SELECT id FROM agent_runs')
-      // The exact session -> chat order used by appendMessages. Migration
-      // already owns chat and must not wait in reverse for the session row.
-      chatLock = writer.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`bot-chat:${p.id}:${coordinator.botId}`]).then(() => null, error => error as Error)
-      await waitBlockedBy(migration.pid)
-      migration.resume()
-      assert.equal((await migration.settled as Error & { code: string })?.code, '55P03')
-      assert.equal(await chatLock, null, 'deferral releases the chat lock without PostgreSQL choosing a deadlock victim')
-    } finally {
-      migration?.resume()
-      await migration?.settled
-      await chatLock
-      await writer.query('ROLLBACK')
-      writer.release()
-    }
-    await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
   })
 
   await t.test('model choice goes through the ordinary bot path', async st => {
@@ -1224,14 +632,13 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     await pool.query(`UPDATE mikka_workspaces SET "createdAt"=now()+interval '1 minute' WHERE id=$1`, [personal.id])
     await pool.query(`INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,NULL,1,'{"role":"user","content":"older chat"}')`, [randomUUID(), id])
 
-    // The team's is resolved first; the older bot-less chat still moves to the personal Coordinator.
     const inTeam = await bots.coordinatorBot(id, team.id)
     const own = await bots.coordinatorBot(id, null)
     assert.equal(inTeam.workspaceId, team.id)
     assert.equal(own.workspaceId, personal.id, 'no workspace of its own: the personal one, not the oldest')
     assert.notEqual(inTeam.botId, own.botId, 'each workspace has its own Coordinator')
     assert.deepEqual((await bots.coordinatorBot(id, team.id)).botId, inTeam.botId, 'created once')
-    assert.deepEqual((await messageRows(id)).rows.map(row => row.botId), [own.botId], 'older chat moves to the personal Coordinator')
+    assert.deepEqual((await messageRows(id)).rows.map(row => row.botId), [null], 'older chat stays unassigned')
     assert.equal(await bots.chatBotId(id, null, team.id), inTeam.botId)
     assert.equal(await bots.chatBotId(id, inTeam.botId, null), inTeam.botId, 'a named bot is used as given')
 

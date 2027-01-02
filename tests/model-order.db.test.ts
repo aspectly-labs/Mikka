@@ -489,7 +489,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../lib/model-gateway/config')
     const gateway = gatewayCatalog(t, [creditsModel, SELF_HOSTED_DEFAULT_CATALOG_ID])
     const scope = await person('order-choice')
-    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId, { backfill: false })
+    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId)
     // Shadow the policy relation only in this session. A missing toggle alone defaults to enabled.
     const db = new Pool({ connectionString: dbUrl, max: 1, idleTimeoutMillis: 0 })
     t.after(() => db.end())
@@ -544,7 +544,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
   await t.test('a saved credits model stays blocked without points even if alternate accounts have quota', async t => {
     const { hostedPointsRefusal, initialBotKey, hostedPointsHere } = await import('../lib/points-fallback')
     const scope = await person('order-points')
-    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId, { backfill: false })
+    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId)
     const { ExecutionSettings } = await import('../lib/execution-settings')
     const { creditsOptionId } = await import('../lib/bot-model-menu-view')
     gatewayCatalog(t, [creditsModel])
@@ -1005,7 +1005,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'custom', name: 'Proxy', baseUrl: 'https://proxy.example.com/v1',
       protocol: 'openai', apiKey: randomBytes(16).toString('hex') }, { fetch: async () => Response.json({ data: [{ id: 'ds-gone' }, { id: 'ds-kept' }] }), resolve: async () => ['93.184.216.34'] })
     await order.changeOrder(pool, scope, { kind: 'add', entries: ['ds-gone', 'ds-kept'].map(model => ({ harness: 'claude_code' as const, model, source: { kind: 'api_key' as const, keyId: key.id } })) })
-    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId, { backfill: false })
+    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId)
     await keys.setBotApiKeyChoice(pool, scope, botId, key.id, 'ds-gone')
     const freeze = () => freezeBotModel({ ...scope, botId }, dependencies)
     const original = await freeze()
@@ -1098,7 +1098,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const { ExecutionSettings } = await import('../lib/execution-settings')
     const { resolveBotModelChoice } = await import('../lib/bot-model-choice')
     const { botModelMenu, chooseBotModel } = await import('../lib/bot-model-menu')
-    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId, { backfill: false })
+    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId)
     const settings = new ExecutionSettings(pool)
     const connectionId = await subscribe(scope, 'claude', [randomUUID(), randomUUID()])
     const [original, replacement] = await settings.chatModels(scope)

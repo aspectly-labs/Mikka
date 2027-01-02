@@ -2,6 +2,7 @@ import { bindCloudWorkerFixture } from '../../tests/support/cloud-worker-admissi
 import { withPoolTransaction } from '../db/pool-transaction'
 import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 import { templateModelsFixture } from '../../tests/support/template-models'
+import { uploadedBootstrap, uploadedFiles, type UploadedFile } from '../../tests/support/thread-machine-fake'
 import { admitWorkThread } from '../threads/store'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database'
@@ -14,43 +15,21 @@ import { REGISTRATION_COMPLETE, REGISTRATION_LEGACY, REGISTRATION_WAITING } from
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, readdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { Pool } from "pg";
 import type { ApiSession } from '../api-auth';
-import { orderMigrations } from "../../scripts/migration-order.mjs";
-import { E2E_DB_RULE, isE2eTarget } from "../../tests/helpers/e2e-target.mjs";
-import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database';
+import { dropTestDatabase, openIsolatedTestDatabase, requireDisposableDatabaseUrl } from '../../tests/support/drop-test-database';
 
-type UploadedFile = { path: string; data: string };
-function uploadedFiles(path: string | UploadedFile[], body?: unknown): UploadedFile[] {
-  return typeof path === 'string' ? [{ path, data: typeof body === 'string' ? body : '' }] : path;
-}
-function uploadedBootstrap(path: string | UploadedFile[], body?: unknown): { deviceId: string; credential: string } | undefined {
-  const file = uploadedFiles(path, body).find(file => /^\/run\/mikka-viewer\/thread-[\w-]+\.json$/.test(file.path));
-  return file ? JSON.parse(file.data) : undefined;
-}
+const url = requireDisposableDatabaseUrl();
 
-const url = process.env.E2E_DATABASE_URL;
-if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE);
-else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
-
-test("a task's sandbox serves only that task's runs, parks between them and ends with the task", { skip: !url, timeout: 180000 }, async (t) => {
-  const admin = new Pool({ connectionString: url, max: 1 });
-  const database = `thr_task_${randomUUID().replaceAll("-", "")}_e2e`;
-  await createTestDatabase(admin, database, 'template0');
-  const target = new URL(url!);
-  target.pathname = `/${database}`;
-  const pool = new Pool({ connectionString: target.toString(), max: 4 });
+test("a task's sandbox serves only that task's runs, parks between them and ends with the task", { skip: !url }, async (t) => {
+  const { admin, database, target, pool } = await openIsolatedTestDatabase(url!, "thr_task", { max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
   let closeWorkspace: (() => Promise<void>) | undefined;
   try {
-    const dir = new URL("../../drizzle/", import.meta.url);
-    for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
-      await pool.query(await readFile(new URL(f, dir), "utf8"));
     t.mock.property(process, "env", {
       ...process.env, MIKKA_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(),
       E2B_CODEX_TEMPLATE: 'codex', E2B_API_KEY: 'synthetic-only', E2B_TEAM_ID: 'fixture',

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { factoryExecutionEnvelopeSchema } from '../factory/execution-envelope'
 import { threadModelChoice } from '../thread-model-choice'
 import { MODEL_ROUTING_EFFORTS } from '../model-routing'
-import { projectRepositoryKey } from '../project-resources/contracts'
+import { projectRepositoryKey, threadRepositories } from '../project-resources/contracts'
 import { taskDestinationSchema } from '../task-destination'
 import { taskRunSettingsSchema } from '../task-run-settings-schema'
 
@@ -31,6 +31,7 @@ export const foremanSettings = z.strictObject({
   foremanModel: foremanModel.optional(),
   workerModel: threadModelChoice.optional(),
   repositoryKey: projectRepositoryKey.optional(),
+  repositories: threadRepositories.optional(),
   delivery: z.enum(['pull_request', 'report']).optional(),
   needsSpec: z.boolean().optional(),
   // Server-authorized direct-API execution overrides (POST /api/v1/threads).
@@ -38,13 +39,16 @@ export const foremanSettings = z.strictObject({
   model: taskRunSettingsSchema.shape.model,
 })
 export const factoryThreadStart = z.strictObject({
+  attachmentDraftId: z.uuid().optional(),
   expectedOwnerId: z.string().min(1).max(256), expectedWorkspaceId: z.uuid(),
   surface: z.literal('bot').optional(), expectedQuestionId: z.uuid().nullish(),
   expectedUnavailableDeviceId: z.uuid().optional(),
   requestId: z.uuid(), botId: z.uuid(), environmentId: z.uuid().nullish(),
   message: z.string().trim().min(1).max(10_000),
-  ...foremanSettings.omit({workerModel:true,reference:true,automation:true,machine:true,model:true}).shape,
-}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey) : input.expectedQuestionId === undefined)
+  repositoryKeys: z.array(projectRepositoryKey).min(1).max(100).refine(keys => new Set(keys).size === keys.length).optional(),
+  ...foremanSettings.omit({repositories:true,workerModel:true,reference:true,automation:true,machine:true,model:true}).shape,
+}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey && !input.repositoryKeys) : input.expectedQuestionId === undefined)
+  .refine(input => !input.repositoryKeys || !input.repositoryKey || input.repositoryKeys.includes(input.repositoryKey))
   .refine(input => !(input.delivery || input.needsSpec) || Boolean(input.repositoryKey && input.environmentId))
   .refine(input => input.delivery !== 'report' || !input.needsSpec)
   .refine(input => !input.expectedUnavailableDeviceId ||
@@ -52,6 +56,7 @@ export const factoryThreadStart = z.strictObject({
 export type FactoryThreadStart = z.infer<typeof factoryThreadStart>
 export type ForemanSettings = z.infer<typeof foremanSettings>
 export const foremanReply = z.strictObject({
+  attachmentDraftId: z.uuid().optional(),
   expectedOwnerId: z.string().min(1).max(256), expectedWorkspaceId: z.uuid(),
   requestId: z.uuid(), threadId: z.uuid(), expectedTurnId: z.uuid().nullable(),
   expectedLatestRunId: z.uuid().optional(), foremanModel: foremanModel.nullish(),
