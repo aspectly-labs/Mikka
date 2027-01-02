@@ -1,4 +1,5 @@
 import 'server-only'
+import { safeErrorSummary } from './primitives/cleanup'
 import { eq } from 'drizzle-orm'
 import { callAppTool, listAppTools, type AppTool, type AppToolCall, type AppToolDeps, type AppToolExecution } from '@/lib/app-tools'
 import { resolveComposioAccount } from '@/lib/composio-actions'
@@ -25,7 +26,10 @@ async function executeAppToolCall(client: Client, userId: string, call: AppToolC
 function appToolDeps(userId: string, botId: string | null, client: Client, signal?:AbortSignal): AppToolDeps {
   return {
     appAllowed: async toolkit => (await import('@/lib/app-policy/store')).botMayUseApp(botId, toolkit, userId),
-    noAuth: toolkit => isNoAuthToolkit(composioToolkitLister(client), toolkit).catch(() => false),
+    noAuth: toolkit => isNoAuthToolkit(composioToolkitLister(client), toolkit).catch(error => {
+      console.warn('[app-tools] isNoAuthToolkit failed', { toolkit, ...safeErrorSummary(error) })
+      return false
+    }),
     resolveAccount: (toolkit, selected) => resolveComposioAccount(userId, toolkit, client, kit => chosenComposioDefault(userId, kit), selected),
     listTools: (toolkit, query) => client.tools.getRawComposioTools(query ? { toolkits: [toolkit], search: query, limit: 15 } : { toolkits: [toolkit], limit: 15 }) as Promise<AppTool[]>,
     getTool: slug => client.tools.getRawComposioToolBySlug(slug) as Promise<AppTool>,

@@ -5,6 +5,7 @@ import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
 import { ActionFailureError } from '@/lib/action-error'
 import { pullRequestSchema, readIssueMetadata } from '@/lib/issue-metadata'
 import { jsonbSafeUuidExprSql } from './primitives/jsonb-predicates'
+import { parseJsonResult } from './primitives/json'
 
 /** Backend relation-picker search. Authorization is applied before the SQL limit,
  * with owner-only personal tasks, active workspace membership and no 100-row cap.
@@ -72,11 +73,11 @@ export function encodeCursor(row: { cursorKey: string; id: string }) {
 }
 
 function decodeCursor(value: string) {
-  try {
-    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
-    if (typeof parsed?.u !== 'string' || !CURSOR_TIME.test(parsed.u) || typeof parsed?.i !== 'string' || !UUID.test(parsed.i)) return null
-    return { updatedAt: parsed.u as string, id: parsed.i as string }
-  } catch { return null }
+  const decoded = parseJsonResult(Buffer.from(value, 'base64url').toString('utf8'))
+  if (!decoded.ok || !decoded.value || typeof decoded.value !== 'object') return null
+  const parsed = decoded.value as { u?: unknown; i?: unknown }
+  if (typeof parsed.u !== 'string' || !CURSOR_TIME.test(parsed.u) || typeof parsed.i !== 'string' || !UUID.test(parsed.i)) return null
+  return { updatedAt: parsed.u, id: parsed.i }
 }
 
 /** Parses URLSearchParams into SearchParams, or throws SearchInputError. */

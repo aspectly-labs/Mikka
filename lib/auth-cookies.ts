@@ -1,6 +1,7 @@
 import { createAuthMiddleware } from 'better-auth/api'
 import { parseSetCookieHeader, toCookieOptions } from 'better-auth/cookies/utils'
 import { currentRequestScope } from '../apps/api/src/context'
+import { safeErrorSummary } from './primitives/cleanup'
 
 /**
  * Writes Better Auth's response cookies into the request's cookie journal.
@@ -32,7 +33,9 @@ export function mikkaCookies() {
           if (!scope) return
           for (const [name, value] of parseSetCookieHeader(raw)) {
             if (!name) continue
-            try { scope.cookies.set(name, value.value, toCookieOptions(value)) } catch { /* an ended response owns its cookies */ }
+            try { scope.cookies.set(name, value.value, toCookieOptions(value)) } catch (error) {
+              console.warn('[auth-cookies] cookie set after response end', safeErrorSummary(error))
+            }
           }
         }),
       }],

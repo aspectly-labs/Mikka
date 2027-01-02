@@ -431,7 +431,6 @@
     "export::packages/daemon/src/tracing-sampling.ts::SLOW_OPERATION_MS",
     "file::lib/agent-kit/loader.ts",
     "file::lib/factory/lifecycle.db-cases.ts",
-    "file::lib/github/fixtures/github-credentials-0.0.310.mjs",
     "type::lib/account/subscription-cleanup.ts::SubscriptionCleanupFactory",
     "type::lib/app-tool-catalogue.ts::GitHubToolPage",
     "type::lib/artifacts/open-artifact-bridge.ts::IndexedOpenArtifactRow",

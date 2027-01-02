@@ -1,16 +1,18 @@
 import type { Schema } from '@tiptap/pm/model'
 import type { JSONContent } from '@tiptap/core'
+import { safeErrorSummary } from './primitives/cleanup'
 
 const EMPTY_DOCUMENT: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] }
 const WARNED_ISSUE_LIMIT = 200
 const warned = new Set<string>()
 
-function warnOnce(issueId: string) {
+function warnOnce(issueId: string, error?: unknown) {
   if (warned.has(issueId)) return
   // Bounded: evict the oldest id so a long-lived tab or server never grows this set without limit.
   if (warned.size >= WARNED_ISSUE_LIMIT) warned.delete(warned.values().next().value as string)
   warned.add(issueId)
-  console.warn(`Issue ${issueId} has invalid content; opened read-only`)
+  if (error !== undefined) console.warn(`Issue ${issueId} has invalid content; opened read-only`, safeErrorSummary(error))
+  else console.warn(`Issue ${issueId} has invalid content; opened read-only`)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -31,7 +33,11 @@ export function readIssueContent(schema: Schema, content: unknown, issueId?: str
       schema.nodeFromJSON(clean).check()
       return clean as JSONContent
     }
-  } catch {}
+  } catch (error) {
+    if (issueId) warnOnce(issueId, error)
+    else console.warn('Issue document has invalid content; opened read-only', safeErrorSummary(error))
+    return null
+  }
   if (issueId) warnOnce(issueId)
   return null
 }

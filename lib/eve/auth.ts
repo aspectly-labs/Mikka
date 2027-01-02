@@ -6,6 +6,9 @@ import { DEFAULT_LOCAL_APP_ORIGIN } from '../env/hosts'
 import { readEnv } from '../env/server'
 import { ActionFailureError } from '../action-error'
 import { WorkspaceError } from '../workspace-error'
+import { parseJsonResult } from '../primitives/json'
+
+const BASE64URL = /^[A-Za-z0-9_-]+$/
 
 function hostKey() {
   const key = readEnv('BETTER_AUTH_SECRET')
@@ -19,16 +22,16 @@ export function internalEveAuthorization(scope: EveScope, now = Date.now()) {
 export function internalEveScope(header: string | null, now = Date.now()): EveScope | null {
   if (!header?.startsWith('Bearer mev_')) return null
   const [payload, signature, extra] = header.slice(11).split('.')
-  if (!payload || !signature || extra) return null
+  if (!payload || !signature || extra || !BASE64URL.test(signature) || !BASE64URL.test(payload)) return null
   const expected = createHmac('sha256', hostKey()).update('mikka:eve:v1:' + payload).digest()
-  let actual: Buffer
-  try { actual = Buffer.from(signature, 'base64url') } catch { return null }
+  const actual = Buffer.from(signature, 'base64url')
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString())
-    if (!Number.isFinite(parsed.expires) || parsed.expires <= now || parsed.expires > now + maxRemainingMs) return null
-    return eveScopeSchema.parse(parsed)
-  } catch { return null }
+  const decoded = parseJsonResult(Buffer.from(payload, 'base64url').toString())
+  if (!decoded.ok || !decoded.value || typeof decoded.value !== 'object') return null
+  const expires = (decoded.value as { expires?: unknown }).expires
+  if (typeof expires !== 'number' || !Number.isFinite(expires) || expires <= now || expires > now + maxRemainingMs) return null
+  const parsed = eveScopeSchema.safeParse(decoded.value)
+  return parsed.success ? parsed.data : null
 }
 
 /** Cloudflare carries the existing Eve principal through private service bindings.
@@ -42,10 +45,12 @@ export function internalEveHeaders(scope: EveScope): Record<string, string> {
 }
 export function internalEveRequestScope(request: Request): EveScope | null {
   if (readEnv('MIKKA_API_INGRESS') === 'cloudflare' || readEnv('MIKKA_EVE_HOST') === 'cloudflare') {
-    try {
-      const parsed = eveScopeSchema.safeParse(JSON.parse(request.headers.get('x-mikka-eve-binding-scope') ?? 'null'))
-      return parsed.success ? parsed.data : null
-    } catch { return null }
+    const raw = request.headers.get('x-mikka-eve-binding-scope')
+    if (!raw) return null
+    const decoded = parseJsonResult(raw)
+    if (!decoded.ok) return null
+    const parsed = eveScopeSchema.safeParse(decoded.value)
+    return parsed.success ? parsed.data : null
   }
   return internalEveScope(request.headers.get('authorization'))
 }

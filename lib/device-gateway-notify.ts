@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { deviceGatewayEndpoint } from './device-gateway-client'
 import { afterDatabaseCommit } from './db/commit-effects'
 import { gatewayConfig } from './builtin-gateway/config'
+import { safeErrorSummary } from './primitives/cleanup'
 
 /** A wake is idempotent; retry transient failures without dropping committed work. */
 async function sendWake(deviceId: string, endpoint: NonNullable<ReturnType<typeof deviceGatewayEndpoint>>) {
@@ -12,6 +13,7 @@ async function sendWake(deviceId: string, endpoint: NonNullable<ReturnType<typeo
     catch { console.warn('[device-gateway] builtin work notification failed', { deviceId }) }
     return
   }
+  let lastError: unknown
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await delay(attempt * 250)
     try {
@@ -22,9 +24,15 @@ async function sendWake(deviceId: string, endpoint: NonNullable<ReturnType<typeo
       await response.body?.cancel()
       if (response.ok) return
       if (response.status < 500 && response.status !== 429) break
-    } catch { /* retry the signal; never send the work or credential to logs */ }
+    } catch (error) {
+      // Retry the signal; retain only secret-free error metadata for the final warning.
+      lastError = error
+    }
   }
-  console.warn('[device-gateway] work notification failed', { deviceId })
+  console.warn('[device-gateway] work notification failed', {
+    deviceId,
+    ...(lastError !== undefined ? safeErrorSummary(lastError) : {}),
+  })
 }
 
 /**
