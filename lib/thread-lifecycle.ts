@@ -1,14 +1,23 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { agentRuns, runMessages, threads } from './db/schema'
+import { agentRuns } from './db/schema'
 import { randomUUID } from 'node:crypto'
-import { pool, withDatabaseClient } from '@/lib/db'
+import type { PoolClient } from 'pg'
+import { pool } from '@/lib/db'
 import { schedules } from '@/lib/schedules/runtime'
 import { factoryEventId } from './factory/event-id'
 import { threadParentVisible } from './tenant-data/thread-bindings'
 import { hashToken, SHARE_PREFIX, threadSource, withThreadSource } from './thread-lifecycle-owner'
 import { rootMembersSql } from './threads/history-sql'
+import {
+  readThreadScope,
+  readThreadTranscript,
+  type AuthorizedThreadScope,
+  type ThreadTimelineAnchor,
+  type ThreadTimelineEntry,
+  type ThreadTranscriptSnapshot,
+} from './threads/thread-context'
 import type { RequestWorkspaceUser } from '@/lib/request-workspace'
 import { ActionFailureError } from './action-error'
 
@@ -24,34 +33,63 @@ function isRunId(value: unknown): value is string { return typeof value === 'str
 /** Every run id of the thread rooted at $1 (the root plus all continuations). */
 const CHAIN_SQL = `WITH chain AS (${rootMembersSql} WHERE root.id=$1)`
 
+function findQuotedEntry(
+  entries: readonly ThreadTimelineEntry[],
+  sourceRunId: string,
+): string | null {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]
+    if (entry.source === 'worker_message' && entry.role === 'user' && entry.text.trim().length > 0) return entry.text
+  }
+  const prompt = entries.find(entry => entry.source === 'worker_prompt' && entry.runId === sourceRunId)
+  return prompt ? prompt.text : null
+}
+
+async function selectSideQuestionQuote(
+  client: PoolClient,
+  scope: AuthorizedThreadScope,
+  sourceRunId: string,
+  messageId: string | null,
+): Promise<string | null> {
+  const actor = { ownerId: scope.ownerId, workspaceId: scope.workspaceId }
+  if (messageId) {
+    const anchor: ThreadTimelineAnchor = { kind: 'worker_message', messageId }
+    const transcript: ThreadTranscriptSnapshot | null = await readThreadTranscript(client, actor, scope.threadId, {
+      anchor,
+      maxEntries: 1,
+      maxChars: 64_000,
+    })
+    const selected = transcript?.entries.find(entry => entry.source === 'worker_message' && entry.messageId === messageId)
+    return selected ? selected.text : null
+  }
+  const transcript = await readThreadTranscript(client, actor, scope.threadId, { maxEntries: 100, maxChars: 64_000 })
+  if (!transcript) return null
+  const found = findQuotedEntry(transcript.entries, sourceRunId)
+  if (found !== null) return found
+  const anchored = await readThreadTranscript(client, actor, scope.threadId, {
+    anchor: { kind: 'worker_run', runId: sourceRunId },
+    maxEntries: 100,
+    maxChars: 64_000,
+  })
+  return anchored?.entries.find(entry => entry.source === 'worker_prompt' && entry.runId === sourceRunId)?.text ?? ''
+}
+
 /** A side question starts a private Foreman turn. Only the reference comes from the source thread. */
 export async function askSideQuestion(user: ApiUser, runId: string, input: {
   question: string; messageId?: string | null; idempotencyKey?: string
 }) {
   const source = await withThreadSource(user, runId, async (client, locked) => {
-    const { threadId, workspaceId, runIds, source } = locked
-    const tx = drizzle(client)
-    const { rows: [thread] } = await tx.execute<{ botId: string; environmentId: string | null; prompt: string }>(sql`
-      SELECT t.bot_id AS "botId", t.environment_id AS "environmentId",
-        CASE WHEN r."promptTaskLength">0 THEN substring(r.prompt FROM coalesce(r."promptTaskStart",0)+1 FOR r."promptTaskLength")
-          ELSE r.prompt END AS prompt
-      FROM ${threads} t JOIN ${agentRuns} r ON r.thread_id=t.id AND r."botId"=t.bot_id AND r.id=${source.id}
-      WHERE t.id=${threadId} AND t.owner_id=${user.id} AND t.workspace_id=${workspaceId} AND t.archived_at IS NULL`)
-    if (!thread) throw new ActionFailureError('botEnvironmentUnavailable')
+    const { threadId, workspaceId, source } = locked
+    const actor = { ownerId: user.id, workspaceId }
+    const scope = await readThreadScope(client, actor, threadId)
+    if (!scope || scope.botId !== source.botId) throw new ActionFailureError('botEnvironmentUnavailable')
     const messageId = input.messageId?.toLowerCase() ?? null
-    const { rows: [selected] } = await tx.execute<{ text: string }>(sql`
-      SELECT text FROM ${runMessages} WHERE "userId"=${user.id} AND "runId"=ANY(${sql.param(runIds)}::uuid[])
-        AND ${messageId ? sql`id=${messageId}` : sql`origin='owner' AND length(trim(text))>0`}
-      ORDER BY "createdAt" DESC, id DESC LIMIT 1`)
-    if (messageId && !selected) return null
-    const raw = selected?.text ?? thread.prompt
-    const { maskFactoryNote } = await import('./factory/note-mask')
-    const { runSecretMasker } = await import('./secrets/runtime')
-    const quote = maskFactoryNote(raw, await withDatabaseClient(client, () => runSecretMasker(source.id)))
+    const quote = await selectSideQuestionQuote(client, scope, source.id, messageId)
+    if (quote === null) return null
     return {
-      owner: { ownerId: user.id, workspaceId },
-      input: { expectedOwnerId: user.id, expectedWorkspaceId: workspaceId, botId: thread.botId,
-        environmentId: thread.environmentId, message: input.question,
+      owner: actor,
+      input: { expectedOwnerId: user.id, expectedWorkspaceId: workspaceId, botId: scope.botId,
+        environmentId: scope.environmentId, message: input.question,
         requestId: input.idempotencyKey ? factoryEventId('side-question', JSON.stringify([user.id, workspaceId, input.idempotencyKey])) : randomUUID() },
       reference: { threadId, sourceRunId: source.id, messageId, quote },
     }

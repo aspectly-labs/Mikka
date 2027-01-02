@@ -1612,8 +1612,8 @@ export const liveRevisions = pgTable('live_revisions', {
 }, table => [primaryKey({ columns: [table.kind, table.id] })])
 
 export { projectDecisions, projectDecisionSources } from './project-map-schema.ts'
-
 export { factoryAgentProfiles, factoryAgentProfileVersions } from './agent-profile-schema.ts'
+export { factoryThreadTurns } from './factory-thread-turns-schema.ts'
 
 /**
  * Drive: a person's or a project's file tree, addressed by content
