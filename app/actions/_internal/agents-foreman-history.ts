@@ -125,7 +125,7 @@ function collectForemanChunks(turns: readonly StoredTurn[], activeStream: unknow
   const chunks: HistoryChunk[] = []
   for (const turn of turns.slice(-pageSize)) {
     if (turn.outcome === 'answer' || turn.outcome === 'question') {
-      chunks.push(...projectSettledForemanCards(turn.id, turn.finishedAt, turn.cards))
+      chunks.push(...projectSettledForemanCards(turn.id, turn.finishedAt, turn.cards, turn.outcome))
     }
   }
   const latest = turns.at(-1)
