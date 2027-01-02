@@ -55,7 +55,6 @@ COPY --from=build --chown=node:node \
     /source/scripts/task-identity-backfill.mjs \
     /source/scripts/task-workspace-backfill.mjs \
     /source/scripts/task-workspace-evidence.mjs \
-    /source/scripts/bot-environment-backfill.mjs \
     ./scripts/
 RUN ln -s server/node_modules node_modules && mkdir -p /data && chown node:node /data
 USER node
