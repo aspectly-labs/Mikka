@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process'
 import { mock, test } from 'node:test'
 import { defaultRunPolicy, readOnlyRunPolicy } from '@mikka/protocol/agent-policy'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, RUN_INPUT_CONTEXT_HEADER, SESSION_LEASE_MS, STANDALONE_PRELAUNCH_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
+import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, RUN_INPUT_CONTEXT_HEADER, SESSION_LEASE_MS, STANDALONE_PRELAUNCH_HEADER, THREAD_WORKTREES_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { liteLlmByokRoute } from '../lib/model-api-key-providers'
@@ -644,6 +644,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       t.after(() => github.restore())
       const { rows: [account] } = await pool.query(`SELECT "accountId" FROM account WHERE "userId"=$1 AND "providerId"='github'`, [p.id])
       await connectGitHub(github, p.id, account.accountId, [repositoryKey.slice('v2/github.com/'.length)])
+      await pool.query('UPDATE workspace_environments SET configuration=$2 WHERE id=$1', [environmentId, { repositoryKeys: [repositoryKey] }])
     }
     await pairForeman(p.id, p.deviceId)
     const message = 'Apply the requested change on this computer.'
@@ -656,12 +657,17 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       modelDispatch: { mode: 'picked', location: 'local', effort: 'high', entry: { id: agentId, source: routing.source } },
       executionIdentity: { billingAccount: { model: { kind: 'native_login', ownerId: p.id, resourceId: p.deviceId } } } })
     for (const field of ['apiKey', 'subscription', 'credits']) assert.equal(field in frozen, false)
-    const response = await claim(p.deviceId, runId, p.token, false, true, undefined, false, { [STANDALONE_THREAD_HEADER]: '1' })
+    const old = await claim(p.deviceId, runId, p.token, false, true, undefined, false, { [STANDALONE_THREAD_HEADER]: '1' })
+    assert.equal(old.status, 409)
+    assert.equal((await old.json()).code, 'projectEnvironmentUnavailable')
+    const response = await claim(p.deviceId, runId, p.token, false, true, undefined, false,
+      { [STANDALONE_THREAD_HEADER]: '1', [THREAD_WORKTREES_HEADER]: '1' })
     assert.equal(response.status, 200)
     const assignment = deviceClaimSchema.parse(await response.json())
     assert.partialDeepStrictEqual(assignment, { localCli: true, harness, model, effort: 'high', deviceId: p.deviceId,
       threadId, blueprint: { stage: 'execute', workerId: 'implementer' } })
     assert.equal(Boolean(assignment.issueId), repository)
+    assert.equal(assignment.projectEnvironment?.threadScoped, true)
     for (const field of ['modelCredential', 'subscriptionBinding', 'subscriptionContext', 'subscriptionLease'])
       assert.equal(field in assignment, false)
     assert.equal(await recorded(runId), null)
@@ -1440,8 +1446,12 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(await recorded(repair.id),expected)
     assert.equal((await store.read(p.id,grant.taskId)).task.stage,'execute')
 
-    // Merely selecting a repository never authorizes a publication.
+    // A legacy external PR target does not grant a standalone checkout.
     const requestId = randomUUID()
+    await assert.rejects(submit({ delivery: undefined, requestId }), { code: 'projectRepositoryDenied' })
+    await pool.query('UPDATE workspace_environments SET configuration=$2, revision=revision+1 WHERE id=$1',
+      [environmentId, { repositoryKeys: [repositoryKey] }])
+    // Merely selecting a repository never authorizes a publication.
     const direct = await submit({ delivery: undefined, requestId })
     await assert.rejects(submit({ requestId }), { code: 'submissionConflict' })
     assert.deepEqual(await dispatch(direct.threadId), { outcome: 'execution', failure_code: null })

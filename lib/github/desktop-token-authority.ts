@@ -45,8 +45,8 @@ export async function authorizeEnvironmentRepositoryToken(request: Request, devi
   const primary = await authorizeDeviceRunGitHubToken(request, deviceId, runId)
   if (!primary || !key.startsWith('v2/github.com/')) return null
   const { rows: [run] } = await pool.query<Pick<typeof agentRuns.$inferSelect,
-    'userId' | 'workspaceId' | 'issueId' | 'deviceId' | 'deviceRepoId' | 'agentId' | 'botId' | 'baseBranch' | 'agentDefinition'>>(
-    `SELECT "userId","workspaceId","issueId","deviceId","deviceRepoId","agentId","botId","baseBranch","agentDefinition"
+    'id' | 'userId' | 'workspaceId' | 'issueId' | 'deviceId' | 'deviceRepoId' | 'agentId' | 'botId' | 'baseBranch' | 'agentDefinition'>>(
+    `SELECT id,"userId","workspaceId","issueId","deviceId","deviceRepoId","agentId","botId","baseBranch","agentDefinition"
       FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3`, [runId, primary.userId, deviceId])
   if (!run || !startupRepositories(run.agentDefinition?.projectExecution?.environment, primary.remoteKey ?? null).some(repo => repo.key === key)) return null
   const { withRunProjectResources } = await import('@/lib/project-resources/run-lease')

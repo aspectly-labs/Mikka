@@ -1,3 +1,4 @@
+import { hasThreadSiblings, threadRepositoryChanges } from './thread-changes'
 import { LocalSessions } from '../agents/local-sessions'
 import { checkThreadSource, threadContinuation } from './thread-continuation'
 import type { RepositoryGitTiming, RepositoryTimingObserver } from '../repository-git-timing'
@@ -159,7 +160,7 @@ export interface SupervisorDeps extends PublicationDeps {
   /** A fresh hosted claim may overlap remote reads with policyReady. Any
    * empty-repository creation/push must await that same authorization. */
   prepareRepository: (assignment: RunAssignment, signal: AbortSignal, githubEnvironment?: Record<string, string>, policyReady?: Promise<unknown>, onRepositoryTiming?: RepositoryTimingObserver) => Promise<void>
-  prepareEnvironmentRepositories?: (assignment: RunAssignment, root: string, signal: AbortSignal) => Promise<() => Promise<void>>
+  prepareEnvironmentRepositories?: (assignment: RunAssignment, root: string, signal: AbortSignal, existing: boolean) => Promise<void | (() => Promise<void>)>
   baseRef: (assignment: RunAssignment) => Promise<string>
   log: Logger
   /** Uploads what the run's agent queued with `submit_capture` (`captures.ts`). */
@@ -231,6 +232,7 @@ interface ActiveRun {
   lastCheckpointTree?: string
   lastCheckpointHead?: string | null
   turnFiles?: string[]
+  unavailableRepositories?: string[]
 }
 
 function waitingForInput(run: ActiveRun) {
@@ -347,6 +349,8 @@ export class RunSupervisor {
     if (run.checkpointing) await run.checkpointing
     const entry = this.deps.journal.get(runId)
     if (!entry?.worktree || !entry.baseCommit || run.forcedStop || run.cancelRequested || this.stopping) return
+    // The neutral scratch checkout is never a review or recovery source.
+    if (hasThreadSiblings(entry.assignment) && !entry.assignment.remoteUrl) return
     // A standalone report still needs the final tree when uploads are disabled.
     if (!save && !entry.turnBaseTree) return
     const { worktree, baseCommit } = entry
@@ -388,10 +392,19 @@ export class RunSupervisor {
     // The server may continue an unavailable one only in its original worktree.
     run.safePoint = undefined
     const result = await this.saveCheckpoint(runId, run, this.deps.saveCheckpoint, Date.now(), true)
+    const entry = this.deps.journal.get(runId)
+    const siblings = entry && hasThreadSiblings(entry.assignment)
+    if (siblings && entry.worktree && !this.stopping && !run.forcedStop && !run.cancelRequested) {
+      const changes = await threadRepositoryChanges(this.deps, entry.assignment, entry.worktree,
+        this.stopController.signal, entry.repositoryTurnBases ?? {})
+      run.turnFiles = changes.files
+      run.unavailableRepositories = changes.unavailable
+    }
     const receipt = runCheckpointReceiptFor(runId).safeParse(result?.receipt).data
     // The final Drive changes, whatever the worktree's checkpoint did.
     if (!this.stopping && run.drive && !await run.drive.push()) this.deps.log.warn({ run_id: runId }, "Drive sync incomplete at finish")
-    const checkpoint = result?.ready && receipt
+    // A primary review receipt cannot certify recovery of its siblings.
+    const checkpoint = !siblings && result?.ready && receipt
       ? { checkpoint: 'ready' as const, checkpointTakenAt: receipt.takenAt }
       : { checkpoint: 'unavailable' as const }
     // The synthetic cancelled/error exits used to detach a stuck adapter
@@ -504,7 +517,7 @@ export class RunSupervisor {
       if (!isTerminalRunState(e.state)) return false
       // Even an empty checkout is the Thread's resume target. Cancelling
       // one turn does not retire the Thread or its native session directory.
-      if (e.assignment.issueId === null) return false
+      if (e.assignment.issueId === null || e.assignment.projectEnvironment?.threadScoped) return false
       if (e.sessionId && isClaudeGoalControl(e.assignment.harness, e.assignment.followUpControl)) return false
       if (e.assignment.runId === cancelledRunId) return true
       if (e.waitingQuestionId) return false
@@ -1333,6 +1346,10 @@ export class RunSupervisor {
         if (goal) throw new Error('The original Codex Goal session is unavailable')
         if (claudeGoal) throw new Error('Original Claude session is unavailable for Goal')
       }
+      if (assignment.projectEnvironment?.threadScoped && source &&
+          (!source.assignment.projectEnvironment?.threadScoped || source.assignment.threadId !== assignment.threadId ||
+            source.assignment.deviceId !== assignment.deviceId || source.assignment.remoteUrl !== assignment.remoteUrl))
+        throw new Error('Thread repository continuation mismatch')
       if (source || !assignment.resumeFrom || assignment.resumeSessionId) checkThreadSource(assignment, source)
     }
 
@@ -1396,9 +1413,14 @@ export class RunSupervisor {
       run.observedModel = observedModel
       this.push(runId, { kind: "run", patch: { state: "running", sessionId, observedModel } })
     }
-    const startupDirectory = assignment.projectEnvironment?.startupRepositories?.length
-      ? '.mikka-repositories-' + (assignment.projectEnvironment.fromSnapshot ? assignment.projectEnvironment.id : randomUUID())
-      : null
+    const startup = assignment.projectEnvironment?.startupRepositories
+    const scope = assignment.projectEnvironment?.threadScoped ? assignment.threadId : undefined
+    // Immutable checks and portable restores must not replace a thread's live primary.
+    const threadId = scope && !assignment.portableTaskWorkspace && !assignment.projectEnvironment?.fromSnapshot &&
+      !assignment.benchmark && !fixedCandidateSha(assignment) ? scope : undefined
+    const startupDirectory = !startup?.length ? null : scope
+      ? this.deps.worktrees.threadRoot(scope)
+      : '.mikka-repositories-' + (assignment.projectEnvironment?.fromSnapshot ? assignment.projectEnvironment.id : randomUUID())
     const taskEnv = startupDirectory ? { ...assignment.taskEnv, ENVIRONMENT_REPOSITORIES: startupDirectory } : assignment.taskEnv
     const baseOptions = {
       traceContext,
@@ -1456,7 +1478,7 @@ export class RunSupervisor {
     // A hosted spare can already spawn a CLI. Keep negotiated claims cold
     // until both checkout and mailbox have joined the ordinary start path.
     const prewarm = !run.prelaunch && !goal && !planTask &&
-      !startupDirectory && this.deps.prepareSubscription && assignment.harness === 'claude_code'
+      !threadId && !startupDirectory && this.deps.prepareSubscription && assignment.harness === 'claude_code'
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
       && !assignment.requireSessionResume && !assignment.resumeFrom
@@ -1503,13 +1525,35 @@ export class RunSupervisor {
     // otherwise one per run, reused when resuming after a restart.
     const previousTree = assignment.continuesRunId && !entry.worktree
       ? this.deps.journal.get(assignment.continuesRunId)?.worktree ??
-        (assignment.issueId === null ? null : this.deps.worktrees.pathFor(assignment.continuesRunId))
+        (assignment.issueId === null || threadId ? null : this.deps.worktrees.pathFor(assignment.continuesRunId))
       : null
-    const continued = previousTree
-      ? await this.deps.worktrees.continueFrom(repo.path, previousTree, runId)
-      : null
-    if (assignment.issueId === null && assignment.continuesRunId && !entry.worktree && !continued && !assignment.resumeFrom)
-      throw new CheckpointRecoveryError('Original standalone thread workspace is unavailable.')
+    // A new worker can share the thread without continuing a native session.
+    if (scope) {
+      for (const id of this.active.keys()) {
+        if (id === runId) break
+        if (this.deps.journal.get(id)?.assignment.threadId === scope)
+          throw new Error('Thread workspace is already in use')
+      }
+    }
+    const history = scope ? this.deps.journal.all().filter(e => e.assignment.projectEnvironment?.threadScoped &&
+      e.assignment.threadId === scope && e.assignment.deviceId === assignment.deviceId) : []
+    const threadPath = threadId && this.deps.worktrees.threadWorktree(threadId, assignment.remoteUrl)
+    const retained = history.find(e => e.assignment.runId !== runId && e.worktree === threadPath)
+    const primary = {
+      ownedRunIds: history.filter(e => e.assignment.issueId !== null && e.assignment.remoteUrl === assignment.remoteUrl)
+        .map(e => e.assignment.runId),
+      publishRunId: assignment.issueId === null ? undefined : runId,
+    }
+    const original = entry.worktree ?? previousTree ?? retained?.worktree ?? null
+    if (threadId && original) {
+      if (original !== threadPath)
+        throw new CheckpointRecoveryError('Original thread workspace does not match this repository.')
+      await this.deps.worktrees.prepareThreadWorktree(threadId, assignment.remoteUrl, repo.path, 'HEAD', true, preparationSignal, primary)
+    }
+    const continued = threadId && !entry.worktree ? original
+      : previousTree ? await this.deps.worktrees.continueFrom(repo.path, previousTree, runId) : null
+    if ((assignment.issueId === null || threadId) && assignment.continuesRunId && !entry.worktree && !continued && !assignment.resumeFrom)
+      throw new CheckpointRecoveryError('Original thread workspace is unavailable.')
     if (assignment.requireSessionResume && !entry.worktree && !continued)
       throw new Error(
         "Original question worktree is unavailable; a fresh task cannot replace it",
@@ -1527,6 +1571,11 @@ export class RunSupervisor {
       continued ??
       (await this.stage(runId, "worktree", async () => {
         const requestedStart = await this.startPoint(runId, repo, assignment)
+        if (threadId) {
+          if (assignment.resumeFrom && (startup?.length || existsSync(this.deps.worktrees.threadWorktree(threadId, assignment.remoteUrl))))
+            throw new CheckpointRecoveryError('The original thread repositories are required to restore this workspace.')
+          return this.deps.worktrees.prepareThreadWorktree(threadId, assignment.remoteUrl, repo.path, requestedStart, false, preparationSignal, primary)
+        }
         if (assignment.portableTaskWorkspace) {
           portableCheckoutBase = await this.deps.worktrees.portableWorktreeBase(repo.path, requestedStart, assignment.portableTaskWorkspace.headSha)
           if (portableCheckoutBase !== assignment.portableTaskWorkspace.headSha)
@@ -1555,7 +1604,7 @@ export class RunSupervisor {
     // inherited diff base before any cancellable auxiliary clone can start.
     const inheritedBase = continued && assignment.continuesRunId
       ? this.deps.journal.get(assignment.continuesRunId)?.baseCommit
-      : undefined
+      : retained?.baseCommit
     if (continued && run.prelaunch) {
       const baseCommit = inheritedBase ?? await headCommit(repo.path, worktree)
       entry = this.deps.journal.update(runId, { worktree, baseCommit })
@@ -1566,7 +1615,10 @@ export class RunSupervisor {
       if (run.prelaunch && run.cancelRequested) return
       if (!this.deps.prepareEnvironmentRepositories) throw new Error('Environment repository checkout unavailable')
       try {
-        run.removeEnvironmentRepositories = await this.deps.prepareEnvironmentRepositories(assignment, join(worktree, startupDirectory), preparationSignal)
+        const cleanup = await this.deps.prepareEnvironmentRepositories(assignment,
+          scope ? startupDirectory : join(worktree, startupDirectory), preparationSignal,
+          Boolean(original || assignment.portableTaskWorkspace || history.some(e => e.worktree && e.assignment.projectEnvironment?.startupRepositories?.length)))
+        if (cleanup) run.removeEnvironmentRepositories = cleanup
       } catch (error) {
         // A generic rejection cannot distinguish aborted Git from failed
         // cleanup. Only the checkout owner can attest to both.
@@ -1672,7 +1724,10 @@ export class RunSupervisor {
     }
     // A resumed adapter may already have edited this tree, even if its start
     // was interrupted before a session ID could be recorded.
-    if (initialClaim && assignment.issueId === null) {
+    if (initialClaim && hasThreadSiblings(assignment)) {
+      const { trees } = await threadRepositoryChanges(this.deps, assignment, worktree, preparationSignal)
+      this.deps.journal.update(runId, { repositoryTurnBases: trees })
+    } else if (initialClaim && assignment.issueId === null) {
       const turnBaseTree = await snapshotTree(repo.path, worktree, undefined, preparationSignal).catch(() => {
         if (!preparationSignal.aborted) log.warn('Standalone turn baseline unavailable')
       })

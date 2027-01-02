@@ -14,6 +14,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
@@ -22,6 +23,8 @@ import { assertSafeId } from "../ids"
 import type { RunGitIdentity, RunPublish } from "@mikka/protocol"
 import { execa } from "execa"
 
+import { visibleWorkspacePath } from "@mikka/protocol/coding-workspace-common"
+import { RUN_CHECKPOINT_TURN_MAX_INFLATED } from "@mikka/protocol"
 import { runBranch } from "../worktrees"
 
 export interface PublishOptions {
@@ -194,13 +197,25 @@ export async function snapshotTree(
   worktree: string,
   env?: NodeJS.ProcessEnv,
   signal?: AbortSignal,
+  scope: 'all' | 'visible' = 'all',
 ): Promise<string> {
   const git = await pinnedGit(repoPath, worktree, env, signal)
   const dir = mkdtempSync(join(tmpdir(), "mikka-index-"))
   const index = { GIT_INDEX_FILE: join(dir, "index") }
   try {
     await git(["read-tree", "HEAD"], index)
-    await git(["add", "--all"], index)
+    if (scope === 'visible') {
+      // A sibling needs names only. Never add its untracked private files to the clone's object store.
+      const names = await git(['ls-files', '-z', '--modified', '--others', '--exclude-standard'], index,
+        { buffer: true, maxBuffer: RUN_CHECKPOINT_TURN_MAX_INFLATED })
+      const paths = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(names.stdout as Uint8Array)
+        .split('\0').filter(path => path && visibleWorkspacePath(path))
+      if (paths.length) {
+        const file = join(dir, 'paths')
+        writeFileSync(file, paths.join('\0') + '\0')
+        await git(['--literal-pathspecs', 'add', '--all', '--pathspec-from-file=' + file, '--pathspec-file-nul'], index)
+      }
+    } else await git(["add", "--all"], index)
     // Also remove force-staged or already tracked verification downloads from
     // this temporary index. The agent's real index remains untouched.
     await git(["rm", "--cached", "-r", "--ignore-unmatch", "--", ".verify"], index)

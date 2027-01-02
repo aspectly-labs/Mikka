@@ -17,6 +17,7 @@ import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, devices, issue
 import { ActionFailureError } from './action-error'
 import { issueForUser } from './issue-access'
 import { issueVisibility } from './issue-visibility'
+import { frozenThreadRepositories } from '@/lib/project-resources/startup-repositories'
 import { checkoutSourceForIssue, runCheckoutColumns } from './project-resources/run-checkout'
 import { continuationCheckout, resolveContinuationEnvironment } from './project-resources/continuation-environment'
 import { localExecutionHarnesses } from './device-agents'
@@ -98,7 +99,8 @@ export async function acceptLocalRun(input: {
     } else if (!input.continuation || (input.factoryContext && input.requestEventId)) {
       environmentId = (await requestedRunSettings(existing ?? pool, input.userId, input.requestEventId)).environmentId
     }
-    return withProjectExecution({ userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch, runtime: 'local', harness: input.definition.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
+    return withProjectExecution({ threadRepositories: frozenThreadRepositories(target.sourceExecution) ?? input.factoryContext?.threadRepositories,
+      userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch, runtime: 'local', harness: input.definition.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
       snapshot => acceptLocalRun(input, existing, snapshot), Boolean(existing))
   }
   requireProjectResourceLease(input.userId, projectExecution.workspaceId)

@@ -62,6 +62,9 @@ const environmentRepository = z.object({
   /** The environment's 主仓库: at most one row. */
   primary: z.boolean().default(false),
 }).strict()
+export const threadRepositories = z.array(environmentRepository.pick({ key: true, baseBranch: true })).max(100)
+  .refine(rows => new Set(rows.map(row => row.key)).size === rows.length)
+export type ThreadRepository = z.output<typeof threadRepositories>[number]
 export type EnvironmentRepository = z.output<typeof environmentRepository>
 export const environmentRepositories = z.array(environmentRepository).max(100)
   .refine(rows => new Set(rows.map(row => row.key)).size === rows.length)
@@ -162,5 +165,5 @@ export interface ProjectExecutionSnapshot {
   /** `chosen`: the run's request named it instead of the task's 「环境」, so the thread's next runs keep it.
    * `defaultMachineSize`: the Environment's machine size when the run was admitted. */
   environment: ({ id: string; revision: number; name: string; chosen?: true; defaultMachineSize?: MachineSize
-    scope?: EnvironmentScope; repositories?: EnvironmentRepository[] } & EnvironmentConfiguration) | null
+    threadScoped?: true; scope?: EnvironmentScope; repositories?: EnvironmentRepository[] } & EnvironmentConfiguration) | null
 }

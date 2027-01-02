@@ -322,7 +322,7 @@ function buildClaimPayload(current: PreparedClaim['run'], ctx: PreparedClaim) {
     ...(subscriptionContext ? { subscriptionContext, model: subscriptionContext.modelId } : {}),
     ...(computer && assignmentPolicy.permissions.computer_use !== 'deny' ? { computer: { botId: computer.botId, ownerId: computer.ownerId, display: computer.display, policyVersion: computer.policyVersion } } : {}),
     ...(localComputer ? { localComputer } : {}), portableTaskWorkspace,
-    ...(projectEnvironment ? { projectEnvironment: { id: projectEnvironment.id, revision: projectEnvironment.revision, ...(fromEnvironmentSnapshot ? { fromSnapshot: true } : {}), ...(startup.length ? { startupRepositories: startup } : {}), ...(projectEnvironment.setup ? { setup: runnableSetup(projectEnvironment.setup) } : {}) } } : {}),
+    ...(projectEnvironment ? { projectEnvironment: { id: projectEnvironment.id, revision: projectEnvironment.revision, ...(projectEnvironment.threadScoped ? { threadScoped: true as const } : {}), ...(fromEnvironmentSnapshot ? { fromSnapshot: true } : {}), ...(startup.length ? { startupRepositories: startup } : {}), ...(projectEnvironment.setup ? { setup: runnableSetup(projectEnvironment.setup) } : {}) } } : {}),
     ...(Object.keys(assignedEnv).length ? { taskEnv: assignedEnv } : {}), ...(taskInjection.secretNames.length ? { taskSecretNames: taskInjection.secretNames } : {}),
     ...(taskSecrets ? { taskSecrets } : {}), ...(freshEnvironmentCheckout ? { freshEnvironmentCheckout: true as const } : {}),
     ...continuation, codexGoal: goal,

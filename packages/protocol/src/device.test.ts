@@ -132,6 +132,9 @@ it('requires an explicit thread for task-free work and preserves task claims and
   ]) expect(runAssignmentSchema.safeParse({ ...work, ...invalid }).success).toBe(false)
   const task = { ...work, harness: 'codex', issueId: 'task', threadId: undefined, pushBranch: 'main' }
   expect(runAssignmentSchema.parse(task)).toMatchObject({ issueId: 'task', pushBranch: 'main' })
+  const projectEnvironment = { id: crypto.randomUUID(), revision: 1, threadScoped: true }
+  expect(runAssignmentSchema.parse({ ...task, threadId, projectEnvironment }).projectEnvironment).toEqual(projectEnvironment)
+  expect(runAssignmentSchema.safeParse({ ...task, projectEnvironment }).success).toBe(false)
   const summary = { ...work, state: 'queued', chunks: 0, sessionId: null, worktree: null, error: null }
   expect(runSummarySchema.parse(summary)).toMatchObject({ issueId: null, threadId })
   expect(runSummarySchema.safeParse({ ...summary, threadId: undefined }).success).toBe(false)

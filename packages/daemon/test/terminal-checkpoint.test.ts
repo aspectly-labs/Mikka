@@ -8,6 +8,7 @@ import { CaptureUploader } from '../src/captures'
 import { createLogger } from '../src/log'
 import type { OutboxItem } from '../src/outbox'
 import { runPolicy } from '../src/permissions'
+import type { RunAssignment } from '../src/server-link'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { WorktreeManager } from '../src/worktrees'
@@ -23,7 +24,8 @@ function deferred<T = void>() {
 
 async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' },
   events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher' | 'bootstrap' | 'saveCheckpoint'>,
-  issueId: string | null = 'issue', policy = runPolicy(undefined)) {
+  issueId: string | null = 'issue', policy = runPolicy(undefined),
+  configure?: (deps: SupervisorDeps) => Partial<RunAssignment>) {
   const root = tempDir(), repo = await makeRepo(), runId = 'terminal-run'
   const journal = new RunJournal(join(root, 'journal.json'))
   const entered = deferred<StartOptions>(), release = deferred()
@@ -53,10 +55,11 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
       if (item.kind === 'complete') { completion = item.completion; order.push('complete') }
     }, async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
   }
+  const extra = configure?.(deps)
   const supervisor = new RunSupervisor(deps)
   supervisor.start({ runId, deviceId: 'device', issueId, policy, repoId: 'repo', harness: 'mock', prompt: 'work',
     ...(issueId === null ? { threadId: crypto.randomUUID(), acceptsPrelaunchCancellation: true as const } : {}),
-    leaseExpiresAt: new Date(Date.now() + 600_000).toISOString() })
+    leaseExpiresAt: new Date(Date.now() + 600_000).toISOString(), ...extra })
   return { supervisor, runId, entered, release, saved, receipts, acknowledge, save, order, completion: () => completion,
     deps, root, assignment: journal.get(runId)!.assignment }
 }
@@ -418,4 +421,49 @@ it.each(['issue', null])('does not certify a session detached after ignoring can
     expect(f.completion()?.report.safePoint).toBeUndefined()
     expect(f.save).not.toHaveBeenCalled()
   } finally { f.release.resolve(); end.resolve(); await f.supervisor.stop() }
+})
+
+it.each([null, 'task'])('reports only selected repository edits without certifying single-tree recovery (issue %s)', async issueId => {
+  const second = await makeRepo(), threadId = crypto.randomUUID()
+  const siblingUrl = 'https://github.com/org/second.git'
+  const firstUrl = 'https://github.com/org/first.git'
+  const first = await makeRepo()
+  const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' }, undefined,
+    undefined, issueId, runPolicy(undefined), deps => {
+      const primary = deps.repository
+      deps.repository = assignment => !assignment.remoteUrl ? primary(assignment)
+        : { ...primary(assignment), path: assignment.remoteUrl === siblingUrl ? second : first }
+      deps.prepareEnvironmentRepositories = async (_assignment, _root, signal) => {
+        const path = await deps.worktrees.prepareThreadWorktree(threadId, siblingUrl, second, 'main', false, signal)
+        writeFileSync(join(path, 'old.txt'), 'pre-existing')
+        if (!issueId) await deps.worktrees.prepareThreadWorktree(threadId, firstUrl, first, 'main', false, signal)
+      }
+      return { threadId, remoteUrl: issueId ? firstUrl : undefined,
+        projectEnvironment: { id: crypto.randomUUID(), revision: 1, threadScoped: true,
+          startupRepositories: (issueId ? ['second'] : ['first', 'second']).map(name => ({ key: 'v2/github.com/org/' + name, baseBranch: null })) } }
+    })
+  try {
+    const { cwd } = await f.entered.promise
+    for (const url of [firstUrl, siblingUrl]) {
+      const path = f.deps.worktrees.threadWorktree(threadId, url)
+      writeFileSync(join(path, 'README.md'), 'updated')
+      writeFileSync(join(path, 'new file.txt'), 'draft')
+    }
+    const sibling = f.deps.worktrees.threadWorktree(threadId, siblingUrl)
+    writeFileSync(join(sibling, '.env'), 'private')
+    writeFileSync(join(sibling, '.env.local'), 'ignored')
+    if (!issueId) writeFileSync(join(cwd, 'scratch.txt'), 'scratch')
+    f.release.resolve()
+    await f.supervisor.idle()
+    const report = f.completion()?.report
+    expect(report?.filesChanged.slice().sort()).toEqual(['org/first/README.md', 'org/first/new file.txt',
+      'org/second/README.md', 'org/second/new file.txt'])
+    expect(report?.safePoint?.checkpoint).toBe('unavailable')
+    expect(f.saved).toHaveLength(issueId ? 1 : 0)
+    if (issueId) {
+      expect(f.saved[0]?.review).toBeDefined()
+      expect(f.saved[0]?.turn).toBeUndefined()
+      expect(gunzipSync(Buffer.from(f.saved[0]!.patch, 'base64')).toString()).not.toMatch(/private|old.txt|org\/second/)
+    }
+  } finally { f.release.resolve(); await f.supervisor.stop() }
 })

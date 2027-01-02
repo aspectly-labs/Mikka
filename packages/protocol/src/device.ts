@@ -358,6 +358,7 @@ export const portableTaskWorkspaceReceiptSchema = z.strictObject({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   headSha: z.string().regex(/^[a-f0-9]{40}$/),
 })
+export const THREAD_WORKTREES_HEADER = 'x-mikka-thread-worktrees'
 export const ENVIRONMENT_REPOSITORIES_HEADER = 'x-mikka-environment-repositories'
 export const PROJECT_ENVIRONMENT_HEADER = "x-mikka-project-environment"
 export const CLAUDE_GOAL_HEADER = 'x-mikka-claude-goal'
@@ -501,6 +502,7 @@ export const runAssignmentSchema = z.object({
   baseBranch: z.string().min(1).max(500).optional(),
   /** Frozen configuration, not a VM or a credential. Requires PROJECT_ENVIRONMENT_HEADER. */
   projectEnvironment: z.object({ id: z.uuid(), revision: z.number().int().positive(), fromSnapshot: z.literal(true).optional(), setup: setupRecipeSchema.optional(),
+    threadScoped: z.literal(true).optional(),
     startupRepositories: z.array(z.object({ key: z.string().max(1000), baseBranch: z.string().min(1).max(250).nullable() }).strict()).max(100).optional(),
   }).strict().optional(),
   expectedRepoRemote: z.string().max(2_000).optional(),
@@ -717,8 +719,8 @@ export const runAssignmentSchema = z.object({
   .refine(value => !value.codexGoal || (value.codexGoal.runId === value.runId && value.harness === 'codex'
     && !value.followUpControl && !value.requireSessionResume && !value.factoryCheck),
   { message: 'A Codex Goal requires its own assignment', path: ['codexGoal'] })
-  .refine(value => value.issueId !== null || Boolean(value.threadId),
-    { message: 'A task-free assignment requires a thread', path: ['threadId'] })
+  .refine(value => (value.issueId !== null && !value.projectEnvironment?.threadScoped) || Boolean(value.threadId),
+    { message: 'A task-free or thread-scoped assignment requires a thread', path: ['threadId'] })
   .refine(value => !value.acceptsPrelaunchCancellation || value.issueId === null,
     { message: 'Pre-launch cancellation evidence is standalone only', path: ['acceptsPrelaunchCancellation'] })
   .refine(value => value.issueId !== null || value.harness === 'mock' || Boolean(value.model && value.model !== 'auto'),

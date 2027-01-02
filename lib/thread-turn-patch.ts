@@ -74,3 +74,19 @@ export function turnFiles(summary: TurnSummary | null, reported: string[]) {
   const filesChanged = summary?.state === 'none' ? [] : [...new Set(reported.filter(canDisplay))]
   return { filesChanged, turnSummary: filesChanged.length ? { state: summary?.state ?? 'reported' } : undefined }
 }
+
+/** A bare path must never become a file in a different repository. Match
+ * only complete owner/repo prefixes from the execution's frozen selection. */
+export function scopedTurnFiles(keys: string[], reported: unknown) {
+  if (!Array.isArray(reported)) return null
+  const files = []
+  for (const name of reported) {
+    if (typeof name !== 'string' || !canDisplay(name)) return null
+    const [owner, repo, ...parts] = name.split('/')
+    const repositoryKey = 'v2/github.com/' + owner + '/' + repo
+    const path = parts.join('/')
+    if (!keys.includes(repositoryKey) || !canDisplay(path)) return null
+    files.push({ repositoryKey, path, status: 'modified' as const, committed: false })
+  }
+  return files
+}

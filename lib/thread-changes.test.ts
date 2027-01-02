@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { RUN_CHECKPOINT_TURN_MAX_INFLATED } from '@mikka/protocol/device'
 import { createSecretMasker, identityMasker } from './secrets/mask'
-import { prepareTurnPatch, readTurnPatch, turnFiles } from './thread-turn-patch'
+import { prepareTurnPatch, readTurnPatch, scopedTurnFiles, turnFiles } from './thread-turn-patch'
 import { parseUnifiedDiff } from './thread-changes'
 
 const DIFF = `diff --git a/app/pricing/components/pricing-table.tsx b/app/pricing/components/pricing-table.tsx
@@ -196,4 +196,13 @@ test('a conversation never uses hidden files, a malformed patch, or a cumulative
   assert.deepEqual(turnFiles(submit('').summary, ['old']), { filesChanged: [], turnSummary: undefined })
   assert.deepEqual(turnFiles(null, ['a', '.env', '', 'a', 'b']), { filesChanged: ['a', 'b'], turnSummary: { state: 'reported' } })
   assert.deepEqual(turnFiles({ state: 'tooLarge' }, ['new']), { filesChanged: ['new'], turnSummary: { state: 'tooLarge' } })
+})
+
+test('reported files keep distinct frozen repository identities and never resolve outside the selection', () => {
+  const keys = ['v2/github.com/team/one', 'v2/github.com/team/two']
+  assert.deepEqual(scopedTurnFiles(keys, ['team/one/README', 'team/two/README']),
+    keys.map(repositoryKey => ({ repositoryKey, path: 'README', status: 'modified', committed: false })))
+  assert.deepEqual(scopedTurnFiles(keys, []), [])
+  for (const value of [null, ['team/one-other/README'], ['team/one/../two/README'], ['team/one/.env'], ['README']])
+    assert.equal(scopedTurnFiles(keys, value), null)
 })

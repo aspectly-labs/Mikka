@@ -18,6 +18,7 @@ import type { DeviceRepo, RunAssignment } from "../server-link"
 import type { SpanHandle } from "../tracing"
 import type { WorktreeManager } from "../worktrees"
 import { checkBenchmarkFixture, fixedCandidateSha, fixedCheckSnapshot } from "./check"
+import { hasThreadSiblings } from './thread-changes'
 import { quotaStopApplies } from "./quota-exhausted"
 import type { JournalEntry, RunJournal } from "./journal"
 
@@ -88,6 +89,7 @@ interface FinishContext {
     span?: SpanHandle
     safePoint?: HandoffReport["safePoint"]
     turnFiles?: string[]
+    unavailableRepositories?: string[]
     session: Pick<AgentSession, "runtimeModel"> | null
   }
   closeOutput(report: HandoffReport, planning: boolean): void
@@ -197,9 +199,15 @@ export function finishRun(
   const { sourceCommit: _source, deliverableCommit: _delivery, skillMount: _mount, skillPrompt: _prompt,
     execution: _execution, runtime: _runtime, safePoint: _safePoint, providerFailure, providerCheckpoint, ...content } = report
   const skillPrompt = entry && skillPromptOf(entry.assignment)
+  const scoped = entry && hasThreadSiblings(entry.assignment)
+  const unavailable = active?.unavailableRepositories ?? (scoped ? ['thread repositories'] : [])
   report = {
     ...content,
-    ...(entry?.assignment.issueId === null ? { filesChanged: active?.turnFiles?.slice(0, MAX_REPORTED_FILES) ?? [] } : {}),
+    ...(entry?.assignment.issueId === null || scoped ? { filesChanged: active?.turnFiles?.slice(0, MAX_REPORTED_FILES) ?? [] } : {}),
+    ...(unavailable.length ? { knownIssues: [
+      ...unavailable.map(name => ('File changes unavailable for ' + name).slice(0, 1000)),
+      ...(content.knownIssues ?? []),
+    ].slice(0, MAX_REPORTED_FILES) } : {}),
     ...(stopReason === "provider_failure" && providerFailure ? { providerFailure } : {}),
     ...((stopReason === "provider_failure" || stopReason === "quota_exhausted") && providerCheckpoint ? { providerCheckpoint } : {}),
     ...(active?.safePoint ? { safePoint: active.safePoint } : {}),

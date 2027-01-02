@@ -41,7 +41,7 @@ import { MockAdapter } from "./adapters/mock"
 import type { AgentAdapter } from "./adapters/types"
 import { publishRun, snapshotTree } from "./agents/publish"
 import { agentPublishedReceipt, githubReceiptEnvironment } from './agents/github-runtime'
-import { checkoutEnvironmentRepositories } from './environment-repositories'
+import { checkoutEnvironmentRepositories, prepareThreadRepositories } from './environment-repositories'
 import { prepareLocalGitHub } from './agents/local-github'
 import { runPaths } from "./agents/run-context"
 import { CAPTURES_DIR, CaptureUploader } from "./captures"
@@ -441,12 +441,17 @@ export class Daemon {
             return result
           }
         : undefined,
-      prepareEnvironmentRepositories: (assignment, root, signal) => checkoutEnvironmentRepositories(root,
-        assignment.projectEnvironment!.startupRepositories!, async key => {
+      prepareEnvironmentRepositories: (assignment, root, signal, existing) => {
+        const repositories = assignment.projectEnvironment!.startupRepositories!
+        const readToken = async (key: string) => {
           const link = this.options.link
           if (!this.device.deviceId || !link.githubLease) throw new Error('Environment repository authorization unavailable')
           return (await link.githubLease(this.device.deviceId, assignment.runId, signal, key)).token
-        }, signal),
+        }
+        if (assignment.projectEnvironment?.threadScoped && assignment.threadId)
+          return prepareThreadRepositories(this.worktrees, this.repositories, assignment.threadId, repositories, readToken, signal, existing)
+        return checkoutEnvironmentRepositories(root, repositories, readToken, signal)
+      },
       repository: assignment => this.repository(assignment),
       prepareRepository: (assignment, signal, githubEnvironment, policyReady, onRepositoryTiming) => prepareRunRepository(this.repositories,
         runPaths(this.paths.adapterState, assignment.runId).privateDir, assignment, signal, githubEnvironment, policyReady, this.options.collectCliTiming, onRepositoryTiming),
@@ -1455,7 +1460,7 @@ export class Daemon {
       .filter(
         (e) => !this.supervisor.activeRunIds().includes(e.assignment.runId)
       )
-      .filter((e) => isTerminalRunState(e.state))
+      .filter((e) => !e.assignment.projectEnvironment?.threadScoped && isTerminalRunState(e.state))
       .flatMap((e) => {
         const path = this.worktrees.pathFor(e.assignment.runId)
         let repoPath: string | undefined
