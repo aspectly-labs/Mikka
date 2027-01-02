@@ -30,7 +30,6 @@ import { PublicationError } from '../run-publication-result'
 import * as startupRepositories from '../project-resources/startup-repositories'
 import * as startupTracing from '../computer/startup-tracing'
 import * as startupDiagnostics from '../computer/startup-diagnostics'
-import * as decisionMcpTool from '../project-map/mcp-tool'
 import * as pluginContracts from '../plugins/contracts'
 import * as cleanupPrimitives from '../primitives/cleanup'
 import { issueTaskSecretAccess } from '../secrets/task-access'
@@ -98,7 +97,6 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/device-route':{withDeviceRoute:<T>(handler:T)=>handler},
     '@/lib/computer/startup-tracing':startupTracing,
     '@/lib/computer/startup-diagnostics':startupDiagnostics,
-    '@/lib/project-map/mcp-tool':decisionMcpTool,
     '@/lib/live/lists':{runListChanged:async(executor:unknown,runId:string)=>{
       assert.equal(executor,db);assert.equal(runId,run.id);assert.equal(run.status,'failed');calls.push('listChanged')
     }},
@@ -283,7 +281,7 @@ test('actual claim route resolves frozen benchmark exactly once after claim and 
   assert.equal(assignment.remoteUrl,'https://github.com/mikka-ci/benchmark-claim.git')
   assert.equal(assignment.expectedRepoRemote,assignment.remoteUrl)
   assert.equal(deviceProtocol.blueprintWorkerGrantSchema.parse(assignment.blueprint).stage,'execute')
-  assert.deepEqual(assignment.mcp.decisionCatalogue,decisionMcpTool.RUN_DECISION_CATALOGUE)
+  assert.equal(deviceProtocol.runDecisionCatalogueSchema.parse(assignment.mcp.decisionCatalogue).tool.name,'record_decision')
   assert.equal(assignment.policyRevision,'synthetic-current-policy')
   assert.deepEqual(assignment.benchmark,benchmark.benchmark)
   assert.deepEqual(assignment.policy,benchmark.policy)
@@ -293,6 +291,16 @@ test('actual claim route resolves frozen benchmark exactly once after claim and 
   assert.equal(assignment.github,undefined)
   assert.deepEqual(projectLease,{active:false,guards:1,releases:1})
   assert.equal(assignment.taskSecrets,undefined)
+})
+
+test('claim route omits retired decisionCatalogue for decoupled daemons',async()=>{
+  const {post}=await routeFixture()
+  const req=claimRequest()
+  req.headers.set('x-mikka-worker-mcp-decoupled','1')
+  const response=await post(req,{params:Promise.resolve({deviceId:'device',runId:'run'})})
+  assert.equal(response.status,200,await response.clone().text())
+  const assignment=await response.json()
+  assert.equal(assignment.mcp.decisionCatalogue,undefined)
 })
 
 test('actual claim route withholds all assignment bytes when frozen configuration becomes unavailable after claim',async()=>{

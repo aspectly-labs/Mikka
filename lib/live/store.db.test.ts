@@ -54,11 +54,11 @@ test('the real Factory store schedules one invalidation only after its outer tra
         assert.equal(pending.length, 0)
         assert.equal((await pool.query('SELECT id FROM factory_tasks WHERE id=$1', [routed.task.id])).rowCount, 0)
         await tx.query('COMMIT')
-        assert.equal(pending.length, 2, 'Factory and project-map invalidations wait for commit; reads/replay add nothing')
+        assert.equal(pending.length, 1, 'Factory invalidation waits for commit; reads/replay add nothing')
         assert.equal((await pool.query('SELECT id FROM factory_tasks WHERE id=$1', [routed.task.id])).rowCount, 1)
         await store.read('owner', routed.task.id)
         await store.route('owner', request)
-        assert.equal(pending.length, 2, 'Factory and project-map invalidations wait for commit; reads/replay add nothing')
+        assert.equal(pending.length, 1, 'Factory invalidation waits for commit; reads/replay add nothing')
       } finally { tx.release() }
     })
     await t.test('a route rolled back by its caller never schedules work', async () => {
@@ -107,7 +107,7 @@ test('the real Factory store schedules one invalidation only after its outer tra
           await refreshPublishedPullRequest('pull_request', { repository: { full_name: 'fixture/repo' }, pull_request: {
             number: 7, html_url: url, title, state: state === 'closed' ? 'closed' : 'open', draft: state === 'draft', merged_at: null,
           } }, pool)
-          assert.equal(pending.length, 4)
+          assert.equal(pending.length, 3)
           await visibility
           visibility = undefined
           for (const work of pending.splice(0)) await work()
@@ -116,9 +116,9 @@ test('the real Factory store schedules one invalidation only after its outer tra
             return events.map(event => [event.kind, event.id])
           })
           assert.deepEqual(changes.sort(), [
-            ['factory_task', task.id], ['factory_issue', task.issueId], ['project_map', projectId],
+            ['factory_task', task.id], ['factory_issue', task.issueId],
             ['pull_request_status', task.issueId], ['thread_list', workspaceId],
-          ].sort(), 'only the current Factory, linked project, PR badge and owner conversation list refresh')
+          ].sort(), 'only the current Factory, PR badge and owner conversation list refresh')
         }
         await refreshPublishedPullRequest('pull_request', { repository: { full_name: 'other/repo' }, pull_request: {
           number: 7, html_url: url, title: 'Mismatched repository', state: 'closed', draft: false, merged_at: null,

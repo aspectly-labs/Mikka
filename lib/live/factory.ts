@@ -52,13 +52,12 @@ export async function factoryLiveTargets(database: Database, workspaceDatabase: 
 }
 
 /** Registration adds no SQL or network dependency to a business transaction. */
-export async function factoryChanged(tx: PoolClient, { id, userId, issueId }: TaskIdentity) {
+export async function factoryChanged(tx: PoolClient, { id, userId }: TaskIdentity) {
   // The Factory watchdog's due time moves with every task write (#1212).
   armDueTimerAfterCommit(tx, 'run-recovery')
   if (!liveGatewayConfig(runtimeEnv())) return
   const key = `factory_task:${id}`
   if (hasCommitEffect(tx, key)) return
-  if (issueId != null) await (await import('./project-map')).projectMapIssueChanged(tx, issueId)
   await directTaskChanged(tx, id, userId)
 }
 
@@ -88,5 +87,4 @@ export async function factoryCommitted(taskId: string) {
     const { workspacePool } = await import('../workspace-db')
     await sendLiveTargets(pool, await factoryLiveTargets(pool, workspacePool, taskId, null))
   })
-  await (await import('./project-map')).projectMapTaskChanged(pool, taskId)
 }

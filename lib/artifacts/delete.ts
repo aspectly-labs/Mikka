@@ -31,7 +31,6 @@ export async function deleteOwnArtifact(reader: ArtifactReader, artifactId: stri
       VALUES(${userId},${key},now()) ON CONFLICT DO NOTHING`)
     await db.delete(artifacts).where(and(eq(artifacts.id, own.id), eq(artifacts.userId, userId)))
     await artifactChanged(db, userId, own.id, workspaceId)
-    if (own.issueId) await (await import('@/lib/live/project-map')).projectMapIssueChanged(db, own.issueId)
     return keys
   }))
   if (!retired) return false

@@ -46,10 +46,6 @@ export const REQUEST_ID_HEADER = 'X-Request-Id' as const
 export const API_VERSION_HEADER = 'X-Mikka-Api-Version' as const
 export const API_FLOOR_HEADER = 'X-Mikka-Api-Floor' as const
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key' as const
-export const LEGACY_PROJECT_API_DEPRECATION = Object.freeze({
-  id: 'legacy-project-api',
-  sunset: '2027-03-01',
-})
 export const DEFAULT_MAX_BODY_BYTES = 262_144
 
 type SessionAuthMode = 'session' | 'human-session-only'

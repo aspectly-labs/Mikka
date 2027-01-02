@@ -13,7 +13,6 @@ import {
   API_VERSION_HEADER,
   DEFAULT_MAX_BODY_BYTES,
   IDEMPOTENCY_KEY_HEADER,
-  LEGACY_PROJECT_API_DEPRECATION,
   REQUEST_ID_HEADER,
   createRouteGuard,
   defineRoute,
@@ -1139,13 +1138,14 @@ test('Stripe guards: locked/consumed bodies return 400 (never 500), AppRequest s
 })
 
 test('Stripe guards: deprecated policy attaches Deprecation, X-Mikka-Deprecated, and Sunset headers and rejects invalid specs', async () => {
+  const deprecatedPolicy = Object.freeze({ id: 'legacy-project-api', sunset: '2027-03-01' })
   const harness = makeHarness()
   const deprecatedRoute = harness.guard(
     {
       auth: 'session',
       origin: 'any',
       workspace: 'none',
-      deprecated: LEGACY_PROJECT_API_DEPRECATION,
+      deprecated: deprecatedPolicy,
     },
     async () => routeJson({ ok: true }),
   )
@@ -1162,7 +1162,7 @@ test('Stripe guards: deprecated policy attaches Deprecation, X-Mikka-Deprecated,
       auth: 'session',
       origin: 'any',
       workspace: 'none',
-      deprecated: LEGACY_PROJECT_API_DEPRECATION,
+      deprecated: deprecatedPolicy,
     },
     async () => routeJson({ ok: true }),
   )

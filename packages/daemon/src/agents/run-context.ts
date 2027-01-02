@@ -215,7 +215,7 @@ function decisionMcpEnvironment(mcp: RunContextOptions['mcp']): Record<string, s
   // Override any inherited parent even when this run has no tracing carrier.
   return { MIKKA_DECISION_MCP_TRACEPARENT: mcp?.traceparent ?? '', ...(mcp ? {
     MIKKA_DECISION_MCP_URL: mcp.url, MIKKA_DECISION_MCP_TOKEN: mcp.token,
-    ...(mcp.decisionCatalogue ? { MIKKA_DECISION_MCP_CATALOGUE: JSON.stringify(mcp.decisionCatalogue) } : {}),
+    ...(mcp.decisionCatalogue ? { MIKKA_DECISION_MCP_CATALOGUE: JSON.stringify(mcp.decisionCatalogue) } : { MIKKA_DECISION_MCP_PREPARED_ONLY: '1' }),
   } : {}) }
 }
 
@@ -239,6 +239,7 @@ export function runMcpProfile(options: RunContextOptions) {
     captures: true, repositorySelection, nativeInput: options.nativeInput,
     artifactInspection: Boolean(options.factoryCheck || readOnlyInspection),
     profileSkills: Boolean(options.profileSkills?.length || options.repositorySkills?.length),
+    workerTools: Boolean(options.mcp?.url && /^mkw_[A-Za-z0-9_-]{43}$/.test(options.mcp?.token ?? '')),
     decisionCatalogue: options.mcp?.decisionCatalogue ? JSON.stringify(options.mcp.decisionCatalogue) : undefined,
   }
 }
@@ -267,12 +268,11 @@ export function runMcpBackendContext(options: RunContextOptions, files: Pick<Run
   env: Record<string, string | undefined>) {
   const profile = runMcpProfile(options)
   return {
-    handoffFile: files.handoffFile, capturesDir: files.capturesDir, captureRoots: [files.worktree, files.tmpDir],
-    nativeInput: profile.nativeInput,
+    handoffFile: files.handoffFile, capturesDir: files.capturesDir, captureRoots: [files.worktree, files.tmpDir], nativeInput: profile.nativeInput,
     ...(profile.repositorySelection ? { repositoryRoot: files.worktree } : {}),
     ...(profile.artifactInspection ? { artifactRoot: files.worktree } : {}),
     ...(profile.profileSkills ? { profileSkillsDir: join(files.runDir, PROFILE_SKILLS_DIR) } : {}),
-    ...(options.mcp ? { decisionUrl: options.mcp.url, decisionToken: options.mcp.token, decisionTraceparent: options.mcp.traceparent,
+    ...(options.mcp ? { decisionUrl: options.mcp.url, decisionToken: options.mcp.token, decisionTraceparent: options.mcp.traceparent, workerTools: profile.workerTools,
       ...(options.mcp.decisionCatalogue ? { decisionCatalogue: JSON.stringify(options.mcp.decisionCatalogue) } : {}) } : {}),
     ...(options.mcpHttpObservationUrl ? { observationUrl: options.mcpHttpObservationUrl } : {}),
     env,
