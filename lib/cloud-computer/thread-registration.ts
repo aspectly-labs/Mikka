@@ -1,17 +1,12 @@
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
+
+const pgDialect = new PgDialect()
 
 // A new token is not handed off until its insertion commits; lastUsedAt is null.
 export const THREAD_CREDENTIAL_SQL = "INSERT INTO device_tokens (id,\"userId\",name,\"tokenHash\",\"boundDeviceId\",\"boundWorkspaceId\",\"expiresAt\") VALUES ($1,$2,$3,$4,$5,$6,now()+interval '24 hours') RETURNING clock_timestamp() AS now"
-
-export const FINISH_THREAD_REGISTRATION = `UPDATE thread_machines m SET state='running',"lastActiveAt"=now(),"runningSince"=COALESCE(m."runningSince",now()),
-"workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"restoreStartedAt"=NULL,"lifecycleAt"=now(),
-lifecycle=m.lifecycle||jsonb_build_object('phase',CASE WHEN m.lifecycle->>'phase'='create_requested' THEN 'created' ELSE 'resumed' END,'owner','run-recovery','failures',0)
-FROM devices d JOIN device_tokens t ON t."boundDeviceId"=d.id,agent_runs r
-WHERE m."runId"=$1 AND m."workerLeaseId"=$2 AND m.state<>'ended'
-AND r.id=m."runId" AND r."stopRequestedAt" IS NULL
-AND d.id=$3 AND m."deviceId"=d.id AND d."ownerId"=m."ownerId"
-AND t."tokenHash"=$4 AND t."revokedAt" IS NULL AND d."lastSeenAt">=$5 AND t."lastUsedAt">=$5
-RETURNING m."runId",m."issueId",m."sandboxId",m.epoch,m.lifecycle,m."computeSeconds"`
 
 type ThreadRegistrationMaintenance = {
   status: 'succeeded' | 'failed' | 'stopped' | 'cancelled'
@@ -22,11 +17,8 @@ type ThreadRegistrationMaintenance = {
 // Maintenance may retain a historical stop only while its original terminal
 // status, exact stop marker and native-exit proof still hold. Ordinary task
 // completion never receives this exception.
-const maintenanceFence = (statusParameter: number, stopParameter: number) =>
-  'r.status=$' + statusParameter + ' AND r."stopRequestedAt"::text IS NOT DISTINCT FROM $' + stopParameter +
-  ' AND ($' + stopParameter + '::text IS NULL OR r.report#>>\'{safePoint,session}\'=\'exited\')'
-
-const maintenanceFinish = FINISH_THREAD_REGISTRATION.replace('r."stopRequestedAt" IS NULL', maintenanceFence(6, 7))
+const maintenanceFenceSql = (maintenance: ThreadRegistrationMaintenance) =>
+  sql`r.status=${maintenance.status} AND r."stopRequestedAt"::text IS NOT DISTINCT FROM ${maintenance.stopRequestedAt} AND (${maintenance.stopRequestedAt}::text IS NULL OR r.report#>>'{safePoint,session}'='exited')`
 
 /**
  * Preserve run -> machine lock order. The UPDATE is a new statement after any
@@ -38,19 +30,30 @@ export async function finishThreadRegistration(client: Pick<PoolClient, 'query'>
   if (maintenance && (!['succeeded','failed','stopped','cancelled'].includes(maintenance.status) ||
     !(maintenance.stopRequestedAt === null || (typeof maintenance.stopRequestedAt === 'string' &&
       maintenance.stopRequestedAt.length > 0 && maintenance.stopRequestedAt.length <= 128)))) throw new Error('Invalid registration maintenance fence')
-  const maintenanceValues = maintenance ? [maintenance.status, maintenance.stopRequestedAt] : []
+  const stopFence = maintenance ? maintenanceFenceSql(maintenance) : sql`r."stopRequestedAt" IS NULL`
   await client.query('BEGIN')
   try {
-    const held = await client.query(
-      'SELECT 1 FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1 AND ' +
-        (maintenance ? maintenanceFence(3, 4) : 'r."stopRequestedAt" IS NULL') +
-        ' AND m."workerLeaseId"=$2 AND m.state<>\'ended\' FOR UPDATE OF r,m',
-      [runId, leaseId, ...maintenanceValues])
+    const heldQuery = pgDialect.sqlToQuery(sql`
+      SELECT 1 FROM ${agentRuns} r JOIN thread_machines m ON m."runId"=r.id
+      WHERE r.id=${runId} AND ${stopFence} AND m."workerLeaseId"=${leaseId} AND m.state<>'ended' FOR UPDATE OF r,m`)
+    const held = await client.query(heldQuery.sql, heldQuery.params)
     if (!held.rowCount) {
       await client.query('ROLLBACK')
       return { rowCount: 0, rows: [] }
     }
-    const result = await client.query(maintenance ? maintenanceFinish : FINISH_THREAD_REGISTRATION, [runId, leaseId, deviceId, tokenSha256, startedAt, ...maintenanceValues])
+    const finishQuery = pgDialect.sqlToQuery(sql`UPDATE thread_machines m SET state='running',"lastActiveAt"=now(),"runningSince"=COALESCE(m."runningSince",now()),
+      "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"restoreStartedAt"=NULL,"lifecycleAt"=now(),
+      lifecycle=m.lifecycle||jsonb_build_object('phase',CASE WHEN m.lifecycle->>'phase'='create_requested' THEN 'created' ELSE 'resumed' END,'owner','run-recovery','failures',0)
+      FROM devices d JOIN device_tokens t ON t."boundDeviceId"=d.id,${agentRuns} r
+      WHERE m."runId"=${runId} AND m."workerLeaseId"=${leaseId} AND m.state<>'ended'
+      AND r.id=m."runId" AND ${stopFence}
+      AND d.id=${deviceId} AND m."deviceId"=d.id AND d."ownerId"=m."ownerId"
+      AND t."tokenHash"=${tokenSha256} AND t."revokedAt" IS NULL AND d."lastSeenAt">=${startedAt} AND t."lastUsedAt">=${startedAt}
+      RETURNING m."runId",m."issueId",m."sandboxId",m.epoch,m.lifecycle,m."computeSeconds"`)
+    const result = await client.query<{
+      runId: string; issueId: string | null; sandboxId: string | null; epoch: number
+      lifecycle: { reconcileId?: string; phase: string }; computeSeconds: number
+    }>(finishQuery.sql, finishQuery.params)
     if (result.rowCount) await client.query(`UPDATE thread_machines SET lifecycle=lifecycle-'startFailures' WHERE "runId"=$1`, [runId])
     // Invalidate a provider observation begun under the bootstrap lease
     // before releasing the machine lock. Its keepAlive must see a stale ID.

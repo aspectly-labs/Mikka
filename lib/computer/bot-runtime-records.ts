@@ -1,6 +1,9 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { bots } from '@/lib/db/schema'
 import { botWorkspacePath } from './bot-workspace'
 
 type Actor = { userId: string; workspaceId: string }
@@ -16,15 +19,16 @@ export async function ensureRecordedBotHarnessRuntime(
 ): Promise<Runtime | null> {
   if (harness !== 'claude_code' && harness !== 'codex') return null
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`bot-runtime:${botId}`])
-  const { rows: [machine] } = await tx.query<{ deviceId: string; state: string; runtimeReady: boolean; sandboxId: string | null }>(`SELECT d.id AS "deviceId",m.state,m."runtimeReady",m."sandboxId"
-    FROM bots b JOIN bot_desktops desk ON desk."botId"=b.id AND desk."ownerId"=b."ownerId" AND desk."workspaceId"=b."workspaceId"
+  const machineStmt = new PgDialect().sqlToQuery(sql`
+    SELECT d.id AS "deviceId",m.state,m."runtimeReady",m."sandboxId"
+    FROM ${bots} b JOIN bot_desktops desk ON desk."botId"=b.id AND desk."ownerId"=b."ownerId" AND desk."workspaceId"=b."workspaceId"
     JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId"
     JOIN devices d ON d.id=m."deviceId" AND d."ownerId"=b."ownerId" AND d.kind='cloud' AND d.enabled=true
-    WHERE b.id=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3 AND b."archivedAt" IS NULL
-      AND ($6::boolean OR (d.harnesses @> $4::jsonb
-        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.harnesses) info WHERE info->>'harness'=$5 AND info ? 'subscriptionPreflight')))
-      FOR SHARE OF b,desk,m,d`,
-  [botId, actor.userId, actor.workspaceId, JSON.stringify([{ harness, installed: true, subscriptionBroker: true, computerBroker: true }]), harness, options.freshTask === true])
+    WHERE b.id=${botId} AND b."ownerId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND b."archivedAt" IS NULL
+      AND (${options.freshTask === true}::boolean OR (d.harnesses @> ${JSON.stringify([{ harness, installed: true, subscriptionBroker: true, computerBroker: true }])}::jsonb
+        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.harnesses) info WHERE info->>'harness'=${harness} AND info ? 'subscriptionPreflight')))
+      FOR SHARE OF b,desk,m,d`)
+  const { rows: [machine] } = await tx.query<{ deviceId: string; state: string; runtimeReady: boolean; sandboxId: string | null }>(machineStmt.sql, machineStmt.params)
   if (!machine) return null
   const { rows: [existing] } = await tx.query<Runtime>(`SELECT r."agentId",a."deviceId",r."repoId"
     FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."ownerId" AND a.harness=r.harness

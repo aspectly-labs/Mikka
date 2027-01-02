@@ -1,5 +1,8 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { sameModelSource, type OrderEntry, type OrderHarness } from '@/lib/model-order-plan'
 import type { ModelRoutingEffort } from '@/lib/model-routing'
 import type { ModelDispatch } from '@/lib/model-dispatch'
@@ -21,8 +24,10 @@ export type RunModel = { model: string; subscriptionBindingId?: string; apiKeyId
 export async function continuedRunPolicyCeiling(pool: Pick<Pool, 'query'>, ownerId: string, issueId: string,
   sourceRunId: string | undefined, selected: RunModel['policyCeiling']) {
   if (!sourceRunId) return selected
-  const { rows: [source] } = await pool.query(`SELECT "agentDefinition"->'policyCeiling' AS ceiling
-    FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3`, [sourceRunId, ownerId, issueId])
+  const stmt = new PgDialect().sqlToQuery(sql`
+    SELECT "agentDefinition"->'policyCeiling' AS ceiling
+    FROM ${agentRuns} WHERE id=${sourceRunId} AND "userId"=${ownerId} AND "issueId"=${issueId}`)
+  const { rows: [source] } = await pool.query<{ ceiling: unknown }>(stmt.sql, stmt.params)
   if (source?.ceiling == null) return selected
   const inherited = runPolicySchema.parse(source.ceiling)
   return selected ? intersectRunPolicy(selected, inherited) : inherited

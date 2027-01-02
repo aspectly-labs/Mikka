@@ -1,7 +1,10 @@
 import { runChanged } from '../live/panels'
 import 'server-only'
 import { runListChanged } from '../live/lists'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, bots } from '@/lib/db/schema'
 import type { ComputerState } from '@mikka/protocol/computer'
 import {
   computerGone,
@@ -57,6 +60,12 @@ type Bot = { id: string; name: string; ownerId: string; workspaceId: string }
 type Machine = { workspaceId: string; ownerId: string; sandboxId: string | null; operationId: string; state: string; errorCode: string | null; runtimeReady: boolean }
 type Desktop = { botId: string; ownerId: string; display: number; epoch: number; control: string; controlledBy: string | null; controlUntil: Date | null; lastAction: unknown }
 
+const pgDialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(client: Pick<PoolClient, 'query'>, statement: SQL) => {
+  const { sql: text, params } = pgDialect.sqlToQuery(statement)
+  return client.query<T>(text, params)
+}
+
 /** Serialize machine allocation and control transitions across server instances. */
 export class ComputerStore {
   constructor(private pool: Pool, private runtime: typeof defaultProvider = defaultProvider) {}
@@ -73,7 +82,7 @@ export class ComputerStore {
     }
   }
   async listBots(actor: Actor) {
-    return (await this.pool.query<Bot>('SELECT id,name,"workspaceId","ownerId" FROM bots WHERE "workspaceId"=$1 AND "ownerId"=$2 ORDER BY "createdAt"', [actor.workspaceId, actor.userId])).rows
+    return (await querySql<Bot>(this.pool, sql`SELECT id,name,"workspaceId","ownerId" FROM ${bots} WHERE "workspaceId"=${actor.workspaceId} AND "ownerId"=${actor.userId} ORDER BY "createdAt"`)).rows
   }
   async policy(workspaceId: string): Promise<ComputerPermission> {
     const row = (await this.pool.query('SELECT permission FROM workspace_computer_policies WHERE "workspaceId"=$1', [workspaceId])).rows[0]
@@ -106,11 +115,12 @@ export class ComputerStore {
         // Computer authority admitted under an earlier policy generation
         // cannot carry over. Stop these threads so they cannot appear to resume
         // with stale authority after an administrator re-enables computer use.
-        const stopped = await client.query<{ id: string }>(`UPDATE agent_runs r SET "stopRequestedAt"=coalesce(r."stopRequestedAt",now()),"updatedAt"=now(),
+        const stopped = await querySql<{ id: string }>(client, sql`
+          UPDATE ${agentRuns} r SET "stopRequestedAt"=coalesce(r."stopRequestedAt",now()),"updatedAt"=now(),
           "finishedAt"=CASE WHEN r.status='queued' THEN now() ELSE r."finishedAt" END,
           status=CASE WHEN r.status='queued' THEN 'stopped' ELSE r.status END
-          FROM computer_run_bindings b WHERE b."runId"=r.id AND b."workspaceId"=$1
-            AND r.status=ANY($2::text[]) RETURNING r.id`, [workspaceId, ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing']])
+          FROM computer_run_bindings b WHERE b."runId"=r.id AND b."workspaceId"=${workspaceId}
+            AND r.status=ANY(${sql.param(['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'])}::text[]) RETURNING r.id`)
         for (const { id } of stopped.rows) { await runListChanged(client, id); await runChanged(client, id) }
       }
       const connectForPolicy = async (ownerId: string, sandboxId: string) => {
@@ -133,9 +143,10 @@ export class ComputerStore {
         }
         // Dedicated threads have their own driver lease. Updating only the
         // Bot machine leaves a thread's agent on an old policy.
-        const threads = (await client.query(`SELECT t."sandboxId",t."botId",t."ownerId",t.epoch FROM thread_machines t
-          JOIN bots b ON b.id=t."botId" AND b."workspaceId"=t."workspaceId" AND b."ownerId"=t."ownerId"
-          WHERE t."workspaceId"=$1 AND t."sandboxId" IS NOT NULL AND t.state IN ('starting','running') ORDER BY t."runId"`, [workspaceId])).rows
+        const threads = (await querySql<{ sandboxId: string; botId: string; ownerId: string; epoch: number }>(client, sql`
+          SELECT t."sandboxId",t."botId",t."ownerId",t.epoch FROM thread_machines t
+          JOIN ${bots} b ON b.id=t."botId" AND b."workspaceId"=t."workspaceId" AND b."ownerId"=t."ownerId"
+          WHERE t."workspaceId"=${workspaceId} AND t."sandboxId" IS NOT NULL AND t.state IN ('starting','running') ORDER BY t."runId"`)).rows
         for (const thread of threads) {
           const sandbox = await connectForPolicy(thread.ownerId, thread.sandboxId)
           if (!sandbox) continue
@@ -164,22 +175,26 @@ export class ComputerStore {
       client.release()
     }
   }
-  private async bot(actor: Actor, botId: string, client: Pool | PoolClient = this.pool) {
-    const { rows } = await client.query<Bot>('SELECT id,name,"workspaceId","ownerId" FROM bots WHERE id=$1 AND "workspaceId"=$2 AND "ownerId"=$3', [botId, actor.workspaceId, actor.userId])
+  private async bot(actor: Actor, botId: string, client: Pick<Pool, 'query'> = this.pool) {
+    const { rows } = await querySql<Bot>(client, sql`SELECT id,name,"workspaceId","ownerId" FROM ${bots} WHERE id=${botId} AND "workspaceId"=${actor.workspaceId} AND "ownerId"=${actor.userId}`)
     if (!rows[0]) throw new ComputerError(404, 'Computer not found')
     return rows[0]
   }
   async state(actor: Actor, botId: string): Promise<ComputerState> {
-    const { rows: [row] } = await this.pool.query(`SELECT m.state AS machine, m."sandboxId", m."provisionLeaseUntil",
+    const { rows: [row] } = await querySql<{
+      machine: ComputerState['machine'] | null; sandboxId: string | null; provisionLeaseUntil: Date | null
+      control: ComputerState['control'] | null; controlledBy: string | null; controlUntil: Date | null
+      lastAction: ComputerState['lastAction'] | null
+    }>(this.pool, sql`SELECT m.state AS machine, m."sandboxId", m."provisionLeaseUntil",
       d.control, d."controlledBy", d."controlUntil", d."lastAction"
-      FROM bots b
+      FROM ${bots} b
       LEFT JOIN cloud_machines m ON m."workspaceId" = b."workspaceId" AND m."ownerId" = b."ownerId"
       LEFT JOIN bot_desktops d ON d."botId" = b.id AND d."workspaceId" = m."workspaceId" AND d."ownerId" = m."ownerId"
-      WHERE b.id = $1 AND b."workspaceId" = $2 AND b."ownerId" = $3`, [botId, actor.workspaceId, actor.userId])
+      WHERE b.id = ${botId} AND b."workspaceId" = ${actor.workspaceId} AND b."ownerId" = ${actor.userId}`)
     if (!row) throw new ComputerError(404, 'Computer not found')
     const provisionDeadline = row.machine === 'waking' ? row.provisionLeaseUntil : null
     const provisionExpired = (now: number) => provisionDeadline != null && new Date(provisionDeadline).getTime() <= now
-    let machine = row.machine
+    let machine: ComputerState['machine'] = row.machine ?? 'sleeping'
     if (row.control === null) {
       const now = Date.now()
       const abandonedProvision = provisionExpired(now)
@@ -190,14 +205,14 @@ export class ComputerStore {
     if (row.sandboxId && machine !== 'error' && machine !== 'waking') {
       machine = await this.runtime.computerState(actor.workspaceId, row.sandboxId, expiresAt => deadlines.push(expiresAt))
     }
-    const held = row.control === 'user' && new Date(row.controlUntil).getTime() > Date.now()
+    const held = row.control === 'user' && row.controlUntil != null && new Date(row.controlUntil).getTime() > Date.now()
     if (held) deadlines.push(row.controlUntil)
     const now = Date.now()
     if (provisionExpired(now)) machine = 'error'
     else if (provisionDeadline != null) deadlines.push(provisionDeadline)
     return { machine, control: held ? 'user' : row.control === 'user' ? 'agent' : row.control,
       live: computerLiveState(actor.workspaceId, deadlines, now),
-      ...(held ? { controlledBy: { userId: row.controlledBy } } : {}), ...(row.lastAction ? { lastAction: row.lastAction } : {}) }
+      ...(held && row.controlledBy ? { controlledBy: { userId: row.controlledBy } } : {}), ...(row.lastAction ? { lastAction: row.lastAction } : {}) }
   }
   private lease(d: Desktop, computerAllowed = true, policyVersion = 0): DesktopLease {
     return { botId: d.botId, ownerId: d.ownerId, display: d.display, epoch: d.epoch, controlledBy: d.controlledBy, controlUntil: d.controlUntil ? new Date(d.controlUntil).getTime() / 1000 : 0, computerAllowed, policyVersion }
@@ -243,9 +258,10 @@ export class ComputerStore {
       // run is claimed on its own thread machine (decision 0251), so a takeover pauses no run.
       // Handback still resumes a run that an earlier takeover paused.
       if (action === 'handback') {
-        const resumed = await client.query<{ id: string }>(`UPDATE agent_runs r SET status=COALESCE(r."resumeStatus",'running'),"resumeStatus"=NULL,"pauseReason"=NULL,"updatedAt"=now()
-          FROM computer_run_bindings b WHERE b."runId"=r.id AND b."botId"=$1 AND b."workspaceId"=$2 AND b."ownerId"=$3
-          AND r."userId"=$3 AND r.status='paused' AND r."pauseReason"='human_control' RETURNING r.id`, [botId, actor.workspaceId, actor.userId])
+        const resumed = await querySql<{ id: string }>(client, sql`
+          UPDATE ${agentRuns} r SET status=COALESCE(r."resumeStatus",'running'),"resumeStatus"=NULL,"pauseReason"=NULL,"updatedAt"=now()
+          FROM computer_run_bindings b WHERE b."runId"=r.id AND b."botId"=${botId} AND b."workspaceId"=${actor.workspaceId} AND b."ownerId"=${actor.userId}
+          AND r."userId"=${actor.userId} AND r.status='paused' AND r."pauseReason"='human_control' RETURNING r.id`)
         for (const { id } of resumed.rows) { await runListChanged(client, id); await runChanged(client, id) }
       }
       persistProgress = true

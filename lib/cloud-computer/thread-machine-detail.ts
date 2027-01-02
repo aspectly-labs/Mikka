@@ -2,6 +2,9 @@ import 'server-only'
 import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { Sandbox } from 'e2b'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { ComputerError } from '@/lib/computer/store'
 import { cloudMachineState, type ThreadMachineState } from '@/lib/thread-machine'
 import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
@@ -14,6 +17,8 @@ import { hostedSnapshot } from './sponsored-task'
 import { isE2bSandboxGone } from './machine-types'
 import type { Actor } from './subagents'
 import { runtimeEnv } from '@/lib/env/server'
+
+const pgDialect = new PgDialect()
 
 type MachineRow = {
   runId: string; sandboxId: string | null; snapshotId: string | null; state: string
@@ -32,6 +37,7 @@ type FrozenEnvironment = {
  * Everything it reports is read, never fabricated: provider calls that find a gone or paused
  * sandbox degrade that section, not the whole response. */
 export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: string, signal: AbortSignal) {
+  const runQuery = pgDialect.sqlToQuery(sql`SELECT "agentDefinition" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${actor.userId} AND "workspaceId"=${actor.workspaceId}`)
   const [machineRes, sessionsRes, runRes] = await Promise.all([
     pool.query<MachineRow>(`SELECT m."runId",m."sandboxId",m."snapshotId",m.state,
       m."workerLeaseId",m."workerLeaseUntil",m."filesystemSnapshotId",m."snapshotTakenAt",m."snapshotState",
@@ -39,8 +45,7 @@ export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: s
     FROM thread_machines m WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3`, [runId, actor.userId, actor.workspaceId]),
     pool.query<{ startedAt: Date; endedAt: Date | null }>(`SELECT "startedAt","endedAt" FROM thread_machine_sessions
       WHERE "runId"=$1 AND "ownerId"=$2 ORDER BY "startedAt" DESC`, [runId, actor.userId]),
-    pool.query<{ agentDefinition: { projectExecution?: { environment?: FrozenEnvironment } } | null }>(
-      `SELECT "agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId]),
+    pool.query<{ agentDefinition: { projectExecution?: { environment?: FrozenEnvironment } } | null }>(runQuery.sql, runQuery.params),
   ])
   const machine = machineRes.rows[0]
   if (!machine) throw new ComputerError(404, 'Thread machine unavailable')
@@ -106,12 +111,12 @@ export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: s
  * sources live on the admission-side checkout, unavailable to a rerun; the
  * command is the repeatable half. Returns the exit code and the tail. */
 export async function rerunThreadMachineSetup(pool: Pool, actor: Actor, runId: string, signal: AbortSignal) {
-  const run = (await pool.query<{ worktreePath: string | null; remoteUrl: string | null;
-    agentDefinition: { projectExecution?: { environment?: FrozenEnvironment | null } | null } | null }>(
-    `SELECT r."worktreePath",r."agentDefinition",repo."remoteUrl" FROM agent_runs r
+  const runQuery = pgDialect.sqlToQuery(sql`
+    SELECT r."worktreePath",r."agentDefinition",repo."remoteUrl" FROM ${agentRuns} r
     LEFT JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3`,
-    [runId, actor.userId, actor.workspaceId])).rows[0]
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}`)
+  const run = (await pool.query<{ worktreePath: string | null; remoteUrl: string | null;
+    agentDefinition: { projectExecution?: { environment?: FrozenEnvironment | null } | null } | null }>(runQuery.sql, runQuery.params)).rows[0]
   if (!run?.worktreePath) throw new ComputerError(404, 'Thread machine unavailable')
   const environment = run.agentDefinition?.projectExecution?.environment
   const recipe = environment?.setup

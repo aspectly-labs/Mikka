@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
-import { finishThreadRegistration, THREAD_CREDENTIAL_SQL, FINISH_THREAD_REGISTRATION } from './thread-registration'
+import { finishThreadRegistration, THREAD_CREDENTIAL_SQL } from './thread-registration'
 
 const url = process.env.E2E_DATABASE_URL
 const allowed = disposableDatabase(process.env, url)
@@ -136,9 +136,10 @@ test('registration completion requires the fresh token, device and current lease
       const heldRun=new Promise<void>(resolve=>{held=resolve})
       const proceed=new Promise<void>(resolve=>{release=resolve})
       const query=finisher.query.bind(finisher)
-      Object.defineProperty(finisher,'query',{configurable:true,value:async(sql:string,values?:unknown[])=>{
-        if(sql===FINISH_THREAD_REGISTRATION){held();await proceed}
-        return query(sql,values)
+      Object.defineProperty(finisher,'query',{configurable:true,value:async(sql:string|{text:string},values?:unknown[])=>{
+        const text = typeof sql === 'string' ? sql : sql.text
+        if(text.startsWith("UPDATE thread_machines m SET state='running'")){held();await proceed}
+        return query(sql as string,values)
       }})
       try {
         await revoker.query('BEGIN')

@@ -1,11 +1,16 @@
 import 'server-only'
 import { withPoolTransaction } from '../db/pool-transaction'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { threadMachineProvider } from './thread-machines'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { attemptSandboxKill, type KillSandbox, type PendingSandboxKill as Pending } from './sandbox-kill-custody'
 export type { KillSandbox } from './sandbox-kill-custody'
+
+const pgDialect = new PgDialect()
 
 /**
  * Kills a sandbox of a deleted workspace on the key that created it, its owner's
@@ -35,8 +40,9 @@ export async function teardownWorkspaceMachines(database: Pool, workspaceId: str
       'SELECT "ownerId","sandboxId","deviceId" FROM cloud_machines WHERE "workspaceId"=$1 AND ($2::text IS NULL OR "ownerId"<>$2) FOR UPDATE', [workspaceId, except])).rows
     const machines = [...threads, ...computers]
     const devices = [...new Set(machines.flatMap(row => row.deviceId ? [row.deviceId] : []))]
-    await client.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=COALESCE("stopRequestedAt",now()),"finishedAt"=COALESCE("finishedAt",now()),"updatedAt"=now()
-      WHERE (id=ANY($1::uuid[]) OR "deviceId"=ANY($2::uuid[])) AND status=ANY($3::text[])`, [threads.map(row => row.runId), devices, [...UNFINISHED_RUN_STATUSES]])
+    const stopRuns = pgDialect.sqlToQuery(sql`UPDATE ${agentRuns} SET status='stopped',"stopRequestedAt"=COALESCE("stopRequestedAt",now()),"finishedAt"=COALESCE("finishedAt",now()),"updatedAt"=now()
+      WHERE (id=ANY(${sql.param(threads.map(row => row.runId))}::uuid[]) OR "deviceId"=ANY(${sql.param(devices)}::uuid[])) AND status=ANY(${sql.param([...UNFINISHED_RUN_STATUSES])}::text[])`)
+    await client.query(stopRuns.sql, stopRuns.params)
     // device_tokens are keyed by boundWorkspaceId, not "workspaceId": deleting the workspace's rows would leave them valid.
     await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=ANY($1::uuid[])', [devices])
     await client.query('UPDATE devices SET "removedAt"=COALESCE("removedAt",now()) WHERE id=ANY($1::uuid[]) AND kind=\'cloud\'', [devices])

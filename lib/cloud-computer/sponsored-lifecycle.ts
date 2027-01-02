@@ -1,7 +1,10 @@
 import 'server-only'
 import { stopUnfundedRun } from '../tenant-data/computer-task'
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { lockPendingTaskStartup, type PendingTaskStartup } from '../computer/queued-thread-placeholder'
 import { authorizeBlueprintWorker, type BlueprintGrant } from '../factory/blueprint-authority'
 import { withPoolTransaction } from '../db/pool-transaction'
@@ -50,6 +53,12 @@ type Handoff = {
   portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string }
 }
 
+const pgDialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(client: Pick<PoolClient, 'query'>, statement: SQL) => {
+  const { sql: text, params } = pgDialect.sqlToQuery(statement)
+  return client.query<T>(text, params)
+}
+
 async function resolveSponsoredRestoreCheckpoint(
   tx: PoolClient,
   actor: TaskMachineActor,
@@ -75,34 +84,37 @@ async function resolveSponsoredRestoreCheckpoint(
 async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, pending?: PendingTaskStartup): Promise<Handoff | null> {
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['thread-machine:' + runId])
   const parent = (
-    await tx.query(`SELECT "issueId","questionContinuation",status,"startedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`, [
-      runId,
-      actor.userId,
-      actor.workspaceId,
-    ])
+    await querySql<{
+      issueId: string | null
+      questionContinuation: { requireSessionResume?: boolean; questionId: string } | null
+      status: string
+      startedAt: Date | null
+    }>(tx, sql`SELECT "issueId","questionContinuation",status,"startedAt" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${actor.userId} AND "workspaceId"=${actor.workspaceId}`)
   ).rows[0]
   if (!parent?.issueId) throw unavailable()
   const blueprint = await authorizeBlueprintWorker(tx, { ...actor, runId })
   if (!blueprint) throw unavailable()
   // The established answer/recovery receipt locks the Factory task before the
   // Run or machine. A Run's claimed native session ID alone cannot authorize a wake.
-  const wakingQuestion = Boolean(parent.questionContinuation?.requireSessionResume && parent.status === 'queued' && !parent.startedAt)
+  const wakingQuestion = parent.questionContinuation?.requireSessionResume && parent.status === 'queued' && !parent.startedAt
+    ? parent.questionContinuation : null
   if (wakingQuestion) {
     const { lockQuestionRuntimeUpgrade } = await import('./thread-machines')
-    await lockQuestionRuntimeUpgrade(tx, actor, runId, parent.questionContinuation.questionId)
+    await lockQuestionRuntimeUpgrade(tx, actor, runId, wakingQuestion.questionId)
   }
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
     'thread-task-machine:' + actor.userId + ':' + actor.workspaceId + ':' + parent.issueId,
   ])
   if (pending) await lockPendingTaskStartup(tx, actor, runId)
   const run = (
-    await tx.query(
-      `SELECT r.*,repo."repoPath",repo."remoteUrl",repo."verifyCommand" FROM agent_runs r
+    await querySql<typeof agentRuns.$inferSelect & {
+      deviceId: string; deviceRepoId: string; issueId: string
+      repoPath: string; remoteUrl: string; verifyCommand: string | null
+      questionContinuation?: { requireSessionResume?: boolean; requiredSandboxId: string; originRunId: string }
+    }>(tx, sql`SELECT r.*,repo."repoPath",repo."remoteUrl",repo."verifyCommand" FROM ${agentRuns} r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND (r."botId" IS NULL OR b."botId"=r."botId") AND b."workspaceId"=r."workspaceId"
     JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
-    WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND r."issueId"=$4 FOR UPDATE OF r FOR SHARE OF b,repo`,
-      [runId, actor.userId, actor.workspaceId, parent.issueId],
-    )
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId} AND r."issueId"=${parent.issueId} FOR UPDATE OF r FOR SHARE OF b,repo`)
   ).rows[0]
   const machine = (
     await tx.query(
@@ -121,7 +133,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, p
     throw unavailable()
   const origin = validateHttpsWorkerOrigin(readEnv('MIKKA_CLOUD_WORKER_URL'), true)
   if (!origin) throw unavailable()
-  const requiredCheckpoint = await resolveSponsoredRestoreCheckpoint(tx, actor, run, machine, wakingQuestion)
+  const requiredCheckpoint = await resolveSponsoredRestoreCheckpoint(tx, actor, run, machine, Boolean(wakingQuestion))
   if (machine.lifecycle.sponsoredUntil) await releaseOwnedCloudflareTaskMachine(tx, actor, runId, machine.operationId)
   const leaseId = randomUUID(), operationId = randomUUID(), deviceId = machine.deviceId ?? randomUUID(), repoId = machine.repoId ?? randomUUID()
   const credential = 'orv_' + randomBytes(32).toString('base64url'), tokenHash = sha256Hex(credential), tokenId = randomUUID()
@@ -133,7 +145,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, p
     repoPath: run.repoPath, remoteUrl: run.remoteUrl, baseBranch: run.baseBranch, verifyCommand: run.verifyCommand, tokenId, tokenSha256: tokenHash,
   })
   const moved = await rebindExecutionDevice(tx, { ...run, agentDefinition: definition }, deviceId)
-  await tx.query('UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,"agentDefinition"=$4 WHERE id=$1', [runId, deviceId, repoId, moved])
+  await querySql(tx, sql`UPDATE ${agentRuns} SET "deviceId"=${deviceId},"deviceRepoId"=${repoId},"agentDefinition"=${moved} WHERE id=${runId}`)
   await tx.query(
     `UPDATE thread_machines SET state='starting',epoch=epoch+1,"sandboxId"=NULL,"operationId"=$2,"workerLeaseId"=$3,
     "workerLeaseUntil"=clock_timestamp()+interval '90 seconds',"lifecycleAt"=clock_timestamp()+interval '90 seconds',
@@ -162,15 +174,14 @@ async function recordSponsoredTaskAllocation(pool: Pool, actor: TaskMachineActor
     // A Cloudflare DO instance is stable for the task/repository. The
     // provider has already fenced the old writer before opening this one.
     // Transfer its address while preserving the old operation/checkpoint.
-    await allocation.query(`UPDATE thread_machines old SET "sandboxId"=NULL
-      WHERE old."sandboxId"=$1 AND old."runId"<>$2 AND old."ownerId"=$3 AND old."workspaceId"=$4
-        AND old."issueId"=$5 AND old."snapshotId"=$6 AND old.state IN ('paused','ended')
-        AND EXISTS (SELECT 1 FROM agent_runs previous WHERE previous.id=old."runId" AND previous."userId"=old."ownerId"
+    await querySql(allocation, sql`UPDATE thread_machines old SET "sandboxId"=NULL
+      WHERE old."sandboxId"=${instanceId} AND old."runId"<>${runId} AND old."ownerId"=${actor.userId} AND old."workspaceId"=${actor.workspaceId}
+        AND old."issueId"=${current.issueId} AND old."snapshotId"=${hostedSnapshot} AND old.state IN ('paused','ended')
+        AND EXISTS (SELECT 1 FROM ${agentRuns} previous WHERE previous.id=old."runId" AND previous."userId"=old."ownerId"
           AND previous.status IN ('succeeded','failed','stopped','cancelled'))
         AND NOT EXISTS (SELECT 1 FROM coding_review_sessions review WHERE review."runId"=old."runId"
           AND review."ownerId"=old."ownerId" AND review."workspaceId"=old."workspaceId"
-          AND review."machineOperationId"=old."operationId" AND review."revokedAt" IS NULL AND review."expiresAt">now())`,
-    [instanceId, runId, actor.userId, actor.workspaceId, current.issueId, hostedSnapshot])
+          AND review."machineOperationId"=old."operationId" AND review."revokedAt" IS NULL AND review."expiresAt">now())`)
     const registered = await allocation.query(`UPDATE thread_machines SET "sandboxId"=$2,"runningSince"=clock_timestamp(),
       lifecycle=lifecycle||jsonb_build_object('sponsoredInstanceId',$2::text,'sponsoredAppliedChunks',1)
         ||CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('portableWorkspaceRestore',$3::jsonb) END
@@ -249,15 +260,19 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
  * continuation's checkpoint without starting its VM or issuing credentials. */
 export async function prepareSponsoredQuestionRecovery(pool: Pool, actor: TaskMachineActor, runId: string) {
   return withPoolTransaction(pool, async tx => {
-    const {rows:[m]} = await tx.query(`SELECT m."operationId",m.lifecycle,r."questionContinuation" AS question
-      FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND r."issueId"=m."issueId"
+    const { rows: [m] } = await querySql<{
+      operationId: string
+      lifecycle: { sponsoredUntil?: string; sponsoredPreviousRun?: string; sponsoredPreviousOperation?: string; sponsoredInstanceId?: string }
+      question: { requiredSandboxId?: string }
+    }>(tx, sql`SELECT m."operationId",m.lifecycle,r."questionContinuation" AS question
+      FROM thread_machines m JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND r."issueId"=m."issueId"
       JOIN factory_questions q ON q."continuationRunId"=r.id AND q."userId"=r."userId" AND q."issueId"=r."issueId"
         AND q.id::text=r."questionContinuation"->>'questionId' AND q."originSessionId"=r."questionContinuation"->>'originSessionId'
       JOIN factory_tasks t ON t.id=q."taskId" AND t."userId"=q."userId" AND t."issueId"=q."issueId"
-      WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."snapshotId"=$4
+      WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."snapshotId"=${hostedSnapshot}
         AND r.status='failed' AND r."stopRequestedAt" IS NULL AND q.status='blocked' AND t.status='blocked'
         AND q."answerId" IS NOT NULL AND r."questionContinuation"->>'requireSessionResume'='true'
-      FOR UPDATE OF m FOR SHARE OF r`, [runId,actor.userId,actor.workspaceId,hostedSnapshot])
+      FOR UPDATE OF m FOR SHARE OF r`)
     if (!m) return false
     const prior = m.lifecycle.sponsoredUntil
       ? {runId, operationId:m.operationId}
@@ -299,17 +314,14 @@ async function renewSponsoredMachine(pool: Pool, actor: TaskMachineActor, runId:
     await runChanged(pool, runId)
     return { until: deadline, unfunded: true }
   }
-  const extended = await pool.query<{ until: string }>(
-    `UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object(
-        'sponsoredUntil',COALESCE(to_timestamp($8::double precision/1000),(lifecycle->>'sponsoredUntil')::timestamptz)
-          +make_interval(secs=>$6::double precision/1000),
-        'sponsoredChunks',$7::int+1)
-      WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND epoch=$4 AND "operationId"=$5
-        AND state<>'ended' AND COALESCE(${jsonbSafeIntSql('lifecycle', 'sponsoredChunks')},1)=$7::int
-        AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=$1 AND r."stopRequestedAt" IS NOT NULL)
-      RETURNING lifecycle->>'sponsoredUntil' AS until`,
-    [runId, actor.userId, actor.workspaceId, epoch, operationId, MACHINE_CHUNK_MS, index, sample.observedAt],
-  )
+  const extended = await querySql<{ until: string }>(pool, sql`UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object(
+        'sponsoredUntil',COALESCE(to_timestamp(${sample.observedAt}::double precision/1000),(lifecycle->>'sponsoredUntil')::timestamptz)
+          +make_interval(secs=>${MACHINE_CHUNK_MS}::double precision/1000),
+        'sponsoredChunks',${index}::int+1)
+      WHERE "runId"=${runId} AND "ownerId"=${actor.userId} AND "workspaceId"=${actor.workspaceId} AND epoch=${epoch} AND "operationId"=${operationId}
+        AND state<>'ended' AND COALESCE(${sql.raw(jsonbSafeIntSql('lifecycle', 'sponsoredChunks'))},1)=${index}::int
+        AND NOT EXISTS (SELECT 1 FROM ${agentRuns} r WHERE r.id=${runId} AND r."stopRequestedAt" IS NOT NULL)
+      RETURNING lifecycle->>'sponsoredUntil' AS until`)
   const next = extended.rows[0] ? Date.parse(extended.rows[0].until) : deadline
   // The DO lease follows the paid deadline (same grant, later expiry).
   if (extended.rows[0]) await applySponsoredDeadline(pool, actor, runId, operationId, index + 1)

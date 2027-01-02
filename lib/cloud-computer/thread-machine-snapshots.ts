@@ -219,7 +219,7 @@ export async function restoreThreadMachineFromSnapshot(
   template: string,
 ) {
   const transition = await writeTransaction(pool, async client => {
-    const run = (await client.query(THREAD_MACHINE_SQL.restoreRun, [runId, actor.userId, actor.workspaceId])).rows[0]
+    const run = (await THREAD_MACHINE_SQL.restoreRun(client, runId, actor.userId, actor.workspaceId)).rows[0]
     const machine = (await client.query<ThreadMachineRecord>('SELECT * FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
     const machineRepo = machine?.repoId
       ? (await client.query<{ repoPath: string; remoteUrl: string | null }>('SELECT "repoPath","remoteUrl" FROM device_repos WHERE id=$1 AND "userId"=$2', [machine.repoId, actor.userId])).rows[0]

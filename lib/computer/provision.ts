@@ -1,6 +1,9 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import {
   computerGone,
   computerWorkerSha,
@@ -126,8 +129,9 @@ async function stale(pool:Pool,actor:Actor,sandbox:Awaited<ReturnType<Runtime['c
 }
 
 async function desktopIdle(pool: Pool, actor: Actor) {
-  const live=await pool.query(`SELECT 1 FROM agent_runs r WHERE r."userId"=$1 AND r.status=ANY($3::text[]) AND (
-    r."deviceId"=(SELECT "deviceId" FROM cloud_machines WHERE "workspaceId"=$2 AND "ownerId"=$1)
-    OR EXISTS(SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=$1 AND b."workspaceId"=$2 AND NOT EXISTS(SELECT 1 FROM thread_machines t WHERE t."runId"=r.id))) LIMIT 1`,[actor.userId,actor.workspaceId,LIVE_RUNS])
+  const stmt = new PgDialect().sqlToQuery(sql`SELECT 1 FROM ${agentRuns} r WHERE r."userId"=${actor.userId} AND r.status=ANY(${sql.param([...LIVE_RUNS])}::text[]) AND (
+    r."deviceId"=(SELECT "deviceId" FROM cloud_machines WHERE "workspaceId"=${actor.workspaceId} AND "ownerId"=${actor.userId})
+    OR EXISTS(SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND NOT EXISTS(SELECT 1 FROM thread_machines t WHERE t."runId"=r.id))) LIMIT 1`)
+  const live = await pool.query(stmt.sql, stmt.params)
   return !live.rowCount
 }
