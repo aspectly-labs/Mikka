@@ -15,7 +15,7 @@ export default defineDynamic(async ctx => {
   const policy = turnPolicy.get()
   const { personalPlugins } = await import('../../../../lib/plugins/runtime')
   let snapshot = policy?.personalPlugins
-  if (!policy && !agentKitEnabled()) snapshot = await personalPlugins.snapshotForBot(scope.ownerId, scope.botId, scope.workspaceId)
+  if (!policy && !agentKitEnabled()) snapshot = await personalPlugins.snapshot(scope.ownerId, undefined, scope.workspaceId)
   if (!snapshot) return null
   return Object.fromEntries(await Promise.all(snapshot.servers.map(async server => {
     const connection = await personalPlugins.mcpConnection(scope.ownerId, server.id, server.revision, snapshot.mcpAuthority)

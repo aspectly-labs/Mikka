@@ -114,7 +114,7 @@ mock.module(new URL('../subscription-runtime.ts', import.meta.url).href, { named
 } })
 mock.module(new URL('../plugins/runtime.ts', import.meta.url).href, { namedExports: {
   personalPlugins: {
-    async snapshotForBot() { pluginReads++; return plugins() },
+    async snapshot() { pluginReads++; return plugins() },
     async mcpConnection() { return { transport: 'http', name: 'Fixture MCP', url: 'https://fixture.invalid/mcp', headers: {} } },
   },
 } })

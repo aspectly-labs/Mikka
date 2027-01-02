@@ -1,7 +1,7 @@
 # Workspace MCP servers, as Capy's organization servers
 
 - Date: 2026-11-27 17:05 UTC
-- **Status:** Accepted (Alex, 2026-11-27)
+- **Status:** Superseded in part by [global MCP connections](2027-01-01-0228-global-mcp-connections.md) (Environment scope)
 - Source: Alex, 2026-11-27: "follow Capy's organization MCP server logic and approach."
 - Builds on: [native MCP authorization](2026-11-19-native-mcp-authorization.md), [MCP connection settings](2026-11-20-1852-mcp-connection-settings.md), [no permission approvals](2026-11-27-1615-no-permission-approvals.md).
 

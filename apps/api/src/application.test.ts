@@ -154,6 +154,13 @@ test('preview sign-in routes are absent while test environment attestation remai
   }
 })
 
+test('personal MCP connections expose tool switches but no environment binding route', async () => {
+  const app = createApiHandler(routes)
+  const path = 'integrations/mcp/3ccc811f-6185-4640-b08a-26a18e20d36f/'
+  assert.equal((await app.fetch(request(path + 'tools/read_docs', { method: 'OPTIONS' }))).status, 204)
+  assert.equal((await app.fetch(request(path + 'environments', { method: 'PATCH', body: '{}' }))).status, 404)
+})
+
 test('thread routes accept side questions and omit fork and move', async () => {
   const app = createApiHandler(routes)
   const path = 'threads/3ccc811f-6185-4640-b08a-26a18e20d36f/'
