@@ -1,5 +1,6 @@
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
 import { ClaudeContentStream } from './claude-stream'
+import { ClaudePlanMcpGuard } from './claude-plan-mcp'
 import { claudeCanUseTool } from './native-callbacks'
 import { meetsMinimumVersion } from '@mikka/protocol/version'
 import { prepareMikkaMcpBridge } from '../agents/mikka-mcp-bridge'
@@ -612,6 +613,12 @@ export class ClaudeAdapter implements AgentAdapter {
       child.stderr?.resume()
     }
     let preparedMikka = preparation ? prepareMikkaMcpBridge(runMcpProfile(contextOptions())) : undefined
+    const planAppServers = plan ? claudeAppServers(options.apps) : {}
+    const planMcpGuard = ClaudePlanMcpGuard.forPlanSession({
+      plan, servers: planAppServers, deniedTools: claudeAppDeniedTools(options.apps),
+      isLive: async () => Boolean(firstPromptId && !ending) && !approval.revoked && await approval.checkLive(),
+      onError: error => currentLog().warn({ err: error }, "Claude plan MCP status check failed"),
+    })
     const sdkOptions = (context: Pick<RunContext, "worktree" | "tmpDir" | "tempEnv" | "mcpServer">, append: string): Options => ({
         includePartialMessages: true,
         cwd: context.worktree,
@@ -637,7 +644,7 @@ export class ClaudeAdapter implements AgentAdapter {
           attribution: { pr: "" },
           ...(options.serviceTier === "fast" ? { fastMode: true } : {}),
         },
-        mcpServers: plan ? {} : {
+        mcpServers: plan ? planAppServers : {
           ...(options.mailbox ? {
             mikka_mailbox: claudeMailboxServer(options.localTurns ? {
               tools: options.mailbox.tools,
@@ -669,10 +676,9 @@ export class ClaudeAdapter implements AgentAdapter {
           permissionMode: "bypassPermissions" as const,
           allowDangerouslySkipPermissions: true,
         }),
-        ...(options.nativeInput ? {
-          canUseTool: claudeCanUseTool({
-            queue, approval, sensitiveText, current: () => ({ firstPromptId, ending }),
-          }),
+        ...(planMcpGuard ? planMcpGuard.sdkHooks() : {}),
+        ...(options.nativeInput || planMcpGuard ? {
+          canUseTool: claudeCanUseTool({ queue, approval, sensitiveText, current: () => ({ firstPromptId, ending }), nativeInput: Boolean(options.nativeInput), planMcpGuard }),
         } : {}),
         ...(mode === "new" ? { sessionId } : { resume: sessionId }),
         ...(options.model ? { model: options.model } : {}),
@@ -750,6 +756,7 @@ export class ClaudeAdapter implements AgentAdapter {
       } catch (error) { await Promise.all([prepared.cancel(), preparedMikka?.close()]); throw error }
     } else transport = openQuery()
     const { query: session, send, close: closeTransport } = transport
+    planMcpGuard?.bindSession(session)
 
     /** Keep the SDK input stream open while the local session is idle. */
     let ended: Promise<void> | undefined
@@ -764,6 +771,7 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     const close = async (event: Omit<ExitEvent, "type"> | null) => {
       ending = true
+      planMcpGuard?.dispose()
       queue.cancelInputs()
       options.toolApproval?.revoke()
       clearTimeout(graceTimer)
@@ -835,25 +843,13 @@ export class ClaudeAdapter implements AgentAdapter {
               void end({ outcome: "failed", error: "The installed Claude Code CLI did not enter Plan mode." })
               break
             }
-            const initMsg = message as {
-              slash_commands?: unknown
-              terminal_slash_commands?: unknown
-              skills?: unknown
-            }
-            initSlashCommands = Array.isArray(initMsg.slash_commands)
-              ? initMsg.slash_commands.filter((v): v is string => typeof v === "string")
-              : []
-            terminalSlashCommands = Array.isArray(initMsg.terminal_slash_commands)
-              ? initMsg.terminal_slash_commands.filter((v): v is string => typeof v === "string")
-              : []
-            initSkills = Array.isArray(initMsg.skills)
-              ? initMsg.skills.filter((v): v is string => typeof v === "string")
-              : []
-            emitAvailableCommands(normalizeClaudeCommands({
-              initSlashCommands,
-              terminalSlashCommands,
-              initSkills,
-            }))
+            if (planMcpGuard) void planMcpGuard.prime()
+            const strings = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []
+            const initMsg = message as { slash_commands?: unknown; terminal_slash_commands?: unknown; skills?: unknown }
+            initSlashCommands = strings(initMsg.slash_commands)
+            terminalSlashCommands = strings(initMsg.terminal_slash_commands)
+            initSkills = strings(initMsg.skills)
+            emitAvailableCommands(normalizeClaudeCommands({ initSlashCommands, terminalSlashCommands, initSkills }))
             if (typeof session.supportedCommands === "function") {
               void Promise.race([
                 session.supportedCommands(),

@@ -4,6 +4,7 @@ import type { CancellationToken } from 'vscode-jsonrpc/node'
 import type { EventQueue } from '../agents/child'
 import type { jsonlConnection } from '../agents/jsonl-rpc'
 import type { ToolApprovalGate } from '../agents/tool-approval'
+import { PLAN_MCP_DENY_MESSAGE, type ClaudePlanMcpGuard } from './claude-plan-mcp'
 import type { ItemNotification, ThreadItem } from './codex-protocol'
 
 type InputHost = {
@@ -12,12 +13,21 @@ type InputHost = {
   sensitiveText: string[]
 }
 
-export function claudeCanUseTool({ queue, approval, sensitiveText, current }: InputHost & {
+export function claudeCanUseTool({ queue, approval, sensitiveText, current, nativeInput = true, planMcpGuard }: InputHost & {
   current(): { firstPromptId?: string; ending: boolean }
+  nativeInput?: boolean
+  planMcpGuard?: ClaudePlanMcpGuard
 }): CanUseTool {
-  return async (method, input, { signal, requestId, toolUseID }) => {
+  return async (method, input, { signal, requestId, toolUseID, mcpServer }) => {
     const denied = { behavior: 'deny' as const, message: 'This tool is unavailable.' }
-    if (method !== 'AskUserQuestion' || !current().firstPromptId) return denied
+    if (!current().firstPromptId) return denied
+    if (planMcpGuard && method.startsWith('mcp__')) {
+      const allowed = await planMcpGuard.isReadOnlyTool(method, signal, mcpServer)
+      return allowed
+        ? { behavior: 'allow' as const, updatedInput: input }
+        : { behavior: 'deny' as const, message: PLAN_MCP_DENY_MESSAGE }
+    }
+    if (!nativeInput || method !== 'AskUserQuestion') return denied
     const request = nativeQuestion.safeParse({ method, requestId: requestId || toolUseID, params: input }).data
     const live = async () => await approval.checkLive() && !approval.revoked && !current().ending && !signal.aborted
     if (!request || !await live()) return denied
