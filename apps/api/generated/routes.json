@@ -1914,7 +1914,7 @@
         "GET"
       ],
       "maxDuration": 30,
-      "sourceHash": "c9a48ad0568abfad65947e1c4e95883a47280fcec71c944b4cc807f9a2d49c40"
+      "sourceHash": "4dc00eb2aa0962c8446980e4db7115c17e0e21ac24a4fcdeb5f3f52be1e4ff3a"
     },
     {
       "path": "/mikka/api/mobile/chat/image",

@@ -37,6 +37,7 @@ import { admitChildThread, projectHomeResult } from './foreman-home'
 import { extractValidForemanCards, reduceForemanStream } from './foreman-stream'
 import { enqueueChildThreadCheckout } from './thread-checkout'
 import { enqueueForemanWork, type WorkerRequest } from './foreman-work'
+import { mergeReferenceContext, pinnedThreadRepositories } from './repo-file-mentions-query'
 
 type Turn = WorkerRequest & {
   runtime: HostedRuntimeSnapshot
@@ -85,8 +86,18 @@ export async function readForemanTurn(input: ThreadForemanInput) {
   const parsed = foremanSettings.parse(row.settings)
   const automation = parsed.automation
   const [reference] = automation ? [] : await ownerReferences(input.ownerId, input.workspaceId, row.message)
+  const referencedFilesText = automation || !parsed.referencedFiles?.length
+    ? null
+    : await (await import('./repo-file-mentions')).formatReferencedFilesContext(
+        input.ownerId,
+        input.workspaceId,
+        parsed.referencedFiles,
+        pinnedThreadRepositories(parsed),
+        { fetchSnippets: true },
+      )
+  const referenceContext = mergeReferenceContext([reference?.text, referencedFilesText])
   return {
-    ...(reference ? { referenceContext: reference.text } : {}),
+    ...(referenceContext ? { referenceContext } : {}),
     ...(parsed.branchContext ? { branchContext: parsed.branchContext.transcript } : {}),
     ...await previousWorkForEve(pool, input, parsed.reference?.quote),
     ...(automation?.event ? { event: automation.event, eventSource: automation.source } : {}),
