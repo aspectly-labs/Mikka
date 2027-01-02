@@ -97,7 +97,6 @@ export async function setProjectTeams(input: { projectId: string; revision: numb
         if (ids.length) await tx.insert(teamProjects).values(ids.map(teamId => ({ projectId: project.id, teamId, workspaceId: tenant.id, userId: project.userId, isPrimary: teamId === input.primaryTeamId })))
         const t = await getTranslations()
         await tx.insert(projectEvents).values({ id: crypto.randomUUID(), projectId: project.id, userId: user.id, message: ids.length ? t('FeatureCopy.c_7cc606e0') : t('FeatureCopy.c_c8d00bc5') })
-        await (await import('@/lib/live/project-map')).projectMapChanged(tx, project.id)
         return (await accessibleProjects(user, tx, tenant.id)).find(item => item.id === project.id)!
       })
     })

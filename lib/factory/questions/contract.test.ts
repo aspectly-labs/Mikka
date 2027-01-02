@@ -13,7 +13,6 @@ import { RUN_QUESTION_KINDS } from "@mikka/protocol/run";
 import * as pure from "./schema";
 import { factoryDispatchSchema } from "../dispatch-schema";
 import { factoryDispatchSchema as serverDispatchSchema } from "../dispatch";
-import { decisionSourceLocatorSchema } from "../../project-map/contracts";
 
 const reference = () => ({
   questionId: randomUUID(),
@@ -125,7 +124,6 @@ test("human replies and their source arrive separately, even for long or metadat
       const metadata = JSON.parse(context[0].text);
       assert.equal(metadata.kind, "mikka_execution_answer_source");
       assert.deepEqual(metadata.source, { type: "answer", id: questionId, answerId });
-      assert.deepEqual(decisionSourceLocatorSchema.parse(metadata.source), metadata.source);
       assert.equal(metadata.answerSource, answerSource);
       assert.equal(metadata.authorKind, "human");
       assert.match(metadata.instruction, /record_decision/);

@@ -1,6 +1,6 @@
 import definition from '../../agents/default/agent.json'
 import { parseDefinition } from './definition'
-import { COMPUTER_TOOL_IDS, PLATFORM_TOOL_ADDED, type AgentToolId } from './registry'
+import { COMPUTER_TOOL_IDS, PLATFORM_TOOL_ADDED, RETIRED_AGENT_TOOL_IDS, type AgentToolId } from './registry'
 
 // The empty additive instructions preserve the existing AI SDK and native host prompts.
 export const DEFAULT_AGENT_DEFINITION = parseDefinition(definition)
@@ -28,16 +28,17 @@ export interface StoredToolSource {
  * created; a built-in tool that existed then and is missing was removed on purpose.
  * Later host filters (scheduled reads, rollout gates, native scope) still apply. */
 export function platformEffectiveTools(stored: StoredToolSource, builtinTools: readonly AgentToolId[]): AgentToolId[] {
+  const activeStored = stored.tools.filter(id => !(RETIRED_AGENT_TOOL_IDS as readonly string[]).includes(id))
   if (stored.source === 'builtin') {
-    return [...new Set([...builtinTools, ...stored.tools.filter(id => (COMPUTER_TOOL_IDS as readonly string[]).includes(id))])]
+    return [...new Set([...builtinTools, ...activeStored.filter(id => (COMPUTER_TOOL_IDS as readonly string[]).includes(id))])]
   }
   const created = stored.createdAt ? new Date(stored.createdAt).getTime() : Number.NaN
-  if (Number.isNaN(created)) return [...stored.tools]
+  if (Number.isNaN(created)) return [...activeStored]
   const added = builtinTools.filter(id => {
     // The Web Fetch rollout inherits an existing public web grant on older custom Bots.
-    if (id === 'web_fetch' && !stored.tools.includes('web_search')) return false
+    if (id === 'web_fetch' && !activeStored.includes('web_search')) return false
     const at = PLATFORM_TOOL_ADDED[id]
-    return !stored.tools.includes(id) && at !== undefined && Date.parse(at) > created
+    return !activeStored.includes(id) && at !== undefined && Date.parse(at) > created
   })
-  return [...new Set([...stored.tools, ...added])]
+  return [...new Set([...activeStored, ...added])]
 }

@@ -1858,7 +1858,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "668c59b8c4dcf6248d7fad6a047dea9859f15682ba41deff3ef69bd17dc382e8"
+      "sourceHash": "e701287ac9fce6d2794651a6fa5125d64840bd3ee4ace121b8dc0ee96b92bbe2"
     },
     {
       "path": "/mikka/api/me/invitations",
@@ -2313,15 +2313,6 @@
         "GET"
       ],
       "sourceHash": "d31ec9be9ba87fb6507dca5eed7c789dc02a7725aaabe7bc90095f0964c8a5dd"
-    },
-    {
-      "path": "/mikka/api/projects/[projectId]/decisions",
-      "template": "/api/projects/[projectId]/decisions",
-      "source": "app/api/projects/[projectId]/decisions/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "3181a0342c0bfeee7085b3ff9b344285c9a9660cd8d7699e5ad68575b61960ef"
     },
     {
       "path": "/mikka/api/rpc",
@@ -3901,7 +3892,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "e5c537e19c6195679a5e859c2d4ba9d08187f3e4364cbc9213116b0dbe85137b"
+      "sourceHash": "171a8fdf1c48eea80fba1239d1e505336b1325b280a6e6d781e5b58b8a3cdb53"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",

@@ -2,6 +2,34 @@ import { pgTable, uuid, text, varchar, jsonb, timestamp, index, uniqueIndex, typ
 import { sql } from 'drizzle-orm'
 import { issues, agentRuns, factoryTasks } from './schema.ts'
 
+type DecisionOption = {
+  id: string
+  title: string
+  disposition: 'selected' | 'rejected' | 'abandoned' | 'retained'
+  reason: string | null
+  derivedFrom: { decisionId: string; optionId: string } | null
+  stoppedAtSourceRef: string | null
+}
+
+type DecisionSourceLocator = {
+  type: 'issue' | 'run' | 'run_chunk' | 'run_message' | 'bot_message' | 'group_message' | 'question' | 'answer' | 'factory_task' | 'attempt' | 'candidate' | 'factory_event' | 'acceptance' | 'artifact_version' | 'pull_request' | 'commit'
+  id: string
+  runId?: string
+  issueId?: string
+  seq?: number
+  botId?: string | null
+  position?: number
+  conversationId?: string
+  sessionId?: string
+  taskId?: string
+  versionId?: string
+  revision?: number
+  answerId?: string
+  repositoryKey?: string
+  commitSha?: string
+  prNumber?: number
+}
+
 /** Immutable project decisions; AI conversation bodies remain in their original Mikka tables. */
 export const projectDecisions = pgTable('project_decisions', {
   id: uuid('id').primaryKey(),
@@ -13,7 +41,7 @@ export const projectDecisions = pgTable('project_decisions', {
   runId: uuid('runId').references(() => agentRuns.id, { onDelete: 'set null' }),
   kind: text('kind').$type<'choose' | 'redirect' | 'abandon' | 'merge' | 'confirm'>().notNull(),
   title: varchar('title', { length: 200 }).notNull(), summary: varchar('summary', { length: 500 }).notNull(), reason: text('reason').notNull(),
-  options: jsonb('options').$type<import('../project-map/contracts').DecisionOption[]>().notNull().default([]),
+  options: jsonb('options').$type<DecisionOption[]>().notNull().default([]),
   selectedOptionId: text('selectedOptionId'),
   contextOptionRef: jsonb('contextOptionRef').$type<{ decisionId: string; optionId: string } | null>(),
   predecessorDecisionIds: uuid('predecessorDecisionIds').array().notNull().default(sql`'{}'::uuid[]`),
@@ -43,7 +71,7 @@ export const projectDecisionSources = pgTable('project_decision_sources', {
   role: text('role').$type<'evidence' | 'branch_work' | 'stopped_at' | 'merges_from'>().notNull(),
   optionId: text('optionId'),
   sourceType: text('sourceType').notNull(), sourceId: text('sourceId').notNull(),
-  locator: jsonb('locator').$type<import('../project-map/contracts').DecisionSourceLocator>().notNull(),
+  locator: jsonb('locator').$type<DecisionSourceLocator>().notNull(),
   relation: text('relation').$type<'host_verified' | 'declared' | 'inferred'>().notNull(),
   normalizedKey: text('normalizedKey').notNull(),
   verifiedAt: timestamp('verifiedAt', { withTimezone: true }).notNull(),

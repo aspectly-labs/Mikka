@@ -25,7 +25,6 @@ import { withBasePath } from '@/lib/base-path'
 import { mcpResourceURL } from '@/lib/mcp/resource'
 import { issueRunToken, revokeRunTokens } from '@/lib/mcp/worker'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
-import { RUN_DECISION_CATALOGUE } from '@/lib/project-map/mcp-tool'
 import { ownerReferences, readFactoryInput } from '@/lib/factory/worker-input'
 import { recoveryNote } from '@/lib/run-retry'
 import { constrainedAssignmentPolicy, intersectRunPolicy } from '@/lib/run-assignment-policy'
@@ -194,7 +193,6 @@ async function provisionRunMcp({ request, caller, run, harness, servers, factory
         console.warn('[devices/claim] Optional app toolkits unavailable', { runId: run.id, ...safeErrorSummary(error) }); return []
       }) : []
     return { url: mcpResourceURL ?? new URL(withBasePath('/api/mcp'), request.url).toString(), token,
-      decisionCatalogue: RUN_DECISION_CATALOGUE,
       mailboxCatalogue: { version: 1 as const, transport: 'mikka-stateless-2025-06-18' as const, tools },
       ...(tools.length ? { mailbox: true as const } : {}), ...(apps.length ? { apps } : {}), ...(servers.length ? { servers } : {}) }
   } catch (error) {

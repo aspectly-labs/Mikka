@@ -333,3 +333,22 @@ it('does not expose mutable catalogue references or start business work during s
   expect(bridge.tools()[0].name).toBe('submit')
   expect(mikkaMcpToolCatalogue(profile)[0].name).toBe('submit')
 })
+
+it('advertises worker PR tools without record_decision across stdio and prewarmed SDK when decisionCatalogue is omitted', async () => {
+  const api = await httpServer((id, response) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+    jsonrpc: '2.0', id, result: { tools: [] },
+  })))
+  const f = fixture()
+  const config = { ...f.config, decisionUrl: api.url, decisionCatalogue: undefined, workerTools: true }
+  const profile = { ...f.profile, decisionCatalogue: undefined, workerTools: true }
+  const pipe = await stdio(config), { bridge, client } = await sdk(profile)
+  const sdkBeforeBind = (await client.listTools()).tools.map((tool: { name: string }) => tool.name)
+  expect(sdkBeforeBind).toContain('pr_status')
+  expect(sdkBeforeBind).toContain('watch_pr')
+  expect(sdkBeforeBind).toContain('stop_pr_watch')
+  expect(sdkBeforeBind).not.toContain('record_decision')
+  await bridge.bind(config, authority())
+  expect(api.calls).toEqual([])
+  const stdioListed = (await pipe.request('tools/list')).result!.tools!.map((tool: { name: string }) => tool.name)
+  expect(stdioListed).toEqual(sdkBeforeBind)
+})
