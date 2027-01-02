@@ -100,13 +100,32 @@ async function mapResolutionFailure(error: unknown): Promise<ResolvedRepositorie
   throw error
 }
 
+async function resolveEnvironmentRepositories(
+  actor: { userId: string; workspaceId: string },
+  environmentId: string,
+  repositoryKeys?: string[],
+  repositoryKey?: string,
+): Promise<ResolvedRepositories> {
+  try {
+    const resolved = await withProjectResourceLease(actor.userId, actor.workspaceId, () =>
+      readThreadRepositories(actor.userId, actor.workspaceId, environmentId, repositoryKeys, repositoryKey))
+    return { repositories: resolved?.repositories ?? [] }
+  } catch (error) {
+    return mapResolutionFailure(error)
+  }
+}
+
 async function resolveSearchRepositories(
   actor: { userId: string; workspaceId: string },
   input: RepoFileSearchInput,
 ): Promise<ResolvedRepositories> {
   if ('threadId' in input) {
     const scope = await readThreadScope(pool, { ownerId: actor.userId, workspaceId: actor.workspaceId }, input.threadId)
-    if (!scope || scope.kind !== 'work') throw new RepoFileMentionError('RESOURCE_NOT_FOUND')
+    if (!scope) throw new RepoFileMentionError('RESOURCE_NOT_FOUND')
+    if (scope.kind === 'bot_home') {
+      return scope.environmentId ? resolveEnvironmentRepositories(actor, scope.environmentId) : { repositories: [] }
+    }
+    if (scope.kind !== 'work') throw new RepoFileMentionError('RESOURCE_NOT_FOUND')
     const bindings = await readLatestThreadRepositoryBindings(pool, scope)
     const repositories = bindings.length
       ? bindings
@@ -121,13 +140,7 @@ async function resolveSearchRepositories(
     }
   }
   if (input.environmentId) {
-    try {
-      const resolved = await withProjectResourceLease(actor.userId, actor.workspaceId, () =>
-        readThreadRepositories(actor.userId, actor.workspaceId, input.environmentId!, input.repositoryKeys, input.repositoryKey))
-      return { repositories: resolved?.repositories ?? [] }
-    } catch (error) {
-      return mapResolutionFailure(error)
-    }
+    return resolveEnvironmentRepositories(actor, input.environmentId, input.repositoryKeys, input.repositoryKey)
   }
   const keys = input.repositoryKeys ?? (input.repositoryKey ? [input.repositoryKey] : [])
   if (!keys.length) return { repositories: [] }

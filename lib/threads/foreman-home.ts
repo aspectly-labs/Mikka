@@ -196,7 +196,7 @@ export async function settleHostedBotTurn(
 
 /** Bot and New Thread share admission. The Bot additionally owns its Home
  * transcript and the personal event that the rest of the UI observes. */
-export async function admitDeviceHome(client: PoolClient, scope: Home, requestId: string, message: string, expectedQuestionId?: string | null) {
+export async function admitDeviceHome(client: PoolClient, scope: Home, requestId: string, message: string, expectedQuestionId?: string | null, filesValidated = false) {
   const { ownerId, botId, workspaceId } = scope
   await lockBotChat(client, scope)
   const tx = drizzle(client)
@@ -205,8 +205,9 @@ export async function admitDeviceHome(client: PoolClient, scope: Home, requestId
   const active = await client.query(`SELECT 1 FROM factory_thread_turns
     WHERE thread_id=$1 AND owner_id=$2 AND workspace_id=$3 AND outcome IS NULL`, [home.id, ownerId, workspaceId])
   if (active.rowCount) throw new ActionFailureError('threadCannotContinue')
-  const recorded = await recordPersonalSubmission(tx, ownerId, message, { botId, submissionId: requestId, expectedQuestionId },
-    async () => { throw new ActionFailureError('messageRequired') })
+  const recorded = await recordPersonalSubmission(tx, ownerId, message, {
+    botId, submissionId: requestId, expectedQuestionId, ...(filesValidated ? { filesValidated: true as const } : {}),
+  }, async () => { throw new ActionFailureError('messageRequired') })
   if (recorded.duplicate) throw new ActionFailureError('submissionConflict')
   const { eventId } = recorded
   const { attemptId } = await admitForemanTurn(client, { ...scope, threadId: home.id, expectedQuestionId }, eventId)

@@ -58,8 +58,7 @@ function request(owner: Owner, data: { expectedOwnerId: string; expectedWorkspac
   if (data.expectedOwnerId !== owner.ownerId) throw new ActionFailureError('authRequired')
   if (data.expectedWorkspaceId.toLowerCase() !== owner.workspaceId) throw new ActionFailureError('workspaceAccessDenied')
   const attachmentDraftId = data.attachmentDraftId?.toLowerCase()
-  if (data.source !== 'queue' && (Boolean(splitChatFiles(message).files.length) !== Boolean(attachmentDraftId) ||
-      (attachmentDraftId && data.surface))) throw new ActionFailureError('messageRequired')
+  if (data.source !== 'queue' && Boolean(splitChatFiles(message).files.length) !== Boolean(attachmentDraftId)) throw new ActionFailureError('messageRequired')
   return { owner, message, attachmentDraftId, requestId: data.requestId.toLowerCase(), hash: createHash('sha256').update(JSON.stringify(data)).digest('hex') }
 }
 
@@ -144,7 +143,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       throw new ActionFailureError('botEnvironmentUnavailable')
     let checkoutDeviceId: string | null = null
     let resolvedRepositories = false
-    if (!target.threadId && !target.surface && !settings.automation) {
+    if (!target.threadId && !settings.automation) {
       const scope = await readThreadRepositories(ownerId, workspaceId, bot.environmentId, target.repositoryKeys, settings.repositoryKey,
         Boolean(settings.delivery || settings.needsSpec))
       if (scope) {
@@ -152,7 +151,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
         resolvedRepositories = true
       }
     }
-    if (!target.threadId && !target.surface && settings.referencedFiles?.length) {
+    if (!target.threadId && settings.referencedFiles?.length) {
       const { assertReferencedFilesAdmitted } = await import('./repo-file-mentions')
       await assertReferencedFilesAdmitted(ownerId, workspaceId, settings.referencedFiles, pinnedThreadRepositories(settings), {
         checkGitHubAccess: !resolvedRepositories,
@@ -181,7 +180,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
     }
     const binding = { ownerId, workspaceId, botId: target.botId, environmentId: bot.environmentId }
     const home = target.surface
-      ? await admitDeviceHome(client,binding,req.requestId,req.message,target.expectedQuestionId) : null
+      ? await admitDeviceHome(client,binding,req.requestId,req.message,target.expectedQuestionId,Boolean(req.attachmentDraftId)) : null
     const threadId = home?.threadId ?? target.threadId ?? (await createThread(drizzle(client), {
       ...binding, title: threadTitle(req.message),
     })).id

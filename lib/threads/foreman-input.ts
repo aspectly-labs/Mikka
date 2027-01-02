@@ -73,7 +73,7 @@ export const factoryThreadStart = z.strictObject({
   message: z.string().trim().min(1).max(10_000),
   repositoryKeys: z.array(projectRepositoryKey).min(1).max(100).refine(keys => new Set(keys).size === keys.length).optional(),
   ...foremanSettings.omit({repositories:true,workerModel:true,reference:true,branchContext:true,automation:true,machine:true,model:true}).shape,
-}).refine(input => input.surface ? (!input.delivery && !input.needsSpec && !input.repositoryKey && !input.repositoryKeys && !input.referencedFiles) : input.expectedQuestionId === undefined)
+}).refine(input => input.surface ? (!input.delivery && !input.needsSpec) : input.expectedQuestionId === undefined)
   .refine(input => !input.repositoryKeys || !input.repositoryKey || input.repositoryKeys.includes(input.repositoryKey))
   .refine(input => !(input.delivery || input.needsSpec) || Boolean(input.repositoryKey && input.environmentId))
   .refine(input => input.delivery !== 'report' || !input.needsSpec)

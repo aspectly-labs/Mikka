@@ -472,23 +472,78 @@ test('POST /api/threads/[runId]/branch inherits context, enforces auth/idempoten
     await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [source.id])
     assert.equal((await postBranch(source.id, validBody)).status, 404)
 
-    // bot_home thread (kind !== 'work') -> 409 RESOURCE_CONFLICT
+    // bot_home thread supports Branch from here -> creates a brand-new linked work thread inheriting masked context up to the anchor without mutating bot_home!
     const home = await createThread(drizzle(pool), {
       workspaceId, ownerId: owner.id, botId, environmentId, kind: 'bot_home', title: 'Bot home',
     })
-    const homeTurn = await seedTurn({
+    const homeTurn1 = await seedTurn({
       threadId: home.id,
-      message: 'Home hello',
-      response: 'Home reply',
+      message: `Home question with ${workspaceSecret}`,
+      response: 'Home reply before branch',
       outcome: 'answer',
       createdAt: at(35),
       finishedAt: at(36),
     })
-    const homeRes = await postBranch(home.id, {
-      anchor: { kind: 'foreman_turn', attemptId: homeTurn },
-      message: 'Cannot branch home',
+    await seedTurn({
+      threadId: home.id,
+      message: 'Home turn 2 after anchor',
+      response: 'Later home reply excluded',
+      outcome: 'answer',
+      createdAt: at(37),
+      finishedAt: at(38),
     })
-    assert.equal(homeRes.status, 409)
+    const homeBranchKey = `branch-home-${randomUUID()}`
+    const homeRes = await postBranch(home.id, {
+      anchor: { kind: 'foreman_turn', attemptId: homeTurn1 },
+      message: 'Explore this from Bot reply',
+    }, { idempotencyKey: homeBranchKey })
+    const homeBranch = await homeRes.json()
+    assert.equal(homeRes.status, 201, JSON.stringify(homeBranch))
+    assert.equal(homeBranch.duplicate, false)
+    assert.equal(homeBranch.sourceThreadId, home.id)
+    assert.equal(homeBranch.inheritedEntries, 2)
+    assert.notEqual(homeBranch.threadId, home.id)
+
+    const { rows: [branchedThread] } = await pool.query<{ kind: string; bot_id: string; environment_id: string }>(
+      'SELECT kind, bot_id, environment_id FROM threads WHERE id=$1',
+      [homeBranch.threadId],
+    )
+    assert.deepEqual(branchedThread, { kind: 'work', bot_id: botId, environment_id: environmentId })
+    // bot_home itself must remain completely unmutated (still kind='bot_home' with exactly 2 seeded turns).
+    const { rows: [homeState] } = await pool.query<{ kind: string; turns: number }>(
+      `SELECT t.kind, (SELECT count(*)::int FROM factory_thread_turns f WHERE f.thread_id=t.id) AS turns FROM threads t WHERE t.id=$1`,
+      [home.id],
+    )
+    assert.deepEqual(homeState, { kind: 'bot_home', turns: 2 })
+    const [homeBranchedTurn] = await drizzle(pool).select().from(factoryThreadTurns).where(eq(factoryThreadTurns.threadId, homeBranch.threadId))
+    assert.ok(homeBranchedTurn)
+    const homeSettings = homeBranchedTurn.settings as Record<string, any>
+    assert.equal(homeSettings.branchContext.sourceThreadId, home.id)
+    assert.deepEqual(homeSettings.branchContext.anchor, { kind: 'foreman_turn', attemptId: homeTurn1 })
+    assert.ok(homeSettings.branchContext.transcript.includes('Home reply before branch'))
+    assert.ok(!homeSettings.branchContext.transcript.includes(workspaceSecret), 'bot_home branch must mask workspace secrets')
+    assert.ok(!homeSettings.branchContext.transcript.includes('Home turn 2 after anchor'), 'entries after bot_home anchor must be excluded')
+    assert.equal(homeSettings.repositoryKey, repoA)
+    // Idempotent replay on bot_home branch.
+    const homeReplayRes = await postBranch(home.id, {
+      anchor: { kind: 'foreman_turn', attemptId: homeTurn1 },
+      message: 'Explore this from Bot reply',
+    }, { idempotencyKey: homeBranchKey })
+    const homeReplay = await homeReplayRes.json()
+    assert.equal(homeReplayRes.status, 201)
+    assert.equal(homeReplay.threadId, homeBranch.threadId)
+    assert.equal(homeReplay.duplicate, true)
+    // Finish the device Foreman turn for homeBranch so it does not linger in the queue.
+    await relayForeman(deviceActor, {
+      action: 'finish',
+      attemptId: homeBranchedTurn.attemptId,
+      result: { kind: 'answer', text: 'Branched from Bot reply.' },
+    })
+    // Foreign user / foreign workspace / archived bot_home MUST fail closed with 404.
+    assert.equal((await postBranch(home.id, { anchor: { kind: 'foreman_turn', attemptId: homeTurn1 }, message: 'Foreign' }, { token: outsiderSession!.token })).status, 404)
+    assert.equal((await postBranch(home.id, { anchor: { kind: 'foreman_turn', attemptId: homeTurn1 }, message: 'Wrong ws' }, { workspace: otherWorkspace.id })).status, 404)
+    await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [home.id])
+    assert.equal((await postBranch(home.id, { anchor: { kind: 'foreman_turn', attemptId: homeTurn1 }, message: 'Archived' })).status, 404)
   })
 
   await t.test('4. Branched thread allows hosted Foreman execution (delivering RunInputBlock evidence to Worker) and clears branchContext on turn 2+', async () => {
