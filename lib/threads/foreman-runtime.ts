@@ -176,9 +176,10 @@ async function persistSettledForemanOutput(
   kind: string,
   result: ThreadForemanResult,
 ) {
-  // Always clear ephemeral streaming deltas on settlement so the settled reply is never duplicated.
+  // Always clear ephemeral streaming deltas on settlement so the settled reply is never duplicated
+  // and any streamed cards on a turn settling as execution/failed/cancelled never persist.
   const settledCards = (kind === 'answer' || kind === 'question') && 'cards' in result
-    ? extractValidForemanCards(maskDeep(result.cards, credentialMasker))
+    ? extractValidForemanCards(maskDeep(result.cards, credentialMasker), kind)
     : []
   if (settledCards.length) {
     await assertCredentialSafeChat(input.ownerId, settledCards, drizzle(client))

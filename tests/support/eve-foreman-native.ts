@@ -14,7 +14,7 @@ export async function prepareForemanFixture(root: string, fixture: string) {
   await mkdir(join(fixture, 'lib/secrets'), { recursive: true })
   for (const file of ['apps/eve/agent/channels/thread-foreman.ts', 'lib/factory/core-blueprint.json',
     'lib/genui/mcp-app.ts', 'lib/genui/schema.ts', 'lib/secrets/mask.ts',
-    ...['contract', 'session', 'channel', 'model', 'stream-parser', 'host', 'device'].map(name => 'lib/eve/foreman/' + name + '.ts')])
+    ...['cards', 'contract', 'session', 'channel', 'model', 'stream-parser', 'host', 'device'].map(name => 'lib/eve/foreman/' + name + '.ts')])
     await writeFile(join(fixture, file), await readFile(join(root, file)))
   await mkdir(join(fixture, 'lib/threads'), { recursive: true })
   await writeFile(join(fixture, 'lib/threads/foreman-home.ts'), `export function waitForBotAnswer(){throw Error('Public Bot interaction forbidden')}`)

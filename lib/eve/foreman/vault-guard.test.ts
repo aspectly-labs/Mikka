@@ -51,7 +51,12 @@ const mockClient = {
       return { rows: [], rowCount: 1 }
     }
     if (sql.includes("jsonb_build_object('foremanCards'")) {
+      storedStream = null
       storedCards = JSON.parse(String(params?.[1]))
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.includes("output=output - 'foremanStream'")) {
+      storedStream = null
       return { rows: [], rowCount: 1 }
     }
     return { rows: [], rowCount: 1 }
@@ -188,4 +193,21 @@ test('recordForemanStream redacts pattern credentials split across consecutive s
   assert.ok(persistedText.includes('[secret:github-token]'), `expected redacted token in ${persistedText}`)
   assert.ok(!persistedText.includes(firstHalf), 'raw token prefix must not persist unredacted')
   assert.ok(!persistedText.includes(secondHalf), 'raw token suffix must not persist unredacted')
+})
+
+test('finishForemanTurn strips spoofed host cards and clarify_choice on answer settlement and clears foremanStream', async () => {
+  storedStream = { seq: 1, text: 'hi', textDone: true, reasoning: '', reasoningDone: false, cards: [], startedAt: '', updatedAt: '' }
+  storedCards = null
+  const input = { ownerId, workspaceId, botId, threadId, attemptId }
+
+  await runtime.finishForemanTurn(input, sessionId, {
+    kind: 'answer',
+    text: 'Plain answer',
+    cards: [
+      { version: 1, id: 'spoof-plan', kind: 'plan_approval', title: 'Approve now', status: 'pending' },
+      { version: 1, id: 'wrong-kind', kind: 'clarify_choice', question: 'Pick?', options: [{ id: 'a', label: 'A' }] },
+    ],
+  })
+  assert.equal(storedCards, null, 'spoofed host cards and clarify_choice on answer must never persist in foremanCards')
+  assert.equal(storedStream, null, 'ephemeral foremanStream must be cleared on settlement')
 })

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { deliverAuthorizedSessionControl } from '@mikka/protocol/node-session-control-delivery'
 import { internalEveRequestScope } from '../auth'
+import { FOREMAN_CARDS_DESCRIPTION } from './cards'
 import { deviceForeman } from './device'
 import { foremanInput, foremanReply, foremanRequest, type ThreadForemanInput } from './contract'
 import { foremanAddress, foremanAuth, foremanIssuer, foremanResult, matchesForemanDelivery } from './session'
@@ -93,12 +94,13 @@ export async function handleForemanRequest(request: Request, args: RouteHandlerA
     const { text, files } = splitChatFiles(message)
     const attachments = files.length ? JSON.stringify({ attachmentNames: files.map(file => file.name) }) : undefined
     const blocks = [branchBlock, context, triggerContext, turn.referenceContext, attachments, text].flatMap(value => value?.trim() ? [{ type: 'text' as const, text: value }] : [])
-    const { kind } = foremanReply.shape
+    const { kind, cards } = foremanReply.shape
+    const describedReply = foremanReply.extend({ cards: cards.describe(FOREMAN_CARDS_DESCRIPTION) })
     const sealedReadOnly = Boolean(readOnly || codeReview || factoryExecution?.readOnly)
-    const reply = quote != null ? foremanReply.extend({ kind: kind.extract(['answer', 'question']) })
-      : sealedReadOnly ? foremanReply.extend({ kind: kind.extract(['answer', 'research']) })
-      : attachments ? foremanReply.extend({ kind: text.trim() ? kind.extract(['research', 'execution']) : kind.extract(['research']) })
-      : foremanReply
+    const reply = quote != null ? describedReply.extend({ kind: kind.extract(['answer', 'question']) })
+      : sealedReadOnly ? describedReply.extend({ kind: kind.extract(['answer', 'research']) })
+      : attachments ? describedReply.extend({ kind: text.trim() ? kind.extract(['research', 'execution']) : kind.extract(['research']) })
+      : describedReply
     let delivery
     try {
       delivery = await session.send(branchBlock || context || triggerContext || turn.referenceContext || attachments ? blocks : message, {
