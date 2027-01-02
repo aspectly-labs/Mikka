@@ -174,7 +174,7 @@ test('local device and MCP grants remain pinned through retries and credential c
     're-sharing the same MCP server creates different authority even when the device is unchanged')
   const legacyParent = structuredClone(parent)
   Object.assign(legacyParent.personalPlugins!.mcpAuthority!, { environmentId: randomUUID() })
-  assert.deepEqual(freezeWorkerDefinition({ ...input, parent: legacyParent, pinnedDeviceId }).customMcp, original.customMcp)
+  assert.throws(() => freezeWorkerDefinition({ ...input, parent: legacyParent, pinnedDeviceId }), /Unrecognized key/i)
   delete legacyParent.personalPlugins
   assert.equal(freezeWorkerDefinition({ ...input, parent: legacyParent, pinnedDeviceId }).customMcp, undefined)
   for (const continuation of [retryWorkerDefinition(original, 'Retry')!, quotaWorkerDefinition(original, 'Continue', { keyId: randomUUID(), model: 'fixture-model' })]) {

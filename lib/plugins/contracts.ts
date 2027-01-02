@@ -71,9 +71,7 @@ const mcpServerGrantSchema = z.object({
 }).strict().refine(grant => (grant.source === 'workspace') === (grant.mode !== undefined) && (grant.source !== 'workspace' || grant.grantId === null))
 export const mcpAuthoritySchema = z.object({
   requester: z.string().min(1), workspaceId: z.uuid().nullable(), servers: z.array(mcpServerGrantSchema).max(64),
-  // Stored snapshots recorded the Bot's environment even for unrestricted connections.
-  environmentId: z.uuid().nullable().optional(),
-}).strict().transform(({ requester, workspaceId, servers }) => ({ requester, workspaceId, servers }))
+}).strict()
 export type McpServerGrant = z.infer<typeof mcpServerGrantSchema>
 export type McpAuthority = z.infer<typeof mcpAuthoritySchema>
 /** Capy's server key (tool names are `key__tool`): a private server and a workspace
@@ -105,7 +103,6 @@ export const updateWorkspaceMcpSchema = z.object({
   .refine(value => Object.keys(value).some(key => key !== 'expectedRevision'))
 type WorkspaceMcpConnectionMode = 'shared' | 'member'
 export type WorkspaceMcpServerView = {
-  environmentId: null;
   id: string; workspaceId: string; serverKey: string; name: string; url: string; transport: 'http' | 'sse';
   connectionMode: WorkspaceMcpConnectionMode; authKind: 'none' | 'header' | 'oauth';
   enabled: boolean; revision: number; createdBy: string | null; createdAt: string; updatedAt: string;

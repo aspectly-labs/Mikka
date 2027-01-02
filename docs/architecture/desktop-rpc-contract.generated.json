@@ -9,7 +9,7 @@
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
   "frozenActionCount": 68,
-  "schemaDigest": "94970e1a559ff6794fe6c9aa1739d0f9343d175603982bf584e7bda4c9a49332",
+  "schemaDigest": "7dfc9d595d0c8c8d0db25dddedffb6b6fb148bc4be335903f59f14793046656e",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -329,7 +329,7 @@
       }
     },
     "agents.getThreadChanges": {
-      "schemaDigest": "cabb94c6add121e47e2c0bb2f9f7b8f992bcd1cb475a3cf276a9aba6d251cfde",
+      "schemaDigest": "d768dd338c1f7ad9001148a7746da5ace75b49aa8542630974497dddbf493a96",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -538,7 +538,7 @@
                               "type": "string",
                               "x-mikka-producer-refinements": [
                                 {
-                                  "digest": "68a8eba3f7da12a95f78e5b72d50942e516e94f27d51aa888434d60b0509fb96"
+                                  "digest": "86e6985861920e1b6a2df9a666005a335e20ee6bee9359e22af6b0ef63dbaccc"
                                 }
                               ]
                             }
@@ -717,7 +717,7 @@
                               "type": "string",
                               "x-mikka-producer-refinements": [
                                 {
-                                  "digest": "68a8eba3f7da12a95f78e5b72d50942e516e94f27d51aa888434d60b0509fb96"
+                                  "digest": "86e6985861920e1b6a2df9a666005a335e20ee6bee9359e22af6b0ef63dbaccc"
                                 }
                               ]
                             }
@@ -1966,7 +1966,7 @@
       }
     },
     "agents.getThreadTurnChanges": {
-      "schemaDigest": "cabb94c6add121e47e2c0bb2f9f7b8f992bcd1cb475a3cf276a9aba6d251cfde",
+      "schemaDigest": "d768dd338c1f7ad9001148a7746da5ace75b49aa8542630974497dddbf493a96",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -2175,7 +2175,7 @@
                               "type": "string",
                               "x-mikka-producer-refinements": [
                                 {
-                                  "digest": "68a8eba3f7da12a95f78e5b72d50942e516e94f27d51aa888434d60b0509fb96"
+                                  "digest": "86e6985861920e1b6a2df9a666005a335e20ee6bee9359e22af6b0ef63dbaccc"
                                 }
                               ]
                             }
@@ -2354,7 +2354,7 @@
                               "type": "string",
                               "x-mikka-producer-refinements": [
                                 {
-                                  "digest": "68a8eba3f7da12a95f78e5b72d50942e516e94f27d51aa888434d60b0509fb96"
+                                  "digest": "86e6985861920e1b6a2df9a666005a335e20ee6bee9359e22af6b0ef63dbaccc"
                                 }
                               ]
                             }
