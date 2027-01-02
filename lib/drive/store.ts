@@ -12,7 +12,7 @@ import {
   type DriveWrite,
 } from './contract'
 import { createUlidFactory } from './ulid'
-import { rollbackQuietly } from '@/lib/primitives/cleanup'
+import { rollbackQuietly } from '../primitives/cleanup'
 
 /**
  * Drive's write path: a compare-and-swap on the tree digest (ALE-33).

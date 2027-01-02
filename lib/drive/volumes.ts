@@ -9,7 +9,7 @@ import {
 } from './contract'
 import { createUlidFactory } from './ulid'
 import type { DriveVolumeLocation } from './location'
-import { rollbackQuietly } from '@/lib/primitives/cleanup'
+import { rollbackQuietly } from '../primitives/cleanup'
 
 /**
  * Creating and reading a volume: the container the CAS writes into.
