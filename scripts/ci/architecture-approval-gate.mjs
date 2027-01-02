@@ -270,27 +270,6 @@ function validateDesktopFrozenActions(beforeVal, afterVal, violations) {
   }
 }
 
-function validateAntiBloatSummary(beforeVal, afterVal, violations) {
-  if (!isPlainObject(beforeVal) || !isPlainObject(afterVal)) {
-    violations.push('summary must remain a plain object')
-    return
-  }
-  const allowedGrowthKeys = new Set(['filesScanned', 'totalProductionLines'])
-  for (const [key, afterChild] of Object.entries(afterVal)) {
-    if (!Object.prototype.hasOwnProperty.call(beforeVal, key)) {
-      violations.push(`summary.${key} added new key`)
-      continue
-    }
-    if (typeof beforeVal[key] !== 'number' || typeof afterChild !== 'number') {
-      violations.push(`summary.${key} must remain a number`)
-      continue
-    }
-    if (!allowedGrowthKeys.has(key) && afterChild > beforeVal[key]) {
-      violations.push(`summary.${key} increased from ${beforeVal[key]} to ${afterChild}`)
-    }
-  }
-}
-
 function compareShrinkOnly(filePath, beforeVal, afterVal, pointer, violations) {
   const label = pointer || '<root>'
   if (typeof beforeVal === 'number' && typeof afterVal === 'number') {
@@ -333,10 +312,6 @@ function compareShrinkOnly(filePath, beforeVal, afterVal, pointer, violations) {
       }
       if (filePath === 'scripts/desktop-output-schema-baseline.json' && pointer === '' && key === 'frozenActions') {
         validateDesktopFrozenActions(beforeVal[key], afterChild, violations)
-        continue
-      }
-      if (filePath === 'scripts/anti-bloat-baseline.json' && pointer === '' && key === 'summary') {
-        validateAntiBloatSummary(beforeVal[key], afterChild, violations)
         continue
       }
       compareShrinkOnly(filePath, beforeVal[key], afterChild, childPointer, violations)

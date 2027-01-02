@@ -33,13 +33,12 @@ jobs:
       - name: Tighten shared baselines (shrink-only)
         run: |
           set -euo pipefail
-          node scripts/anti-bloat-policy.mjs --write-baseline
           node scripts/check-knip.mjs --write-baseline
 
       - name: Verify strict shrink-only safety against origin/main
         run: |
           set -euo pipefail
-          node scripts/anti-bloat-policy.mjs --strict-ratchet --base origin/main
+          node scripts/anti-bloat-policy.mjs --base origin/main
           node scripts/check-knip.mjs --strict-ratchet --base origin/main
           node scripts/check-copy.mjs
 
@@ -48,7 +47,6 @@ jobs:
         run: |
           set -euo pipefail
           BASELINE_FILES=(
-            scripts/anti-bloat-baseline.json
             scripts/knip-production-baseline.json
           )
           if git diff --quiet -- "${BASELINE_FILES[@]}"; then
@@ -71,7 +69,6 @@ jobs:
             exit 1
           fi
           BASELINE_FILES=(
-            scripts/anti-bloat-baseline.json
             scripts/knip-production-baseline.json
           )
           DIFF_STAT=$(git diff --stat -- "${BASELINE_FILES[@]}")

@@ -10,6 +10,7 @@ on:
     paths:
       - 'drizzle/**'
       - 'lib/db/schema.ts'
+      - 'lib/db/schema/**'
       - 'scripts/schema-drift-*'
       - 'docs/schema-drift/**'
       - '.github/workflows/schema-drift-report.yml'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'drizzle/**'
       - 'lib/db/schema.ts'
+      - 'lib/db/schema/**'
       - 'scripts/schema-drift-*'
       - 'docs/schema-drift/**'
       - '.github/workflows/schema-drift-report.yml'
