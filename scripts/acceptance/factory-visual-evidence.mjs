@@ -9,6 +9,7 @@
  * program never emits an HTTP body, cookie, prompt, tool output or raw error.
  * Outputs are closed projections plus the fixture's actual downloaded media.
  */
+import { createFixtureBot } from './fixture-bot.mjs'
 import { cloudReviewer, matchesRunProfile, matchesWorker, subscriptionRouting, workerPath } from './workers.mjs'
 import { assertRunEvidence, ownSubscription } from './model-order-cases.mjs'
 import { ownedThreadId } from './rpc-actions.mjs'
@@ -835,7 +836,8 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     check(UUID.test(worker?.id ?? '') && worker.version === 1 && DIGEST.test(worker.digest ?? '')
       && worker.name === fixtureData.marker && matchesWorker(worker, routing), 'profile')
     profile = worker
-    const bot = await lease.write(() => client.rpc('bots.createBot', [{ name: fixtureData.marker, color: 'gris', shape: 'cercle', model: null, repository: fixtureData.repository }]))
+    const bot = await lease.write(() => createFixtureBot(client.rpc, scope.workspaceId, { name: fixtureData.marker, color: 'gris', shape: 'cercle', model: null },
+      id => { result.environmentId = id }, fixtureData.repository ? [`v2/github.com/${fixtureData.repository.toLowerCase()}`] : []))
     check(UUID.test(bot?.id ?? ''), 'bot'); botId = bot.id; scope.botId = botId
     const observedBot = await client.json(`/api/bots/${botId}`)
     check(observedBot.id === botId && observedBot.name === fixtureData.marker, 'bot')

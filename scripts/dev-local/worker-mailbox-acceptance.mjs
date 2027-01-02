@@ -1,5 +1,5 @@
 import { setupLocalAccount } from './setup.mjs'
-import { accountRpc } from '../acceptance/rpc-actions.mjs'
+import { accountRpc, createAccountBot } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
 // Real HTTP/model/daemon acceptance. The database is evidence only: every
 // dispatch, capability grant and envelope goes through authenticated APIs.
@@ -38,7 +38,7 @@ export async function verifyWorkerMailbox({ runtime, accounts, pool, progress = 
       await delay(250, undefined, { signal })
     }
   }
-  const bot = await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Worker mail sender ${marker.slice(-8)}`, color: 'bleu', shape: 'cercle' }], signal)
+  const bot = await createAccountBot(accounts.owner, { name: `Worker mail sender ${marker.slice(-8)}`, color: 'bleu', shape: 'cercle' }, signal)
   const current = await json(`/api/bots/${bot.id}/definition`)
   const saved = await json(`/api/bots/${bot.id}/definition`, { action: 'save', expectedVersion: current.version, requestId: randomUUID(),
     definition: { ...current.definition, tools,

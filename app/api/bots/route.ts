@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto'
 import type { z } from 'zod'
 import { createBotSchema } from '@mikka/protocol/computer'
 import { ActionFailureError } from '@/lib/action-error'
+import { deriveScopedBotRequestUuid } from '@/lib/bot-idempotency'
 import { ComputerError, ComputerStore } from '@/lib/computer/store'
 import { pool } from '@/lib/db'
 import { defineRoute, routeError, routeJson } from '@/lib/primitives/define-route'
@@ -17,18 +17,6 @@ let cachedStore: ComputerStore | undefined
 function getStore(): ComputerStore {
   cachedStore ??= new ComputerStore(pool)
   return cachedStore
-}
-
-/** Deterministic RFC 4122 UUID scoped to (userId, workspaceId, idempotencyKey) for durable Postgres ON CONFLICT idempotency. */
-function deriveScopedRequestUuid(userId: string, workspaceId: string, key: string): string {
-  const bytes = createHash('sha256')
-    .update(`mikka:bot-create:v1\0${userId}\0${workspaceId.toLowerCase()}\0${key}`, 'utf8')
-    .digest()
-    .subarray(0, 16)
-  bytes[6] = (bytes[6] & 0x0f) | 0x50
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = bytes.toString('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
 function invalidQueryParam(request: Request) {
@@ -51,7 +39,6 @@ const VALIDATION_ACTION_CODES = new Set([
   'validationNameRequired',
   'validationGeneric',
   'botEnvironmentUnavailable',
-  'botDefaultRepositoryUnavailable',
 ])
 
 function handleStoreError(error: unknown, requestId: string): Response {
@@ -112,14 +99,11 @@ export const POST = defineRoute<'session', 'member', Record<string, string>, unk
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param })
     }
     const actor = { userId: user.id, workspaceId: workspace.id }
-    const derivedId = idempotencyKey ? deriveScopedRequestUuid(user.id, workspace.id, idempotencyKey) : undefined
+    const derivedId = idempotencyKey ? deriveScopedBotRequestUuid(user.id, workspace.id, idempotencyKey) : undefined
     try {
-      const created = derivedId === undefined && body.visibility === undefined
-        ? await getStore().createBot(actor, body.name)
-        : await getStore().createBot(actor, body.name, {
-            ...(derivedId !== undefined ? { id: derivedId } : {}),
-            ...(body.visibility !== undefined ? { visibility: body.visibility } : {}),
-          })
+      const created = await getStore().createBot(actor, body.name, {
+        environmentId: body.environmentId, id: derivedId, visibility: body.visibility,
+      })
       return routeJson(created, 201)
     } catch (error) {
       return handleStoreError(error, requestId)
