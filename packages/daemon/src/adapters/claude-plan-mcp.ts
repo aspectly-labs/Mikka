@@ -80,7 +80,7 @@ export class ClaudePlanMcpGuard {
   }
 
   private startFetch(): Promise<void> {
-    if (this.inFlight) return this.inFlight
+    if (this.inFlight !== undefined) return this.inFlight
     const timeoutMs = this.options.timeoutMs ?? STATUS_TIMEOUT_MS
     let timer: NodeJS.Timeout | undefined
     const disposeWaiter = waitForAbort(this.disposeAbort.signal)
