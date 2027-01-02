@@ -428,8 +428,6 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
   async function decisionTools() {
     if (!decisionMcpAvailable) return []
     if (preparedDecisionCatalogue !== undefined) {
-      // Malformed supplied metadata never triggers a second remote lookup. Old
-      // servers omit the field and retain their original tools/list path below.
       try {
         if (!decisionToolPromise) {
           const tool = readPreparedDecisionCatalogue(preparedDecisionCatalogue)
@@ -439,7 +437,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         return await decisionToolPromise
       } catch { return [] }
     }
-    // Use the server's canonical schema rather than a separately maintained copy.
+    if (config.preparedOnly) return []
     decisionToolPromise ??= decisionRpc('decision_catalogue', 'tools/list', {}).then(result =>
       Array.isArray(result.tools) ? result.tools.filter(tool => tool.name === 'record_decision' && tool.inputSchema?.type === 'object') : [])
     try { return await decisionToolPromise } catch { decisionToolPromise = undefined; return [] }
@@ -860,7 +858,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         return reply(id, { tools: toolCatalogue({
           repositorySelection: repositoryRoot, profileSkills: profileSkillsDir, nativeInput,
           captures: capturesDir, artifactInspection: artifactRoot,
-        }, await decisionTools(), decisionMcpAvailable && preparedDecisionCatalogue !== undefined) })
+        }, await decisionTools(), decisionMcpAvailable) })
       case "tools/call": {
         if (decisionMcpAvailable && params?.name === 'record_decision') return reply(id, await recordDecision(params.arguments ?? {}))
         if (decisionMcpAvailable && params?.name === PR_STATUS_TOOL.name) {
@@ -965,5 +963,5 @@ function toolCatalogue(profile, decisions, includeWorkerTools) {
 export function mikkaMcpToolCatalogue(profile = {}) {
   const { decisionCatalogue } = profile
   const prepared = decisionCatalogue !== undefined
-  return toolCatalogue(profile, prepared ? [readPreparedDecisionCatalogue(decisionCatalogue)] : [], prepared)
+  return toolCatalogue(profile, prepared ? [readPreparedDecisionCatalogue(decisionCatalogue)] : [], Boolean(profile.workerTools ?? prepared))
 }

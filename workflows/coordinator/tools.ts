@@ -21,13 +21,12 @@ import { deploymentSwitch } from '@/lib/deployment-switches'
 import { personalMailboxTools } from '@/lib/mailbox-tools'
 import { mailboxInputs, type MailboxToolName } from '@mikka/protocol/mailbox'
 import { modelWriteTools, type ModelWriteCall, type ModelWriteTool } from '@/lib/operations/model-write-tools'
-import { FACTORY_TOOL_IDS, PERSONAL_WRITE_TOOL_IDS, selectRegisteredTools } from '@/lib/agent-kit/registry'
+import { FACTORY_TOOL_IDS, PERSONAL_WRITE_TOOL_IDS, RETIRED_AGENT_TOOL_IDS, selectRegisteredTools } from '@/lib/agent-kit/registry'
 import { writeSchemas } from '@/lib/operations/write-schema'
 import { supportsWritePlanning } from '@/lib/operations/write-planning-model'
 import { webUrlSchema } from '@/lib/search/url-schema'
 import { scheduledReadTools } from '@/lib/coordinator/scheduled-read-tools'
 import { scheduleTools } from '@/lib/schedules/tools'
-import { recordDecisionSchema } from '@/lib/project-map/contracts'
 import { withToolDisplayNames } from '@/lib/coordinator/tool-metadata'
 import { createRenderUiTool } from '@/lib/genui/tool'
 import type { RunOrigin, RunOriginRef } from '@/lib/run-origin'
@@ -250,11 +249,6 @@ function createCoordinatorRegistry(userId: string, botId: string, scope?: Native
       }),
       execute: input => steps.recordAttention(userId, input, scope),
     }),
-    record_decision: tool({
-      description: 'Record a meaningful project choice, change of direction, stopped route, merge or human confirmation from this Mikka conversation. Include alternatives, reasons and actual Mikka evidence. Use a stable idempotencyKey for exact retries. This writes only to Mikka, never to a code repository.',
-      inputSchema: recordDecisionSchema,
-      execute: input => steps.recordProjectDecisionStep(userId, botId, execution?.id, input, scope),
-    }),
     render_ui: createRenderUiTool(),
     remember: tool({
       description: 'Save one short note to the person\'s memory, which you see in every conversation. Use it when the person asks you to remember something, or for a lasting preference or decision. Not for run status or anything that will soon change.',
@@ -289,6 +283,7 @@ export function coordinatorTools(userId: string, botId: string, scope?: NativeTo
   // A rollout gate can narrow a frozen grant; enabling it never adds tool IDs
   // absent from this execution's immutable effectiveTools.
   const requested = policy.effectiveTools.filter(name =>
+    !(RETIRED_AGENT_TOOL_IDS as readonly string[]).includes(name) &&
     (!options.readOnly || Object.hasOwn(registry, name)) &&
     // Frozen grants are narrowed by the current Factory rollout and Bot scope.
     // Unknown tool IDs still reach instrumentTools and fail closed there.

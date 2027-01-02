@@ -24,11 +24,20 @@ import { authorizeSubscriptionWorkspace, subscriptionRuntime } from '../subscrip
 import { readOwnedBotEnvironment } from '../tenant-data/bot-ownership'
 import { validateThreadAttachments } from '../thread-continue-runs'
 import { readOwnedThread } from '../thread-lifecycle-owner'
-import { factoryThreadStart, foremanAutomation, foremanReply, foremanSettings, type ForemanSettings } from './foreman-input'
+import {
+  factoryThreadStart,
+  foremanAutomation,
+  foremanBranchContext,
+  foremanReply,
+  foremanSettings,
+  type ForemanBranchContext,
+  type ForemanSettings,
+} from './foreman-input'
 import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import { assertHostedStart, deviceModelForTurn, type ForemanHost } from './device-models'
 import { frozenForemanModel } from './foreman-model'
+import { pinnedThreadRepositories, validateReferencedFiles } from './repo-file-mentions-query'
 import { enqueueThreadCheckout, resolveCheckoutDevice } from './thread-checkout'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 
@@ -134,10 +143,20 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
     if (!bot.environmentId || (target.environmentId && bot.environmentId !== target.environmentId))
       throw new ActionFailureError('botEnvironmentUnavailable')
     let checkoutDeviceId: string | null = null
+    let resolvedRepositories = false
     if (!target.threadId && !target.surface && !settings.automation) {
       const scope = await readThreadRepositories(ownerId, workspaceId, bot.environmentId, target.repositoryKeys, settings.repositoryKey,
         Boolean(settings.delivery || settings.needsSpec))
-      if (scope) Object.assign(settings, scope)
+      if (scope) {
+        Object.assign(settings, scope)
+        resolvedRepositories = true
+      }
+    }
+    if (!target.threadId && !target.surface && settings.referencedFiles?.length) {
+      const { assertReferencedFilesAdmitted } = await import('./repo-file-mentions')
+      await assertReferencedFilesAdmitted(ownerId, workspaceId, settings.referencedFiles, pinnedThreadRepositories(settings), {
+        checkGitHubAccess: !resolvedRepositories,
+      })
     }
     const {runtime,deviceId}=selection
     if (!deviceId && !target.threadId) await assertHostedStart(client, req.owner, target.botId, req.expectedUnavailableDeviceId)
@@ -173,6 +192,10 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       const current = await latest(client, req.owner, threadId, target.expectedLatestRunId, 'revalidate')
       if (current.attemptId !== target.expectedTurnId || current.botId !== binding.botId || current.environmentId !== binding.environmentId)
         throw new ActionFailureError('threadReplaced')
+      if (settings.referencedFiles?.length) {
+        const { assertReferencedFilesAdmitted } = await import('./repo-file-mentions')
+        await assertReferencedFilesAdmitted(ownerId, workspaceId, settings.referencedFiles, pinnedThreadRepositories(current.settings))
+      }
       if (current.outcome === 'question') expectedQuestionId = current.attemptId
       const pinnedDevice = current.host?.kind === 'hosted' ? undefined : current.host?.deviceId
       if ((current.attemptId || deviceId) && pinnedDevice !== deviceId) throw new ActionFailureError('threadReplaced')
@@ -251,6 +274,7 @@ export async function startFactoryThreadWithAttempt(
   input: unknown,
   options?: {
     reference?: NonNullable<ForemanSettings['reference']> & { sourceRunId: string; messageId: string | null }
+    branchContext?: ForemanBranchContext
     machine?: ForemanSettings['machine']
     model?: ForemanSettings['model']
     automation?: ForemanSettings['automation']
@@ -259,29 +283,35 @@ export async function startFactoryThreadWithAttempt(
 ) {
   const parsed = factoryThreadStart.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
-  const { message, botId, environmentId, delivery, needsSpec, repositoryKey, foremanModel } = parsed.data
+  const { message, botId, environmentId, delivery, needsSpec, repositoryKey, foremanModel, referencedFiles } = parsed.data
   const source = options?.reference
+  const parsedBranchContext = options?.branchContext !== undefined ? foremanBranchContext.safeParse(options.branchContext) : undefined
   const parsedMachine = options?.machine !== undefined ? foremanSettings.shape.machine.safeParse(options.machine) : undefined
   const parsedModel = options?.model !== undefined ? foremanSettings.shape.model.safeParse(options.model) : undefined
-  if ((parsedMachine && !parsedMachine.success) || (parsedModel && !parsedModel.success))
+  if ((parsedBranchContext && !parsedBranchContext.success) || (source && parsedBranchContext?.data) ||
+      (parsedMachine && !parsedMachine.success) || (parsedModel && !parsedModel.success))
     throw new ActionFailureError('validationGeneric')
+  const branchContext = parsedBranchContext?.data
   const machine = parsedMachine?.data
   const model = parsedModel?.data
   const parsedAutomation = options?.automation ? foremanAutomation.parse(options.automation) : undefined
-  // Replay binds to the chosen source, automation trigger, and authorized overrides, even when two messages have the same text.
+  // Replay binds to the chosen source, branch anchor, automation trigger, and authorized overrides, even when two messages have the same text.
   const data = {
     ...parsed.data,
     ...(source ? { sourceRunId: source.sourceRunId, messageId: source.messageId, threadId: source.threadId } : {}),
+    ...(branchContext ? { branchSourceThreadId: branchContext.sourceThreadId, branchAnchor: branchContext.anchor } : {}),
     ...(machine ? { machine } : {}),
     ...(model ? { model } : {}),
     ...(parsedAutomation ? { automation: parsedAutomation } : {}),
   }
   const req = { ...request(owner, data, message), expectedUnavailableDeviceId: parsed.data.expectedUnavailableDeviceId }
-  if (req.attachmentDraftId && (source || parsedAutomation)) throw new ActionFailureError('messageRequired')
+  if (req.attachmentDraftId && (source || branchContext || parsedAutomation)) throw new ActionFailureError('messageRequired')
   const existing = await replay(pool, req)
   const reference = source && { threadId: source.threadId, quote: source.quote }
   const settings: ForemanSettings = {
     delivery, needsSpec, repositoryKey, foremanModel, reference,
+    ...(referencedFiles ? { referencedFiles } : {}),
+    ...(branchContext ? { branchContext } : {}),
     ...(machine ? { machine } : {}),
     ...(model ? { model } : {}),
     ...(parsedAutomation ? { automation: parsedAutomation } : {}),
@@ -338,6 +368,8 @@ export async function deliverQueuedForemanMessage(owner: Owner, threadId:string,
   if (prior.attemptId && (!prior.outcome || prior.outcome === 'question')) return null
   const settings = foremanSettings.parse(prior.settings)
   delete settings.workerModel
+  delete settings.branchContext
+  delete settings.referencedFiles
   carryAutomationPolicy(settings)
   delete settings.machine
   delete settings.model
@@ -365,13 +397,19 @@ async function assertWorkerOffer(owner:Owner, threadId:string, runId:string, cho
 export async function replyFactoryThread(owner: Owner, input: unknown) {
   const parsed = foremanReply.safeParse(input)
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
-  const { threadId, expectedTurnId, expectedLatestRunId, text, foremanModel } = parsed.data
+  const { threadId, expectedTurnId, expectedLatestRunId, text, foremanModel, referencedFiles } = parsed.data
   const req = request(owner, parsed.data, text)
   const { existing, previous } = await replySource(req,threadId,expectedLatestRunId)
   if (existing) return threadReceipt(await deliver(existing))
   if (previous.attemptId !== expectedTurnId) throw new ActionFailureError('threadReplaced')
   const settings = foremanSettings.parse(previous.settings)
   delete settings.reference
+  delete settings.branchContext
+  delete settings.referencedFiles
+  if (referencedFiles) {
+    validateReferencedFiles(referencedFiles, pinnedThreadRepositories(settings))
+    settings.referencedFiles = referencedFiles
+  }
   carryAutomationPolicy(settings)
   if (previous.outcome !== 'question') {
     delete settings.machine

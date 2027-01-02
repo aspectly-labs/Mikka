@@ -22,7 +22,7 @@ import { StandaloneMachineBusy, type StandaloneAdmission } from './standalone-in
 
 type Run = typeof agentRuns.$inferSelect
 
-export async function enqueueThreadWorker(client: PoolClient, input: StandaloneAdmission & { workerBrief?: string; scheduleEvidence?: string }, dispatchKey: string, fingerprint: string,
+export async function enqueueThreadWorker(client: PoolClient, input: StandaloneAdmission & { workerBrief?: string; scheduleEvidence?: string; branchContext?: string; referencedFilesContext?: string }, dispatchKey: string, fingerprint: string,
   foremanAttemptId?: string) {
   if (!input.sourceRun && !foremanAttemptId) throw new ActionFailureError('threadCannotContinue')
   const {rows:[proof]}=await client.query(`SELECT a.output->'delegation' AS delegation,
@@ -67,7 +67,7 @@ export async function enqueueThreadWorker(client: PoolClient, input: StandaloneA
   )).returning({ id: agentRuns.id, prompt: agentRuns.prompt, agentDefinition: agentRuns.agentDefinition })
   if (!saved) throw new ActionFailureError('runInvalid')
   await admitDirectTurn(client, runId, input.userId, input.workspaceId, foremanAttemptId)
-  await freezeDirectInput(client, input.userId, input.workspaceId, saved, input.workerBrief, input.scheduleEvidence, proof.automated ? undefined : input.message)
+  await freezeDirectInput(client, input.userId, input.workspaceId, saved, input.workerBrief, input.scheduleEvidence, proof.automated ? undefined : input.message, input.branchContext, input.referencedFilesContext)
   return runId
 }
 

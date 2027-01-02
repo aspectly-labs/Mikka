@@ -293,23 +293,15 @@ test('the server rejects retired methods, other module exports and inherited pro
 
 const held = (length: number) => Array.from({ length }, (_, index) => ({ id: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, '0')}`, version: 'a'.repeat(32) }))
 
-test('issue thread lists normalize the 2513 fallback and current requests to one task ID', () => {
+test('issue thread lists accept only one task ID and reject retired 2513 fallback tuples', () => {
   const schema = desktopActionSchemas['agents.pollIssueThreads']
   const version = 'a'.repeat(32)
   const position = { id: peer, version }
-  const positions = held(51)
   assert.deepEqual(schema.parse([owner]), [owner])
-  for (const cursor of [{}, { version: undefined, positions: undefined }, { positions: [] },
-    { version: undefined, positions: [position] }, { version, positions }]) {
-    assert.deepEqual(schema.parse([owner, true, cursor]), [owner])
-  }
   for (const args of [
     [], ['invalid'], [owner, true], [owner, false], [owner, false, {}], ['invalid', true, {}],
-    [owner, true, null], [owner, true, undefined], [owner, true, {}, 1],
-    [owner, true, { version }], [owner, true, { version, positions: undefined }], [owner, true, { positions: [position, position] }],
-    [owner, true, { version: 'invalid', positions }], [owner, true, { positions: [...positions, position] }],
-    [owner, true, { positions: [{ id: 'invalid', version }] }], [owner, true, { positions: [{ id: peer, version: 'invalid' }] }],
-    [owner, true, { positions: [{ ...position, owner }] }], [owner, true, { positions, paged: true }],
+    [owner, true, {}], [owner, true, { version: undefined, positions: undefined }], [owner, true, { positions: [] }],
+    [owner, true, { version, positions: [position] }], [owner, true, null], [owner, true, undefined], [owner, true, {}, 1],
   ]) assert.equal(schema.safeParse(args).success, false)
 })
 

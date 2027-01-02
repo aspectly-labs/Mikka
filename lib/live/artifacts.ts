@@ -23,7 +23,6 @@ export async function artifactTargets(database: Database, workspaceDatabase: Dat
 /** A new version, a title, a share link or deletion. Sent after COMMIT; a rollback sends nothing. */
 export async function artifactChanged(executor: object, ownerId: string, artifactId: string, deletedWorkspaceId?: string) {
   if (!liveGatewayConfig(runtimeEnv())) return
-  await (await import('./project-map')).projectMapArtifactChanged(executor, artifactId)
   return afterLiveCommit(executor, `artifact:${artifactId}`, async (database, workspace) => {
     const { sendLiveInvalidations } = await import('./notify')
     for (const target of await artifactTargets(database, workspace, ownerId, artifactId, deletedWorkspaceId)) {

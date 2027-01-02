@@ -39,3 +39,22 @@ export function readThreadRepositories(userId: string, workspaceId: string, envi
     return { repositories, repositoryKey: primary ?? selected.find(repo => repo.primary)?.key ?? (selected.length === 1 ? selected[0].key : undefined) }
   }, true)
 }
+
+/** Read the workspace's restricted repository allowlist (`null` when unrestricted). Releases short lease immediately when not already held. */
+export function readWorkspaceAllowedRepositoryKeys(userId: string, workspaceId: string, requireExisting = false): Promise<Set<string> | null> {
+  return withProjectResourceLease(userId, workspaceId, async tx => {
+    const { rows: [policy] } = await tx.execute<{ mode: string | null; allowed: string[] | null }>(
+      sql`SELECT mode, "repositoryKeys" AS allowed FROM workspace_repository_policies WHERE "workspaceId"=${workspaceId}`,
+    )
+    return policy?.mode === 'restricted' ? new Set(policy.allowed ?? []) : null
+  }, requireExisting)
+}
+
+/** Verify workspace repository policy admits every requested repository key under an active resource lease. */
+export async function assertWorkspaceRepositoryPolicy(userId: string, workspaceId: string, keys: readonly string[]) {
+  if (!keys.length) return
+  const allowed = await readWorkspaceAllowedRepositoryKeys(userId, workspaceId, true)
+  if (allowed && keys.some(key => !allowed.has(key))) {
+    throw new ActionFailureError('projectRepositoryDenied')
+  }
+}

@@ -28,6 +28,8 @@ export interface MikkaMcpContext {
   decisionUrl?: string
   decisionToken?: string
   decisionCatalogue?: string
+  workerTools?: boolean
+  preparedOnly?: boolean
   /** Host-bound telemetry only; never task authority or tool input. */
   decisionTraceparent?: string
   observationUrl?: string
@@ -36,6 +38,7 @@ export interface MikkaMcpContext {
 export interface MikkaMcpProfile {
   nativeInput?: boolean
   decisionCatalogue?: string
+  workerTools?: boolean
   repositorySelection?: boolean
   captures?: boolean
   artifactInspection?: boolean

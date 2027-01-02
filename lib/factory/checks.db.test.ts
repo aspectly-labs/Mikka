@@ -67,6 +67,7 @@ import { createFactoryReconciler as rawReconciler } from "./reconcile";
 import { resourceBoundFactoryDispatch, factoryResourceWorkspace } from '../../tests/helpers/factory-resource-boundary';
 import { factoryCheckIndependent } from "./check-independence";
 import { observeFactoryCheckDispatch } from "./check-dispatch";
+import { currentFactoryRequest } from "./check-repair";
 import {
   reviewContinuationEvidence,
   configureFactoryCheck,
@@ -74,7 +75,6 @@ import {
   factoryCheckAssignment,
   factoryCheckGates,
   factoryRepairBrief,
-  currentFactoryRequest,
 } from "./checks";
 import { reconcileFactoryCheck } from "./reconcile-check";
 import {

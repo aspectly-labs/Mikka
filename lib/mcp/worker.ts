@@ -18,6 +18,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { syntheticLocalRequest } from '@/lib/env/hosts'
 import { tokenWorkspace } from '@/lib/tokens/principal'
+import { withMcpWorkspace } from './workspace'
 
 // The worker side of the MCP server: the agent inside a run reports progress,
 // asks the person something or says it is blocked. Each call becomes an event
@@ -133,7 +134,6 @@ export async function updateOwnIssue(auth: AuthInfo | undefined, input: { issueI
     return { error: 'workspaceAccessDenied' }
   }
   if (!issueMutationsEnabled()) return { error: 'issueToolsDisabled' }
-  const { withMcpWorkspace } = await import('./workspace')
   const actions = await import('./actions')
   const actor = { actorType: 'agent' as const, actorId: extra.agentId, sourceRunId: extra.runId }
   return withMcpWorkspace(verified, extra.workspaceId, userId => actions.updateIssue(userId, input, actor))

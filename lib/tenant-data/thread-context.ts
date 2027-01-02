@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { agentRuns, bots, factoryThreadTurns, runMessages, threads, type ThreadKind } from '../db/schema'
+import { threadRepositories } from '../project-resources/contracts'
 import type { ThreadQueryable } from '../threads/read'
 import { pgStatement } from './pg-statement'
 import { threadParentVisible } from './thread-bindings'
@@ -228,4 +229,31 @@ export async function readThreadTimelineSlice(
   const raw = rows as RawTimelineRow[]
   const truncated = raw.length > limit
   return { entries: truncated ? raw.slice(raw.length - limit) : raw, truncated }
+}
+
+/** Read the latest persisted multi-repository bindings (key + baseBranch) from factory_thread_turns for an authorized Thread. */
+export async function readLatestThreadRepositoryBindings(
+  client: ThreadQueryable,
+  scope: TimelineScope,
+) {
+  const [text, params] = pgStatement(sql`
+    SELECT f.settings->'repositories' AS repositories
+    FROM ${factoryThreadTurns} f
+    WHERE ${foremanTurnScope(scope)}
+      AND jsonb_typeof(f.settings->'repositories') = 'array'
+      AND jsonb_array_length(f.settings->'repositories') > 0
+    ORDER BY f.created_at DESC, f.attempt_id DESC
+    LIMIT 1`)
+  const { rows: [row] } = await client.query(text, params)
+  const raw = (row as { repositories?: unknown } | undefined)?.repositories
+  const parsed = threadRepositories.safeParse(raw)
+  return parsed.success ? parsed.data : []
+}
+
+/** Read the latest persisted multi-repository set from factory_thread_turns for an authorized Thread. */
+export async function readLatestThreadRepositories(
+  client: ThreadQueryable,
+  scope: TimelineScope,
+): Promise<string[]> {
+  return [...new Set((await readLatestThreadRepositoryBindings(client, scope)).map(repo => repo.key))]
 }

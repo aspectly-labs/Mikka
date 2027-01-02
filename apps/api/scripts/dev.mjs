@@ -36,6 +36,17 @@ export function developmentOptions(args = [], env = runtimeEnv()) {
   return { port: Number(port), host, allowStaleRoutes, origin: `http://${browserHost}:${Number(port)}` }
 }
 
+/**
+ * Loopback-only Node HTTP server options for Nitro's internal dev listener and
+ * worker servers. Both Vite's proxyAgent and env-runner's httpxy Agent pool
+ * keep-alive sockets with no client-side idle expiration; leaving Node's 5s
+ * default keepAliveTimeout lets the server close a pooled socket right as a
+ * concurrent request reuses it (ECONNRESET -> HTTP 500/502). Disabling the
+ * server-side idle timer matches env-runner's existing Bun `idleTimeout: 0`
+ * while Node 24's `server.close()` still closes idle sockets immediately.
+ */
+export const DEV_LOOPBACK_NODE_SERVER_OPTIONS = Object.freeze({ keepAliveTimeout: 0 })
+
 export function configureDevelopmentWorker(nitro, tracing) {
   // Nitro keeps the old worker until its admitted HTTP exchanges finish.
   nitro.options.devServer.drain = true
@@ -51,7 +62,10 @@ export function configureDevelopmentWorker(nitro, tracing) {
         // Every worker, including hot replacements, loads the finished entry.
         this.emitFile({ type: 'asset', fileName: 'mikka-tracing.mjs', source: tracing })
         this.emitFile({ type: 'asset', fileName: 'index.mjs', source:
-          'import "./mikka-tracing.mjs"\nconst application = await import("./mikka-application.mjs")\nexport default application.default\n' })
+          'import "./mikka-tracing.mjs"\n' +
+          'const application = await import("./mikka-application.mjs")\n' +
+          'const entry = application.default\n' +
+          `export default entry && typeof entry === "object" ? { ...entry, node: { ...entry.node, ...${JSON.stringify(DEV_LOOPBACK_NODE_SERVER_OPTIONS)} } } : entry\n` })
       },
     }],
   }
@@ -266,7 +280,7 @@ export async function startDevelopment({ args = [], root = repository, log = con
     void compiled.promise.catch(() => {})
     nitro.hooks.hookOnce('dev:reload', () => compiled.resolve())
     nitro.hooks.hookOnce('dev:error', error => compiled.reject(error))
-    const listener = api.listen({ port: 0, hostname: '127.0.0.1' })
+    const listener = api.listen({ port: 0, hostname: '127.0.0.1', node: DEV_LOOPBACK_NODE_SERVER_OPTIONS })
     await listener.ready()
     const configuration = await frontendConfig({ target: 'web', command: 'serve' })
     vite = await createServer({
