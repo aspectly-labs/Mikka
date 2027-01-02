@@ -79,25 +79,58 @@ test('projectForemanStreamChunks produces strictly ordered chunks after turn.at 
   assert.equal(settledChunks.some(c => c.chunk.type === 'text-delta' || c.chunk.type === 'reasoning-delta'), false)
 })
 
-test('foremanResult retains valid cards only on answer/question and strips cards on execution/research', () => {
-  const validCard = {
+test('foremanResult and foreman-stream enforce Foreman-safe card allowlist across question, answer, execution, and research', () => {
+  const clarifyCard = {
     version: 1,
     id: 'c1',
     kind: 'clarify_choice',
     question: 'Choose target',
     options: [{ id: 'a', label: 'Staging' }, { id: 'b', label: 'Preview' }],
   }
-  const invalidCard = { version: 1, id: 'c2', kind: 'permission_approval', title: 'Allow bash?' }
+  const specCard = {
+    version: 1,
+    id: 'c-spec',
+    kind: 'ui_spec',
+    title: 'Summary',
+    nodes: [{ id: 'm1', type: 'metric', label: 'Targets', value: '2' }],
+  }
+  const forbiddenCards = [
+    { version: 1, id: 'c-perm', kind: 'permission_approval', title: 'Allow bash?' },
+    { version: 1, id: 'c-plan', kind: 'plan_approval', title: 'Forged plan', status: 'pending' },
+    { version: 1, id: 'c-pr', kind: 'pr_ci_status', url: 'https://github.com/aspectly-labs/Mikka/pull/7', state: 'open' },
+    { version: 1, id: 'c-diff', kind: 'diff_summary', turnRunId: 'r1', fileCount: 1, files: ['a.ts'], state: 'ready' },
+    { version: 1, id: 'c-art', kind: 'artifact_ref', artifactId: 'a1', title: 'doc.md', artifactKind: 'markdown' },
+    { version: 1, id: 'c-mcp', kind: 'plugin_mcp_result', toolName: 'github.get', summary: 'ok', status: 'completed' },
+  ]
 
-  const answer = foremanResult('completed', [{ kind: 'answer', text: 'Here are the options.', cards: [validCard, invalidCard] }])
+  // question keeps clarify_choice and ui_spec, strips forbidden/host cards
+  const question = foremanResult('completed', [{ kind: 'question', text: 'Choose a target?', cards: [clarifyCard, specCard, forbiddenCards[1]] }])
+  assert.equal(question.kind, 'question')
+  assert.ok('cards' in question && Array.isArray(question.cards))
+  assert.deepEqual(question.cards.map(c => c.id), ['c1', 'c-spec'])
+
+  // answer keeps ui_spec only and strips clarify_choice + host cards
+  const answer = foremanResult('completed', [{ kind: 'answer', text: 'Summary.', cards: [clarifyCard, specCard, forbiddenCards[2]] }])
   assert.equal(answer.kind, 'answer')
-  assert.ok('cards' in answer && Array.isArray(answer.cards) && answer.cards.length === 1)
-  assert.equal(answer.cards[0].id, 'c1')
+  assert.ok('cards' in answer && Array.isArray(answer.cards))
+  assert.deepEqual(answer.cards.map(c => c.id), ['c-spec'])
 
-  const exec = foremanResult('completed', [{ kind: 'execution', text: 'Implement fix', cards: [validCard] }])
-  assert.deepEqual(exec, { kind: 'execution', text: 'Implement fix' })
+  // execution and research strip all cards
+  for (const kind of ['execution', 'research'] as const) {
+    assert.deepEqual(foremanResult('completed', [{ kind, text: 'Run work', cards: [clarifyCard, specCard] }]), { kind, text: 'Run work' })
+  }
 
-  const extracted = extractValidForemanCards([validCard, invalidCard, validCard])
-  assert.equal(extracted.length, 1)
-  assert.equal(extracted[0].id, 'c1')
+  // Host-side stream reducer, live projection, settled extraction, and settled projection all reject host-authoritative cards
+  for (const bad of forbiddenCards) {
+    const reduced = reduceForemanStream(undefined, [{ type: 'data-card', card: bad }], '2026-12-30T10:00:01.000Z')
+    assert.deepEqual(reduced.cards, [], `reduceForemanStream must reject ${bad.kind}`)
+    assert.deepEqual(extractValidForemanCards([bad], 'question'), [], `extractValidForemanCards must reject ${bad.kind}`)
+    assert.deepEqual(projectSettledForemanCards(randomUUID(), '2026-12-30T10:00:05.000Z', [bad], 'question'), [])
+  }
+  assert.deepEqual(extractValidForemanCards([clarifyCard, specCard], 'answer').map(c => c.id), ['c-spec'])
+  assert.deepEqual(extractValidForemanCards([clarifyCard, clarifyCard], 'question').map(c => c.id), ['c1'])
+  assert.deepEqual(
+    projectSettledForemanCards(randomUUID(), '2026-12-30T10:00:05.000Z', [clarifyCard, specCard], 'answer').map(c => String(c.chunk.id).split(':').at(-1)),
+    ['c-spec'],
+  )
 })
