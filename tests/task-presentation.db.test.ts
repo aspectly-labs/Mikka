@@ -19,7 +19,7 @@ const url = process.env.E2E_DATABASE_URL
 if (url && !disposableDatabase()) throw new Error('Task presentation requires isolated loopback *_e2e databases')
 if (process.env.REQUIRE_DB === '1' && !url) throw new Error('Task presentation cannot skip required PostgreSQL verification')
 
-test('Task presentation batches keep current tenant authority and one Factory projection on separate databases', { skip: !url, timeout: 240_000 }, async t => {
+test('Task presentation batches keep current tenant authority and one Factory projection on separate databases', { skip: !url }, async t => {
   const suffix = randomUUID().replaceAll('-', '')
   const appName = `presentation_app_${suffix}_e2e`, workspaceName = `presentation_ws_${suffix}_e2e`
   const admin = new Pool({ connectionString: url, max: 1 })

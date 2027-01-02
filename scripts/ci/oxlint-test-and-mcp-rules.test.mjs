@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -68,11 +68,13 @@ test.skip(true, '')
 test('slow without reason', { timeout: 120_000 }, () => {})
 it('vitest slow without reason', () => {}, 90_000)
 test.setTimeout(120_000)
+/* */
+test.setTimeout(120_000)
 vi.setConfig({ testTimeout: 120_000 })
 `,
   )
   assert.equal(bad.exitCode, 1)
-  assert.equal(bad.diagnostics.length, 12, bad.diagnostics.map(d => d.message).join('\n'))
+  assert.equal(bad.diagnostics.length, 13, bad.diagnostics.map(d => d.message).join('\n'))
 })
 
 test('mikka/no-test-timeout-or-unreasoned-skip allows reasoned skips, bounded timeouts, and non-test files', () => {
@@ -90,6 +92,8 @@ test.skip(process.env.CI !== 'true', 'CI only')
 test('normal timeout', { timeout: 30_000 }, () => {})
 // Full PG17 schema bootstrap requires >60s on cold runners
 test('slow with justification', { timeout: 120_000 }, () => {})
+// 5 widths × sidebar states exceed default timeout
+test.setTimeout(120_000)
 test.setTimeout(120_000) // End-to-end container startup
 `,
   )
@@ -103,6 +107,12 @@ test.setTimeout(120_000) // End-to-end container startup
   )
   assert.equal(nonTest.exitCode, 0)
   assert.equal(nonTest.diagnostics.length, 0)
+
+  assert.equal(
+    existsSync(path.join(REPO_ROOT, 'scripts', 'test-timeout-baseline.json')),
+    false,
+    'scripts/test-timeout-baseline.json must remain deleted; mikka/no-test-timeout-or-unreasoned-skip enforces strict zero',
+  )
 })
 
 test('mikka/no-raw-mcp-registration rejects raw MCP server/tool registration outside canonical entrypoints', () => {

@@ -58,7 +58,8 @@ async function createFromEnvironmentOrTemplate(
   const metadata = () => ({ application: 'mikka-thread', workspaceId: actor.workspaceId, runId, operationId: machine.operationId })
   let candidate: { id: string; providerId: string } | null = null
   const execution = run.agentDefinition?.projectExecution
-  if ((st.selectEnvironmentSnapshot || machine.environmentSnapshotId) && execution?.environment && execution.repositoryClone === 'start') {
+  // An Environment snapshot can contain checkouts excluded by this thread.
+  if ((st.selectEnvironmentSnapshot || machine.environmentSnapshotId) && execution?.environment && !execution.environment.threadScoped && execution.repositoryClone === 'start') {
     const { readyEnvironmentSnapshot } = await import('../project-resources/environment-snapshots')
     candidate = await (provider.selectEnvironmentSnapshot ?? readyEnvironmentSnapshot)({
       workspaceId: actor.workspaceId, userId: actor.userId, environmentId: execution.environment.id,

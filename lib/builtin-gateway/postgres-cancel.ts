@@ -1,5 +1,6 @@
-import { Client, type ClientConfig } from 'pg'
+import type { Client, ClientConfig } from 'pg'
 import { CodedError } from '@mikka/protocol/coded-error'
+import { createPostgresClient } from '@/lib/db/client'
 
 export type BackendKey = { processID: number; secretKey: number }
 type CancelConnection = Client['connection'] & {
@@ -13,7 +14,7 @@ type CancelConnection = Client['connection'] & {
  * negotiation, so use the same Connection transport with CancelRequest in
  * place of startup/auth. The backend key never enters a log or error. */
 export async function cancelGatewayQuery(options: ClientConfig, key: BackendKey,
-  createClient = (config: ClientConfig) => new Client(config)): Promise<void> {
+  createClient = (config: ClientConfig) => createPostgresClient(config)): Promise<void> {
   const client = createClient(options), connection = client.connection as CancelConnection
   await new Promise<void>((resolve, reject) => {
     let sent = false, settled = false

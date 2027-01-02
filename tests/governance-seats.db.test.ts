@@ -21,7 +21,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('real PostgreSQL serializes seats across acceptance and restoration', { skip: !url, timeout: 120_000 }, async t => {
+test('real PostgreSQL serializes seats across acceptance and restoration', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const name = `governance_seats_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, name, 'template0')

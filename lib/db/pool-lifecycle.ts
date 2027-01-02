@@ -1,7 +1,8 @@
 import { attachDatabasePool } from '@vercel/functions'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { Pool } from 'pg'
+import type { Pool, PoolConfig } from 'pg'
 import { readEnv } from '@/lib/env/server'
+import { createPostgresPool } from './client'
 
 const initialized = new WeakSet<Pool>()
 
@@ -23,4 +24,9 @@ export function manageDatabasePool(pool: Pool): Pool {
   // is not the runtime, and calling it there fails local and CI pools.
   if (readEnv('VERCEL')) attachDatabasePool(pool)
   return pool
+}
+
+/** Create a Postgres pool and register it with Mikka's lifecycle/Fluid manager. */
+export function createManagedDatabasePool(config: PoolConfig): Pool {
+  return manageDatabasePool(createPostgresPool(config))
 }

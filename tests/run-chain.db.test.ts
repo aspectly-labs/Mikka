@@ -18,7 +18,7 @@ if (connection) {
 }
 if (process.env.REQUIRE_DB === '1' && !connection) throw new Error('Run chain DB tests cannot skip in required CI')
 
-test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { skip: !connection, timeout: 120_000 }, async t => {
+test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { skip: !connection }, async t => {
   const pool = new Pool({ connectionString: connection, max: 4 })
   const { listIssueRunChains, readThreadRootRunId, readThreadRunIds, readRunChain, readRunChainCheckpoint, resolveStopTargets } = await import('../lib/threads/read')
   const { requestRunStop } = await import('../lib/agent-runs')

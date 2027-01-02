@@ -130,7 +130,12 @@ test('the actually seeded and later Bot have the same Environment authority befo
   const list = (client: typeof owner, tenant: string) => client<Choices>('bots.listBotEnvironments', [tenant], tenant)
 
   await t.test('the API offers shared live Environments only and rejects unavailable links at creation', async () => {
-    assert.deepEqual(actionResult(await list(owner, workspaceId)).environments?.map(row => row.id), [shared, alternate])
+    const app = 'v2/github.com/example/app', docs = 'v2/github.com/example/docs'
+    await observer.query('UPDATE workspace_environments SET configuration=$2,repositories=$3 WHERE id=$1',
+      [alternate, { repositoryKeys: [app] }, JSON.stringify([{ key: docs, clone: 'demand' }])])
+    const offered = actionResult(await list(owner, workspaceId)).environments
+    assert.deepEqual(offered?.map(row => row.id), [shared, alternate])
+    assert.partialDeepStrictEqual(offered?.[1], { repositoryKeys: [app], configuredRepositoryKeys: [app, docs] })
     assert.deepEqual(actionResult(await list(owner, otherWorkspace)).environments?.map(row => row.id), [foreign])
     assert.equal(actionResult(await list(peer, otherWorkspace)).error, 'workspaceAccessDenied')
     for (const [index, environmentId] of [personal, foreign].entries()) {

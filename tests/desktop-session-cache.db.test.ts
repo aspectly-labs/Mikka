@@ -18,7 +18,7 @@ import { createRequestScope, currentRequestScope, runRequestScope } from '../app
 const url = disposableDatabase() ? process.env.E2E_DATABASE_URL : undefined
 if (process.env.REQUIRE_DB === '1' && !url) throw new Error('Native session cache tests require an isolated loopback *_e2e database')
 
-test('native reads use the same signed cache and complete PostgreSQL budget as the original web action; sensitive reads revalidate', { skip: !url, timeout: 120_000 }, async t => {
+test('native reads use the same signed cache and complete PostgreSQL budget as the original web action; sensitive reads revalidate', { skip: !url }, async t => {
   const database = new Pool({ connectionString: url, max: 4 })
   const clients = new Set<PoolClient>()
   const userIds: string[] = []

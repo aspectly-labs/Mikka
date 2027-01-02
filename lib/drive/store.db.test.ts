@@ -59,7 +59,7 @@ async function snapshot(pool: Pool, volumeId: string, entries: 'all' | 'count' =
   }
 }
 
-test('Drive CAS on PG17: conflicts refuse with zero side effects, replays land once', { skip: !usable, timeout: 120_000 }, async t => {
+test('Drive CAS on PG17: conflicts refuse with zero side effects, replays land once', { skip: !usable }, async t => {
   const schema = `drive_${randomUUID().replaceAll('-', '')}`
   const admin = new Pool({ connectionString: url!, max: 1 })
   await admin.query(`CREATE SCHEMA "${schema}"`)

@@ -202,3 +202,33 @@ describe("run questions (ADR 2026-11-27-1615)", () => {
     expect(runQuestion.safeParse({ ...question, kind: "approval" }).success).toBe(false)
   })
 })
+
+describe("structured repository changes on run reports", () => {
+  it("preserves exact per-repository file statuses and partial unavailable repositories", () => {
+    const repositoryChanges = {
+      files: [
+        { repositoryKey: "v2/github.com/org/first", path: "README.md", status: "modified" as const },
+        { repositoryKey: "v2/github.com/org/first", path: "added.ts", status: "added" as const },
+        { repositoryKey: "v2/github.com/org/first", path: "gone.ts", status: "deleted" as const },
+        { repositoryKey: "v2/github.com/org/first", path: "draft.txt", status: "untracked" as const },
+        { repositoryKey: "v2/github.com/org/first", path: "moved.ts", status: "renamed" as const },
+      ],
+      unavailable: ["v2/github.com/org/second"],
+    }
+    expect(runReport.parse({ ...emptyRunReport(), repositoryChanges }).repositoryChanges).toEqual(repositoryChanges)
+    expect(runReport.parse({ ...emptyRunReport(), repositoryChanges: { files: [] } }).repositoryChanges).toEqual({ files: [] })
+  })
+
+  it("rejects unknown statuses, empty keys or paths, and extra properties", () => {
+    for (const invalid of [
+      { files: [{ repositoryKey: "", path: "a.ts", status: "modified" }] },
+      { files: [{ repositoryKey: "v2/github.com/org/a", path: "", status: "modified" }] },
+      { files: [{ repositoryKey: "v2/github.com/org/a", path: "a.ts", status: "copied" }] },
+      { files: [{ repositoryKey: "v2/github.com/org/a", path: "a.ts", status: "modified", extra: true }] },
+      { files: [], unavailable: [""] },
+      { files: [], extra: true },
+    ]) {
+      expect(runReport.safeParse({ ...emptyRunReport(), repositoryChanges: invalid }).success).toBe(false)
+    }
+  })
+})

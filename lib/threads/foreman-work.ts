@@ -1,4 +1,5 @@
 import 'server-only'
+import { assertThreadRepositoryAccess } from '../project-resources/thread-repositories'
 import { and, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
@@ -48,8 +49,9 @@ async function executionTarget(client:PoolClient, scope:ThreadForemanInput, deci
 // credential, Factory, repository, publication type or approval policy.
 export async function enqueueForemanWork(client: PoolClient, input: ThreadForemanInput, row: WorkerRequest, decision:Delegation, workerBrief?:string) {
   const { ownerId: userId, workspaceId, botId, threadId, attemptId } = input
-  const { repositoryKey: requestedRepo, delivery, workerModel, automation, machine: authorizedMachine, model: requestedModel } = foremanSettings.parse(row.settings)
+  const { repositoryKey: requestedRepo, repositories, delivery, workerModel, automation, machine: authorizedMachine, model: requestedModel } = foremanSettings.parse(row.settings)
   const repositoryKey = requestedRepo ?? automation?.repositoryKey
+  if (repositories) await assertThreadRepositoryAccess(userId, repositories)
   const sealedReadOnly = Boolean(automation?.codeReview || automation?.readOnly || automation?.factoryExecution.readOnly)
   const initialOverride = !decision.continuation && (authorizedMachine !== undefined || requestedModel !== undefined)
   const machine=await executionTarget(client,input,decision,authorizedMachine)
@@ -57,7 +59,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   const message = row.message
   const brief = workerBrief?.trim() && workerBrief.trim() !== message.trim() ? workerBrief.trim() : undefined
   const target = {
-    userId, workspaceId, threadId, botId, machine, environmentId: row.environment_id, message, workerBrief: brief,
+    userId, workspaceId, threadId, botId, machine, repositoryKey, repositories, environmentId: row.environment_id, message, workerBrief: brief,
     ...(initialOverride && requestedModel ? { requestedModel } : {}),
     ...(initialOverride ? { directOverride: true as const } : {}),
   }
@@ -68,7 +70,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
     if (delivery && !repositoryKey) throw new ActionFailureError('threadCannotContinue')
     const { queueRepositoryThread } = await import('./queue-repository')
     const queued = await queueRepositoryThread(client, {
-      ...target, repositoryKey, workerModel, delegation:decision, key, fingerprint: row.request_hash,
+      ...target, workerModel, delegation:decision, key, fingerprint: row.request_hash,
       previousRunId: chain?.latestRunId, foremanAttemptId: attemptId, ownerMessage: row.message, acceptedWork:row.acceptedWork,
       automation,
     })
@@ -77,7 +79,7 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
   if (decision.stage!=='execute') throw new ActionFailureError('threadCannotContinue')
   if (!chain) {
     const id = await enqueueThreadWorker(client, {
-      ...target, repositoryKey, readOnly: sealedReadOnly, scheduleEvidence: automation?.event,
+      ...target, readOnly: sealedReadOnly, scheduleEvidence: automation?.event,
     }, key, row.request_hash, attemptId)
     return workerWake(id, false)
   }
@@ -96,6 +98,6 @@ export async function enqueueForemanWork(client: PoolClient, input: ThreadForema
 
   function workerWake(runId: string, repository: boolean) {
     const device = machine?.kind === 'device' ? machine.deviceId : null
-    return { runId, wake: () => wakeThreadExecution(userId, workspaceId, runId, device, repository ? 'factoryPending' : 'standalonePending') }
+    return { runId, deviceId: device, wake: () => wakeThreadExecution(userId, workspaceId, runId, device, repository ? 'factoryPending' : 'standalonePending') }
   }
 }

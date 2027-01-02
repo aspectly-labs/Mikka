@@ -17,7 +17,7 @@ const ready = disposableDatabase(process.env)
 if (!ready && process.env.REQUIRE_DB === '1') throw Error('Disposable loopback E2E database required')
 
 if (process.env.LOCAL_CLOUD_ISSUER_FIXTURE !== '1') {
-  test('raw HTTP cloud issuer preserves configured basePath and cloud authorization', { skip: !ready, timeout: 120_000 }, async t => {
+  test('raw HTTP cloud issuer preserves configured basePath and cloud authorization', { skip: !ready }, async t => {
     for (const prefix of ['/mikka', '']) await t.test(prefix || 'without basePath', () => {
       const env = { ...process.env, MIKKA_BASE_PATH: prefix, LOCAL_CLOUD_ISSUER_FIXTURE: '1' }
       delete (env as Record<string, string | undefined>).NODE_TEST_CONTEXT

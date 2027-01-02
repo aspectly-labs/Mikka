@@ -73,7 +73,7 @@ async function acquireRunLease(ctx: AdmittedClaim) {
     return conflict('Update the worker to receive structured task input.')
   let nativeInput: Awaited<ReturnType<typeof readFactoryInput>>
   let factoryClaim: Record<string, unknown> = {}, factoryToken: Awaited<ReturnType<typeof issueRunToken>> | undefined
-  let portableTaskWorkspace: ReturnType<typeof portableTaskWorkspaceReceiptSchema.parse> | undefined, fromEnvironmentSnapshot = false
+  let portableTaskWorkspace: ReturnType<typeof portableTaskWorkspaceReceiptSchema.parse> | undefined, fromEnvironmentSnapshot = false, checkoutReady = false
   const beforeClaim = async (tx: import('pg').PoolClient, blueprint: AdmittedClaim['blueprint']) => {
     if (!isDeepStrictEqual(blueprint, ctx.blueprint)) return false
     if (!await deviceSessionHeld(tx, deviceId)) return false
@@ -110,10 +110,10 @@ async function acquireRunLease(ctx: AdmittedClaim) {
       await tx.query(`UPDATE thread_machines SET lifecycle=(lifecycle-'portableWorkspaceCaptureId'-'portableWorkspaceCaptureUntil')||'{"portableWorkspaceCapture":"writing"}'::jsonb
         WHERE "runId"=$1 AND "deviceId"=$2 AND "ownerId"=$3 AND "workspaceId"=$4 AND "snapshotId"<>'cloudflare-task-v1' AND state<>'ended'`, [runId, deviceId, caller.userId, run.workspaceId])
     }
-    if (device.kind === 'cloud' && projectEnvironment && request.headers.get(ENVIRONMENT_SNAPSHOT_HEADER) === '1') {
-      const source = await tx.query(`SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "deviceId"=$2 AND "ownerId"=$3 AND "workspaceId"=$4 AND "environmentSnapshotId" IS NOT NULL`, [runId, deviceId, caller.userId, run.workspaceId])
-      fromEnvironmentSnapshot = Boolean(source.rowCount)
-    }
+    if (device.kind === 'cloud' && projectEnvironment && request.headers.get(ENVIRONMENT_SNAPSHOT_HEADER) === '1')
+      fromEnvironmentSnapshot = Boolean((await tx.query(`SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "deviceId"=$2 AND "ownerId"=$3 AND "workspaceId"=$4 AND "environmentSnapshotId" IS NOT NULL`, [runId, deviceId, caller.userId, run.workspaceId])).rowCount)
+    else if (device.kind === 'local' && projectEnvironment?.threadScoped && run.threadId)
+      checkoutReady = await (await import('@/lib/threads/thread-checkout')).isThreadCheckoutReady(tx, { threadId: run.threadId, deviceId, ownerId: caller.userId, requiredKeys: new Set([...ctx.startup.map(item => item.key), ...(ctx.repo.remoteUrl ? [ctx.repo.repoPath] : [])]) })
     if (factoryClaim.preserveQuestionWorktree === true) factoryToken = await withDatabaseClient(tx, () => issueRunToken(run))
   }
   let computer: Awaited<ReturnType<typeof claimCloudRun>> = null
@@ -141,7 +141,7 @@ async function acquireRunLease(ctx: AdmittedClaim) {
     const current = await localComputerAuthority(pool, caller.userId, deviceId, runId)
     if (current && (!caller.scopeWorkspaceId || caller.scopeWorkspaceId === current.workspaceId)) localComputer = current
   }
-  return { ...ctx, computer, localComputer, nativeInput, factoryClaim, factoryToken, portableTaskWorkspace, fromEnvironmentSnapshot }
+  return { ...ctx, computer, localComputer, nativeInput, factoryClaim, factoryToken, portableTaskWorkspace, fromEnvironmentSnapshot, checkoutReady }
 }
 
 async function prepareCredentials(ctx: LeasedClaim, githubRepository: boolean) {
@@ -281,7 +281,7 @@ async function prepareAssignment(ctx: LeasedClaim) {
 function buildClaimPayload(current: PreparedClaim['run'], ctx: PreparedClaim) {
   const { request, caller, device, deviceId, run, repo, harness, leaseExpiresAt, assignmentPolicy, taskWorkspaceId, taskRepository,
     taskInjection, settings, verifyCommand, publication, repository, githubCredential, mcp, modelCredential,
-    subscriptionContext, computer, localComputer, portableTaskWorkspace, projectEnvironment, fromEnvironmentSnapshot, startup,
+    subscriptionContext, computer, localComputer, portableTaskWorkspace, projectEnvironment, fromEnvironmentSnapshot, checkoutReady, startup,
     freshEnvironmentCheckout, continuation, goal, followUpControl, factoryClaim, skillAssignment, benchmarkAssignment } = ctx
   const { cliPolicy, distribution, subscription } = ctx.policy
   const taskSecrets = issueTaskSecretAccess({ injection: taskInjection,
@@ -322,7 +322,7 @@ function buildClaimPayload(current: PreparedClaim['run'], ctx: PreparedClaim) {
     ...(subscriptionContext ? { subscriptionContext, model: subscriptionContext.modelId } : {}),
     ...(computer && assignmentPolicy.permissions.computer_use !== 'deny' ? { computer: { botId: computer.botId, ownerId: computer.ownerId, display: computer.display, policyVersion: computer.policyVersion } } : {}),
     ...(localComputer ? { localComputer } : {}), portableTaskWorkspace,
-    ...(projectEnvironment ? { projectEnvironment: { id: projectEnvironment.id, revision: projectEnvironment.revision, ...(fromEnvironmentSnapshot ? { fromSnapshot: true } : {}), ...(startup.length ? { startupRepositories: startup } : {}), ...(projectEnvironment.setup ? { setup: runnableSetup(projectEnvironment.setup) } : {}) } } : {}),
+    ...(projectEnvironment ? { projectEnvironment: { id: projectEnvironment.id, revision: projectEnvironment.revision, ...(projectEnvironment.threadScoped ? { threadScoped: true as const } : {}), ...(checkoutReady ? { checkoutReady: true as const } : {}), ...(fromEnvironmentSnapshot ? { fromSnapshot: true } : {}), ...(startup.length ? { startupRepositories: startup } : {}), ...(projectEnvironment.setup ? { setup: runnableSetup(projectEnvironment.setup) } : {}) } } : {}),
     ...(Object.keys(assignedEnv).length ? { taskEnv: assignedEnv } : {}), ...(taskInjection.secretNames.length ? { taskSecretNames: taskInjection.secretNames } : {}),
     ...(taskSecrets ? { taskSecrets } : {}), ...(freshEnvironmentCheckout ? { freshEnvironmentCheckout: true as const } : {}),
     ...continuation, codexGoal: goal,

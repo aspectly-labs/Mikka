@@ -14,7 +14,7 @@ import { disposableDatabase, E2E_DB_RULE } from '../../tests/helpers/e2e-target.
 const available = disposableDatabase();
 if (!available && (process.env.REQUIRE_DB === '1' || process.env.GITHUB_ACTIONS === 'true')) throw new Error(E2E_DB_RULE);
 
-test('dispatch failure and exactly-once owner re-dispatch honor the frozen CLI on a real database', { skip: !available, timeout: 120_000 }, async () => {
+test('dispatch failure and exactly-once owner re-dispatch honor the frozen CLI on a real database', { skip: !available }, async () => {
   const admin = new URL(process.env.E2E_DATABASE_URL!);
   const name = `fac_x_${randomUUID().replaceAll('-', '')}_e2e`;
   const adminPool = new Pool({ connectionString: admin.toString(), max: 1 });

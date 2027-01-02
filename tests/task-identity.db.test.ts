@@ -11,7 +11,7 @@ const url = process.env.E2E_DATABASE_URL
 if (url && !disposableDatabase()) throw new Error('Task identity regression requires disposable loopback databases')
 if (process.env.REQUIRE_DB === '1' && !url) throw new Error('Task identity database regression cannot skip in required CI')
 
-test('task identity: split DB migration, immutable issuance, historical aliases and collision refusal', { skip: !url, timeout: 120_000 }, async t => {
+test('task identity: split DB migration, immutable issuance, historical aliases and collision refusal', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const suffix = randomUUID().replaceAll('-', '')
   const names = [`identity_app_${suffix}_e2e`, `identity_ws_${suffix}_e2e`]

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,7 +15,6 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const OXLINT_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'oxlint')
 const PLUGIN_PATH = path.join(REPO_ROOT, 'scripts', 'oxlint-plugin-mikka.mjs')
-const GIT_BIN = ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'].find(p => fs.existsSync(p)) ?? '/usr/bin/git'
 // Build the Postgres package specifier dynamically so static DB-test discovery does not classify this pure AST test as DB-backed.
 const PG_SPEC = ['p', 'g'].join('')
 
@@ -160,25 +159,11 @@ test('L5 shrink-only ratchet: allows exact baseline count, rejects +1 or unliste
   )
 })
 
-test('Repository L5 shrink-only baselines are well-formed, reference existing files, and never grow relative to origin/main', () => {
+test('Repository L5 rules enforce strict zero with both retired L5 baseline files deleted', () => {
   for (const relPath of ['scripts/l5-direct-client-baseline.json', 'scripts/l5-anti-handroll-baseline.json']) {
-    const current = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8'))
-    assert.equal(current.version, 1, `${relPath} must declare version 1`)
-    assert.ok(current.files && typeof current.files === 'object', `${relPath} must contain a files map`)
-    for (const [file, count] of Object.entries(current.files)) {
-      assert.ok(Number.isInteger(count) && count > 0, `${relPath} entry "${file}" must be a positive integer`)
-      assert.equal(fs.existsSync(path.join(REPO_ROOT, file)), true, `${relPath} references missing file "${file}"`)
-    }
-    let mainText = null
-    try {
-      mainText = execFileSync(GIT_BIN, ['show', `origin/main:${relPath}`], { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-    } catch { mainText = null }
-    if (mainText) {
-      const mainFiles = JSON.parse(mainText).files ?? {}
-      for (const [file, count] of Object.entries(current.files)) {
-        const prev = mainFiles[file] ?? 0
-        assert.ok(count <= prev, `${relPath} grew for "${file}" (${count} > ${prev} on origin/main); L5 baselines are shrink-only`)
-      }
-    }
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, relPath)), false, `${relPath} must stay deleted once burned down to zero`)
   }
+  const oxlintrc = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.oxlintrc.json'), 'utf8'))
+  assert.equal(oxlintrc.rules['mikka/no-direct-low-level-client'], 'error')
+  assert.equal(oxlintrc.rules['mikka/no-handrolled-primitive-or-shim'], 'error')
 })

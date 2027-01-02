@@ -27,7 +27,7 @@ async function observed(check: () => Promise<boolean>, message: string) {
   assert.fail(message)
 }
 
-test('Project v2: split database migration, canonical relationships and live tenant permissions', { skip: !url, timeout: 240_000 }, async t => {
+test('Project v2: split database migration, canonical relationships and live tenant permissions', { skip: !url }, async t => {
   const suffix = randomUUID().replaceAll('-', '')
   const appName = `project_app_${suffix}_e2e`, tenantName = `project_ws_${suffix}_e2e`
   const admin = new Pool({ connectionString: url, max: 1 })

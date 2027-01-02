@@ -13,7 +13,7 @@ import { currentSkillEligibility, lockSkillScope, resolveSkillVersion } from "./
 const databaseURL = improvementTestDatabase(process.env);
 test(
   "PG historical withdrawal blocks active use but preserves version reads and immutable publication history",
-  { skip: !databaseURL, timeout: 120000 },
+  { skip: !databaseURL },
   async (t) => {
     const target = new URL(await isolatedPostgresURL(databaseURL!)),
       schema = `skill_activation_${randomUUID().replaceAll("-", "")}`;

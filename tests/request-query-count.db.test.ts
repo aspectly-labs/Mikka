@@ -23,7 +23,7 @@ async function counted<T>(work: () => Promise<T>) {
   finally { statements = null }
 }
 
-test('the list routes read with a fixed number of queries, whatever the number of bots, tasks or Profiles', { skip: !enabled, timeout: 180_000 }, async t => {
+test('the list routes read with a fixed number of queries, whatever the number of bots, tasks or Profiles', { skip: !enabled }, async t => {
   const prior = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'
   const { pool } = await import('../lib/db')
@@ -372,7 +372,7 @@ test('workspace context combines fresh membership and Org linkage while rechecki
 })
 
 
-test('held Task Workspace linkage follows real Org writers, nested rollback and current APP authority', { skip: !enabled, timeout: 90_000 }, async t => {
+test('held Task Workspace linkage follows real Org writers, nested rollback and current APP authority', { skip: !enabled }, async t => {
   const { setTimeout: delay } = await import('node:timers/promises')
   const { pool } = await import('../lib/db')
   const { workspaceDb, workspacePool } = await import('../lib/workspace-db')

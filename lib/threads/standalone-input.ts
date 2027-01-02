@@ -18,6 +18,7 @@ export type StandaloneAdmission = {
   /** Host-authorized direct-API execution override (`POST /api/v1/threads`) for initial delegation only. */
   directOverride?: boolean
   repositoryKey?: string
+  repositories?: import('../project-resources/contracts').ThreadRepository[]
   /** Passed by the host only after the matching Eve execution handoff. */
   foremanAttemptId?: string
   /** Derived from the locked delegation. No composer or model supplies a permission. */

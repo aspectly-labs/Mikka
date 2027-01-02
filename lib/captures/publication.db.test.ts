@@ -32,7 +32,7 @@ const sha = 'a'.repeat(40)
 const refusal = (error: unknown) => error instanceof PublicationError && error.code === 'factory_public_evidence_required'
 type Fixture = { taskId: string; candidateId: string; attemptId: string; issueId: string; runId: string; captureId: string; sourceEventId: string; userId: string; sha: string }
 
-test('Factory public capture receipts bind the current producer and the acknowledged PR body', { skip: !connection, timeout: 120_000 }, async t => {
+test('Factory public capture receipts bind the current producer and the acknowledged PR body', { skip: !connection }, async t => {
   const admin = new Pool({ connectionString: connection, max: 1 })
   const database = `capture_publish_${randomUUID().replaceAll('-','')}_e2e`
   await createTestDatabase(admin, database, 'template0')

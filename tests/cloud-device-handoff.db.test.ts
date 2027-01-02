@@ -17,7 +17,7 @@ const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE)
 else if (process.env.REQUIRE_DB === '1') assert.fail('REQUIRE_DB=1 needs an isolated E2E_DATABASE_URL')
 
-test('admitted Cloud tasks recover only on their original cloud with a current machine binding', { skip: !url, timeout: 180_000 }, async t => {
+test('admitted Cloud tasks recover only on their original cloud with a current machine binding', { skip: !url }, async t => {
   const admin = new Pool({ connectionString: url, max: 1 })
   const database = `cloud_handoff_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')

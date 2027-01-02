@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
@@ -8,7 +9,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { RunAssignment } from '@mikka/protocol'
 import { BASELINE_ARTIFACT, BASELINE_SKILL } from './fixture-skill'
 import type { AgentAdapter, StartOptions } from '../src/adapters/types'
-import { checkoutEnvironmentRepositories } from '../src/environment-repositories'
+import { checkoutEnvironmentRepositories, prepareThreadRepositories } from '../src/environment-repositories'
 import { createLogger } from '../src/log'
 import { headCommit } from '../src/agents/checkpoint'
 import type { OutboxItem } from '../src/outbox'
@@ -512,6 +513,104 @@ connection.resume()
       }
     } finally { barrier.close() }
   })
+
+it.each([null, 'work-task'])('retains both repositories after cancelled turns and restarts for scoped thread (issue %s)', async issueId => {
+  const f = await fixture()
+  f.repositoryRelease.resolve()
+  f.handshakeRelease.resolve()
+  const second = await makeRepo()
+  const key = 'v2/github.com/org/second'
+  const repositories = [{ key, baseBranch: 'main' }]
+  const readToken = vi.fn(async () => 'synthetic')
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  vi.stubEnv('GIT_CONFIG_COUNT', '1')
+  vi.stubEnv('GIT_CONFIG_KEY_0', 'url.' + pathToFileURL(second).href + '.insteadOf')
+  vi.stubEnv('GIT_CONFIG_VALUE_0', 'https://github.com/org/second.git')
+  vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file')
+  const assignment = { ...f.assignment, issueId, threadId: randomUUID(),
+    projectEnvironment: { id: randomUUID(), revision: 1, threadScoped: true as const, startupRepositories: repositories,
+      setup: { approved: true, copyFiles: [], command: 'test -f "$ENVIRONMENT_REPOSITORIES/org/second/README.md" && touch setup-ran' } } }
+  const turn = async (threadId: string, continuesRunId?: string) => {
+    const worktrees = new WorktreeManager(join(f.root, 'worktrees'))
+    const cache = new RepositoryCache(join(f.root, 'cache'), true)
+    const supervisor = new RunSupervisor({ ...f.deps, worktrees, journal: new RunJournal(join(f.root, 'journal.json')),
+      repository: claim => ({ ...f.deps.repository(claim), path: cache.pathFor(claim.remoteUrl!) }),
+      prepareEnvironmentRepositories: async (_claim, _root, signal, existing) => {
+        await prepareThreadRepositories(worktrees, cache, threadId, repositories, readToken, signal, existing)
+      } })
+    const runId = randomUUID()
+    supervisor.start({ ...assignment, threadId, runId, continuesRunId })
+    await supervisor.idle()
+    const result = supervisor.get(runId)
+    await supervisor.stop()
+    return result
+  }
+  try {
+    const signal = new AbortController().signal
+    const cache = new RepositoryCache(join(f.root, 'cache'), true)
+    const repo = await cache.prepare(assignment.remoteUrl!, signal)
+    const prepared = await f.deps.worktrees.prepareThreadWorktree(assignment.threadId, assignment.remoteUrl, repo, 'origin/main', false, signal)
+    writeFileSync(join(prepared, 'before-submit'), 'pending')
+    const first = await turn(assignment.threadId)
+    expect(first.state).toBe('cancelled')
+    expect(first.worktree).toBe(prepared)
+    expect(readFileSync(join(prepared, 'before-submit'), 'utf8')).toBe('pending')
+    const primary = first.worktree!
+    const sibling = join(f.start.mock.calls[0]![0].taskEnv!.ENVIRONMENT_REPOSITORIES!, 'org', 'second')
+    expect(existsSync(join(primary, 'setup-ran'))).toBe(true)
+    expect(sibling.startsWith(primary + '/')).toBe(false)
+    for (const path of [primary, sibling]) {
+      expect(statSync(join(path, '.git')).isFile()).toBe(true)
+      writeFileSync(join(path, 'README.md'), 'dirty')
+      writeFileSync(join(path, 'draft'), 'untracked')
+    }
+    const otherId = randomUUID()
+    const other = await turn(otherId)
+    const otherSibling = join(f.start.mock.calls[1]![0].taskEnv!.ENVIRONMENT_REPOSITORIES!, 'org', 'second')
+    for (const [before, after] of [[primary, other.worktree!], [sibling, otherSibling]] as const) {
+      expect(git(after, 'rev-parse', '--git-common-dir')).toBe(git(before, 'rev-parse', '--git-common-dir'))
+      expect(git(after, 'branch', '--show-current')).not.toBe(git(before, 'branch', '--show-current'))
+      expect(git(after, 'status', '--porcelain')).toBe('')
+      writeFileSync(join(after, 'README.md'), 'second edit')
+      writeFileSync(join(after, 'draft'), 'other draft')
+    }
+    expect((await turn(assignment.threadId, other.runId)).state).toBe('failed')
+    readToken.mockRejectedValueOnce(new Error('Lease failed'))
+    expect((await turn(assignment.threadId, first.runId)).state).toBe('failed')
+    expect(f.start).toHaveBeenCalledTimes(2)
+    const resumed = await turn(assignment.threadId, first.runId)
+    expect(resumed.worktree).toBe(primary)
+    expect(join(f.start.mock.calls[2]![0].taskEnv!.ENVIRONMENT_REPOSITORIES!, 'org', 'second')).toBe(sibling)
+    expect(readToken).toHaveBeenCalledWith(key)
+    for (const path of [primary, sibling]) {
+      expect(readFileSync(join(path, 'README.md'), 'utf8')).toBe('dirty')
+      expect(readFileSync(join(path, 'draft'), 'utf8')).toBe('untracked')
+    }
+    const otherResumed = await turn(otherId, other.runId)
+    expect(otherResumed.worktree).toBe(other.worktree)
+    expect(join(f.start.mock.calls[3]![0].taskEnv!.ENVIRONMENT_REPOSITORIES!, 'org', 'second')).toBe(otherSibling)
+    for (const path of [other.worktree!, otherSibling]) {
+      expect(readFileSync(join(path, 'README.md'), 'utf8')).toBe('second edit')
+      expect(readFileSync(join(path, 'draft'), 'utf8')).toBe('other draft')
+    }
+    if (issueId) expect(git(primary, 'branch', '--show-current')).toBe('mikka/run-' + resumed.runId)
+    for (const [path, foreign] of [[primary, other.worktree!], [sibling, otherSibling]] as const) {
+      const own = git(path, 'symbolic-ref', 'HEAD')
+      git(path, 'symbolic-ref', 'HEAD', git(foreign, 'symbolic-ref', 'HEAD'))
+      expect((await turn(assignment.threadId, resumed.runId)).state).toBe('failed')
+      git(path, 'symbolic-ref', 'HEAD', own)
+    }
+    const link = join(sibling, '.git')
+    const original = readFileSync(link)
+    writeFileSync(link, readFileSync(join(otherSibling, '.git')))
+    expect((await turn(assignment.threadId, resumed.runId)).state).toBe('failed')
+    writeFileSync(link, original)
+    renameSync(sibling, sibling + '-lost')
+    expect((await turn(assignment.threadId, resumed.runId)).state).toBe('failed')
+    expect(existsSync(sibling)).toBe(false)
+    expect(f.start).toHaveBeenCalledTimes(4)
+  } finally { vi.unstubAllEnvs() }
+}, 45000)
 
 it.each(['continued', 'first', 'cleanup failed', 'lease lost'] as const)('drains auxiliary checkout before completing a %s preparation', async mode => {
   const f = await fixture()

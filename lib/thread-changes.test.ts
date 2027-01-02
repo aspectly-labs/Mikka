@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { RUN_CHECKPOINT_TURN_MAX_INFLATED } from '@mikka/protocol/device'
 import { createSecretMasker, identityMasker } from './secrets/mask'
-import { prepareTurnPatch, readTurnPatch, turnFiles } from './thread-turn-patch'
+import { prepareTurnPatch, readTurnPatch, scopedRepositoryChanges, turnFiles } from './thread-turn-patch'
 import { parseUnifiedDiff } from './thread-changes'
 
 const DIFF = `diff --git a/app/pricing/components/pricing-table.tsx b/app/pricing/components/pricing-table.tsx
@@ -196,4 +196,58 @@ test('a conversation never uses hidden files, a malformed patch, or a cumulative
   assert.deepEqual(turnFiles(submit('').summary, ['old']), { filesChanged: [], turnSummary: undefined })
   assert.deepEqual(turnFiles(null, ['a', '.env', '', 'a', 'b']), { filesChanged: ['a', 'b'], turnSummary: { state: 'reported' } })
   assert.deepEqual(turnFiles({ state: 'tooLarge' }, ['new']), { filesChanged: ['new'], turnSummary: { state: 'tooLarge' } })
+})
+
+test('reported files keep distinct frozen repository identities and never resolve outside the selection', () => {
+  const keys = ['v2/github.com/team/one', 'v2/github.com/team/two']
+  assert.deepEqual(scopedRepositoryChanges(keys, undefined, ['team/one/README', 'team/two/README']), {
+    files: keys.map(repositoryKey => ({ repositoryKey, path: 'README', status: 'modified', committed: false })),
+    unavailable: [],
+  })
+  assert.deepEqual(scopedRepositoryChanges(keys, undefined, []), { files: [], unavailable: [] })
+  for (const value of [null, ['team/one-other/README'], ['team/one/../two/README'], ['team/one/.env'], ['README']])
+    assert.equal(scopedRepositoryChanges(keys, undefined, value), null)
+})
+
+test('structured repositoryChanges preserves real git statuses and partial unavailable failures', () => {
+  const keys = ['v2/github.com/team/one', 'v2/github.com/team/two']
+  assert.deepEqual(
+    scopedRepositoryChanges(keys, {
+      files: [
+        { repositoryKey: keys[0], path: 'README.md', status: 'modified' },
+        { repositoryKey: keys[0], path: 'added.ts', status: 'added' },
+        { repositoryKey: keys[0], path: 'draft.txt', status: 'untracked' },
+        { repositoryKey: keys[0], path: 'gone.ts', status: 'deleted' },
+        { repositoryKey: keys[0], path: 'moved.ts', status: 'renamed' },
+      ],
+      unavailable: [keys[1]],
+    }, []),
+    {
+      files: [
+        { repositoryKey: keys[0], path: 'README.md', status: 'modified', committed: false },
+        { repositoryKey: keys[0], path: 'added.ts', status: 'added', committed: false },
+        { repositoryKey: keys[0], path: 'draft.txt', status: 'untracked', committed: false },
+        { repositoryKey: keys[0], path: 'gone.ts', status: 'deleted', committed: false },
+        { repositoryKey: keys[0], path: 'moved.ts', status: 'renamed', committed: false },
+      ],
+      unavailable: [keys[1]],
+    },
+  )
+  // Legacy fallback retains partial unavailable repositories from knownIssues.
+  assert.deepEqual(
+    scopedRepositoryChanges(keys, undefined, ['team/one/README.md'], ['File changes unavailable for team/two']),
+    {
+      files: [{ repositoryKey: keys[0], path: 'README.md', status: 'modified', committed: false }],
+      unavailable: [keys[1]],
+    },
+  )
+  // Out-of-scope repository keys, hidden files, and malformed payloads fail closed.
+  for (const invalid of [
+    { files: [{ repositoryKey: 'v2/github.com/team/other', path: 'a.ts', status: 'modified' }] },
+    { files: [{ repositoryKey: keys[0], path: '.env', status: 'untracked' }] },
+    { files: [], unavailable: ['v2/github.com/team/other'] },
+    { files: 'bad' },
+  ]) {
+    assert.equal(scopedRepositoryChanges(keys, invalid, []), null)
+  }
 })

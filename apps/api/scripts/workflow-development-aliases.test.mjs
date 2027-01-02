@@ -74,6 +74,7 @@ test('native step imports compile workspace protocol and keep API adapters and p
   } finally { await rm(temporary, { recursive: true, force: true }) }
 })
 
+// Runs real @workflow/nitro LocalBuilder compilation and boots a native health probe subprocess.
 test('the actual Workflow LocalBuilder output loads natively and answers GET/HEAD health after the API alias pass', { timeout: 120_000 }, async () => {
   const temporary = await directory(), buildDir = join(temporary, 'build')
   try {

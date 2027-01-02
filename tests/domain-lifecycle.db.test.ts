@@ -9,7 +9,7 @@ import { scopeMigrationBeforeCommit } from '../scripts/scope-migration-history.m
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { count, dbUrl, seedAgent, seedIssue, seedPersonalWorkspace, seedProject, seedProjectTasks, seedRun, seedTeam, seedTeamIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
-test('account and workspace deletion preserve the canonical Project history boundary', { skip: !dbUrl, timeout: 180_000 }, async t => {
+test('account and workspace deletion preserve the canonical Project history boundary', { skip: !dbUrl }, async t => {
   const admin = new Pool({ connectionString: dbUrl, max: 1 })
   const database = 'domain_lifecycle_' + randomUUID().replaceAll('-', '') + '_e2e'
   const isolated = new URL(dbUrl!); isolated.pathname = '/' + database

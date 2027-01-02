@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -8,6 +8,7 @@ import { CaptureUploader } from '../src/captures'
 import { createLogger } from '../src/log'
 import type { OutboxItem } from '../src/outbox'
 import { runPolicy } from '../src/permissions'
+import type { RunAssignment } from '../src/server-link'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { WorktreeManager } from '../src/worktrees'
@@ -23,7 +24,8 @@ function deferred<T = void>() {
 
 async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' },
   events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher' | 'bootstrap' | 'saveCheckpoint'>,
-  issueId: string | null = 'issue', policy = runPolicy(undefined)) {
+  issueId: string | null = 'issue', policy = runPolicy(undefined),
+  configure?: (deps: SupervisorDeps) => Partial<RunAssignment>) {
   const root = tempDir(), repo = await makeRepo(), runId = 'terminal-run'
   const journal = new RunJournal(join(root, 'journal.json'))
   const entered = deferred<StartOptions>(), release = deferred()
@@ -53,10 +55,11 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
       if (item.kind === 'complete') { completion = item.completion; order.push('complete') }
     }, async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
   }
+  const extra = configure?.(deps)
   const supervisor = new RunSupervisor(deps)
   supervisor.start({ runId, deviceId: 'device', issueId, policy, repoId: 'repo', harness: 'mock', prompt: 'work',
     ...(issueId === null ? { threadId: crypto.randomUUID(), acceptsPrelaunchCancellation: true as const } : {}),
-    leaseExpiresAt: new Date(Date.now() + 600_000).toISOString() })
+    leaseExpiresAt: new Date(Date.now() + 600_000).toISOString(), ...extra })
   return { supervisor, runId, entered, release, saved, receipts, acknowledge, save, order, completion: () => completion,
     deps, root, assignment: journal.get(runId)!.assignment }
 }
@@ -418,4 +421,152 @@ it.each(['issue', null])('does not certify a session detached after ignoring can
     expect(f.completion()?.report.safePoint).toBeUndefined()
     expect(f.save).not.toHaveBeenCalled()
   } finally { f.release.resolve(); end.resolve(); await f.supervisor.stop() }
+})
+
+it.each([null, 'task'])('reports only selected repository edits without certifying single-tree recovery (issue %s)', async issueId => {
+  const second = await makeRepo(), threadId = crypto.randomUUID()
+  const siblingUrl = 'https://github.com/org/second.git'
+  const firstUrl = 'https://github.com/org/first.git'
+  const first = await makeRepo()
+  const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' }, undefined,
+    undefined, issueId, runPolicy(undefined), deps => {
+      const primary = deps.repository
+      deps.repository = assignment => !assignment.remoteUrl ? primary(assignment)
+        : { ...primary(assignment), path: assignment.remoteUrl === siblingUrl ? second : first }
+      deps.prepareEnvironmentRepositories = async (_assignment, _root, signal) => {
+        const path = await deps.worktrees.prepareThreadWorktree(threadId, siblingUrl, second, 'main', false, signal)
+        writeFileSync(join(path, 'old.txt'), 'pre-existing')
+        if (!issueId) await deps.worktrees.prepareThreadWorktree(threadId, firstUrl, first, 'main', false, signal)
+      }
+      return { threadId, remoteUrl: issueId ? firstUrl : undefined,
+        projectEnvironment: { id: crypto.randomUUID(), revision: 1, threadScoped: true,
+          startupRepositories: (issueId ? ['second'] : ['first', 'second']).map(name => ({ key: 'v2/github.com/org/' + name, baseBranch: null })) } }
+    })
+  try {
+    const { cwd } = await f.entered.promise
+    for (const url of [firstUrl, siblingUrl]) {
+      const path = f.deps.worktrees.threadWorktree(threadId, url)
+      writeFileSync(join(path, 'README.md'), 'updated')
+      writeFileSync(join(path, 'new file.txt'), 'draft')
+    }
+    const sibling = f.deps.worktrees.threadWorktree(threadId, siblingUrl)
+    writeFileSync(join(sibling, '.env'), 'private')
+    writeFileSync(join(sibling, '.env.local'), 'ignored')
+    if (!issueId) writeFileSync(join(cwd, 'scratch.txt'), 'scratch')
+    f.release.resolve()
+    await f.supervisor.idle()
+    const report = f.completion()?.report
+    expect(report?.filesChanged.slice().sort()).toEqual(['org/first/README.md', 'org/first/new file.txt',
+      'org/second/README.md', 'org/second/new file.txt'])
+    expect(report?.repositoryChanges?.files.slice().sort((a, b) => {
+      const ka = a.repositoryKey + '/' + a.path
+      const kb = b.repositoryKey + '/' + b.path
+      return ka < kb ? -1 : ka > kb ? 1 : 0
+    })).toEqual([
+      { repositoryKey: 'v2/github.com/org/first', path: 'README.md', status: 'modified' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'new file.txt', status: 'untracked' },
+      { repositoryKey: 'v2/github.com/org/second', path: 'README.md', status: 'modified' },
+      { repositoryKey: 'v2/github.com/org/second', path: 'new file.txt', status: 'untracked' },
+    ])
+    expect(report?.repositoryChanges?.unavailable).toBeUndefined()
+    expect(report?.safePoint?.checkpoint).toBe('unavailable')
+    expect(f.saved).toHaveLength(issueId ? 1 : 0)
+    if (issueId) {
+      expect(f.saved[0]?.review).toBeDefined()
+      expect(f.saved[0]?.turn).toBeUndefined()
+      expect(gunzipSync(Buffer.from(f.saved[0]!.patch, 'base64')).toString()).not.toMatch(/private|old.txt|org\/second/)
+    }
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it('reports exact git statuses (added, modified, deleted, untracked, renamed) and preserves partial read failures', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const first = await makeRepo(), second = await makeRepo(), threadId = crypto.randomUUID()
+  const firstUrl = 'https://github.com/org/first.git', siblingUrl = 'https://github.com/org/second.git'
+  writeFileSync(join(first, 'keep.txt'), 'original\n')
+  writeFileSync(join(first, 'remove.txt'), 'bye\n')
+  writeFileSync(join(first, 'rename-from.txt'), 'move me cleanly with enough content\n')
+  execFileSync('git', ['add', '.'], { cwd: first })
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'seed'], { cwd: first })
+  const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' }, undefined,
+    undefined, null, runPolicy(undefined), deps => {
+      const primary = deps.repository
+      deps.repository = assignment => !assignment.remoteUrl ? primary(assignment)
+        : { ...primary(assignment), path: assignment.remoteUrl === siblingUrl ? second : first }
+      deps.prepareEnvironmentRepositories = async (_assignment, _root, signal) => {
+        await deps.worktrees.prepareThreadWorktree(threadId, firstUrl, first, 'main', false, signal)
+        await deps.worktrees.prepareThreadWorktree(threadId, siblingUrl, second, 'main', false, signal)
+      }
+      return {
+        threadId,
+        projectEnvironment: {
+          id: crypto.randomUUID(), revision: 1, threadScoped: true,
+          startupRepositories: ['first', 'second'].map(name => ({ key: 'v2/github.com/org/' + name, baseBranch: null })),
+        },
+      }
+    })
+  try {
+    await f.entered.promise
+    const firstPath = f.deps.worktrees.threadWorktree(threadId, firstUrl)
+    const siblingPath = f.deps.worktrees.threadWorktree(threadId, siblingUrl)
+    writeFileSync(join(firstPath, 'keep.txt'), 'edited\n')
+    writeFileSync(join(firstPath, 'staged.txt'), 'tracked add\n')
+    execFileSync('git', ['add', 'staged.txt'], { cwd: firstPath })
+    writeFileSync(join(firstPath, 'untracked.txt'), 'draft\n')
+    rmSync(join(firstPath, 'remove.txt'))
+    execFileSync('git', ['mv', 'rename-from.txt', 'rename-to.txt'], { cwd: firstPath })
+    // Simulate sibling failure after turn baseline by removing its worktree directory.
+    rmSync(siblingPath, { recursive: true, force: true })
+    f.release.resolve()
+    await f.supervisor.idle()
+    const report = f.completion()?.report
+    expect(report?.repositoryChanges?.files.slice().sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { repositoryKey: 'v2/github.com/org/first', path: 'keep.txt', status: 'modified' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'remove.txt', status: 'deleted' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'rename-to.txt', status: 'renamed' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'staged.txt', status: 'added' },
+      { repositoryKey: 'v2/github.com/org/first', path: 'untracked.txt', status: 'untracked' },
+    ])
+    expect(report?.repositoryChanges?.unavailable).toEqual(['v2/github.com/org/second'])
+    expect(report?.knownIssues).toContain('File changes unavailable for org/second')
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it('refuses to silently recreate a deleted thread worktree when checkoutReady is true', async () => {
+  const first = await makeRepo(), second = await makeRepo(), threadId = crypto.randomUUID()
+  const firstUrl = 'https://github.com/org/first.git', siblingUrl = 'https://github.com/org/second.git'
+  const f = await fixture({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' }, undefined,
+    undefined, null, runPolicy(undefined), deps => {
+      const primary = deps.repository
+      deps.repository = assignment => !assignment.remoteUrl ? primary(assignment)
+        : { ...primary(assignment), path: assignment.remoteUrl === siblingUrl ? second : first }
+      deps.prepareEnvironmentRepositories = async (_assignment, _root, signal, existing) => {
+        await deps.worktrees.prepareThreadWorktree(threadId, firstUrl, first, 'main', existing, signal)
+        await deps.worktrees.prepareThreadWorktree(threadId, siblingUrl, second, 'main', existing, signal)
+      }
+      return {
+        threadId,
+        projectEnvironment: {
+          id: crypto.randomUUID(), revision: 1, threadScoped: true, checkoutReady: true,
+          startupRepositories: ['first', 'second'].map(name => ({ key: 'v2/github.com/org/' + name, baseBranch: null })),
+        },
+      }
+    })
+  try {
+    f.release.resolve()
+    await f.supervisor.idle()
+    expect(f.completion()?.stopReason).toBe('error')
+    expect(f.deps.journal.get(f.runId)?.error).toContain('Original thread repository is unavailable')
+  } finally { f.release.resolve(); await f.supervisor.stop() }
+})
+
+it('rejects an existing empty thread worktree directory lacking .git without leaking host paths', async () => {
+  const repo = await makeRepo(), threadId = crypto.randomUUID(), url = 'https://github.com/org/first.git'
+  const root = tempDir('wt-empty-')
+  const worktrees = new WorktreeManager(root)
+  const dir = worktrees.threadWorktree(threadId, url)
+  mkdirSync(dir, { recursive: true })
+  await expect(
+    worktrees.prepareThreadWorktree(threadId, url, repo, 'main', false, new AbortController().signal),
+  ).rejects.toThrow(/^Invalid thread worktree$/)
 })

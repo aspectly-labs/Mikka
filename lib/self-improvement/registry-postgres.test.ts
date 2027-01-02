@@ -17,7 +17,7 @@ import { skillMarkdown } from '@mikka/protocol/skill'
 
 const databaseURL = improvementTestDatabase(process.env)
 test('PG candidate registration, immutable replay and exact-version claim/resume/withdrawal boundaries',
-  { skip: !databaseURL, timeout: 120000 }, async t => {
+  { skip: !databaseURL }, async t => {
     const target = new URL(await isolatedPostgresURL(databaseURL!)), schema = `skill_registry_${randomUUID().replaceAll('-', '')}`
     const admin = new Pool({ connectionString: target.toString(), max: 1 })
     await admin.query(`CREATE SCHEMA "${schema}"`)

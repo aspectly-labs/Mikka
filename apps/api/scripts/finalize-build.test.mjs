@@ -11,6 +11,7 @@ import { capturePosterBinary, POSTER_BINARY_ARCHIVE, POSTER_BINARY_MANIFEST,
 
 const exec = promisify(execFile)
 
+// Packages production E2B assets, compiles tracing, and extracts the real ffmpeg archive.
 test('Node bundles ship production E2B scripts, preserve ffmpeg licenses and extract verified ffmpeg once', { timeout: 120_000 }, async t => {
   const root = process.cwd(), cache = join(root, 'node_modules/.cache')
   await mkdir(cache, { recursive: true })

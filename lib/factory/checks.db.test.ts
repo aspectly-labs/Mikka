@@ -88,10 +88,6 @@ const createFactoryReconciler: typeof rawReconciler = (source, store, questions,
 
 test(
   "actual migrated PG/HTTP: review receipt consumers and bounded repair",
-  // This parent includes migrations/setup and more than 90 sequential PG/HTTP cases.
-  // Allow their aggregate work under the normal four-suite CI concurrency;
-  // individual SQL, lock and model deadlines and all assertions stay unchanged.
-  { timeout: 300_000 },
   async (t) => {
     // Acceptance Artifacts register real after-COMMIT wakes. The consumer is
     // outside this fixture; do not start a Coordinator or pre-load the native

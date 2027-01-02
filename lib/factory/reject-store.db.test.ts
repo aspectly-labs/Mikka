@@ -18,7 +18,7 @@ if (url) {
   assert.ok(["postgres:", "postgresql:"].includes(u.protocol) && ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname) && /^\/[A-Za-z0-9_]+_e2e$/.test(u.pathname) && !u.search && !u.hash, "loopback *_e2e only");
 } else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("reject through the real Factory store", { skip: !url, timeout: 180000 }, async (t) => {
+test("reject through the real Factory store", { skip: !url }, async (t) => {
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `fac_reject_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');

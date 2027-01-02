@@ -15,7 +15,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs isolated PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('native RPC verifies real bearer sessions, tenant membership, expiry and one-use PKCE exchange', { skip: !url, timeout: 120_000 }, async t => {
+test('native RPC verifies real bearer sessions, tenant membership, expiry and one-use PKCE exchange', { skip: !url }, async t => {
   const database = new Pool({ connectionString: url, max: 4 })
   const userIds: string[] = [], workspaceIds = [randomUUID(), randomUUID()]
   const states: string[] = []

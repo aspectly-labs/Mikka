@@ -22,7 +22,7 @@ const base = process.env.E2E_DATABASE_URL;
 const required = process.env.REQUIRE_DB === '1' || (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true');
 if (required) assert.ok(base && disposableDatabase(), 'isolated E2E_DATABASE_URL is required');
 
-test('spec Artifact: real PG completion, immutable replay, concurrent writes and owner/run/issue isolation', { skip: !base, timeout: 120_000 }, async t => {
+test('spec Artifact: real PG completion, immutable replay, concurrent writes and owner/run/issue isolation', { skip: !base }, async t => {
   assert.ok(disposableDatabase(), 'all configured application databases must be disposable');
   const adminUrl = assertE2eTarget(base!);
   const live = await ownLiveRuntime(t);

@@ -14,7 +14,7 @@ const ci = process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true'
 if (ci) assert.ok(url, 'CI must run actual isolated PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-test('real PG: committed invalidations, savepoint rollback, and canonical owner/workspace targets', { skip: !url, timeout: 120_000 }, async t => {
+test('real PG: committed invalidations, savepoint rollback, and canonical owner/workspace targets', { skip: !url }, async t => {
   const connectionString = await isolatedPostgresURL(url!)
   const admin = new Pool({ connectionString })
   const schema = `live_${randomUUID().replaceAll('-', '')}`

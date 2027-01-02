@@ -12,7 +12,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB needs an isolated PostgreSQL database')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e databases only')
 
-test('real PG: VM intervals follow confirmed lifecycle and stay inside the Factory scope', { skip: !url, timeout: 120_000 }, async t => {
+test('real PG: VM intervals follow confirmed lifecycle and stay inside the Factory scope', { skip: !url }, async t => {
   const connectionString = await isolatedPostgresURL(url!)
   const admin = new Pool({ connectionString, max: 1 })
   const schema = `machine_sessions_${randomUUID().replaceAll('-', '')}`

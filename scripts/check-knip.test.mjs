@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import test from 'node:test'
 import {
   KNIP_BASELINE_PATH,
+  KNIP_PRODUCTION_BASELINE_PATH,
   compareBaselineMonotonicity,
   compareKnipFindings,
   evaluateKnipGate,
@@ -129,10 +130,11 @@ test('evaluateKnipGate allows unratcheted reductions by default, catches stale e
   })
 })
 
-test('scripts/knip-baseline.json loads cleanly with sorted unique entries', () => {
-  const baseline = loadKnipBaseline(REPO_ROOT, KNIP_BASELINE_PATH)
-  assert.equal(baseline.exists, true)
-  assert.ok(baseline.entries.length > 0)
-  const uniqueSorted = [...new Set(baseline.entries)].sort((a, b) => a.localeCompare(b, 'en'))
-  assert.deepEqual(baseline.entries, uniqueSorted)
+test('retired scripts/knip-baseline.json is deleted and scripts/knip-production-baseline.json loads cleanly with sorted unique entries', () => {
+  const standard = loadKnipBaseline(REPO_ROOT, KNIP_BASELINE_PATH)
+  assert.equal(standard.exists, false, 'scripts/knip-baseline.json must stay deleted once burned down to zero')
+  const production = loadKnipBaseline(REPO_ROOT, KNIP_PRODUCTION_BASELINE_PATH)
+  assert.equal(production.exists, true)
+  const uniqueSorted = [...new Set(production.entries)].sort((a, b) => a.localeCompare(b, 'en'))
+  assert.deepEqual(production.entries, uniqueSorted)
 })

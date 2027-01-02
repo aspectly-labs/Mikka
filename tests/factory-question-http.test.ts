@@ -7,7 +7,7 @@ import test from "node:test";
 import { factoryBinding } from "../lib/factory/contract";
 test(
   "real local question HTTP: owner, origin, replay, cancellation and isolation",
-  { skip: process.env.FACTORY_QUESTION_LOCAL_HTTP !== "1", timeout: 120000 },
+  { skip: process.env.FACTORY_QUESTION_LOCAL_HTTP !== "1" },
   async t => {
     const origin = new URL(process.env.FACTORY_QUESTION_HTTP_ORIGIN!).origin;
     const target = new URL(process.env.FACTORY_QUESTION_DATABASE_URL!);

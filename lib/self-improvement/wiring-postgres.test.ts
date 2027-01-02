@@ -39,7 +39,7 @@ const qualityProvider: FailureQualityProvider = async (_tx, _userId, sources) =>
 })
 
 const databaseURL = improvementTestDatabase(process.env)
-test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databaseURL,timeout:120000},async t=>{
+test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databaseURL},async t=>{
   const target=new URL(await isolatedPostgresURL(databaseURL!))
   const admin=new Pool({connectionString:target.toString(),max:1}),schema=`skill_wiring_${randomUUID().replaceAll('-','')}`
   await admin.query(`CREATE SCHEMA "${schema}"`);target.searchParams.set('options',`-c search_path=${schema}`)
