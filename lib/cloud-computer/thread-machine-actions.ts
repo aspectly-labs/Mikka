@@ -51,7 +51,7 @@ export async function requestLifecycleStop(pool: Pool, actor: Actor, row: Thread
 export async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: string, confirmedKilledSandboxId?: string, retain = false) {
   const m = (await client.query('SELECT "sandboxId","deviceId","workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
   const pending = Boolean(m && !m.sandboxId && (m.workerLeaseId || m.workerLeaseUntil))
-  const stopped = await client.query(THREAD_MACHINE_SQL.stopQueuedRun, [runId, actor.userId])
+  const stopped = await THREAD_MACHINE_SQL.stopQueuedRun(client, runId, actor.userId)
   if (stopped.rowCount) { await runListChanged(client, runId); await runChanged(client, runId) }
   if (retain) {
     // No native process existed for this attempt. Keep the transferred
@@ -206,7 +206,7 @@ export async function acknowledgeQueuedThreadStop(
   const kill = sponsored ? undefined : provider.prepareKill ? await provider.prepareKill(actor.userId, candidate.rows[0].sandboxId) : (sandboxId: string) => provider.kill(sandboxId, actor.userId)
   const ended = await writeTransaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
-    const run = (await client.query(THREAD_MACHINE_SQL.lockQueuedStopRun, [runId, actor.userId, actor.workspaceId])).rows[0]
+    const run = (await THREAD_MACHINE_SQL.lockQueuedStopRun(client, runId, actor.userId, actor.workspaceId)).rows[0]
     if (!run) return false
     const machine = (await client.query(`SELECT * FROM thread_machines
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
@@ -320,7 +320,7 @@ export async function prepareEndThreadMachine(
   // Task edits lock the task before their runs. Keep that order while
   // validating automatic retirement, so reopening cannot race a kill.
   const issue = expectedFence?.requireClosedTask && machine.issueId
-    ? (await client.query(THREAD_MACHINE_SQL.lockEndIssue, [machine.issueId])).rows[0]
+    ? (await THREAD_MACHINE_SQL.lockEndIssue(client, machine.issueId)).rows[0]
     : undefined
   const lockedRun = (await drizzle(client).execute<{
     status: string
@@ -339,7 +339,7 @@ export async function prepareEndThreadMachine(
   }
   if (expectedFence?.requireArchived) {
     const proof = lockedRun?.report?.safePoint
-    const checkpoint = (await client.query(THREAD_MACHINE_SQL.endCheckpoint, [runId, actor.userId])).rows[0]
+    const checkpoint = (await THREAD_MACHINE_SQL.endCheckpoint(client, runId, actor.userId)).rows[0]
     const checkpointAt = typeof proof?.checkpointTakenAt === 'string' ? new Date(proof.checkpointTakenAt).getTime() : NaN
     const observedAt = typeof proof?.observedAt === 'string' ? new Date(proof.observedAt).getTime() : NaN
     const settled = isSafePointSettled({
@@ -355,7 +355,7 @@ export async function prepareEndThreadMachine(
     }
   }
   const creationPending = !locked.sandboxId && Boolean(locked.workerLeaseId || locked.workerLeaseUntil)
-  const stopped = await client.query(THREAD_MACHINE_SQL.endStopRun, [runId, actor.userId])
+  const stopped = await THREAD_MACHINE_SQL.endStopRun(client, runId, actor.userId)
   if (stopped.rowCount) { await runListChanged(client, runId); await runChanged(client, runId) }
   await client.query(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),${COMPUTE_SECONDS_SQL},
     "workerLeaseId"=NULL,"workerLeaseUntil"=CASE WHEN $2 THEN COALESCE("workerLeaseUntil",now()) ELSE NULL END,

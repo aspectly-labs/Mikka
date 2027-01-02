@@ -285,7 +285,7 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
     if (!sourceId && !factoryContext?.repositoryThread) await initializeWorkVisibility(client, actor, { kind: 'thread', id: runId, visibility: settings.visibility })
     if (push) await client.query(`INSERT INTO run_publications ("runId","userId","issueId","scopeVersion","issueTitle","remoteUrl","remoteKey",identifier,branch,"baseBranch","pushApproved")
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true)`, [runId, push.publication.userId, push.publication.issueId, push.publication.scopeVersion, push.publication.issueTitle, push.publication.remoteUrl, push.publication.remoteKey, push.publication.identifier, push.publication.branch, push.publication.baseBranch])
-    if (settings.pin) await client.query('UPDATE agent_runs SET "conversationPinnedAt"=clock_timestamp() WHERE id=$1', [runId])
+    if (settings.pin) await tx.update(agentRuns).set({ conversationPinnedAt: sql`clock_timestamp()` }).where(eq(agentRuns.id, runId))
     await bindCloudMachine(client, actor, runId, input.botId, frozen.taskMachine ? input.issueId : null)
     await runListChanged(client, runId)
     await runChanged(client, runId)

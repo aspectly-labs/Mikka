@@ -117,7 +117,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   if (st.refreshRuntime) {
     if (!machine?.sandboxId || !machine.deviceId || !threadMachineTemplateKind(machine)) throw new ComputerError(409, 'Existing official task runtime required')
     if (machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId || machine.deviceId !== run.deviceId) throw new ComputerError(404, 'Thread unavailable')
-    const idle = await client.query(THREAD_MACHINE_SQL.refreshIdleDevice, [machine.deviceId, actor.userId])
+    const idle = await THREAD_MACHINE_SQL.refreshIdleDevice(client, machine.deviceId, actor.userId)
     if (!idle.rowCount) throw new ComputerError(409, 'Task runtime is busy')
     if (isTimestampLive(machine.workerLeaseUntil)) throw new ComputerError(409, 'Thread provisioning in progress')
   }
@@ -138,7 +138,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   if (retainedDesktopContinuation(run, machine)) st.reconnectAllocation = true
   if (st.retainedSandboxId && !st.refreshRuntime) {
     if (!isUnclaimedQueuedRun(run) || isTimestampLive(machine.workerLeaseUntil)) throw new ComputerError(409, 'Retained task runtime is busy')
-    const idle = await client.query(THREAD_MACHINE_SQL.retainedIdleDevice, [machine.deviceId, actor.userId, runId])
+    const idle = await THREAD_MACHINE_SQL.retainedIdleDevice(client, machine.deviceId, actor.userId, runId)
     if (!idle.rowCount) throw new ComputerError(409, 'Retained task runtime is busy')
     st.refreshDeadline = Date.now() + 240_000
     st.refreshBudget = budgetUntil(st.refreshDeadline)
@@ -259,7 +259,7 @@ async function ensureThreadMachineInternal(
       await lockPolicy(client, actor.workspaceId)
       st.unclaimedQuestionRecovery = await lockUnclaimedQuestionRuntimeRecovery(client, actor, runId)
     }
-    const run = (await client.query(THREAD_MACHINE_SQL.provisionRun(refreshRuntime), [runId, actor.userId, actor.workspaceId])).rows[0]
+    const run = (await THREAD_MACHINE_SQL.provisionRun(client, refreshRuntime, runId, actor.userId, actor.workspaceId)).rows[0]
     if (!run || run.deletedAt || !(refreshRuntime ? isTerminalRunStatus(run.status) : isActiveRunStatus(run.status))) throw new ComputerError(404, 'Thread unavailable')
     await assertRunProjectResources(client, { ...run, baseBranch: run.runBaseBranch })
     return await withRunSpan('cloud.thread.provision', { ...cloudStartupRunAttributes(runId), 'mikka.run_id': runId }, async () => {
@@ -332,7 +332,7 @@ export async function ensureThreadMachine(
   startMode?: ThreadMachineStartMode,
 ): Promise<ThreadMachineActionResult> {
   z.uuid().parse(runId)
-  const { rows: [run] } = await pool.query<typeof agentRuns.$inferSelect>(THREAD_MACHINE_SQL.ensureLookupRun, [runId, actor.userId, actor.workspaceId])
+  const { rows: [run] } = await THREAD_MACHINE_SQL.ensureLookupRun(pool, runId, actor.userId, actor.workspaceId)
   if (!run || run.deletedAt || run.threadRelation === 'fork') throw new ComputerError(404, 'Thread unavailable')
   // Admission precedes even retained-machine connect/refresh. A refusal must
   // not acquire provisioning custody, rewrite its timer, or disturb an old VM.

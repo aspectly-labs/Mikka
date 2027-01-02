@@ -214,7 +214,7 @@ export async function acquireAndRecordSandbox(
   await client.query('BEGIN')
   await applyTxBudget(client, st.refreshBudget)
   await lockPolicyAndQuestions(st, { recovery: Boolean(st.unclaimedQuestionRecovery) })
-  const again = (await client.query(THREAD_MACHINE_SQL.postConnectRun, [runId, actor.userId])).rows[0]
+  const again = (await THREAD_MACHINE_SQL.postConnectRun(client, runId, actor.userId)).rows[0]
   if (st.exactQuestionMachine && again?.stopRequestedAt) throw new ComputerError(409, 'Thread stopped')
   if (again?.status === 'queued' && again.stopRequestedAt) await abortStoppedQueuedRun(st, machine.operationId)
   if (st.retainedSandboxId && !st.refreshRuntime && again?.status !== 'queued') throw new ComputerError(409, 'Retained task runtime is no longer queued')

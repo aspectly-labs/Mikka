@@ -3,6 +3,9 @@ import { lockSubagentEvents } from '@mikka/subagent-events/locking'
 import { notifySubagentEvents } from '@/lib/computer/event-log'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { bots } from '@/lib/db/schema'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { ensureCloudMachine } from '@/lib/computer/provision'
 import { subagentEventSchema, type SubagentEvent } from '@mikka/protocol/subagent'
@@ -12,6 +15,7 @@ import { maskFor } from '@/lib/secrets/runtime'
 import { installSubagentRuntime, runtimeRequest, grant, endpointPath, type BrowserBinding } from './runtime'
 import { wakeTokens, wakeWorkflowAfterCommit } from '@/lib/workflow-wake'
 import { readRuntimeSettings } from '@/lib/settings/runtime'
+const pgDialect = new PgDialect()
 export type Actor = { userId: string; workspaceId: string }
 export type Subagent = BrowserBinding & { task: string; status: SubagentEvent['data']['state']; step: string; needs: SubagentEvent['data']['needs']; targetId: string | null; activeActionId?: string | null; nextAttemptAt?: Date | null; activeSteps?: number; consecutiveFailures?: number }
 const isTerminalSubagent = (status: string) => status === 'done' || status === 'failed' || status === 'stopped'
@@ -31,7 +35,8 @@ export class SubagentStore {
     return row
   }
   async createWithReceipt(actor: Actor, botId: string, task: string, id: string = randomUUID()): Promise<{ row: Subagent; created: boolean }> {
-    const bot = (await this.pool.query('SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3', [botId, actor.userId, actor.workspaceId])).rows[0]
+    const botQuery = pgDialect.sqlToQuery(sql`SELECT id FROM ${bots} WHERE id=${botId} AND "ownerId"=${actor.userId} AND "workspaceId"=${actor.workspaceId}`)
+    const bot = (await this.pool.query<{ id: string }>(botQuery.sql, botQuery.params)).rows[0]
     if (!bot) throw new ComputerError(404, 'Bot unavailable')
     const inserted = (await this.pool.query<Subagent>(
       `INSERT INTO bot_subagents (id,"ownerId","workspaceId","botId",task) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING RETURNING *`,

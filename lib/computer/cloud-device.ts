@@ -1,6 +1,9 @@
 import 'server-only'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { LEASED_RUN_STATUSES } from '../run-retry'
 
 /** Rotate a credential for the trusted worker of an existing workspace
@@ -60,10 +63,10 @@ export async function renewCloudDeviceToken(pool: Pool, actor: { userId: string;
     const nextTokenId = randomUUID()
     await client.query(`INSERT INTO device_tokens (id,"userId",name,"tokenHash","boundDeviceId","boundWorkspaceId","expiresAt")
       VALUES ($1,$2,$3,$4,$5,$6,now()+interval '24 hours')`, [nextTokenId, actor.userId, 'Cloud computer worker', createHash('sha256').update(credential).digest('hex'), actor.deviceId, actor.workspaceId])
-    await client.query(`UPDATE agent_runs SET "deviceTokenId"=$1
-      WHERE "deviceTokenId"=$2 AND "deviceId"=$3 AND "userId"=$4
-        AND "stopRequestedAt" IS NULL AND status=ANY($5::text[])`,
-      [nextTokenId, actor.tokenId, actor.deviceId, actor.userId, [...LEASED_RUN_STATUSES]])
+    const updateStmt = new PgDialect().sqlToQuery(sql`UPDATE ${agentRuns} SET "deviceTokenId"=${nextTokenId}
+      WHERE "deviceTokenId"=${actor.tokenId} AND "deviceId"=${actor.deviceId} AND "userId"=${actor.userId}
+        AND "stopRequestedAt" IS NULL AND status=ANY(${sql.param([...LEASED_RUN_STATUSES])}::text[])`)
+    await client.query(updateStmt.sql, updateStmt.params)
     await client.query('COMMIT')
     return credential
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
