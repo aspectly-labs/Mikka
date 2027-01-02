@@ -46,8 +46,13 @@ for (const method of ['log', 'warn', 'error'] as const) {
     if (entry.msg === 'api_request') logs.push(entry)
   })
 }
-mock.module(new URL('../../../../../lib/device-route.ts', import.meta.url).href, {
-  namedExports: { withDeviceRoute: (handler: unknown) => handler },
+mock.module(new URL('../../../../../lib/db/device-scope.ts', import.meta.url).href, {
+  namedExports: {
+    withDeviceDatabaseAuthority: (_caller: unknown, fn: () => unknown) => fn(),
+    withDeviceUnitFence: async (_caller: unknown, fn: () => Promise<unknown>) => fn(),
+    isDeviceAuthorityRevoked: () => false,
+    isDeviceAuthorityError: () => false,
+  },
 })
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteResponse: Response } })
 
@@ -55,10 +60,32 @@ let GET: typeof import('./route')['GET']
 let POST_ACK: typeof import('./ack/route')['POST']
 before(async () => {
   mock.module(new URL('../../../../../lib/daemon-release.ts', import.meta.url).href, {
-    namedExports: { daemonVersions },
+    namedExports: {
+      daemonVersions,
+      deviceSessionSupported: () => true,
+      daemonRequestTooOld: () => false,
+      daemonUpgradeResponse: () => Response.json({ error: 'update_required' }, { status: 426 }),
+    },
   })
+  const requireOwnedDevice = async (caller: { userId: string; scopeDeviceId?: string; removingDeviceId?: string }, deviceId: string) => {
+    const device = await ownsDevice() as { id: string; enabled: boolean } | null
+    if (!device || caller.removingDeviceId) return null
+    if (caller.scopeDeviceId && caller.scopeDeviceId !== deviceId) return null
+    return device
+  }
+  const actsAsLocalDevice = async (caller: { userId: string; tokenId: string; scopeDeviceId?: string; removingDeviceId?: string }, deviceId: string) => {
+    if (caller.scopeDeviceId || caller.removingDeviceId) return false
+    return tokenActsAsDevice(caller, deviceId)
+  }
+  const authorizeLocalDevice = async (caller: { userId: string; tokenId: string; scopeDeviceId?: string; removingDeviceId?: string }, deviceId: string) => {
+    const device = await requireOwnedDevice(caller, deviceId)
+    if (!device) return { ok: false as const, reason: 'unknown_device' as const }
+    const actsAsLocal = await actsAsLocalDevice(caller, deviceId)
+    if (!actsAsLocal) return { ok: false as const, reason: 'not_local_device' as const }
+    return { ok: true as const, device, actsAsLocal }
+  }
   mock.module(new URL('../../../../../lib/device-link.ts', import.meta.url).href, {
-    namedExports: { ackCommands, authenticateDevice, deviceMayHaveWork, deviceWork, ownsDevice, tokenActsAsDevice },
+    namedExports: { ackCommands, actsAsLocalDevice, authenticateDevice, authorizeLocalDevice, deviceMayHaveWork, deviceWork, requireOwnedDevice },
   })
   GET = (await import('./route')).GET
   POST_ACK = (await import('./ack/route')).POST
@@ -336,9 +363,9 @@ test('threadCheckout delivery requires capability header, enabled local device, 
   assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
   assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
 
-  // Removing credential: never queried.
+  // Removing credential: rejected at owned-device boundary before querying work.
   authenticateDevice.mock.mockImplementationOnce(async () => ({ userId: 'owner', tokenId: 'token', removingDeviceId: 'device-1' }))
-  assert.deepEqual(await (await GET(capable(), params)).json(), { commands: [], foreman: null })
+  assert.equal((await GET(capable(), params)).status, 404)
   assert.equal(readPendingThreadCheckout.mock.callCount(), 0)
 
   // Unpaired account token: never queried.
@@ -372,7 +399,7 @@ test('POST /commands/ack rejects threadCheckout receipts from disabled, scoped, 
   assert.equal(ackThreadCheckout.mock.callCount(), 0)
 
   authenticateDevice.mock.mockImplementationOnce(async () => ({ userId: 'owner', tokenId: 'token', removingDeviceId: 'device-1' }))
-  assert.equal((await POST_ACK(ackRequest(), params)).status, 403)
+  assert.equal((await POST_ACK(ackRequest(), params)).status, 404)
   assert.equal(ackThreadCheckout.mock.callCount(), 0)
 
   tokenActsAsDevice.mock.mockImplementationOnce(async () => false)
