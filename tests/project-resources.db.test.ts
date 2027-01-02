@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { dbUrl, seedIssue, seedPersonalWorkspace, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { assignTaskEnvironment } from './helpers/run-project-resources'
+import { assignTaskEnvironment, seedProjectPolicy } from './helpers/run-project-resources'
 
 test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -11,7 +11,6 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
   const { withRunProjectExecution } = await import('../lib/project-resources/run-lease')
   const { environmentConfiguration } = await import('../lib/project-resources/contracts')
   const { ActionFailureError } = await import('../lib/action-error')
-  const { registerProjectAccess } = await import('../lib/resource-access/projects')
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
@@ -24,7 +23,7 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
   const projectId = randomUUID()
   await connection.query(`insert into workspace_projects(id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
     values($1,$2,$3,'Shared project','','','planned','none','','','','','[]',1)`, [projectId, owner, workspace.id])
-  await registerProjectAccess(owner, projectId, workspace.id)
+  await seedProjectPolicy(connection, owner, projectId, workspace.id)
   await connection.query('insert into workspace_project_tasks("issueId","projectId","workspaceId") values($1,$2,$3)', [issueId, projectId, workspace.id])
   const repoA = 'v2/github.com/acme/application', repoB = 'v2/github.com/acme/service', repoC = 'v2/github.com/elsewhere/private'
   const request = { userId: owner, workspaceId: workspace.id, issueId, repositoryKey: repoA, baseBranch: 'main', runtime: 'local' as const, harness: 'codex' }

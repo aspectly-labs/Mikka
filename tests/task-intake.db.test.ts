@@ -139,46 +139,28 @@ test('a host automation binds one task and reuses its delivered execution receip
   }
 })
 
-test('Project UUID is checked before commit and survives duplicate names, rename, retries and a subsequent move', { skip: !enabled }, async () => {
+test('Retired legacy Project attachment on taskCommand fails closed before writing', { skip: !enabled }, async () => {
   const { db, pool } = await import('../lib/db')
   const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
   const { createIssueFromRequest } = await import('../lib/coordinator/issue-create')
-  const { moveIssueToProject } = await import('../app/actions/projects')
-  const { seedUser, seedProject } = await import('./support/workspace-admin-db')
-  const user = await seedUser(pool, 'Project-task-owner'), other = await seedUser(pool, 'Unrelated-project-owner')
+  const { seedUser } = await import('./support/workspace-admin-db')
+  const user = await seedUser(pool, 'Project-task-owner')
   try {
     const { workspaceId, botId } = await seedCoordinator(user)
-    const first = await seedProject(pool, user, []), target = await seedProject(pool, user, []), foreign = await seedProject(pool, other, [])
-    const run = <T,>(operation: () => Promise<T>) => withActivitySession(user, operation, workspaceId)
-    async function source(projectId: string) {
-      const description = 'Project task'
-      const { eventId } = await recordPersonalSubmission(db, user, description, {
-        botId, submissionId: randomUUID(), humanSessionId: 'verified-fixture',
-        taskCommand: { version: 1, intent: 'create_and_dispatch', description, projectId },
-      })
-      return () => run(() => createIssueFromRequest(user, { sourceEventId: eventId, title: description }))
-    }
-    await assert.rejects((await source(foreign))(), /projectMoveFailed/)
+    const description = 'Retired project task'
+    const { eventId } = await recordPersonalSubmission(db, user, description, {
+      botId, submissionId: randomUUID(), humanSessionId: 'verified-fixture',
+      taskCommand: { version: 1, intent: 'create_and_dispatch', description, projectId: randomUUID() },
+    })
+    await assert.rejects(
+      withActivitySession(user, () => createIssueFromRequest(user, { sourceEventId: eventId, title: description }), workspaceId),
+      { code: 'factoryInvalid' },
+    )
     assert.equal((await pool.query('select 1 from issues where "userId"=$1', [user])).rowCount, 0)
     assert.equal((await pool.query('select 1 from task_creation_receipts where "userId"=$1', [user])).rowCount, 0)
-    await pool.query('update workspace_projects set name=$2 where id=$1', [target, 'Renamed target'])
-    const create = await source(target)
-    const receipt = await create()
-    const taskId = receipt.issueId
-    const relation = async () => (await pool.query('select "projectId" from workspace_project_tasks where "issueId"=$1', [taskId])).rows[0]?.projectId
-    assert.equal(await relation(), target)
-    assert.deepEqual(await create(), receipt)
-    await pool.query('delete from workspace_project_tasks where "issueId"=$1', [taskId])
-    assert.deepEqual(await create(), receipt, 'a lost Workspace commit is repairable from the original APP binding')
-    assert.equal(await relation(), target)
-    const revision = (await pool.query('select revision from issues where id=$1', [taskId])).rows[0].revision
-    assert.ok('issue' in await run(() => moveIssueToProject({ workspaceId, projectId: first, issueId: taskId, revision })))
-    assert.deepEqual(await create(), receipt)
-    assert.equal(await relation(), first)
-    assert.equal((await pool.query('select 1 from agent_runs where "issueId"=$1', [taskId])).rowCount, 0)
   } finally {
-    await pool.query('delete from issues where "userId"=any($1::text[])', [[user, other]])
-    await pool.query('delete from "user" where id=any($1::text[])', [[user, other]])
+    await pool.query('delete from issues where "userId"=$1', [user])
+    await pool.query('delete from "user" where id=$1', [user])
   }
 })
 

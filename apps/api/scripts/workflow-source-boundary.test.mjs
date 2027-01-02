@@ -50,11 +50,11 @@ export async function product() {
   } finally { await nitro?.close(); process.chdir(previous); await rm(root, { recursive: true, force: true }) }
 })
 
-test('server Project validation compiles as JavaScript in generated Workflow steps', async () => {
+test('server task command validation compiles as JavaScript in generated Workflow steps', async () => {
   // The Workflow compiler preserves JSX in its first pass. Nitro reads the
   // generated steps.mjs as JavaScript, the same boundary these two passes use.
   const result = await bundle({
-    absWorkingDir: repository, entryPoints: ['lib/project-input.ts'], bundle: true, write: false,
+    absWorkingDir: repository, entryPoints: ['lib/task-create-command.ts'], bundle: true, write: false,
     platform: 'node', format: 'esm', jsx: 'preserve', packages: 'external', tsconfig: 'tsconfig.json',
   })
   await transform(result.outputFiles[0].text, { loader: 'js', sourcefile: 'steps.mjs' })

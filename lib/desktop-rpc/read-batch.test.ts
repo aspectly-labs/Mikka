@@ -88,9 +88,9 @@ test('each business failure keeps the single-action HTTP mapping without exposin
   const f = fixture({
     'task-runs.pollTaskRuns': async () => { throw new Error(canary) },
     'teams.listTeams': async () => { throw new WorkspaceError(canary) },
-    'projects.listProjects': async () => { throw new ActionFailureError('validationGeneric') },
+    'team-relations.listProjectTeams': async () => { throw new ActionFailureError('validationGeneric') },
   })
-  const response = await f.handle(request([task, teams, { action: 'projects.listProjects', args: [] }]))
+  const response = await f.handle(request([task, teams, { action: 'team-relations.listProjectTeams', args: [] }]))
   assert.equal(response.status, 200)
   const raw = await response.text()
   assert.deepEqual(decode(JSON.parse(raw).result), [
@@ -151,9 +151,9 @@ test('batch readers share the API request memo while later requests authorize a 
     return { ownerId, locale, selected }
   })
   const read = async () => context((currentDesktopSession() as { user: { id: string } }).user.id, 'en', 'selected-workspace')
-  const f = fixture({ 'projects.listProjects': read, 'teams.listTeams': read })
+  const f = fixture({ 'team-relations.listProjectTeams': read, 'teams.listTeams': read })
   const invoke = () => {
-    const input = request([{ action: 'projects.listProjects', args: [] }, teams])
+    const input = request([{ action: 'team-relations.listProjectTeams', args: [] }, teams])
     return runRequestScope(createRequestScope(input), () => f.handle(input))
   }
   assert.equal((await invoke()).status, 200)

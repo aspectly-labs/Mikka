@@ -5,19 +5,18 @@ import { OFFICIAL_WEB_URL } from '../lib/web-connection/policy'
 import { WORKSPACE_SELECTION_HEADER } from '../lib/workspace-selection'
 import { withBasePath } from '../lib/base-path'
 import { decode, encode } from '../lib/desktop-rpc/wire'
-import { WORKSPACE_NAME } from '../lib/workspace-defaults'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
+import { seedProjectPolicy } from './helpers/run-project-resources'
 import { signInFixtureUser, startWorkspaceSelectionServer, workspaceSelectionDatabases } from './support/workspace-selection-http'
 
 const { appUrl, workspaceUrl, enabled } = workspaceSelectionDatabases('Project Workspace HTTP tests require loopback *_e2e application and Workspace databases')
 const officialOrigin = new URL(OFFICIAL_WEB_URL).origin
 
 type Project = { id: string; revision: number; userId: string }
-type ProjectEvent = { id: string; projectId: string; userId: string }
 type ProjectTeam = { projectId: string; teamId: string; workspaceId: string }
 type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string }
 
-test('registered Project RPC reads and writes stay inside a native human session\'s selected Workspace', { skip: !enabled }, async t => {
+test('registered Project/Team RPC reads and writes stay inside a native human session\'s selected Workspace and retired Project RPCs return 404', { skip: !enabled }, async t => {
   // Reuse the API build's framework adapters. Auth, registry/actions, request
   // Workspace selection, resource ACLs and both PostgreSQL pools remain real.
   const harness = await startWorkspaceSelectionServer({ appUrl, workspaceUrl })
@@ -67,13 +66,12 @@ test('registered Project RPC reads and writes stay inside a native human session
     }
 
     await switchTo(beta)
-    const created = await rpc<{ project?: Project; error?: string }>('projects.saveProject', [{
-      name: 'Selected Workspace Project fixture', summary: '', description: '', status: 'planned',
-      priority: 'none', lead: '', team: WORKSPACE_NAME, startDate: '', targetDate: '',
-    }])
-    assert.equal(created.response.status, 200); assert.equal(created.ok, true)
-    assert.ok(created.result?.project, 'the real Project action creates the B fixture and its resource ACL')
-    const project = created.result.project
+    const projectId = randomUUID()
+    await workspacePool.query(`INSERT INTO workspace_projects(id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
+      VALUES($1,$2,$3,'Selected Workspace Project fixture','','','planned','none','','Mikka','','','[]',1)`, [projectId, userId, beta])
+    await seedProjectPolicy(pool, userId, projectId, beta)
+    const project: Project = { id: projectId, revision: 1, userId }
+
     const team = await rpc<ActionResult<{ id: string }>>('teams.saveTeam', [{
       workspaceId: beta, name: 'Selected Workspace Team fixture', identifier: 'PRJ', description: '',
     }])
@@ -94,47 +92,24 @@ test('registered Project RPC reads and writes stay inside a native human session
     const before = await snapshot()
     assert.ok(before.events.length > 0)
 
-    await t.test('selecting A does not reveal B Project events even when the human belongs to both', async () => {
+    await t.test('selecting A omits B Projects and Team links for the same native session', async () => {
       await switchTo(alpha)
-      const listed = await rpc<Project[]>('projects.listProjects', [])
+      const listed = await rpc<Project[]>('projects.listWorkspaceProjects', [alpha])
       assert.equal(listed.response.status, 200); assert.equal(listed.ok, true)
-      assert.deepEqual(listed.result, [], 'the existing Project list already honors selected A')
-      const events = await rpc<ProjectEvent[]>('projects.listProjectEvents', [project.id])
-      if (events.ok) {
-        assert.equal(events.response.status, 200)
-        assert.deepEqual(events.result, [], 'a B Project id must not reveal its events in A')
-      } else {
-        // Preserve the current missing-Project error contract; this test does
-        // not require a new HTTP status design. The B control below must work.
-        const expectedCode = new Map<number, string>([
-          [400, 'projectNotFound'], [403, 'workspaceAccessDenied'], [500, 'desktop_rpc_failed'],
-        ]).get(events.response.status)
-        assert.ok(expectedCode, 'use an existing native Project denial status')
-        assert.equal(events.error?.code, expectedCode, 'preserve the actual native RPC status/code pairing')
-      }
-    })
-    await t.test('selecting A omits B Project Team links for the same native session', async () => {
-      await switchTo(alpha)
+      assert.deepEqual(listed.result, [], 'the frozen Project list honors explicit workspace A')
       const links = await rpc<ProjectTeam[]>('team-relations.listProjectTeams', [])
       assert.equal(links.response.status, 200); assert.equal(links.ok, true)
       assert.deepEqual(links.result, [], 'a same-user membership in B does not select B')
     })
+
     const revision = Number(before.project[0].revision)
-    const fullProjectInput = { id: project.id, revision, name: 'Cross-Workspace mutation must be refused',
-      summary: '', description: '', status: 'planned', priority: 'none', lead: '', team: WORKSPACE_NAME,
-      startDate: '', targetDate: '' }
-    const writes: Array<{ action: string; input: unknown }> = [
-      { action: 'projects.saveProject', input: fullProjectInput },
-      { action: 'projects.updateProjectProperties', input: { id: project.id, revision, changes: { name: fullProjectInput.name } } },
-      { action: 'team-relations.setProjectTeams', input: { projectId: project.id, revision, teamIds: [teamId], primaryTeamId: teamId } },
-    ]
-    for (const { action, input } of writes) await t.test(`selected A cannot write B through ${action}`, async () => {
+    await t.test('selected A cannot write B through team-relations.setProjectTeams', async () => {
       await switchTo(alpha)
-      const result = await rpc<{ project?: Project; error?: string } | ActionResult<Project>>(action, [input])
+      const result = await rpc<ActionResult<Project>>('team-relations.setProjectTeams', [{ projectId: project.id, revision, teamIds: [teamId], primaryTeamId: teamId }])
       if (result.ok) {
         assert.equal(result.response.status, 200)
-        assert.ok(result.result && ('error' in result.result && typeof result.result.error === 'string')
-          && !('project' in result.result) && !('ok' in result.result && result.result.ok), 'the existing action returns an explicit denial')
+        assert.ok(result.result && 'error' in result.result && typeof result.result.error === 'string' && !('ok' in result.result && result.result.ok),
+          'the existing action returns an explicit denial')
       } else {
         const expectedCode = new Map<number, string>([[400, 'issueNotFound'], [403, 'workspaceAccessDenied']]).get(result.response.status)
         assert.ok(expectedCode, 'deny with an existing typed authorization error, not an internal failure')
@@ -142,46 +117,48 @@ test('registered Project RPC reads and writes stay inside a native human session
       }
       assert.deepEqual(await snapshot(), before, 'cross-Workspace writes leave revisions, events and Team links unchanged')
     })
-    await t.test('the retired bulk Project writer is unavailable to an authorized human in either Workspace', async () => {
+
+    await t.test('all retired Project RPC actions return 404 desktop_rpc_action_unknown in either Workspace', async () => {
+      const retiredActions = [
+        'projects.listProjects', 'projects.saveProject', 'projects.updateProjectProperties',
+        'projects.moveIssueToProject', 'projects.listProjectEvents', 'projects.getProjectLifecycleImpact',
+        'projects.archiveProject', 'projects.restoreProject', 'projects.deleteProject', 'projects.setProjectIssues',
+      ]
       for (const workspaceId of [alpha, beta]) {
         await switchTo(workspaceId)
-        const result = await rpc('projects.setProjectIssues', [{ id: project.id, revision, issueIds: [] }])
-        assert.equal(result.response.status, 404)
-        assert.equal(result.ok, false)
-        assert.equal(result.error?.code, 'desktop_rpc_action_unknown')
+        for (const action of retiredActions) {
+          const result = await rpc(action, [])
+          assert.equal(result.response.status, 404, action)
+          assert.equal(result.ok, false, action)
+          assert.equal(result.error?.code, 'desktop_rpc_action_unknown', action)
+        }
       }
       assert.deepEqual(await snapshot(), before, 'retirement leaves Project relations, revisions and history unchanged')
     })
-    await t.test('switching that session to B returns its actual Project, events and Team link', async () => {
+
+    await t.test('switching that session to B returns its actual Project and Team link', async () => {
       await switchTo(beta)
-      const listed = await rpc<Project[]>('projects.listProjects', [])
+      const listed = await rpc<Project[]>('projects.listWorkspaceProjects', [beta])
       assert.equal(listed.response.status, 200); assert.equal(listed.ok, true)
       assert.deepEqual(listed.result?.map(item => item.id), [project.id])
-      const events = await rpc<ProjectEvent[]>('projects.listProjectEvents', [project.id])
-      assert.equal(events.response.status, 200); assert.equal(events.ok, true)
-      assert.ok(events.result?.length)
-      assert.ok(events.result.every(event => event.projectId === project.id && event.userId === userId))
       const links = await rpc<ProjectTeam[]>('team-relations.listProjectTeams', [])
       assert.equal(links.response.status, 200); assert.equal(links.ok, true)
       assert.deepEqual(links.result?.map(link => ({ projectId: link.projectId, teamId: link.teamId, workspaceId: link.workspaceId })),
         [{ projectId: project.id, teamId, workspaceId: beta }])
     })
+
     await t.test('the selected-Workspace reads do not change Project revisions, events or links', async () => {
       assert.deepEqual(await snapshot(), before)
     })
-    await t.test('the same valid write inputs succeed after the human selects B', async () => {
+
+    await t.test('the same valid team-relations write succeeds after the human selects B', async () => {
       await switchTo(beta)
-      let nextRevision = revision
-      for (const { action, input } of writes) {
-        const result = await rpc<{ project?: Project; error?: string } | ActionResult<Project>>(action, [{ ...input as object, revision: nextRevision }])
-        assert.equal(result.response.status, 200)
-        assert.equal(result.ok, true)
-        assert.ok(result.result)
-        const saved = 'ok' in result.result ? result.result.ok ? result.result.data : undefined : result.result.project
-        assert.equal(saved?.id, project.id, 'the exact action and input succeed only in the selected tenant')
-        assert.equal(saved?.revision, nextRevision + 1)
-        nextRevision += 1
-      }
+      const result = await rpc<ActionResult<Project>>('team-relations.setProjectTeams', [{ projectId: project.id, revision, teamIds: [teamId], primaryTeamId: teamId }])
+      assert.equal(result.response.status, 200)
+      assert.equal(result.ok, true)
+      assert.ok(result.result?.ok)
+      assert.equal(result.result.data.id, project.id, 'the exact action and input succeed only in the selected tenant')
+      assert.equal(result.result.data.revision, revision + 1)
     })
   } finally {
     await harness.close({

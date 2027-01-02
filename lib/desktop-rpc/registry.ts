@@ -29,7 +29,7 @@ import * as passkeys from '@/app/actions/passkeys'
 import * as personalPolicy from '@/app/actions/personal-policy'
 import * as preferences from '@/app/actions/preferences'
 import * as projectResources from '@/app/actions/project-resources'
-import * as projects from '@/app/actions/projects'
+import { listWorkspaceProjects } from '@/lib/project-access'
 import * as reviewSettings from '@/app/actions/review-settings'
 import * as settingsActivity from '@/app/actions/settings-activity'
 import * as taskDomain from '@/app/actions/task-domain'
@@ -106,7 +106,7 @@ const modules: Record<string, Record<string, Handler>> = {
     getEnvironmentInstructions: instructions.getEnvironmentInstructions,
     saveEnvironmentInstructions: instructions.updateEnvironmentInstructions,
   },
-  projects,
+  projects: { listWorkspaceProjects },
   'review-settings': reviewSettings,
   'settings-activity': settingsActivity,
   'task-domain': taskDomain,

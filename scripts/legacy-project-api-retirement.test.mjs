@@ -60,6 +60,11 @@ test('Wave 2, Wave 8 & Wave 12 anti-regression: removed fake stubs, dead shells,
     'lib/project-decision-prompt.ts',
     'lib/secrets/project-map-mask.ts',
     'apps/desktop/src/main/offline.ts',
+    'app/actions/projects.ts',
+    'lib/resource-access/projects.ts',
+    'lib/resource-access/project-creation-default.ts',
+    'lib/project-lifecycle.ts',
+    'lib/project-input.ts',
   ]) {
     assert.equal(existsSync(join(ROOT, retiredPath)), false, `Retired project path must stay deleted: ${retiredPath}`)
   }
