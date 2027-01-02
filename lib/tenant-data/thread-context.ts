@@ -231,11 +231,11 @@ export async function readThreadTimelineSlice(
   return { entries: truncated ? raw.slice(raw.length - limit) : raw, truncated }
 }
 
-/** Read the latest persisted multi-repository set from factory_thread_turns for an authorized Thread. */
-export async function readLatestThreadRepositories(
+/** Read the latest persisted multi-repository bindings (key + baseBranch) from factory_thread_turns for an authorized Thread. */
+export async function readLatestThreadRepositoryBindings(
   client: ThreadQueryable,
   scope: TimelineScope,
-): Promise<string[]> {
+) {
   const [text, params] = pgStatement(sql`
     SELECT f.settings->'repositories' AS repositories
     FROM ${factoryThreadTurns} f
@@ -247,6 +247,13 @@ export async function readLatestThreadRepositories(
   const { rows: [row] } = await client.query(text, params)
   const raw = (row as { repositories?: unknown } | undefined)?.repositories
   const parsed = threadRepositories.safeParse(raw)
-  if (!parsed.success) return []
-  return [...new Set(parsed.data.map(repo => repo.key))]
+  return parsed.success ? parsed.data : []
+}
+
+/** Read the latest persisted multi-repository set from factory_thread_turns for an authorized Thread. */
+export async function readLatestThreadRepositories(
+  client: ThreadQueryable,
+  scope: TimelineScope,
+): Promise<string[]> {
+  return [...new Set((await readLatestThreadRepositoryBindings(client, scope)).map(repo => repo.key))]
 }

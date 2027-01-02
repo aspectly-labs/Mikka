@@ -12,7 +12,16 @@ export type DeviceRow = {
   id: string; name: string; model: string; models: string[]; available: boolean
   picked: string | null; preferred: string | null
 }
-type Job = ThreadForemanInput & { automated: boolean; quote: string | null; branchContext: string | null; message: string; model: string }
+type Job = ThreadForemanInput & {
+  automated: boolean
+  quote: string | null
+  branchContext: string | null
+  referencedFiles: unknown
+  repositories: unknown
+  repositoryKey: string | null
+  message: string
+  model: string
+}
 
 // Both the picker and admission use the model list reported on this connection.
 export const foremanAvailable = `d.enabled AND ${deviceSessionOpenSql()} AND f.token_id IS NOT NULL AND f.configured_at>=d."sessionOpenedAt"`
@@ -83,7 +92,9 @@ export async function readDeviceTurn(client: Query, actor: DeviceActor, workspac
   const { rows: [job] } = await client.query<Job>(...pgStatement(sql`
     SELECT f.attempt_id AS "attemptId", f.thread_id AS "threadId", f.workspace_id AS "workspaceId",
       f.owner_id AS "ownerId", f.bot_id AS "botId", f.message, f.settings ? 'automation' AS automated,
-      f.settings#>>'{reference,quote}' AS quote, f.settings#>>'{branchContext,transcript}' AS "branchContext", f.runtime->>'model' AS model
+      f.settings#>>'{reference,quote}' AS quote, f.settings#>>'{branchContext,transcript}' AS "branchContext",
+      f.settings->'referencedFiles' AS "referencedFiles", f.settings->'repositories' AS repositories,
+      f.settings->>'repositoryKey' AS "repositoryKey", f.runtime->>'model' AS model
     ${pendingTurns(actor)} AND f.workspace_id=${workspaceId}
     ORDER BY f.created_at,f.attempt_id LIMIT 1`))
   return job
