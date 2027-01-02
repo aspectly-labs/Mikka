@@ -20,8 +20,6 @@ import * as worker from '@/lib/mcp/worker'
 import * as artifacts from '@/lib/mcp/artifacts'
 import { ARTIFACT_KINDS } from '@/lib/db/schema'
 import { ARTIFACT_TITLE_MAX } from '@/lib/artifacts/limits'
-import { ProjectMapError } from '@/lib/project-map/contracts'
-import { RECORD_DECISION_TOOL } from '@/lib/project-map/mcp-tool'
 import { INTEROP_TOOLS, INTEROP_TOOL_IDS, WORKER_RUN_TOOLS } from '@/lib/interop/tool-schemas'
 import { defineRoute } from '@/lib/primitives/define-route'
 
@@ -287,19 +285,6 @@ function createWorkerHandler(mailbox: readonly MailboxToolName[]) { return creat
       return { isError: result.status !== 200, content: [{ type: 'text' as const, text: JSON.stringify(result.body) }] }
     })
   }
-
-  // Only a Mikka-issued run token grants this capability; the generic OAuth handler has no live decision writer.
-  server.registerTool('record_decision', RECORD_DECISION_TOOL, async (input, ctx) => {
-    const auth = ctx.http?.authInfo
-    const run = worker.workerRun(auth)
-    try {
-      const { recordProjectDecision } = await import('@/lib/project-map/decisions')
-      return json(await recordProjectDecision({ kind: 'run', userId: run.userId, runId: run.id, token: auth!.token }, input))
-    } catch (error) {
-      if (error instanceof ProjectMapError) return outcome({ error: error.code })
-      throw error
-    }
-  })
 
   // A run's credential fixes both the task and the tenant; callers cannot choose
   // a run, workspace, delegate, project, membership or access change.

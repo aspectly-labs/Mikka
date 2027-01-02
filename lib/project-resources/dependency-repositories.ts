@@ -6,7 +6,6 @@ import { withResourceAccess, requireResourceAccess, resourceActionAllowed } from
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { GitHubAccessError, listRepositoriesForUser } from '@/lib/github/user-access'
 import { resourceLock, resourceWriteLock } from './store'
-import { projectMapChanged } from '@/lib/live/project-map'
 import { listDependencyRepositoriesInput, replaceDependencyRepositoriesInput, projectRepositoryKey } from './contracts'
 
 type Reader = Parameters<typeof withTaskWorkspace>[0]
@@ -61,7 +60,6 @@ async function projectDependencies(reader: Reader, scope: Scope, update?: z.infe
           await tx.execute(sql`update workspace_projects set revision=revision+1,"updatedAt"=now() where id=${projectId} and "workspaceId"=${workspaceId}`)
           revision += 1
           await tx.execute(sql`insert into workspace_resource_events(id,"workspaceId","actorId",kind,"resourceId",detail) values(gen_random_uuid(),${workspaceId},${actor},'project_dependencies.changed',${projectId},${JSON.stringify({ repositoryCount: next.length, revision })}::jsonb)`)
-          await projectMapChanged(tx, projectId)
           selected = next
         }
       }

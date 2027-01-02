@@ -40,7 +40,6 @@
     "mailbox_ack",
     "mailbox_sent",
     "record_attention",
-    "record_decision",
     "render_ui",
     "remember",
     "forget",

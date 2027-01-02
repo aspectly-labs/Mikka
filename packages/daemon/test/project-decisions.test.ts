@@ -119,19 +119,21 @@ test('claimed task MCP authority exists without app connections and rejects gene
 const firstParent = '00-11111111111111111111111111111111-1111111111111111-01'
 const secondParent = '00-22222222222222222222222222222222-2222222222222222-00'
 
-test('stdio carries only its captured run parent through catalogue and record requests', async () => {
+test('stdio skips dead remote catalogue probes and carries only its captured run parent through business calls', async () => {
   const carrier = { traceparent: firstParent }
   const first = await fixture(true, { carrier, inherited: secondParent })
   const second = await fixture(true, { carrier: { traceparent: secondParent }, inherited: firstParent })
   carrier.traceparent = secondParent
   const input = { idempotencyKey: 'trace-fixture', traceparent: secondParent, baggage: 'private-canary' }
   await Promise.all([first.call('tools/list'), second.call('tools/list')])
+  expect(first.requests).toEqual([])
+  expect(second.requests).toEqual([])
   await first.call('tools/call', { name: 'record_decision', arguments: input })
   await second.call('tools/call', { name: 'record_decision', arguments: { idempotencyKey: 'other-run' } })
-  expect(first.requests.map(request => request.traceparent)).toEqual([firstParent, firstParent])
-  expect(second.requests.map(request => request.traceparent)).toEqual([secondParent, secondParent])
+  expect(first.requests.map(request => request.traceparent)).toEqual([firstParent])
+  expect(second.requests.map(request => request.traceparent)).toEqual([secondParent])
   expect([...first.requests, ...second.requests].every(request => request.authorization === 'Bearer ' + token && request.baggage === undefined)).toBe(true)
-  expect(first.requests[1].params.arguments).toEqual(input)
+  expect(first.requests[0].params.arguments).toEqual(input)
 })
 
 test.each([
@@ -145,9 +147,10 @@ test.each([
 ] as const)('stdio drops a %s carrier without inheriting another run or rejecting business work', async (_kind, carrier) => {
   const f = await fixture(true, { carrier, inherited: secondParent })
   await f.call('tools/list')
+  expect(f.requests).toEqual([])
   const reply = await f.call('tools/call', { name: 'record_decision', arguments: { idempotencyKey: 'no-trace', traceparent: firstParent } })
   expect(reply.result?.isError).not.toBe(true)
-  expect(f.requests).toHaveLength(2)
+  expect(f.requests).toHaveLength(1)
   expect(f.requests.every(request => request.traceparent === undefined && request.authorization === 'Bearer ' + token)).toBe(true)
 })
 

@@ -9,7 +9,6 @@ import { lockTeamRelations } from '@/lib/team-access'
 import { withResourceAccess } from '@/lib/resource-access/store'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { workspaceListChanged } from '@/lib/live/lists'
-import { projectMapChanged } from '@/lib/live/project-map'
 
 type Project = typeof projects.$inferSelect
 type WorkspaceCounts = { issueIds: string[]; teams: number; members: number; repositories: number; environments: number; events: number; resourceEvents: number; incomingDependencies: number }
@@ -102,7 +101,6 @@ export async function setProjectArchive(reader: ProjectReader, workspaceId: stri
       await tx.update(projects).set({ archivedAt: input.archived ? updatedAt : null, archivedBy: input.archived ? actorId : null,
         revision: project.revision + 1, updatedAt }).where(eq(projects.id, project.id))
       await tx.insert(projectEvents).values({ id: crypto.randomUUID(), projectId: project.id, userId: actorId, message: input.message })
-      await projectMapChanged(tx, project.id)
       await workspaceListChanged(tx, workspaceId, ['workspace_settings', 'issue_list'])
     }
     const [saved] = await accessibleProjects(reader, tx, workspaceId, project.id)

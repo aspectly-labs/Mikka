@@ -103,12 +103,10 @@ export async function runListChanged(executor: object, runId: string, previewOnl
   // The run's cards in its own bot's chat show its state; a reply preview is not a state change.
   if (!previewOnly) {
     await (await import('./chats')).runBotChatChanged(executor, runId)
-    await (await import('./project-map')).projectMapRunChanged(executor, runId)
   }
 }
 export const issueListChanged = async (executor: object, issueId: string, titleChanged = false) => {
   await changed(executor, `issue:${issueId}:${titleChanged ? 'title' : 'content'}`, (db, workspace) => issueListTargets(db, workspace, issueId, titleChanged))
-  await (await import('./project-map')).projectMapIssueChanged(executor, issueId)
 }
 export const botListChanged = (executor: object, botId: string) => changed(executor, `bot:${botId}`, async (db, workspace) => {
   const { rows: [bot] } = await db.query<LiveScope>('SELECT "ownerId","workspaceId" FROM bots WHERE id=$1', [botId])

@@ -78,6 +78,7 @@ const deviceCapabilities = {
   [WORKSPACE_DIFF_REQUEST_HEADER]: '1',
   [WORKSPACE_GIT_REQUEST_HEADER]: '1',
   [MCP_CHECK_HEADER]: '1',
+  'x-mikka-worker-mcp-decoupled': '1',
 } as const
 
 export function deviceRequestHeaders(initialRepository?: true) {
