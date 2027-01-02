@@ -1,7 +1,7 @@
 import 'server-only'
 import { startupRepositories } from '@/lib/project-resources/startup-repositories'
 import { pool } from '@/lib/db'
-import { authenticateDevice, tokenActsAsDevice } from '@/lib/device-link'
+import { authenticateDevice, authorizeLocalDevice, callerMatchesDeviceScope } from '@/lib/device-link'
 import type { RunGitHubScope } from './run-token-exchange'
 import { z } from 'zod'
 
@@ -13,7 +13,7 @@ import { z } from 'zod'
  */
 export async function authorizeDesktopGitHubToken(request: Request, deviceId: string): Promise<RunGitHubScope | null> {
   const caller = await authenticateDevice(request)
-  if (!caller?.scopeDeviceId || !caller.scopeWorkspaceId || caller.scopeDeviceId !== deviceId) return null
+  if (!caller?.scopeDeviceId || !caller.scopeWorkspaceId || !callerMatchesDeviceScope(caller, deviceId)) return null
   const { rowCount } = await pool.query(`SELECT 1 FROM cloud_machines m
     JOIN devices d ON d.id=m."deviceId"
     JOIN bot_desktops b ON b."workspaceId"=m."workspaceId" AND b."ownerId"=m."ownerId"
@@ -27,7 +27,7 @@ export async function authorizeDesktopGitHubToken(request: Request, deviceId: st
 export async function authorizeDeviceRunGitHubToken(request: Request, deviceId: string, runId: string): Promise<RunGitHubScope | null> {
   if (!z.uuid().safeParse(deviceId).success || !z.uuid().safeParse(runId).success) return null
   const caller = await authenticateDevice(request)
-  if (!caller || (caller.scopeDeviceId && caller.scopeDeviceId !== deviceId)) return null
+  if (!caller || !callerMatchesDeviceScope(caller, deviceId)) return null
   const { rows: [run] } = await pool.query<{ remoteKey: string | null }>(`SELECT repo."repoPath" AS "remoteKey" FROM agent_runs r
     JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.enabled AND d."removedAt" IS NULL
     LEFT JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=d.id
@@ -61,8 +61,9 @@ export async function authorizeThreadCheckoutRepositoryToken(
 ): Promise<RunGitHubScope | null> {
   if (!z.uuid().safeParse(deviceId).success || !z.uuid().safeParse(attemptId).success) return null
   const caller = await authenticateDevice(request)
-  if (!caller || caller.scopeDeviceId || caller.removingDeviceId) return null
-  if (!await tokenActsAsDevice(caller, deviceId)) return null
+  if (!caller) return null
+  const auth = await authorizeLocalDevice(caller, deviceId)
+  if (!auth.ok) return null
   const { authorizeThreadCheckoutRepository } = await import('@/lib/threads/thread-checkout')
   const allowed = await authorizeThreadCheckoutRepository(pool, {
     ownerId: caller.userId,

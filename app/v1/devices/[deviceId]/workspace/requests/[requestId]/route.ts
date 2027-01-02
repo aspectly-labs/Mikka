@@ -2,7 +2,7 @@ import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { CodingWorkspaceError, workspaceReadReceipt } from '@mikka/protocol/coding-workspace'
 import { withDeviceRoute } from '@/lib/device-route'
-import { authenticateDevice, ownsDevice } from '@/lib/device-link'
+import { authenticateDevice, requireOwnedDevice } from '@/lib/device-link'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
 import { finishWorkspaceRead } from '@/lib/coding-workspace/requests'
@@ -11,7 +11,7 @@ async function handlePOST(request: Request, context: { params: Promise<{ deviceI
   const caller = await authenticateDevice(request)
   if (!caller) return new Response(null, { status: 401 })
   const { deviceId, requestId } = await context.params
-  if (!z.uuid().safeParse(deviceId).success || !z.uuid().safeParse(requestId).success || !await ownsDevice(deviceId, caller.userId)) return new Response(null, { status: 404 })
+  if (!z.uuid().safeParse(deviceId).success || !z.uuid().safeParse(requestId).success || !await requireOwnedDevice(caller, deviceId)) return new Response(null, { status: 404 })
   // Bound the byte stream before JSON parsing; content-length is not trusted.
   if (!request.body) return new Response(null, { status: 400 })
   try {

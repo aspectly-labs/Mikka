@@ -55,7 +55,7 @@ test('every device route refuses a token revoked after authentication before it 
     const fenced: string[] = []
     for (const file of routes) {
       const source = await readFile(file, 'utf8')
-      if (!source.includes('withDeviceRoute(')) continue
+      if (!/\bwith(?:Device|OwnedDevice|LocalDevice)Route(?:<[^>\n]+>)?\(/.test(source)) continue
       const route = await import(`../${file}`) as Record<string, unknown>
       for (const method of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE']) {
         const handler = route[method] as ((request: Request, context: { params: Promise<Record<string, string>> }) => Promise<Response>) | undefined

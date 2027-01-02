@@ -4,8 +4,9 @@ import {mock,test} from 'node:test'
 let deviceOwner:string|null=null,sessionOwner:string|null=null,ownershipReads=0,effects=0
 const forbidden=()=>{effects++;throw Error('Retired runtime cannot execute')}
 const stub=(path:string,namedExports:Record<string,unknown>)=>mock.module(new URL(path,import.meta.url).href,{namedExports})
-stub('../device-route.ts',{withDeviceRoute:(handler:unknown)=>handler})
-stub('../device-link.ts',{authenticateDevice:async()=>deviceOwner?{userId:deviceOwner}:null,ownsDevice:async(deviceId:string,owner:string)=>{ownershipReads++;return deviceId==='owned-device'&&owner==='owner'}})
+stub('../db/device-scope.ts',{withDeviceDatabaseAuthority:(_caller:unknown,fn:()=>unknown)=>fn(),withDeviceUnitFence:async(_caller:unknown,fn:()=>Promise<unknown>)=>fn(),isDeviceAuthorityRevoked:()=>false,isDeviceAuthorityError:()=>false})
+stub('../daemon-release.ts',{deviceSessionSupported:()=>true,daemonRequestTooOld:()=>false,daemonUpgradeResponse:()=>Response.json({error:'update_required'},{status:426})})
+stub('../device-link.ts',{authenticateDevice:async()=>deviceOwner?{userId:deviceOwner,tokenId:'t'}:null,requireOwnedDevice:async(caller:{userId:string},deviceId:string)=>{ownershipReads++;return deviceId==='owned-device'&&caller.userId==='owner'?{id:deviceId,enabled:true}:null},authorizeLocalDevice:async()=>({ok:false,reason:'unknown_device'})})
 stub('../api-auth.ts',{getApiSession: async()=>sessionOwner?{user:{id:sessionOwner}}:null})
 stub('./native.ts',{nativeCoordinatorStore:new Proxy({},{get:()=>forbidden})})
 const deviceRoute=await import('../../app/v1/devices/[deviceId]/coordinator/route')

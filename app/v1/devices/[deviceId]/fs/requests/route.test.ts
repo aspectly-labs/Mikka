@@ -3,12 +3,21 @@ import { before, mock, test } from 'node:test'
 
 let signedIn = true, owned = true
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteResponse: { json: Response.json } } })
-mock.module(new URL('../../../../../../lib/device-link.ts', import.meta.url).href, { namedExports: {
-  authenticateDevice: async () => signedIn ? { userId: 'PRIVATE_USER' } : null,
-  ownsDevice: async () => owned ? { id: 'PRIVATE_DEVICE' } : null,
+mock.module(new URL('../../../../../../lib/db/device-scope.ts', import.meta.url).href, { namedExports: {
+  withDeviceDatabaseAuthority: (_caller: unknown, fn: () => unknown) => fn(),
+  withDeviceUnitFence: async (_caller: unknown, fn: () => Promise<unknown>) => fn(),
+  isDeviceAuthorityRevoked: () => false,
+  isDeviceAuthorityError: () => false,
 } })
-mock.module(new URL('../../../../../../lib/device-route.ts', import.meta.url).href, { namedExports: {
-  withDeviceRoute: (handler: unknown) => handler,
+mock.module(new URL('../../../../../../lib/daemon-release.ts', import.meta.url).href, { namedExports: {
+  deviceSessionSupported: () => true,
+  daemonRequestTooOld: () => false,
+  daemonUpgradeResponse: () => Response.json({ error: 'update_required' }, { status: 426 }),
+} })
+mock.module(new URL('../../../../../../lib/device-link.ts', import.meta.url).href, { namedExports: {
+  authenticateDevice: async () => signedIn ? { userId: 'PRIVATE_USER', tokenId: 'PRIVATE_TOKEN' } : null,
+  requireOwnedDevice: async () => owned ? { id: 'PRIVATE_DEVICE', enabled: true } : null,
+  authorizeLocalDevice: async () => owned ? { ok: true, device: { id: 'PRIVATE_DEVICE', enabled: true }, actsAsLocal: true } : { ok: false, reason: 'unknown_device' },
 } })
 
 let GET: typeof import('./route')['GET']
