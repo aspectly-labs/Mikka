@@ -22,11 +22,9 @@ test('a queued GitHub task does not contradict the authenticated agent delivery 
 test('host instructions and standing role stay intact outside the display text', () => {
   const instructions = 'Time budget 🧪'.repeat(10_000) + ' Keep this ending.'
   const blocks = workerInstructions({ instructions })
-  assert.deepEqual(blocks.map(block => block.kind), ['instructions', 'instructions', 'instructions'])
-  assert.equal(blocks[2]!.text, instructions)
-  assert.match(blocks[1]!.text, /record_decision/)
-  assert.match(blocks[1]!.text, /Never write AI conversations/)
-  assert.match(blocks[1]!.text, /Ordinary reads, commands, formatting, retries and provider fallbacks/)
+  assert.deepEqual(blocks.map(block => block.kind), ['instructions', 'instructions'])
+  assert.equal(blocks[1]!.text, instructions)
+  assert.doesNotMatch(blocks.map(block => block.text).join('\n'), /record_decision/)
 })
 
 test('interjections carry host attribution separately from the untrusted body', () => {
