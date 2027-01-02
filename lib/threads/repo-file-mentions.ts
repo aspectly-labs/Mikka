@@ -201,7 +201,7 @@ export async function searchReferencedRepositoryFiles(
   } catch (error) {
     if (isGitHubNotConnected(error)) return { items: [], unavailableReason: 'github_not_connected' }
     if (error instanceof GitHubAccessError && error.code === 'githubRepositoryForbidden') {
-      throw new RepoFileMentionError('WORKSPACE_ACCESS_DENIED')
+      throw new RepoFileMentionError('WORKSPACE_ACCESS_DENIED', undefined, { cause: error })
     }
     throw error
   }

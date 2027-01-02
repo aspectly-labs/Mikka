@@ -8,8 +8,8 @@ const UUID_SCHEMA = z.uuid()
 type RepoFileMentionContractCode = 'VALIDATION_ERROR' | 'WORKSPACE_ACCESS_DENIED' | 'RESOURCE_NOT_FOUND'
 
 export class RepoFileMentionError extends Error {
-  constructor(readonly contractCode: RepoFileMentionContractCode, readonly param?: string) {
-    super(contractCode)
+  constructor(readonly contractCode: RepoFileMentionContractCode, readonly param?: string, options?: ErrorOptions) {
+    super(contractCode, options)
     this.name = 'RepoFileMentionError'
   }
 }
