@@ -5,6 +5,7 @@ import { Pool } from 'pg'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { ActionFailureError } from '../lib/action-error'
 import { enterprisePrincipal } from '../lib/enterprise/principal'
+import { GitHubAccessError } from '../lib/github/user-access-error'
 import { tokenWorkspace } from '../lib/tokens/principal'
 import { gatewayCatalog } from './support/gateway-catalog'
 import { connectGitHub, githubAppStub, recordPushGrant } from './support/github-app-stub'
@@ -168,15 +169,17 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
 
   const bigChunk = 'A'.repeat(10_000)
   const fileContents: Record<string, string> = {
-    '5000:README.md': `# Mikka\nSecret=${secretValue}\nToken=ghp_1234567890abcdef1234567890abcdef1234`,
+    '5000:README.md': `# Mikka\n\`\`\`ts\nconst x = 1\n\`\`\`\nSecret=${secretValue}\nToken=ghp_1234567890abcdef1234567890abcdef1234`,
     '5000:lib/auth.ts': `export const oversized = "${bigChunk}"`,
     '5001:README.md': '# Mikka Frontend\nClient API docs',
     '5001:packages/client/src/composer-api.ts': 'export const searchRepositoryFiles = true',
   }
 
   let forceGitHubTree502 = false
+  let forceGitHubContent502 = false
   const requestedCommitRefs: Array<{ repoId: string; ref: string }> = []
   let contentFetches = 0
+  const contentFetchesByRepo: Record<string, number> = {}
   const stubFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
@@ -208,7 +211,12 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
       if (contentMatch) {
         contentFetches++
         const repoId = contentMatch[1]!
+        contentFetchesByRepo[repoId] = (contentFetchesByRepo[repoId] ?? 0) + 1
+        if (forceGitHubContent502) return Response.json({ message: 'Bad Gateway' }, { status: 502 })
         const filePath = contentMatch[2]!.split('/').map(decodeURIComponent).join('/')
+        if (repoId === '5000' && filePath === 'docs') {
+          return Response.json([{ type: 'file', path: 'docs/README.md', name: 'README.md' }])
+        }
         const content = fileContents[`${repoId}:${filePath}`]
         if (content === undefined) return Response.json({ message: 'Not Found' }, { status: 404 })
         const buf = Buffer.from(content, 'utf8')
@@ -371,7 +379,25 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
     (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
   )
 
-  // Valid first-send with multi-repo referencedFiles (including one missing file to verify explicit unavailable marker).
+  // Bypass A regression: delivery='pull_request' with restricted external repositoryKey + referencedFiles MUST fail closed.
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 2, mode: 'restricted', repositoryKeys: [repoAKey, repoBKey] })
+  await assert.rejects(
+    () => startFactoryThreadWithAttempt(ownerScope, {
+      expectedOwnerId: owner.id,
+      expectedWorkspaceId: owner.workspaceId,
+      requestId: randomUUID(),
+      botId: owner.botId,
+      environmentId: envId,
+      repositoryKey: repoCKey,
+      delivery: 'pull_request',
+      message: 'External repo mention',
+      referencedFiles: [{ repositoryKey: repoCKey, path: 'unpinned.ts' }],
+    }),
+    (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
+  )
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 3, mode: 'inherit', repositoryKeys: [] })
+
+  // Valid first-send with multi-repo referencedFiles (including a directory path and one missing file).
   const firstStart = await startFactoryThreadWithAttempt(ownerScope, {
     expectedOwnerId: owner.id,
     expectedWorkspaceId: owner.workspaceId,
@@ -380,16 +406,17 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
     environmentId: envId,
     repositoryKeys: [repoAKey, repoBKey],
     repositoryKey: repoAKey,
-    message: 'Summarize @README.md and @lib/auth.ts',
+    message: 'Summarize @README.md, @lib/auth.ts, and @docs',
     referencedFiles: [
       { repositoryKey: repoAKey, path: 'README.md' },
       { repositoryKey: repoAKey, path: 'lib/auth.ts' },
+      { repositoryKey: repoAKey, path: 'docs' },
       { repositoryKey: repoBKey, path: 'missing-after-mention.ts' },
     ],
   })
   assert.equal(firstStart.duplicate, false)
 
-  // 3. `GET /api/mentions?type=repo_file&threadId=...` resolves pinned repos and excludes unpinned repoC.
+  // 3. `GET /api/mentions?type=repo_file&threadId=...` resolves pinned repos, excludes unpinned repoC, and rejects bot_home threads with 404.
   const threadMentionsRes = await callMentions(owner.id, owner.workspaceId, {
     threadId: firstStart.threadId,
     q: 'README',
@@ -406,16 +433,42 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   const foreignThreadRes = await callMentions(outsider.id, outsider.workspaceId, { threadId: firstStart.threadId, q: 'README' })
   assert.equal(foreignThreadRes.status, 404)
 
-  // 4. Hosted Foreman readForemanTurn injects bounded, secret-masked snippets into referenceContext.
+  const botHomeThreadId = randomUUID()
+  await pool.query(
+    `INSERT INTO threads (id,owner_id,workspace_id,bot_id,environment_id,kind,title) VALUES ($1,$2,$3,$4,$5,'bot_home','Bot Home')`,
+    [botHomeThreadId, owner.id, owner.workspaceId, owner.botId, envId],
+  )
+  const botHomeMentionsRes = await callMentions(owner.id, owner.workspaceId, { threadId: botHomeThreadId, q: 'README' })
+  assert.equal(botHomeMentionsRes.status, 404, 'bot_home threads MUST be rejected on type=repo_file&threadId=')
+
+  // 4. Hosted Foreman readForemanTurn injects bounded, secret-masked snippets with dynamic code fences, handles directory arrays, and propagates 5xx.
   const turnInput = { ownerId: owner.id, workspaceId: owner.workspaceId, botId: owner.botId, threadId: firstStart.threadId, attemptId: firstStart.attemptId }
   const hostedTurn = await readForemanTurn(turnInput)
   assert.ok(hostedTurn.referenceContext)
   assert.match(hostedTurn.referenceContext, /aspectly-labs\/mikka: README\.md/)
-  assert.match(hostedTurn.referenceContext, /aspectly-labs\/Mikka\/README\.md/)
+  assert.match(hostedTurn.referenceContext, /aspectly-labs\/Mikka\/README\.md:\n````\n/)
   assert.ok(!hostedTurn.referenceContext.includes(secretValue), 'saved workspace secret MUST be masked in snippet')
   assert.ok(!hostedTurn.referenceContext.includes('ghp_1234567890abcdef1234567890abcdef1234'), 'credential pattern MUST be masked in snippet')
   assert.match(hostedTurn.referenceContext, /\[Truncated\]/, 'oversized > 8 KiB file MUST be truncated')
+  assert.match(hostedTurn.referenceContext, /docs: \(content unavailable: not_file\)/, 'directory JSON array MUST degrade to not_file without throwing 502')
   assert.match(hostedTurn.referenceContext, /missing-after-mention\.ts: \(content unavailable\)/, 'GitHub 404 snippet produces explicit unavailable note')
+
+  // GitHub 502 during snippet enrichment MUST propagate (never swallowed as content unavailable).
+  forceGitHubContent502 = true
+  await assert.rejects(
+    () => readForemanTurn(turnInput),
+    (error: unknown) => error instanceof GitHubAccessError && error.status === 502,
+  )
+  forceGitHubContent502 = false
+
+  // Bypass B (read-time): tightening workspace_repository_policies after turn commit blocks snippet fetch for newly restricted repo.
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 4, mode: 'restricted', repositoryKeys: [repoAKey] })
+  const repoBFetchesBefore = contentFetchesByRepo['5001'] ?? 0
+  const restrictedTurn = await readForemanTurn(turnInput)
+  assert.equal(contentFetchesByRepo['5001'] ?? 0, repoBFetchesBefore, 'restricted repo MUST NOT trigger GitHub content fetch')
+  assert.ok(restrictedTurn.referenceContext)
+  assert.match(restrictedTurn.referenceContext, /missing-after-mention\.ts: \(content unavailable: restricted by workspace policy\)/)
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 5, mode: 'inherit', repositoryKeys: [] })
 
   // Settle turn 1 as a direct answer so thread becomes idle for history + follow-up tests.
   await bindForemanSession(turnInput, 'eve-session-mentions-1')
@@ -434,7 +487,22 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   assert.equal(history.foreman.target, 'foreman')
   assert.deepEqual(history.foreman.repositoryKeys, [repoAKey, repoBKey])
 
-  // 6. Idle follow-up reply (`replyFactoryThread`): rejects unpinned repo, accepts pinned repo, clears on next turn.
+  const readFrozenWorkerInput = async (attemptId: string) => {
+    const { rows: [row] } = await pool.query<{ run_id: string | null; task_id: string; input_digest: string | null }>(
+      `SELECT f.worker_run_id AS run_id, a."taskId" AS task_id, r."agentDefinition"->>'inputDigest' AS input_digest
+       FROM factory_thread_turns f
+       JOIN factory_attempts a ON a."runId" = f.worker_run_id
+       JOIN agent_runs r ON r.id = f.worker_run_id
+       WHERE f.attempt_id=$1`,
+      [attemptId],
+    )
+    assert.ok(row?.run_id && row.input_digest, 'Worker run must freeze worker input')
+    const frozen = await readFactoryInput(pool, row.task_id, row.input_digest)
+    assert.ok(frozen)
+    return { runId: row.run_id, frozen }
+  }
+
+  // 6. Idle follow-up reply (`replyFactoryThread`): rejects unpinned repo, enforces tightened workspace policy (Bypass B), accepts pinned repo, clears on next turn.
   await assert.rejects(
     () => replyFactoryThread(ownerScope, {
       expectedOwnerId: owner.id,
@@ -447,6 +515,21 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
     }),
     (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
   )
+
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 6, mode: 'restricted', repositoryKeys: [repoAKey] })
+  await assert.rejects(
+    () => replyFactoryThread(ownerScope, {
+      expectedOwnerId: owner.id,
+      expectedWorkspaceId: owner.workspaceId,
+      requestId: randomUUID(),
+      threadId: firstStart.threadId,
+      expectedTurnId: firstStart.attemptId,
+      text: 'Check now-restricted repo on follow-up',
+      referencedFiles: [{ repositoryKey: repoBKey, path: 'packages/client/src/composer-api.ts' }],
+    }),
+    (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
+  )
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 7, mode: 'inherit', repositoryKeys: [] })
 
   const replyWithFile = await replyFactoryThread(ownerScope, {
     expectedOwnerId: owner.id,
@@ -472,17 +555,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   await finishForemanTurn(turn2Input, 'eve-session-mentions-2', { kind: 'execution', text: 'Inspect and update composer-api.ts' })
   assert.equal(contentFetches, contentFetchesBeforeWorker, 'Worker dispatch MUST NOT fetch GitHub file snippets')
 
-  const { rows: [workerRow] } = await pool.query<{ worker_run_id: string | null; task_id: string; input_digest: string | null }>(
-    `SELECT f.worker_run_id, a."taskId" AS task_id, r."agentDefinition"->>'inputDigest' AS input_digest
-     FROM factory_thread_turns f
-     JOIN factory_attempts a ON a."runId" = f.worker_run_id
-     JOIN agent_runs r ON r.id = f.worker_run_id
-     WHERE f.attempt_id=$1`,
-    [turn2Row.attempt_id],
-  )
-  assert.ok(workerRow?.worker_run_id && workerRow.input_digest, 'Worker run must freeze worker input')
-  const frozenWorkerInput = await readFactoryInput(pool, workerRow.task_id, workerRow.input_digest)
-  assert.ok(frozenWorkerInput)
+  const { runId: standaloneRunId, frozen: frozenWorkerInput } = await readFrozenWorkerInput(turn2Row.attempt_id)
   const evidenceBlock = frozenWorkerInput.inputContext.find(block =>
     block.kind === 'evidence' && block.text.includes('packages/client/src/composer-api.ts'))
   assert.ok(evidenceBlock, 'Worker inputContext must include { kind: "evidence" } manifest for referencedFiles')
@@ -495,7 +568,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   // Complete the Worker run cleanly so turn 3 can reply to the idle thread WITHOUT referencedFiles and verify clearing.
   await pool.query(
     `UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`,
-    [workerRow.worker_run_id],
+    [standaloneRunId],
   )
   await replyFactoryThread(ownerScope, {
     expectedOwnerId: owner.id,
@@ -503,7 +576,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
     requestId: randomUUID(),
     threadId: firstStart.threadId,
     expectedTurnId: turn2Row.attempt_id,
-    expectedLatestRunId: workerRow.worker_run_id,
+    expectedLatestRunId: standaloneRunId,
     text: 'Follow up without any file mention',
   })
   const { rows: [turn3Row] } = await pool.query<{ attempt_id: string; settings: { referencedFiles?: unknown } }>(
@@ -531,30 +604,21 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   const fetchesBeforePr = contentFetches
   await finishForemanTurn(prTurn1, 'eve-session-pr-1', { kind: 'execution', text: 'Implement fix in lib/auth.ts' })
   assert.equal(contentFetches, fetchesBeforePr, 'Repository Worker start MUST NOT fetch GitHub file snippets')
-  const { rows: [prRun1] } = await pool.query<{ run_id: string; task_id: string; input_digest: string | null }>(
-    `SELECT f.worker_run_id AS run_id, a."taskId" AS task_id, r."agentDefinition"->>'inputDigest' AS input_digest
-     FROM factory_thread_turns f
-     JOIN factory_attempts a ON a."runId" = f.worker_run_id
-     JOIN agent_runs r ON r.id = f.worker_run_id
-     WHERE f.attempt_id=$1`,
-    [prStart.attemptId],
-  )
-  assert.ok(prRun1?.run_id && prRun1.input_digest)
-  const frozenPrStart = await readFactoryInput(pool, prRun1.task_id, prRun1.input_digest)
+  const { runId: prRun1Id, frozen: frozenPrStart } = await readFrozenWorkerInput(prStart.attemptId)
   assert.ok(
-    frozenPrStart?.inputContext.some(block => block.kind === 'evidence' && block.text.includes('lib/auth.ts')),
+    frozenPrStart.inputContext.some(block => block.kind === 'evidence' && block.text.includes('lib/auth.ts')),
     'Repository Worker start inputContext must include { kind: "evidence" } manifest for referencedFiles',
   )
 
   // Finish run 1 and submit idle continuation with a different referenced file; verify BOTH inputContext and followUpContext receive it.
-  await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [prRun1.run_id])
+  await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [prRun1Id])
   await replyFactoryThread(ownerScope, {
     expectedOwnerId: owner.id,
     expectedWorkspaceId: owner.workspaceId,
     requestId: randomUUID(),
     threadId: prStart.threadId,
     expectedTurnId: prStart.attemptId,
-    expectedLatestRunId: prRun1.run_id,
+    expectedLatestRunId: prRun1Id,
     text: 'Also update @README.md',
     referencedFiles: [{ repositoryKey: repoBKey, path: 'README.md' }],
   })
@@ -566,26 +630,17 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   const prTurn2 = { ownerId: owner.id, workspaceId: owner.workspaceId, botId: owner.botId, threadId: prStart.threadId, attemptId: prTurn2Row.attempt_id }
   await bindForemanSession(prTurn2, 'eve-session-pr-2')
   await finishForemanTurn(prTurn2, 'eve-session-pr-2', { kind: 'execution', text: 'Update Mikka-frontend README.md' })
-  const { rows: [prRun2] } = await pool.query<{ run_id: string; task_id: string; input_digest: string | null }>(
-    `SELECT f.worker_run_id AS run_id, a."taskId" AS task_id, r."agentDefinition"->>'inputDigest' AS input_digest
-     FROM factory_thread_turns f
-     JOIN factory_attempts a ON a."runId" = f.worker_run_id
-     JOIN agent_runs r ON r.id = f.worker_run_id
-     WHERE f.attempt_id=$1`,
-    [prTurn2Row.attempt_id],
-  )
-  assert.ok(prRun2?.run_id && prRun2.input_digest)
-  const frozenPrCont = await readFactoryInput(pool, prRun2.task_id, prRun2.input_digest)
+  const { frozen: frozenPrCont } = await readFrozenWorkerInput(prTurn2Row.attempt_id)
   assert.ok(
-    frozenPrCont?.inputContext.some(block => block.kind === 'evidence' && block.text.includes('aspectly-labs/mikka-frontend: README.md')),
+    frozenPrCont.inputContext.some(block => block.kind === 'evidence' && block.text.includes('aspectly-labs/mikka-frontend: README.md')),
     'Repository Worker continuation inputContext must include { kind: "evidence" } manifest',
   )
   assert.ok(
-    frozenPrCont?.followUpContext?.some(block => block.kind === 'evidence' && block.text.includes('aspectly-labs/mikka-frontend: README.md')),
+    frozenPrCont.followUpContext?.some(block => block.kind === 'evidence' && block.text.includes('aspectly-labs/mikka-frontend: README.md')),
     'Repository Worker continuation followUpContext must include { kind: "evidence" } manifest',
   )
 
-  // 8. Local device Foreman relay (`readDeviceForemanCommand`) also injects masked snippets into referenceContext.
+  // 8. Local device Foreman relay (`readDeviceForemanCommand`) injects masked snippets outside withTaskWorkspace DB locks.
   const tokenId = randomUUID()
   await pool.query(
     `UPDATE devices SET enabled=true,"sessionOpenedAt"=now() WHERE id=$1`,

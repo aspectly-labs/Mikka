@@ -250,7 +250,15 @@ export async function readRepositoryFileSnippet(
   if (!filePath || !visibleWorkspacePath(filePath)) throw new GitHubAccessError('githubRepositoryForbidden', 403)
   const { token, repository } = await githubRepositoryReadCredential(userId, 'v2/github.com/' + fullName.toLowerCase(), budget)
   const encodedPath = filePath.split('/').map(encodeURIComponent).join('/')
-  const { data } = await githubGet(token, `/repositories/${repository.id}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`, budget)
+  const started = Date.now()
+  let raw: unknown
+  try {
+    raw = (await githubRequest(token, `/repositories/${repository.id}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`, budget)).data
+  } finally {
+    noteGitHubRequest(Date.now() - started)
+  }
+  if (Array.isArray(raw)) return { kind: 'unavailable', reason: 'not_file' }
+  const data = githubJsonObject(raw)
   if (data.type !== 'file') return { kind: 'unavailable', reason: 'not_file' }
   if (typeof data.size !== 'number' || data.size > REPO_SNIPPET_MAX_SOURCE_BYTES || data.encoding !== 'base64' || typeof data.content !== 'string') {
     return { kind: 'unavailable', reason: 'too_large' }

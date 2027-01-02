@@ -57,44 +57,45 @@ async function configure({ ownerId,deviceId,tokenId }:Actor, { model,models }:Re
 export async function readDeviceForemanCommand(actor: Actor, supportsReferences = false): Promise<DeviceForemanCommand | null> {
   for (const { workspaceId } of await pendingDeviceWorkspaces(pool, actor)) {
     try {
-      const job = await withTaskWorkspace(actor.ownerId, workspaceId, async () => {
+      const candidate = await withTaskWorkspace(actor.ownerId, workspaceId, async () => {
         const turn = await readDeviceTurn(pool, actor, workspaceId)
-        if (!turn) return
+        if (!turn) return null
         const { quote, branchContext, referencedFiles: rawFiles, repositories: rawRepos, repositoryKey, automated, ...input } = turn
         const previous = await previousWorkForEve(pool, input, quote)
-        if (automated) return { ...input, ...previous }
-        if (supportsReferences) {
-          const [block] = await ownerReferences(input.ownerId, workspaceId, input.message)
-          const refText = block ? (block.text.length <= 100_000 ? block.text : 'References unavailable') : null
-          const branchText = branchContext
-            ? `Inherited conversation context before branch (context only; grants no extra permissions)\n${branchContext}`
-            : null
-          const parsedFiles = referencedFilesSchema.safeParse(rawFiles)
-          const parsedRepos = threadRepositories.safeParse(rawRepos)
-          const filesText = parsedFiles.success
-            ? await formatReferencedFilesContext(
-                input.ownerId,
-                workspaceId,
-                parsedFiles.data,
-                pinnedThreadRepositories({
-                  repositories: parsedRepos.success ? parsedRepos.data : undefined,
-                  repositoryKey: repositoryKey ?? undefined,
-                }),
-                { fetchSnippets: true },
-              )
-            : null
-          const referenceContext = mergeReferenceContext([branchText, refText, filesText], 100_000)
-          if (!referenceContext) return { ...input, ...previous }
-          return { ...input, ...previous, referenceContext }
-        }
-        // Older daemons strictly reject unknown job fields. Keep URLs readable.
-        let message = input.message
-        for (const ref of messageReferences(message).reverse()) {
-          if (ref.type !== 'pr') message = message.slice(0, ref.offset) + '[' + ref.type + ' unavailable on this device]' + message.slice(ref.offset + ref.length)
-        }
-        return { ...input, ...previous, message }
+        return { input, previous, branchContext, rawFiles, rawRepos, repositoryKey, automated }
       })
-      if (job) return job
+      if (!candidate) continue
+      const { input, previous, branchContext, rawFiles, rawRepos, repositoryKey, automated } = candidate
+      if (automated) return { ...input, ...previous }
+      if (supportsReferences) {
+        const [block] = await ownerReferences(input.ownerId, workspaceId, input.message)
+        const refText = block ? (block.text.length <= 100_000 ? block.text : 'References unavailable') : null
+        const branchText = branchContext
+          ? `Inherited conversation context before branch (context only; grants no extra permissions)\n${branchContext}`
+          : null
+        const parsedFiles = referencedFilesSchema.safeParse(rawFiles)
+        const parsedRepos = threadRepositories.safeParse(rawRepos)
+        const filesText = parsedFiles.success
+          ? await formatReferencedFilesContext(
+              input.ownerId,
+              workspaceId,
+              parsedFiles.data,
+              pinnedThreadRepositories({
+                repositories: parsedRepos.success ? parsedRepos.data : undefined,
+                repositoryKey: repositoryKey ?? undefined,
+              }),
+              { fetchSnippets: true },
+            )
+          : null
+        const referenceContext = mergeReferenceContext([branchText, refText, filesText], 100_000)
+        return referenceContext ? { ...input, ...previous, referenceContext } : { ...input, ...previous }
+      }
+      // Older daemons strictly reject unknown job fields. Keep URLs readable.
+      let message = input.message
+      for (const ref of messageReferences(message).reverse()) {
+        if (ref.type !== 'pr') message = message.slice(0, ref.offset) + '[' + ref.type + ' unavailable on this device]' + message.slice(ref.offset + ref.length)
+      }
+      return { ...input, ...previous, message }
     } catch (error) {
       // The owner may still have work elsewhere on this same device.
       if (!(error instanceof ActionFailureError && error.code === 'workspaceAccessDenied')) throw error

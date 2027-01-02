@@ -37,7 +37,7 @@ import { createThread } from './store'
 import { threadModelKey, type ThreadModelChoice } from '../thread-model-choice'
 import { assertHostedStart, deviceModelForTurn, type ForemanHost } from './device-models'
 import { frozenForemanModel } from './foreman-model'
-import { pinnedThreadRepositories, validateReferencedFiles } from './repo-file-mentions'
+import { assertReferencedFilesAdmitted, pinnedThreadRepositories, validateReferencedFiles } from './repo-file-mentions'
 import { enqueueThreadCheckout, resolveCheckoutDevice } from './thread-checkout'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 
@@ -143,13 +143,19 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
     if (!bot.environmentId || (target.environmentId && bot.environmentId !== target.environmentId))
       throw new ActionFailureError('botEnvironmentUnavailable')
     let checkoutDeviceId: string | null = null
+    let resolvedRepositories = false
     if (!target.threadId && !target.surface && !settings.automation) {
       const scope = await readThreadRepositories(ownerId, workspaceId, bot.environmentId, target.repositoryKeys, settings.repositoryKey,
         Boolean(settings.delivery || settings.needsSpec))
-      if (scope) Object.assign(settings, scope)
+      if (scope) {
+        Object.assign(settings, scope)
+        resolvedRepositories = true
+      }
     }
     if (!target.threadId && !target.surface) {
-      validateReferencedFiles(settings.referencedFiles, pinnedThreadRepositories(settings))
+      await assertReferencedFilesAdmitted(ownerId, workspaceId, settings.referencedFiles, pinnedThreadRepositories(settings), {
+        checkGitHubAccess: !resolvedRepositories,
+      })
     }
     const {runtime,deviceId}=selection
     if (!deviceId && !target.threadId) await assertHostedStart(client, req.owner, target.botId, req.expectedUnavailableDeviceId)
@@ -185,7 +191,7 @@ async function admit(req: Request, settings: ForemanSettings, selection:{runtime
       const current = await latest(client, req.owner, threadId, target.expectedLatestRunId, 'revalidate')
       if (current.attemptId !== target.expectedTurnId || current.botId !== binding.botId || current.environmentId !== binding.environmentId)
         throw new ActionFailureError('threadReplaced')
-      validateReferencedFiles(settings.referencedFiles, pinnedThreadRepositories(current.settings))
+      await assertReferencedFilesAdmitted(ownerId, workspaceId, settings.referencedFiles, pinnedThreadRepositories(current.settings))
       if (current.outcome === 'question') expectedQuestionId = current.attemptId
       const pinnedDevice = current.host?.kind === 'hosted' ? undefined : current.host?.deviceId
       if ((current.attemptId || deviceId) && pinnedDevice !== deviceId) throw new ActionFailureError('threadReplaced')

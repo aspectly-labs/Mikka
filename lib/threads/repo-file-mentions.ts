@@ -6,7 +6,12 @@ import { maskFactoryNote } from '../factory/note-mask'
 import { GitHubAccessError, readRepositoryFileSnippet, readRepositoryTree } from '../github/user-access'
 import type { ThreadRepository } from '../project-resources/contracts'
 import { withProjectResourceLease } from '../project-resources/store'
-import { assertWorkspaceRepositoryPolicy, readThreadRepositories } from '../project-resources/thread-repositories'
+import {
+  assertThreadRepositoryAccess,
+  assertWorkspaceRepositoryPolicy,
+  readThreadRepositories,
+  readWorkspaceAllowedRepositoryKeys,
+} from '../project-resources/thread-repositories'
 import type { RequestBudget } from '../request-budget'
 import { secretMaskerFor } from '../secrets/runtime'
 import { readLatestThreadRepositoryBindings } from '../tenant-data/thread-context'
@@ -55,6 +60,14 @@ function isGitHubNotConnected(error: unknown): boolean {
   )
 }
 
+function markdownCodeFence(content: string): string {
+  let longest = 0
+  for (const match of content.matchAll(/`+/g)) {
+    if (match[0].length > longest) longest = match[0].length
+  }
+  return '`'.repeat(Math.max(3, longest + 1))
+}
+
 /** Single-source resolution of a Thread turn's pinned repositories. */
 export function pinnedThreadRepositories(settings: ThreadRepositoryHolder): ThreadRepository[] {
   if (settings.repositories?.length) return [...settings.repositories]
@@ -71,6 +84,23 @@ export function validateReferencedFiles(
   const allowed = new Set(allowedRepositories.map(repo => repo.key))
   if (files.some(file => !allowed.has(file.repositoryKey))) {
     throw new ActionFailureError('projectRepositoryDenied')
+  }
+}
+
+/** Admission-time authority check under a held project resource lease: pinned repos + live workspace policy + optional live GitHub access. */
+export async function assertReferencedFilesAdmitted(
+  userId: string,
+  workspaceId: string,
+  files: readonly ReferencedFile[] | undefined,
+  allowedRepositories: readonly Pick<ThreadRepository, 'key'>[],
+  options: { checkGitHubAccess?: boolean } = {},
+): Promise<void> {
+  validateReferencedFiles(files, allowedRepositories)
+  if (!files?.length) return
+  const keys = [...new Set(files.map(file => file.repositoryKey))]
+  await assertWorkspaceRepositoryPolicy(userId, workspaceId, keys)
+  if (options.checkGitHubAccess) {
+    await assertThreadRepositoryAccess(userId, keys.map(key => ({ key, baseBranch: null })))
   }
 }
 
@@ -96,7 +126,7 @@ async function resolveSearchRepositories(
 ): Promise<ResolvedRepositories> {
   if ('threadId' in input) {
     const scope = await readThreadScope(pool, { ownerId: actor.userId, workspaceId: actor.workspaceId }, input.threadId)
-    if (!scope) throw new RepoFileMentionError('RESOURCE_NOT_FOUND')
+    if (!scope || scope.kind !== 'work') throw new RepoFileMentionError('RESOURCE_NOT_FOUND')
     const bindings = await readLatestThreadRepositoryBindings(pool, scope)
     const repositories = bindings.length
       ? bindings
@@ -229,14 +259,20 @@ export async function formatReferencedFilesContext(
   ].join('\n')
   if (!options.fetchSnippets) return maskFactoryNote(manifest)
 
+  // Read live workspace policy in a short transaction and release the DB connection before GitHub HTTP I/O.
+  const allowedByPolicy = await readWorkspaceAllowedRepositoryKeys(userId, workspaceId)
   const budget = options.budget ?? { deadline: Date.now() + SNIPPET_BUDGET_MS }
   let remainingBytes = SNIPPET_TOTAL_MAX_BYTES
   const sections = [manifest]
   for (const file of validFiles) {
     const repo = repoByKey.get(file.repositoryKey)!
     const fullName = githubFullNameFromKey(file.repositoryKey)
-    const maxBytes = Math.min(SNIPPET_FILE_MAX_BYTES, remainingBytes)
     if (!fullName) continue
+    if (allowedByPolicy && !allowedByPolicy.has(file.repositoryKey)) {
+      sections.push(`File ${fullName}/${file.path}: (content unavailable: restricted by workspace policy)`)
+      continue
+    }
+    const maxBytes = Math.min(SNIPPET_FILE_MAX_BYTES, remainingBytes)
     if (maxBytes <= 0) {
       sections.push(`File ${fullName}/${file.path}: (snippet omitted: total budget reached)`)
       continue
@@ -248,10 +284,11 @@ export async function formatReferencedFilesContext(
         continue
       }
       remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(snippet.content, 'utf8'))
+      const fence = markdownCodeFence(snippet.content)
       const suffix = snippet.truncated ? '\n[Truncated]' : ''
-      sections.push(`File ${snippet.repository}/${file.path}:\n\`\`\`\n${snippet.content}${suffix}\n\`\`\``)
+      sections.push(`File ${snippet.repository}/${file.path}:\n${fence}\n${snippet.content}${suffix}\n${fence}`)
     } catch (error) {
-      if (error instanceof GitHubAccessError) {
+      if (error instanceof GitHubAccessError && error.status < 500) {
         sections.push(`File ${fullName}/${file.path}: (content unavailable)`)
         continue
       }
