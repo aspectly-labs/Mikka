@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { after, before, beforeEach, mock, test } from 'node:test'
 import type { RequestLogEntry } from '../../../../../lib/request-log'
 import { MAILBOX_NOTICE_HEADER, THREAD_WORKTREES_HEADER, type ThreadCheckoutCommand } from '@mikka/protocol/device'
-import { WORKSPACE_REQUEST_HEADER, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
+import {
+  MULTI_REPO_WORKSPACE_HEADER, WORKSPACE_REQUEST_HEADER, type WorkspaceReadCommand,
+} from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-review'
 import { WORKSPACE_GIT_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-git'
 import { MCP_CHECK_HEADER, type McpDeviceCheckCommand } from '@mikka/protocol/mcp-check'
@@ -16,7 +18,7 @@ mock.module(new URL('../../../../../lib/workspace-db.ts', import.meta.url).href,
 })
 const pendingWorkspaceReads = mock.fn(async (_database: unknown, _membership: unknown,
   _caller: { userId: string; tokenId: string }, _deviceId: string, _skip: readonly string[] = [],
-  _capabilities: { diff?: boolean; git?: boolean } = {}): Promise<WorkspaceReadCommand[]> => {
+  _capabilities: { diff?: boolean; git?: boolean; multiRepo?: boolean } = {}): Promise<WorkspaceReadCommand[]> => {
   assert.fail('A daemon without the Files capability must never query source requests')
 })
 mock.module(new URL('../../../../../lib/coding-workspace/requests.ts', import.meta.url).href, { namedExports: { pendingWorkspaceReads } })
@@ -230,7 +232,7 @@ test('Diff capability is passed independently and does not replace Stop delivery
   const commands = [{ kind: 'stop', runId: 'run-1' }]
   deviceWork.mock.mockImplementation(async () => ({ commands, queuedRuns: [] }))
   pendingWorkspaceReads.mock.mockImplementation(async (_db, _membership, _caller, _device, _skip, capabilities) => {
-    assert.deepEqual(capabilities, { diff: true, git: false })
+    assert.deepEqual(capabilities, { diff: true, git: false, multiRepo: false })
     return [diff]
   })
   const ordinary = request()
@@ -250,7 +252,7 @@ test('Git capability reaches the request read without enabling Diff', async () =
   const commands = [{ kind: 'stop', runId: 'run-1' }]
   deviceWork.mock.mockImplementation(async () => ({ commands, queuedRuns: [] }))
   pendingWorkspaceReads.mock.mockImplementation(async (_db, _membership, _caller, _device, _skip, capabilities) => {
-    assert.deepEqual(capabilities, { diff: false, git: true })
+    assert.deepEqual(capabilities, { diff: false, git: true, multiRepo: false })
     return [git]
   })
   const ordinary = request()
@@ -258,6 +260,26 @@ test('Git capability reaches the request read without enabling Diff', async () =
     [WORKSPACE_REQUEST_HEADER]: '1', [WORKSPACE_GIT_REQUEST_HEADER]: '1' } })
   assert.deepEqual(await (await GET(capable, params)).json(), { commands, foreman: null, workspaceRequests: [git] })
   assert.equal(pendingWorkspaceReads.mock.callCount(), 1)
+})
+
+test('Multi-repo workspace capability requires Files header and exact version 1', async () => {
+  pendingWorkspaceReads.mock.mockImplementation(async () => [])
+  const withoutFiles = new Request(request(), { headers: { ...Object.fromEntries(request().headers),
+    [MULTI_REPO_WORKSPACE_HEADER]: '1' } })
+  assert.deepEqual(await (await GET(withoutFiles, params)).json(), { commands: [], foreman: null })
+  assert.equal(pendingWorkspaceReads.mock.callCount(), 0)
+
+  const enabled = new Request(request(), { headers: { ...Object.fromEntries(request().headers),
+    [WORKSPACE_REQUEST_HEADER]: '1', [MULTI_REPO_WORKSPACE_HEADER]: '1' } })
+  assert.deepEqual(await (await GET(enabled, params)).json(), { commands: [], foreman: null })
+  assert.deepEqual(pendingWorkspaceReads.mock.calls.at(-1)?.arguments[5], { diff: false, git: false, multiRepo: true })
+
+  for (const value of ['0', '2', 'true']) {
+    const invalid = new Request(request(), { headers: { ...Object.fromEntries(request().headers),
+      [WORKSPACE_REQUEST_HEADER]: '1', [MULTI_REPO_WORKSPACE_HEADER]: value } })
+    assert.deepEqual(await (await GET(invalid, params)).json(), { commands: [], foreman: null })
+    assert.deepEqual(pendingWorkspaceReads.mock.calls.at(-1)?.arguments[5], { diff: false, git: false, multiRepo: false })
+  }
 })
 
 test('a Diff header alone cannot enable the Files command transport', async () => {
@@ -276,7 +298,7 @@ test('unknown Diff header versions do not enable Diff on a Files daemon', async 
     const unsupported = new Request(ordinary, { headers: { ...Object.fromEntries(ordinary.headers),
       [WORKSPACE_REQUEST_HEADER]: '1', [WORKSPACE_DIFF_REQUEST_HEADER]: value } })
     assert.deepEqual(await (await GET(unsupported, params)).json(), { commands: [], foreman: null })
-    assert.deepEqual(pendingWorkspaceReads.mock.calls.at(-1)?.arguments[5], { diff: false, git: false })
+    assert.deepEqual(pendingWorkspaceReads.mock.calls.at(-1)?.arguments[5], { diff: false, git: false, multiRepo: false })
   }
   assert.equal(pendingWorkspaceReads.mock.callCount(), 4)
 })

@@ -7,7 +7,8 @@ import { workspacePool } from '../../workspace-db'
 import { maskDeep } from '../../secrets/mask'
 import { workspaceSessionStillValid } from '@/lib/http-security'
 import { runWorkspaceHeaders as headers, runWorkspaceHttp, type RunWorkspaceInput } from '../http'
-import { withReviewTransaction } from './authority'
+import { canonicalRepositoryKey } from '../repositories'
+import { assertRepositoryScopeKey, withReviewTransaction } from './authority'
 import { reviewMasks } from './batch-store'
 import type { DiffDependencies } from './service'
 import { readDiffSnapshot, readStoredDiffFile } from './store'
@@ -19,13 +20,16 @@ type Input = RunWorkspaceInput & { deps: DiffDependencies; snapshotId?: string }
 
 export function reviewHttp(work: (input: Input) => Promise<unknown>, options: { sourceFile?: boolean; nativeReview?: boolean } = {}) {
   return runWorkspaceHttp('diff', async (context, snapshotId) => {
-    const { request, session, actor, runId, repoId } = context
+    const { request, session, actor, runId, repoId, repositoryKey } = context
+    if (repositoryKey !== undefined) await assertRepositoryScopeKey(pool, workspacePool, actor, runId, repoId, repositoryKey, request.signal)
     const result = await work({ ...context, snapshotId, deps: { database: pool, membership: workspacePool,
       external: githubDiffProvider(pool, actor.userId, request.signal) } })
     if (!await workspaceSessionStillValid(request, session)) return Response.json({ ok: false, code: 'authRequired' }, { status: 401, headers })
     // The provider/device wait has ended. Hold current authority through the
     // final mask observation and synchronous serialization of protected data.
     return await withReviewTransaction(pool, workspacePool, actor, runId, repoId, async (client, scope) => {
+      if (repositoryKey !== undefined && canonicalRepositoryKey(scope.identity.repositoryKey) !== repositoryKey)
+        throw new CodingWorkspaceError('workspace_not_found')
       let value = result as Record<string, unknown>
       const selected = snapshotId ? await readDiffSnapshot(client, scope, snapshotId)
         : value.snapshot ? diffSnapshot.parse(value.snapshot) : undefined
@@ -52,5 +56,6 @@ export function reviewHttp(work: (input: Input) => Promise<unknown>, options: { 
   })
 }
 
-export const reviewPageQuery = z.strictObject({ workspaceId: z.uuid().optional(), repoId: z.uuid(), cursor: z.string().max(4096).optional(),
+export const reviewPageQuery = z.strictObject({ workspaceId: z.uuid().optional(), repoId: z.uuid(),
+  cursor: z.string().max(4096).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(), unreviewed: z.enum(['true', 'false']).optional() })
