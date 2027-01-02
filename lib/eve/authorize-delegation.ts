@@ -9,6 +9,7 @@ import { bindingSchema, factoryOutcome, FactoryError } from '../factory/contract
 import { intakeSchema, resolveInput } from '../factory/intake'
 import { contextQuestionAnswerSchema, questionEscalationSchema } from '../factory/questions/schema'
 import { verifiedDelegation, type DelegationFacts } from '../factory/foreman-decision'
+import { factoryThreadTurns } from '../db/schema'
 import type { EveScope } from './scope'
 
 type Tx = Pick<NodePgDatabase, 'execute'>
@@ -55,7 +56,10 @@ async function source(tx: Tx, scope: EveScope, call: SourceCall, recheck = false
     LEFT JOIN factory_attempts a ON a.id=e.id
     WHERE t.session_id=${call.sessionId} AND t.turn_id=${call.turnId} AND t.source_event_id=${call.sourceEventId}
       AND es.owner_id=${scope.ownerId} AND es.bot_id=${scope.botId} AND es.workspace_id=${scope.workspaceId} AND es.surface=${scope.surface}
-      AND (es.surface<>'web' OR NOT EXISTS (SELECT 1 FROM device_foremen d WHERE d.owner_id=es.owner_id))
+      AND (es.surface<>'web' OR (
+        NOT EXISTS (SELECT 1 FROM bot_device_models m WHERE m.bot_id=es.bot_id AND m.owner_id=es.owner_id)
+        AND NOT EXISTS (SELECT 1 FROM ${factoryThreadTurns} ft WHERE ft.attempt_id=e.id AND ft.execution_device_id IS NOT NULL)
+      ))
       AND (e.kind='user_message' ${call.questionId ? sql`OR (e.kind IN ('run_question','run_blocked') AND EXISTS (
         SELECT 1 FROM factory_questions q JOIN factory_tasks child ON child.id=q."taskId"
         WHERE q.id=${call.questionId} AND q."sourceEventId"=e.id AND q."originRunId"=e."runId" AND q."issueId"=e."issueId"

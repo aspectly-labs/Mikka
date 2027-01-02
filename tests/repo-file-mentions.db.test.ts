@@ -348,7 +348,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   // 2. First-send validation & acceptance (`startFactoryThreadWithAttempt`)
   const ownerScope = { ownerId: owner.id, workspaceId: owner.workspaceId }
 
-  // Bot surface strictly forbids referencedFiles.
+  // Bot surface shares the unified Blueprint intake path: resolves Factory environment repos, enforces workspace policy, loads masked snippets, and propagates manifest to spawned child work threads.
   await assert.rejects(
     () => startFactoryThreadWithAttempt(ownerScope, {
       expectedOwnerId: owner.id,
@@ -357,11 +357,62 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
       botId: owner.botId,
       environmentId: envId,
       surface: 'bot',
-      message: 'Check file in bot home',
-      referencedFiles: [{ repositoryKey: repoAKey, path: 'README.md' }],
+      message: 'Check unconfigured repo in bot home',
+      referencedFiles: [{ repositoryKey: repoCKey, path: 'unpinned.ts' }],
     }),
-    (error: unknown) => error instanceof ActionFailureError && error.code === 'validationGeneric',
+    (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
   )
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 2, mode: 'restricted', repositoryKeys: [repoAKey] })
+  await assert.rejects(
+    () => startFactoryThreadWithAttempt(ownerScope, {
+      expectedOwnerId: owner.id,
+      expectedWorkspaceId: owner.workspaceId,
+      requestId: randomUUID(),
+      botId: owner.botId,
+      environmentId: envId,
+      surface: 'bot',
+      message: 'Check restricted repo in bot home',
+      referencedFiles: [{ repositoryKey: repoBKey, path: 'README.md' }],
+    }),
+    (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
+  )
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 3, mode: 'inherit', repositoryKeys: [] })
+
+  const botHomeStart = await startFactoryThreadWithAttempt(ownerScope, {
+    expectedOwnerId: owner.id,
+    expectedWorkspaceId: owner.workspaceId,
+    requestId: randomUUID(),
+    botId: owner.botId,
+    environmentId: envId,
+    surface: 'bot',
+    message: 'Check @README.md in bot home',
+    referencedFiles: [{ repositoryKey: repoAKey, path: 'README.md' }],
+  })
+  assert.equal(botHomeStart.duplicate, false)
+  const botHomeTurn = { ownerId: owner.id, workspaceId: owner.workspaceId, botId: owner.botId, threadId: botHomeStart.threadId, attemptId: botHomeStart.attemptId }
+  const botHomeHostedTurn = await readForemanTurn(botHomeTurn)
+  assert.ok(botHomeHostedTurn.referenceContext)
+  assert.match(botHomeHostedTurn.referenceContext, /aspectly-labs\/mikka: README\.md/)
+  assert.match(botHomeHostedTurn.referenceContext, /aspectly-labs\/Mikka\/README\.md:\n````\n/)
+  assert.ok(!botHomeHostedTurn.referenceContext.includes(secretValue), 'workspace secret must be masked on bot_home')
+  // Settle bot_home turn as execution -> spawns linked child work thread whose Worker freezes the referencedFiles manifest!
+  await bindForemanSession(botHomeTurn, 'eve-session-bot-home-mentions')
+  await finishForemanTurn(botHomeTurn, 'eve-session-bot-home-mentions', { kind: 'execution', text: 'Inspect README.md from Bot Home' })
+  const { rows: [botChildRow] } = await pool.query<{ attempt_id: string; worker_run_id: string; task_id: string; input_digest: string | null }>(
+    `SELECT f.attempt_id, f.worker_run_id, a."taskId" AS task_id, r."agentDefinition"->>'inputDigest' AS input_digest
+     FROM factory_thread_turns f
+     JOIN factory_attempts a ON a."runId" = f.worker_run_id
+     JOIN agent_runs r ON r.id = f.worker_run_id
+     WHERE f.owner_id=$1 AND f.thread_id<>$2 ORDER BY f.created_at DESC LIMIT 1`,
+    [owner.id, botHomeStart.threadId],
+  )
+  assert.ok(botChildRow?.worker_run_id && botChildRow.input_digest)
+  const botChildFrozen = await readFactoryInput(pool, botChildRow.task_id, botChildRow.input_digest)
+  assert.ok(
+    botChildFrozen?.inputContext.some(block => block.kind === 'evidence' && block.text.includes('aspectly-labs/mikka: README.md')),
+    'Bot Home delegated child Worker must inherit referencedFiles evidence manifest',
+  )
+  await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [botChildRow.worker_run_id])
 
   // Unpinned repository in referencedFiles fails closed with projectRepositoryDenied.
   await assert.rejects(
@@ -380,7 +431,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   )
 
   // Bypass A regression: delivery='pull_request' with restricted external repositoryKey + referencedFiles MUST fail closed.
-  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 2, mode: 'restricted', repositoryKeys: [repoAKey, repoBKey] })
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 4, mode: 'restricted', repositoryKeys: [repoAKey, repoBKey] })
   await assert.rejects(
     () => startFactoryThreadWithAttempt(ownerScope, {
       expectedOwnerId: owner.id,
@@ -395,7 +446,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
     }),
     (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
   )
-  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 3, mode: 'inherit', repositoryKeys: [] })
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 5, mode: 'inherit', repositoryKeys: [] })
 
   // Valid first-send with multi-repo referencedFiles (including a directory path and one missing file).
   const firstStart = await startFactoryThreadWithAttempt(ownerScope, {
@@ -416,7 +467,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   })
   assert.equal(firstStart.duplicate, false)
 
-  // 3. `GET /api/mentions?type=repo_file&threadId=...` resolves pinned repos, excludes unpinned repoC, and rejects bot_home threads with 404.
+  // 3. `GET /api/mentions?type=repo_file&threadId=...` resolves pinned repos for work threads AND bound Factory environment repos for bot_home threads while failing closed cross-workspace/policy!
   const threadMentionsRes = await callMentions(owner.id, owner.workspaceId, {
     threadId: firstStart.threadId,
     q: 'README',
@@ -433,13 +484,23 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   const foreignThreadRes = await callMentions(outsider.id, outsider.workspaceId, { threadId: firstStart.threadId, q: 'README' })
   assert.equal(foreignThreadRes.status, 404)
 
-  const botHomeThreadId = randomUUID()
-  await pool.query(
-    `INSERT INTO threads (id,owner_id,workspace_id,bot_id,environment_id,kind,title) VALUES ($1,$2,$3,$4,$5,'bot_home','Bot Home')`,
-    [botHomeThreadId, owner.id, owner.workspaceId, owner.botId, envId],
-  )
-  const botHomeMentionsRes = await callMentions(owner.id, owner.workspaceId, { threadId: botHomeThreadId, q: 'README' })
-  assert.equal(botHomeMentionsRes.status, 404, 'bot_home threads MUST be rejected on type=repo_file&threadId=')
+  const botHomeMentionsRes = await callMentions(owner.id, owner.workspaceId, { threadId: botHomeStart.threadId, q: 'README' })
+  assert.equal(botHomeMentionsRes.status, 200)
+  const botHomeMentionsJson = await botHomeMentionsRes.json() as { items: Array<{ repositoryKey: string; id: string }> }
+  assert.deepEqual(botHomeMentionsJson.items.map(item => item.id), [
+    `${repoAKey}::README.md`,
+    `${repoBKey}::README.md`,
+    `${repoAKey}::docs/README.md`,
+  ])
+  assert.ok(botHomeMentionsJson.items.every(item => item.repositoryKey !== repoCKey))
+  // Cross-workspace / foreign user on bot_home MUST fail closed with 404.
+  const foreignBotHomeRes = await callMentions(outsider.id, outsider.workspaceId, { threadId: botHomeStart.threadId, q: 'README' })
+  assert.equal(foreignBotHomeRes.status, 404)
+  // Workspace policy restriction on bot_home MUST fail closed with 403.
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 6, mode: 'restricted', repositoryKeys: [repoAKey] })
+  const restrictedBotHomeRes = await callMentions(owner.id, owner.workspaceId, { threadId: botHomeStart.threadId, q: 'README' })
+  assert.equal(restrictedBotHomeRes.status, 403)
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 7, mode: 'inherit', repositoryKeys: [] })
 
   // 4. Hosted Foreman readForemanTurn injects bounded, secret-masked snippets with dynamic code fences, handles directory arrays, and propagates 5xx.
   const turnInput = { ownerId: owner.id, workspaceId: owner.workspaceId, botId: owner.botId, threadId: firstStart.threadId, attemptId: firstStart.attemptId }
@@ -462,13 +523,13 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
   forceGitHubContent502 = false
 
   // Bypass B (read-time): tightening workspace_repository_policies after turn commit blocks snippet fetch for newly restricted repo.
-  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 4, mode: 'restricted', repositoryKeys: [repoAKey] })
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 8, mode: 'restricted', repositoryKeys: [repoAKey] })
   const repoBFetchesBefore = contentFetchesByRepo['5001'] ?? 0
   const restrictedTurn = await readForemanTurn(turnInput)
   assert.equal(contentFetchesByRepo['5001'] ?? 0, repoBFetchesBefore, 'restricted repo MUST NOT trigger GitHub content fetch')
   assert.ok(restrictedTurn.referenceContext)
   assert.match(restrictedTurn.referenceContext, /missing-after-mention\.ts: \(content unavailable: restricted by workspace policy\)/)
-  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 5, mode: 'inherit', repositoryKeys: [] })
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 9, mode: 'inherit', repositoryKeys: [] })
 
   // Settle turn 1 as a direct answer so thread becomes idle for history + follow-up tests.
   await bindForemanSession(turnInput, 'eve-session-mentions-1')
@@ -516,7 +577,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
     (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
   )
 
-  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 6, mode: 'restricted', repositoryKeys: [repoAKey] })
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 10, mode: 'restricted', repositoryKeys: [repoAKey] })
   await assert.rejects(
     () => replyFactoryThread(ownerScope, {
       expectedOwnerId: owner.id,
@@ -529,7 +590,7 @@ test('First-send & idle follow-up @file mentions: /api/mentions search, ranking,
     }),
     (error: unknown) => error instanceof ActionFailureError && error.code === 'projectRepositoryDenied',
   )
-  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 7, mode: 'inherit', repositoryKeys: [] })
+  await saveWorkspaceRepositoryPolicy(owner.id, { workspaceId: owner.workspaceId, revision: 11, mode: 'inherit', repositoryKeys: [] })
 
   const replyWithFile = await replyFactoryThread(ownerScope, {
     expectedOwnerId: owner.id,

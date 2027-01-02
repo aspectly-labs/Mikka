@@ -1592,6 +1592,42 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await uploads(worker2.runId), [secondFile.id])
     assert.ok(!(await uploads(child.runId)).includes(secondFile.id))
     await persistRunCompletion(owner.id, worker2.runId, { stopReason: 'turn_ended' }, deviceId)
+
+    // Bot surface (`surface: 'bot'`) accepts attachmentDraftId through the exact same unified validation, atomic rollback, replay, and child Worker download path.
+    const botDraftId = randomUUID()
+    const botFile = await draft(botDraftId)
+    const botAttachmentInput = {
+      ...request, requestId: randomUUID(), botId: owner.botId, surface: 'bot' as const,
+      attachmentDraftId: botDraftId,
+      foremanModel: { id: 'device:' + deviceId + ':test-foreman' },
+      message: withChatFiles('Inspect bot notes', [botFile]),
+    }
+    const startBot = (patch = {}) => session.run(() => startThread({ ...botAttachmentInput, ...patch }))
+    const botEventsBefore = Number((await pool.query('SELECT count(*)::int AS n FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2', [owner.id, owner.botId])).rows[0].n)
+    await assert.rejects(startBot({ attachmentDraftId: undefined }), { code: 'messageRequired' })
+    await assert.rejects(startBot({ attachmentDraftId: randomUUID() }), { code: 'messageRequired' })
+    await assert.rejects(startBot({ message: withChatFiles('Wrong non-draft', [await draft()]) }), { code: 'messageRequired' })
+    await assert.rejects(startBot({ message: withChatFiles('Wrong name', [{ ...botFile, name: 'spoof.txt' }]) }), { code: 'messageRequired' })
+    // Failed attachment validation on surface='bot' must roll back coordinator_events atomically.
+    const botEventsAfterReject = Number((await pool.query('SELECT count(*)::int AS n FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2', [owner.id, owner.botId])).rows[0].n)
+    assert.equal(botEventsAfterReject, botEventsBefore)
+    const botReceipt = await startBot()
+    assert.equal(botReceipt.duplicate, false)
+    assert.deepEqual(await startBot(), { ...botReceipt, duplicate: true })
+    await assert.rejects(startBot({ requestId: randomUUID() }), { code: 'threadCannotContinue' })
+    // Bot Home attachment appears in Bot's Files -> Uploads view (while work-thread files stay excluded).
+    assert.deepEqual((await readBotChatUploads(appPool, scope))?.map(file => file.id), [botFile.id])
+    // Delegating the Bot Home turn spawns a child work thread whose Worker can download the attachment and sees it in Thread Uploads.
+    const botChildWorker = await finishNativeDelegation(owner.id, botReceipt.threadId, deviceId, botAttachmentInput.message, 'Inspect bot notes.', 'execution')
+    // Once the Bot Home turn settles, reusing the already-consumed attachmentDraftId on a new requestId MUST fail closed with messageRequired.
+    await assert.rejects(startBot({ requestId: randomUUID() }), { code: 'messageRequired' })
+    await claim(botChildWorker.runId)
+    const botDownloaded = await download(botChildWorker.runId, botFile.id)
+    assert.equal(botDownloaded.status, 200)
+    assert.deepEqual(Buffer.from((await botDownloaded.json()).data, 'base64'), bytes)
+    assert.deepEqual(await uploads(botChildWorker.runId), [botFile.id])
+    assert.equal((await download(botChildWorker.runId, firstFile.id)).status, 404)
+    await persistRunCompletion(owner.id, botChildWorker.runId, { stopReason: 'turn_ended' }, deviceId)
   })
 
   await t.test('native steer requires current device support and exposes refused or acknowledged delivery on that same device', async () => {

@@ -132,7 +132,8 @@ test('new thread repository keys are canonical, unique and cover the explicit ta
   const start = { expectedOwnerId: 'owner', expectedWorkspaceId: workspaceId, botId, environmentId, requestId: randomUUID(), message: 'test' }
   const app = 'v2/github.com/example/app', api = 'v2/github.com/example/api'
   assert.deepEqual(factoryThreadStart.parse({ ...start, repositoryKeys: [app.toUpperCase(), api] }).repositoryKeys, [app, api])
+  assert.deepEqual(factoryThreadStart.parse({ ...start, surface: 'bot', repositoryKeys: [app.toUpperCase()] }).repositoryKeys, [app])
   for (const extra of [{ repositoryKeys: [] }, { repositoryKeys: [app, app.toUpperCase()] }, { repositoryKeys: [api], repositoryKey: app },
-    { repositoryKeys: [app], surface: 'bot' }, { repositories: [{ key: app, baseBranch: 'main' }] }])
+    { delivery: 'pull_request', repositoryKey: app, surface: 'bot' }, { needsSpec: true, repositoryKey: app, surface: 'bot' }, { repositories: [{ key: app, baseBranch: 'main' }] }])
     assert.equal(factoryThreadStart.safeParse({ ...start, ...extra }).success, false)
 })
