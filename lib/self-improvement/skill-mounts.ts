@@ -1,9 +1,18 @@
-import type { PoolClient } from 'pg'
+import type { PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, issues } from '@/lib/db/schema'
 import { runSkillMount, type RunSkillMount, type RunReport, type RunStopReason, type RunExecution, type RunRuntime } from '@mikka/protocol/run'
 import type { SkillAssignmentReceipt } from '@mikka/protocol/skill'
 import { assignedSkillForRun } from './assignments'
 import { currentSkillEligibility, lockSkillScope, type SkillEvaluationAuthorization } from './registry'
 import { digest, ImprovementError } from './contract'
+
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(tx: PoolClient, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return tx.query<T>(text, params)
+}
 
 type ExecutionValidator = (tx: PoolClient, userId: string, runId: string, execution: RunExecution | undefined) => Promise<void>
 
@@ -34,16 +43,17 @@ export async function recordSkillMount(tx: PoolClient, userId: string, runId: st
   authorize: (userId: string, issueId: string, tx: PoolClient) => Promise<boolean>,
   authorizeEvaluation?: SkillEvaluationAuthorization, execution?: RunExecution, validateExecution?: ExecutionValidator, runtime?: RunRuntime) {
   if (!mount) return
-  const { rows: [source] } = await tx.query('SELECT "issueId","deviceRepoId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, userId])
+  const { rows: [source] } = await querySql<{ issueId: string | null; deviceRepoId: string }>(tx,
+    sql`SELECT "issueId","deviceRepoId" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId}`)
   if (!source?.issueId) throw new ImprovementError('notFound')
-  await tx.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [source.issueId])
+  await querySql(tx, sql`SELECT id FROM ${issues} WHERE id=${source.issueId} FOR SHARE`)
   if (!await authorize(userId, source.issueId, tx)) throw new ImprovementError('notFound')
   await lockSkillScope(tx, userId, source.issueId, source.deviceRepoId)
-  const { rows: [run] } = await tx.query(`SELECT r.*,a.harness AS "runtimeHarness" FROM agent_runs r
-    JOIN agents a ON a.id=r."agentId" AND a."userId"=$2 AND a."deviceId"=r."deviceId"
-    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=$2 AND repo."deviceId"=r."deviceId"
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=$2 AND d.enabled=true
-    WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF r FOR SHARE OF a,repo,d`, [runId, userId])
+  const { rows: [run] } = await querySql<MountRun & { runtimeHarness: string }>(tx, sql`SELECT r.*,a.harness AS "runtimeHarness" FROM ${agentRuns} r
+    JOIN agents a ON a.id=r."agentId" AND a."userId"=${userId} AND a."deviceId"=r."deviceId"
+    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=${userId} AND repo."deviceId"=r."deviceId"
+    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=${userId} AND d.enabled=true
+    WHERE r.id=${runId} AND r."userId"=${userId} FOR UPDATE OF r FOR SHARE OF a,repo,d`)
   if (!run || run.issueId !== source.issueId) throw new ImprovementError('notFound')
   // A concurrent completion already ended this run; replay cannot mint new evidence.
   if (!['queued', 'preparing', 'running', 'waiting_input', 'finishing'].includes(run.status)) return

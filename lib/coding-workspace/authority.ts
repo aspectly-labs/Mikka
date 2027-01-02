@@ -1,8 +1,17 @@
 import 'server-only'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { CodingWorkspaceError, type RunWorktreeIdentity } from '@mikka/protocol/coding-workspace'
+import { agentRuns, issues } from '@/lib/db/schema'
 import { observeCommitEffects } from '../db/commit-effects'
 import { resolveRunWorktree, type WorkspaceActor } from './identity'
+
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(db: Pick<Pool | PoolClient, 'query'>, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return db.query<T>(text, params)
+}
 
 export type WorkspaceAuthorizedActor = WorkspaceActor & { credential:
   | { kind: 'session'; id: string }
@@ -25,12 +34,11 @@ async function lockCredential(client: PoolClient, actor: WorkspaceAuthorizedActo
     : credential.kind === 'pat'
       ? await client.query(`SELECT id FROM personal_access_tokens WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3
         AND "revokedAt" IS NULL AND ("expiresAt" IS NULL OR "expiresAt">clock_timestamp()) FOR SHARE`, [credential.id, actor.userId, actor.workspaceId])
-      : await client.query(`SELECT t.id FROM device_tokens t JOIN agent_runs r ON r."deviceTokenId"=t.id AND r."userId"=t."userId"
-        WHERE t.id=$1 AND t."userId"=$2 AND r.id=$3 AND r."deviceId"=$4
+      : await querySql(client, sql`SELECT t.id FROM device_tokens t JOIN ${agentRuns} r ON r."deviceTokenId"=t.id AND r."userId"=t."userId"
+        WHERE t.id=${credential.id} AND t."userId"=${actor.userId} AND r.id=${runId} AND r."deviceId"=${credential.deviceId}
           AND t."revokedAt" IS NULL AND (t."expiresAt" IS NULL OR t."expiresAt">clock_timestamp())
-          AND (t."boundDeviceId" IS NULL OR t."boundDeviceId"=$4)
-          AND (t."boundWorkspaceId" IS NULL OR t."boundWorkspaceId"=$5) FOR SHARE OF t`,
-      [credential.id, actor.userId, runId, credential.deviceId, actor.workspaceId])
+          AND (t."boundDeviceId" IS NULL OR t."boundDeviceId"=${credential.deviceId})
+          AND (t."boundWorkspaceId" IS NULL OR t."boundWorkspaceId"=${actor.workspaceId}) FOR SHARE OF t`)
   if (!result.rowCount) throw denied()
 }
 
@@ -41,7 +49,7 @@ export async function withWorkspaceAuthority<T>(database: Pool, membership: Pool
   runId: string, work: (client: PoolClient, workspace: PoolClient, lease: WorkspaceAuthorityLease) => Promise<T>,
   options: WorkspaceAuthorityOptions = {}): Promise<T> {
   options.signal?.throwIfAborted()
-  const { rows: [initial] } = await database.query<{ issueId: string | null }>('SELECT "issueId" FROM agent_runs WHERE id=$1', [runId])
+  const { rows: [initial] } = await querySql<{ issueId: string | null }>(database, sql`SELECT "issueId" FROM ${agentRuns} WHERE id=${runId}`)
   if (!initial) throw denied()
   const workspace = await membership.connect()
   let client: PoolClient | undefined, workspaceFailed = false, appFailed = false, appBegan = false, failed = false
@@ -58,9 +66,9 @@ export async function withWorkspaceAuthority<T>(database: Pool, membership: Pool
   const bindLive = async (repoId: string) => {
     check()
     if (!client || !appBegan) throw denied()
-    await client.query(`SELECT d.id,p.id,t.id FROM agent_runs r JOIN devices d ON d.id=r."deviceId"
+    await querySql(client, sql`SELECT d.id,p.id,t.id FROM ${agentRuns} r JOIN devices d ON d.id=r."deviceId"
       JOIN device_repos p ON p.id=r."deviceRepoId" JOIN device_tokens t ON t.id=r."deviceTokenId"
-      WHERE r.id=$1 FOR SHARE OF d,p,t`, [runId])
+      WHERE r.id=${runId} FOR SHARE OF d,p,t`)
     await client.query('SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR SHARE', [runId])
     const checkout = await resolveRunWorktree(client, workspace, actor, runId, repoId)
     if (live && checkout.identity.bindingId !== live.bindingId) throw new CodingWorkspaceError('workspace_version_conflict')
@@ -96,9 +104,8 @@ export async function withWorkspaceAuthority<T>(database: Pool, membership: Pool
     appBegan = true
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='20s'")
     await options.beforeRunLock?.(client)
-    if (initial.issueId && !(await client.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [initial.issueId])).rowCount) throw denied()
-    const locked = await client.query<{ issueId: string | null }>(options.runLock === 'update'
-      ? 'SELECT "issueId" FROM agent_runs WHERE id=$1 FOR UPDATE' : 'SELECT "issueId" FROM agent_runs WHERE id=$1 FOR SHARE', [runId])
+    if (initial.issueId && !(await querySql(client, sql`SELECT id FROM ${issues} WHERE id=${initial.issueId} FOR SHARE`)).rowCount) throw denied()
+    const locked = await querySql<{ issueId: string | null }>(client, sql`SELECT "issueId" FROM ${agentRuns} WHERE id=${runId} ${options.runLock === 'update' ? sql`FOR UPDATE` : sql`FOR SHARE`}`)
     if (!locked.rowCount || locked.rows[0]!.issueId !== initial.issueId) throw new CodingWorkspaceError('workspace_version_conflict')
     await lockCredential(client, actor, runId)
     if ((await client.query('SELECT 1 FROM workspace_deletions WHERE id=$1', [actor.workspaceId])).rowCount) throw denied()

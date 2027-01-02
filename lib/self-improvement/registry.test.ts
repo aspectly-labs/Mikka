@@ -105,7 +105,7 @@ test('registration authorizes before network reads and rechecks a revoked Factor
     if (sql.includes('FROM improvement_skill_receipts')) return { rows: [{ userId, receipt, artifact: BASELINE_ARTIFACT, markdown: BASELINE_MARKDOWN }] }
     if (sql.includes('count(*)')) return { rows: [{ total: 1 }] }
     if (sql.includes('FROM improvement_proposal_sources')) return { rows: [source] }
-    if (sql.includes('FROM agent_runs')) return { rows: [run] }
+    if (/FROM "?agent_runs"?/.test(sql)) return { rows: [run] }
     return { rows: [] }
   } } as unknown as PoolClient
   const pool = { connect: async () => tx } as unknown as Pool

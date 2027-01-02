@@ -19,9 +19,9 @@ function fixture() {
     receipt: null as Record<string, unknown> | null, withdrawn: false, evaluationAllowed: true, authorized: true }
   const locks: string[] = []
   const tx = { release() {}, query: async (sql: string, values: unknown[] = []) => {
-    if (sql.includes('FROM issues')) locks.push('issue')
+    if (/FROM "?issues"?/.test(sql)) locks.push('issue')
     if (sql.includes('pg_advisory')) locks.push('scope')
-    if (sql.includes('FROM agent_runs') && sql.includes('FOR SHARE')) locks.push('run')
+    if (/FROM "?agent_runs"?/.test(sql) && sql.includes('FOR SHARE')) locks.push('run')
     if (sql.startsWith('INSERT INTO improvement_skill_selections')) {
       state.selection ??= Object.fromEntries(['runId','userId','issueId','agentId','repoId','deviceId','versionId'].map((key,index) => [key,values[index]]))
       return { rows: [] }
@@ -35,7 +35,7 @@ function fixture() {
       return { rows: [] }
     }
     if (sql.startsWith('INSERT INTO improvement_skill_versions')) return { rows: [] }
-    if (sql.includes('UPDATE agent_runs')) { run.leaseExpiresAt = new Date(values[3] as string); return { rows: [{ id: run.id }], rowCount: 1 } }
+    if (/UPDATE "?agent_runs"?/.test(sql)) { run.leaseExpiresAt = new Date(values[3] as string); return { rows: [{ id: run.id }], rowCount: 1 } }
     if (sql.includes('FROM improvement_skill_versions')) return { rows: [values[0] === BASELINE_ARTIFACT.versionId ?
       { artifact: BASELINE_ARTIFACT, markdown: BASELINE_MARKDOWN } : { artifact, markdown }] }
     if (sql.includes('FROM improvement_skill_candidates')) return { rows: [metadata] }
@@ -46,7 +46,7 @@ function fixture() {
     if (sql.includes('FROM improvement_skill_receipts')) return { rows: state.receipt ? [state.receipt] : [] }
     if (sql.includes('LEFT JOIN improvement_skill_receipts')) return { rows: state.selection ? [{ runId: run.id, id: state.receipt?.id }] : [] }
     if (sql.includes('FROM improvement_skill_selections')) return { rows: state.selection ? [state.selection] : [] }
-    if (sql.includes('FROM agent_runs')) return { rows: [sql.includes('JOIN agents a') ? { ...run, agentDeviceId: run.deviceId, agentHarness: 'codex', deviceKind: 'local' } : run] }
+    if (/FROM "?agent_runs"?/.test(sql)) return { rows: [sql.includes('JOIN agents a') ? { ...run, agentDeviceId: run.deviceId, agentHarness: 'codex', deviceKind: 'local' } : run] }
     return { rows: [] }
   } } as unknown as PoolClient
   const pool = { connect: async () => tx, query: tx.query.bind(tx) } as unknown as Pool

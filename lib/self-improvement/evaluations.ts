@@ -1,10 +1,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { notifyQueuedLocalRun } from '../device-gateway-notify'
-import type { Pool, PoolClient } from 'pg'
-import { and, eq, sql } from 'drizzle-orm'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { agents, agentRuns, devices, deviceRepos } from '../db/schema'
+import { agents, agentRuns, artifacts, artifactVersions, devices, deviceRepos, issues } from '../db/schema'
 import { z } from 'zod'
 import { runExecution } from '@mikka/protocol/run'
 import { skillAssignmentReceiptSchema, type SkillArtifactRef } from '@mikka/protocol/skill'
@@ -22,6 +22,8 @@ import { resolveSkillVersion, type CurrentSkillRun } from './registry'
 import { REPORT_BENCHMARK, buildTask, freezeBenchmarkInstance, evaluateTask, type ReportBenchmarkRun } from './report-benchmark'
 import { parseJsonResult } from '@/lib/primitives/json'
 
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(tx: PoolClient, statement: SQL) => { const q = dialect.sqlToQuery(statement); return tx.query<T>(q.sql, q.params) }
 const settingsSchema = z.object({ harness: z.string().trim().min(1), model: z.string().trim().min(1),
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/), fixtureDigest: z.string().regex(/^[a-f0-9]{64}$/),
   verifyCommand: z.literal(REPORT_BENCHMARK.verifyCommand) }).strict()
@@ -91,16 +93,17 @@ interface EvaluationContext {
   dependencies: EvaluationDependencies
 }
 
+type EvalRunRow = BenchmarkSourceRun & { status: string; finishedAt: Date | null; startedAt: Date | null; sessionId: string; stopRequestedAt: Date | null; baseBranch: string | null; prompt: string; report: { sourceCommit?: string; summary: string; verify?: { status?: unknown; command?: unknown; exitCode?: unknown; timedOut?: unknown; signal?: unknown } } }
 async function loadOwnedEvalRun(ctx: EvaluationContext, tx: PoolClient, userId: string, runId: string) {
-  const { rows: [source] } = await tx.query('SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, userId])
+  const { rows: [source] } = await querySql<{ issueId: string | null }>(tx, sql`SELECT "issueId" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId}`)
   if (!source?.issueId) throw new ImprovementError('notFound')
-  await tx.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [source.issueId])
+  await querySql(tx, sql`SELECT id FROM ${issues} WHERE id=${source.issueId} FOR SHARE`)
   if (!await ctx.dependencies.authorize(userId, source.issueId, tx)) throw new ImprovementError('notFound')
-  const { rows: [run] } = await tx.query(`SELECT r.*,a.harness FROM agent_runs r
-    JOIN agents a ON a.id=r."agentId" AND a."userId"=$2 AND a."deviceId"=r."deviceId"
-    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=$2 AND repo."deviceId"=r."deviceId"
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=$2 AND d.enabled=true
-    WHERE r.id=$1 AND r."userId"=$2 FOR SHARE OF r,a,repo,d`, [runId, userId])
+  const { rows: [run] } = await querySql<EvalRunRow>(tx, sql`SELECT r.*,a.harness FROM ${agentRuns} r
+    JOIN agents a ON a.id=r."agentId" AND a."userId"=${userId} AND a."deviceId"=r."deviceId"
+    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=${userId} AND repo."deviceId"=r."deviceId"
+    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=${userId} AND d.enabled=true
+    WHERE r.id=${runId} AND r."userId"=${userId} FOR SHARE OF r,a,repo,d`)
   if (!run || run.issueId !== source.issueId || run.stopRequestedAt || run.status === 'cancelled') throw new ImprovementError('runUnavailable')
   return run
 }
@@ -210,12 +213,12 @@ async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: stri
       await ctx.dependencies.lockQueuePolicy?.(tx, userId, hint.sourceRunId)
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`benchmark:${userId}:${id}`])
       if (!training) await lockEvaluationTask(tx, userId, id)
-      await tx.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [hint.issueId])
+      await querySql(tx, sql`SELECT id FROM ${issues} WHERE id=${hint.issueId} FOR SHARE`)
       await ctx.dependencies.lockQueueOrigin?.(tx, userId, hint.issueId, hint.sourceRunId)
       const state = training ? { instance: await loadEvalInstance(ctx, tx, userId, id), evaluation: null } : await loadEvalBinding(ctx, tx, userId, id)
       const { instance, evaluation } = state
-      const { rows: prior } = await tx.query(`SELECT b.*,r.status,r."stopRequestedAt" FROM improvement_benchmark_runs b
-        LEFT JOIN agent_runs r ON r.id=b."runId" AND r."userId"=b."userId" WHERE b."instanceId"=$1 AND b."evaluationId" IS NOT DISTINCT FROM $2::uuid`, [instance.id, evaluation?.id ?? null])
+      const { rows: prior } = await querySql<{ runId: string; caseId: string; arm: string; status: string | null; stopRequestedAt: Date | null }>(tx, sql`SELECT b.*,r.status,r."stopRequestedAt" FROM improvement_benchmark_runs b
+        LEFT JOIN ${agentRuns} r ON r.id=b."runId" AND r."userId"=b."userId" WHERE b."instanceId"=${instance.id} AND b."evaluationId" IS NOT DISTINCT FROM ${evaluation?.id ?? null}::uuid`)
       if (prior.some(r => !r.status || r.stopRequestedAt || ['cancelled', 'failed'].includes(r.status))) throw new ImprovementError('runUnavailable')
       const live = prior.find(r => r.status !== 'succeeded')
       if (live) return { runId: live.runId, status: live.status, complete: false }
@@ -249,7 +252,6 @@ async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: stri
   return ctx.dependencies.withQueueWorkspace ? ctx.dependencies.withQueueWorkspace(userId, id, training, dispatch) : dispatch()
 }
 
-const dialect = new PgDialect()
 type ComparisonRun = Parameters<typeof benchmarkEvidence>[0] & {
   arm: 'baseline' | 'candidate'
   provenance: { startedAt: string; prompt: string; receipt: unknown; repoPath: string }
@@ -312,11 +314,10 @@ async function loadComparisonState(ctx: EvaluationContext, tx: PoolClient, userI
   }
   const baselineRuns = observations('baseline', BASELINE_ARTIFACT), candidateRuns = observations('candidate', resolved.artifact)
   const rows = runs.map(({ provenance: _provenance, ...row }) => row)
-  const { rows: documents } = await tx.query<ComparisonDocument>(`SELECT a.id AS "artifactId",a."runId",a.kind,v.version,v."storageKey",v."inlineContent",v.sha256,v.size,v."createdAt"
-    FROM artifacts a JOIN artifact_versions v ON v."artifactId"=a.id
-    JOIN agent_runs r ON r.id=a."runId" AND r."userId"=a."userId" AND r."issueId"=a."issueId"
-    WHERE a."userId"=$1 AND a."issueId"=$2 AND a."runId"=ANY($3::uuid[]) ORDER BY a.id,v.version LIMIT 101`,
-    [userId, instance.issueId, rows.map(row => row.runId)])
+  const { rows: documents } = await querySql<ComparisonDocument>(tx, sql`SELECT a.id AS "artifactId",a."runId",a.kind,v.version,v."storageKey",v."inlineContent",v.sha256,v.size,v."createdAt"
+    FROM ${artifacts} a JOIN ${artifactVersions} v ON v."artifactId"=a.id
+    JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=a."userId" AND r."issueId"=a."issueId"
+    WHERE a."userId"=${userId} AND a."issueId"=${instance.issueId} AND a."runId"=ANY(${sql.param(rows.map(row => row.runId))}::uuid[]) ORDER BY a.id,v.version LIMIT 101`)
   const snapshot: EvaluationComparisonSnapshot = {
     evaluationId, instanceId: instance.id, proposalId: evaluation.proposalId, candidateVersionId: evaluation.candidateVersionId,
     scope: evaluation.scope, instanceDigest, baselineSha256: BASELINE_ARTIFACT.sha256, candidateSha256: resolved.artifact.sha256,

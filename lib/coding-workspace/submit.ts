@@ -1,10 +1,10 @@
 import 'server-only'
-import type { Pool } from 'pg'
-import { sql } from 'drizzle-orm'
+import type { Pool, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { agentRuns, coordinatorEvents, runMessages } from '../db/schema'
+import { agentRuns, coordinatorEvents, issues, runMessages } from '../db/schema'
 import { notifyDeviceWork } from '../device-gateway-notify'
 import { factoryEventId } from '../factory/event-id'
 import { lockFactoryCompletionTasks } from '../run-completion-effects'
@@ -19,6 +19,10 @@ import type { resolveFileMentions } from './mentions'
 import { assertWorkspaceResultMaskPolicy } from './requests'
 
 const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(db: WorkspaceQuery, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return db.query<T>(text, params)
+}
 
 type Submission = { runId: string; repoId: string; text: string; requestId: string; delivery?: 'steer' }
 
@@ -66,23 +70,23 @@ export async function submitFileMentions(database: Pool, membership: Pool,
       await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='10s'")
       signal?.throwIfAborted()
       const factoryBound = await lockFactoryCompletionTasks(client, actor.userId, input.runId)
-      const { rows: [scope] } = await client.query<{ issueId: string | null }>(
-        'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [input.runId, actor.userId])
+      const { rows: [scope] } = await querySql<{ issueId: string | null }>(client,
+        sql`SELECT "issueId" FROM ${agentRuns} WHERE id=${input.runId} AND "userId"=${actor.userId}`)
       if (!scope) throw new CodingWorkspaceError('workspace_not_found')
       let issueScope: string | undefined
       if (scope.issueId) {
-        const issue = await client.query<{ scope: string }>('SELECT scope FROM issues WHERE id=$1 FOR UPDATE', [scope.issueId])
+        const issue = await querySql<{ scope: string }>(client, sql`SELECT scope FROM ${issues} WHERE id=${scope.issueId} FOR UPDATE`)
         if (!issue.rowCount) throw new CodingWorkspaceError('workspace_not_found')
         issueScope = issue.rows[0]!.scope
       }
-      const run = await client.query<{ issueId: string | null }>(
-        'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [input.runId, actor.userId])
+      const run = await querySql<{ issueId: string | null }>(client,
+        sql`SELECT "issueId" FROM ${agentRuns} WHERE id=${input.runId} AND "userId"=${actor.userId} FOR UPDATE`)
       if (!run.rowCount || run.rows[0]!.issueId !== scope.issueId) throw new CodingWorkspaceError('workspace_version_conflict')
       // Hold the machine authority rows against revocation/rebinding until the
       // owner message commits, then resolve all their current values again.
-      await client.query(`SELECT d.id,p.id,t.id FROM agent_runs r
+      await querySql(client, sql`SELECT d.id,p.id,t.id FROM ${agentRuns} r
         JOIN devices d ON d.id=r."deviceId" JOIN device_repos p ON p.id=r."deviceRepoId"
-        JOIN device_tokens t ON t.id=r."deviceTokenId" WHERE r.id=$1 FOR SHARE OF d,p,t`, [input.runId])
+        JOIN device_tokens t ON t.id=r."deviceTokenId" WHERE r.id=${input.runId} FOR SHARE OF d,p,t`)
       await client.query('SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR SHARE', [input.runId])
       if (!(await client.query('SELECT id FROM "session" WHERE id=$1 AND "userId"=$2 AND "expiresAt">clock_timestamp() FOR SHARE',
         [actor.sessionId, actor.userId])).rowCount) throw new CodingWorkspaceError('workspace_not_found')

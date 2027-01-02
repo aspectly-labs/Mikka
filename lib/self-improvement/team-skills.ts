@@ -4,10 +4,13 @@ import 'server-only'
 import { runListChanged } from '../live/lists'
 import { runControlChanged } from '../device-gateway-notify'
 import { randomUUID } from 'node:crypto'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { skillArtifactRefSchema, skillMarkdown, type SkillArtifactRef } from '@mikka/protocol/skill'
 import { db, withDatabaseClient } from '@/lib/db'
+import { agentRuns, bots, issues } from '@/lib/db/schema'
 import { workspacePool } from '@/lib/workspace-db'
 import { recordAudit } from '@/lib/audit/record'
 import { realCliMembershipGuard, lockCliTaskScope } from '@/lib/agent-tool-approval/policy-store'
@@ -19,6 +22,12 @@ import { afterRunEnded } from '@/lib/run-completion-effects'
 import { digest, ImprovementError } from './contract'
 import { resolveTeamSkillContent, teamSkillArtifact, teamSkillUploadSchema, teamSkillManifestSchema, type TeamSkillMetadata } from './team-skill-contract'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
+
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(tx: PoolClient, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return tx.query<T>(text, params)
+}
 
 export interface TeamSkillScope { workspaceId: string; userId: string }
 const manifest = { format: 'single-skill-md-v1' as const, dependencies: [] as [], permissions: [] as [] }
@@ -80,15 +89,14 @@ async function readVersion(tx: PoolClient, workspaceId: string, versionId: strin
 /** Derive namespace from the stored run and task, never a registry request field. */
 export async function teamSkillRunScope(tx: PoolClient, userId: string, run: { id?: string; issueId: string; agentId: string; deviceRepoId: string }) {
   if (!run.id) throw new ImprovementError('sourceMismatch')
-  const { rows: [source] } = await tx.query<{ botId: string | null }>(`SELECT "botId" FROM agent_runs
-    WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 AND "agentId"=$4 AND "deviceRepoId"=$5 FOR SHARE`,
-  [run.id, userId, run.issueId, run.agentId, run.deviceRepoId])
+  const { rows: [source] } = await querySql<{ botId: string | null }>(tx, sql`SELECT "botId" FROM ${agentRuns}
+    WHERE id=${run.id} AND "userId"=${userId} AND "issueId"=${run.issueId} AND "agentId"=${run.agentId} AND "deviceRepoId"=${run.deviceRepoId} FOR SHARE`)
   if (!source) throw new ImprovementError('notFound')
   let task: Awaited<ReturnType<typeof lockCliTaskScope>>
   try { task = await lockCliTaskScope(tx, userId, run.issueId) }
   catch (error) { throw Object.assign(new ImprovementError('notFound'), { cause: error }) }
-  const { rows: [bot] } = source.botId ? await tx.query<{ workspaceId: string }>(`SELECT "workspaceId" FROM bots
-    WHERE id=$1 AND "ownerId"=$2 FOR SHARE`, [source.botId, userId]) : { rows: [] }
+  const { rows: [bot] } = source.botId ? await querySql<{ workspaceId: string }>(tx, sql`SELECT "workspaceId" FROM ${bots}
+    WHERE id=${source.botId} AND "ownerId"=${userId} FOR SHARE`) : { rows: [] }
   if (source.botId && !bot) throw new ImprovementError('notFound')
   const workspaces = [...new Set([bot?.workspaceId, task.workspaceId].filter((id): id is string => !!id))]
   if (workspaces.length !== 1) throw new ImprovementError('sourceMismatch')
@@ -177,10 +185,10 @@ export class TeamSkillStore {
       if (operation === 'withdraw') {
         // Claims lock issue then run before the Skill. Keep that order before
         // taking the version lock and stopping every selected attempt.
-        await tx.query(`SELECT i.id FROM issues i WHERE i.id IN (SELECT r."issueId" FROM agent_runs r
-          JOIN improvement_skill_selections s ON s."runId"=r.id WHERE s."versionId"=$1) ORDER BY i.id FOR SHARE`, [versionId])
-        await tx.query(`SELECT r.id FROM agent_runs r JOIN improvement_skill_selections s ON s."runId"=r.id
-          WHERE s."versionId"=$1 ORDER BY r.id FOR UPDATE OF r`, [versionId])
+        await querySql(tx, sql`SELECT i.id FROM ${issues} i WHERE i.id IN (SELECT r."issueId" FROM ${agentRuns} r
+          JOIN improvement_skill_selections s ON s."runId"=r.id WHERE s."versionId"=${versionId}) ORDER BY i.id FOR SHARE`)
+        await querySql(tx, sql`SELECT r.id FROM ${agentRuns} r JOIN improvement_skill_selections s ON s."runId"=r.id
+          WHERE s."versionId"=${versionId} ORDER BY r.id FOR UPDATE OF r`)
       }
       await lockTeamVersion(tx, versionId)
       const version = await readVersion(tx, scope.workspaceId, versionId, true)
@@ -192,20 +200,19 @@ export class TeamSkillStore {
       if (operation === 'withdraw') {
         // Like an ordinary stop, a queued run without a machine binding has
         // no daemon to acknowledge STOP. Finish it in this same transaction.
-        const queued=await tx.query<{id:string;userId:string;botId:string|null;issueId:string|null;kind:string}>(`UPDATE agent_runs r
+        const queued=await querySql<{id:string;userId:string;botId:string|null;issueId:string|null;kind:string}>(tx, sql`UPDATE ${agentRuns} r
           SET status='stopped',"finishedAt"=clock_timestamp(),"stopRequestedAt"=COALESCE("stopRequestedAt",clock_timestamp()),
             "updatedAt"=clock_timestamp()
-          WHERE r.status='queued' AND r.id IN (SELECT "runId" FROM improvement_skill_selections WHERE "versionId"=$1)
+          WHERE r.status='queued' AND r.id IN (SELECT "runId" FROM improvement_skill_selections WHERE "versionId"=${versionId})
             AND NOT EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=r.id)
-          RETURNING r.id,r."userId",r."botId",r."issueId",r.kind`,[versionId])
+          RETURNING r.id,r."userId",r."botId",r."issueId",r.kind`)
         for(const run of queued.rows) {
           await withDatabaseClient(tx,()=>recordCoordinatorEvent(db,runFinishedEvent({...run,status:'stopped',stopReason:'cancelled'})))
           ended.push(run)
         }
-        const stopped = await tx.query<{ id: string }>(`UPDATE agent_runs SET "stopRequestedAt"=COALESCE("stopRequestedAt",clock_timestamp()),
+        const stopped = await querySql<{ id: string }>(tx, sql`UPDATE ${agentRuns} SET "stopRequestedAt"=COALESCE("stopRequestedAt",clock_timestamp()),
           "leaseExpiresAt"=LEAST("leaseExpiresAt",clock_timestamp()),"updatedAt"=clock_timestamp()
-          WHERE id IN (SELECT "runId" FROM improvement_skill_selections WHERE "versionId"=$1) AND status=ANY($2::text[]) RETURNING id`,
-        [versionId, [...UNFINISHED_RUN_STATUSES]])
+          WHERE id IN (SELECT "runId" FROM improvement_skill_selections WHERE "versionId"=${versionId}) AND status=ANY(${sql.param([...UNFINISHED_RUN_STATUSES])}::text[]) RETURNING id`)
         for (const { id } of stopped.rows) { await runListChanged(tx, id); await runChanged(tx, id) }
         if (stopped.rows.length) armDueTimerAfterCommit(tx, 'run-recovery')
         runControlChanged(tx, { runIds: stopped.rows.map(row => row.id) })

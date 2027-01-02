@@ -1,6 +1,10 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
+import type { PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { runRuntime } from '@mikka/protocol/run'
 import { runPolicyDigestInput, type RunPolicy } from '@mikka/protocol/agent-policy'
 import { invokeDecision } from '../coordinator/decide'
@@ -20,6 +24,11 @@ import { digest, ImprovementError } from './contract'
 import { REPORT_BENCHMARK } from './report-benchmark'
 import { TeamSkillStore } from './team-skills'
 
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(tx: PoolClient, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return tx.query<T>(text, params)
+}
 const authorize: Parameters<typeof createSkillAssignments>[1] = async (userId, issueId, tx) =>
   Boolean(await issueForUser(userId, issueId, false, drizzle(tx)))
 // Same read-only check role as Factory verification, frozen for both arms.
@@ -59,8 +68,9 @@ export const skillEvaluations:ReturnType<typeof createSkillEvaluations> = create
   selectBaseline:(...args)=>skillAssignments.selectBaseline(...args),
   selectVersion:(...args)=>skillAssignments.selectVersion(...args),
   settings:async(tx,userId,source)=>{
-    const {rows:[mount]}=await tx.query(`SELECT m.*,r.report,r."sessionId" AS "runSessionId" FROM improvement_skill_mounts m
-      JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."userId" WHERE m."runId"=$1 AND m."userId"=$2`,[source.id,userId])
+    const {rows:[mount]}=await querySql<{runtime:unknown;sessionId:string|null;runSessionId:string|null;report:{runtime?:unknown}|null}>(tx,
+      sql`SELECT m.*,r.report,r."sessionId" AS "runSessionId" FROM improvement_skill_mounts m
+      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."userId" WHERE m."runId"=${source.id} AND m."userId"=${userId}`)
     const runtime=runRuntime.safeParse(mount?.runtime)
     if (!mount || !runtime.success || !runtime.data.observedModel || runtime.data.harness!==source.harness ||
       runtime.data.sourceCommit!==source.report.sourceCommit || mount.sessionId!==mount.runSessionId ||
@@ -81,8 +91,8 @@ export async function claimBenchmarkAssignment(userId:string,deviceId:string,run
     await tx.query('BEGIN')
     const frozen=await skillEvaluations.benchmarkAssignment(tx,userId,runId)
     if (!frozen) {await tx.query('COMMIT');return undefined}
-    const {rows:[run]}=await tx.query(`SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3
-      AND status='preparing' AND "stopRequestedAt" IS NULL AND "leaseExpiresAt"=$4 AND "leaseExpiresAt">now() FOR SHARE`,[runId,userId,deviceId,leaseExpiresAt])
+    const {rows:[run]}=await querySql<{id:string}>(tx, sql`SELECT id FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId} AND "deviceId"=${deviceId}
+      AND status='preparing' AND "stopRequestedAt" IS NULL AND "leaseExpiresAt"=${leaseExpiresAt} AND "leaseExpiresAt">now() FOR SHARE`)
     if (!run || frozen.policyDigest!==createHash('sha256').update(runPolicyDigestInput(benchmarkPolicy)).digest('hex'))
       throw new ImprovementError('runUnavailable')
     const {harness,model,verifyCommand,sourceCommit,benchmarkDigest,caseId,fixtureDigest,policyDigest}=frozen

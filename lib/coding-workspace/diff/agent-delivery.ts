@@ -1,9 +1,12 @@
 import 'server-only'
-import type { PoolClient } from 'pg'
+import type { PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { reviewBatchRequest, WorkspaceReviewError, type DiffSnapshot, type ReviewBatchReceipt, type ReviewBatchRequest } from '@mikka/protocol/coding-workspace-review'
+import { agentRuns, runMessages } from '@/lib/db/schema'
 import { UNFINISHED_RUN_STATUSES } from '../../agent-run-statuses'
 import { readRunChain } from '../../threads/read'
 import { sendOwnedRunMessageInTransaction } from '../../run-control'
@@ -31,6 +34,11 @@ import { associatedGitHubPull } from './github'
 import { freezeAttachedReviewChecks } from '../task-review/checks'
 import { assertNativeFeedbackAnchors, assertNativeFeedbackAssociation } from './native-feedback-source'
 
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(tx: PoolClient, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return tx.query<T>(text, params)
+}
 const live = (status: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
 const outdated = () => new WorkspaceReviewError('workspace_snapshot_outdated')
 function owner(actor: ReviewActor, scope: ReviewScope) {
@@ -45,7 +53,7 @@ async function checkReferences(tx: PoolClient, actor: ReviewActor, scope: Review
     const [kind, id, extra] = reference.split(':')
     if (extra !== undefined || !z.uuid().safeParse(id).success) throw new CodingWorkspaceError('workspace_invalid_request')
     const result = kind === 'run-report'
-      ? await tx.query('SELECT 1 FROM agent_runs WHERE id=$1 AND id=$2 AND "userId"=$3 AND report IS NOT NULL', [id, scope.identity.runId, scope.identity.ownerId])
+      ? await querySql(tx, sql`SELECT 1 FROM ${agentRuns} WHERE id=${id} AND id=${scope.identity.runId} AND "userId"=${scope.identity.ownerId} AND report IS NOT NULL`)
       : kind === 'run-chunk'
         ? await tx.query('SELECT 1 FROM run_chunks WHERE id=$1 AND "runId"=$2', [id, scope.identity.runId])
         : kind === 'factory-attempt' && input.factory
@@ -214,10 +222,9 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
         await tx.query('UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1 AND "taskId"=$3',
           [repaired.task.attemptId, { workspaceReview: { batchId: current.id, fingerprint: current.fingerprint } }, repaired.task.id])
         wake = await automaticFactoryDispatch(deps.database)(tx, runtime.store, repaired.task, { id: runId }) ?? undefined
-        const { rows: [queued] } = await tx.query<{ runId: string }>(`SELECT a."runId" FROM factory_attempts a
-          JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$3 AND r."issueId"=$4
-          WHERE a.id=$1 AND a."taskId"=$2 AND r.status='queued' AND r."agentDefinition"->'workspaceReview'->>'batchId'=$5`,
-        [repaired.task.attemptId, repaired.task.id, actor.userId, fresh.taskId, current.id])
+        const { rows: [queued] } = await querySql<{ runId: string }>(tx, sql`SELECT a."runId" FROM factory_attempts a
+          JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=${actor.userId} AND r."issueId"=${fresh.taskId}
+          WHERE a.id=${repaired.task.attemptId} AND a."taskId"=${repaired.task.id} AND r.status='queued' AND r."agentDefinition"->'workspaceReview'->>'batchId'=${current.id}`)
         if (!queued || !wake) throw new WorkspaceReviewError('workspace_review_unavailable')
         delivery = { kind: 'factory_repair', id: repaired.task.attemptId, runId: queued.runId,
           ...(headSha ? { headSha } : {}) }
@@ -226,8 +233,8 @@ async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewA
         // The complete request is already in the child's frozen input. This
         // existing thread row displays the owner's turn and is never sent to
         // the worker a second time. It commits with queue and batch receipt.
-        await tx.query(`INSERT INTO run_messages (id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
-          VALUES ($1,$2,$3,$4,'owner',-1,clock_timestamp())`, [messageId, delivery.runId, actor.userId, text])
+        await querySql(tx, sql`INSERT INTO ${runMessages} (id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
+          VALUES (${messageId},${delivery.runId},${actor.userId},${text},'owner',-1,clock_timestamp())`)
         await runChanged(tx, delivery.runId!)
       }
       delivery.messageId = messageId

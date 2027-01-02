@@ -1,9 +1,12 @@
 import 'server-only'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { CodingWorkspaceError, type RunWorktreeIdentity } from '@mikka/protocol/coding-workspace'
 import { runRepositoryIdentity, type RunRepositoryIdentity } from '@mikka/protocol/coding-workspace-review'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
+import { agentRuns } from '@/lib/db/schema'
 import { issueForUser } from '../../issue-access'
 import { tokenWorkspace } from '../../tokens/principal'
 import { withWorkspaceAuthority, type WorkspaceAuthorizedActor, type WorkspaceAuthorityLease, type WorkspaceAuthorityOptions } from '../authority'
@@ -11,6 +14,12 @@ import { resolveRunWorktree, type WorkspaceActor, type WorkspaceQuery } from '..
 import { reviewBoardId } from './board-id'
 
 export { reviewBoardId } from './board-id'
+
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(db: WorkspaceQuery, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return db.query<T>(text, params)
+}
 
 export type ReviewActor = WorkspaceAuthorizedActor
 export type ReviewScope = { identity: RunRepositoryIdentity; taskId: string | null; boardId: string; status: string; stopped: boolean }
@@ -41,17 +50,17 @@ export async function resolveReviewScope(database: WorkspaceQuery, membership: W
  * resolve this original binding instead of trusting identity inside JSON. */
 export async function retainedReviewScope(database: WorkspaceQuery, workspaceId: string,
   runId: string, repoId: string): Promise<ReviewScope> {
-  const { rows: [row] } = await database.query<{
+  const { rows: [row] } = await querySql<{
     runId: string; repoId: string; ownerId: string; workspaceId: string; repositoryKey: string;
     userId: string; issueId: string | null; status: string; stopped: boolean;
     frozenWorkspace: string | null; admissionWorkspace: string | null; frozenKey: string | null; publicationKey: string | null;
-  }>(`SELECT b.*,r."userId",r."issueId",r.status,r."stopRequestedAt" IS NOT NULL AS stopped,
+  }>(database, sql`SELECT b.*,r."userId",r."issueId",r.status,r."stopRequestedAt" IS NOT NULL AS stopped,
     r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",
     r."agentDefinition"#>>'{repositoryAdmission,workspaceId}' AS "admissionWorkspace",
     r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",p."remoteKey" AS "publicationKey"
-    FROM coding_workspace_bindings b JOIN agent_runs r ON r.id=b."runId" AND r."userId"=b."ownerId"
+    FROM coding_workspace_bindings b JOIN ${agentRuns} r ON r.id=b."runId" AND r."userId"=b."ownerId"
     LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId"
-    WHERE b."runId"=$1 AND b."repoId"=$2 AND b."workspaceId"=$3`, [runId, repoId, workspaceId])
+    WHERE b."runId"=${runId} AND b."repoId"=${repoId} AND b."workspaceId"=${workspaceId}`)
   if (!row || [row.frozenWorkspace, row.admissionWorkspace].some(value => value && value !== row.workspaceId)
     || [row.frozenKey, row.publicationKey].some(value => value && value !== row.repositoryKey)) throw denied()
   const identity = runRepositoryIdentity.parse({ version: 1, runId, repoId, ownerId: row.ownerId,
@@ -79,17 +88,17 @@ async function retainBinding(database: WorkspaceQuery, membership: WorkspaceQuer
  * records; neither a current Task link nor a caller-selected repo can supply
  * missing provenance. A physically deleted, never-recorded repo stays absent. */
 async function retainHistoricalBinding(client: PoolClient, actor: ReviewActor, runId: string, expectedRepoId: string) {
-  const { rows: [row] } = await client.query<{
+  const { rows: [row] } = await querySql<{
     ownerId: string; repoId: string; repositoryKey: string; remoteUrl: string | null;
     frozenWorkspace: string | null; admissionWorkspace: string | null; frozenKey: string | null; publicationKey: string | null;
-  }>(`SELECT r."userId" AS "ownerId",p.id AS "repoId",p."repoPath" AS "repositoryKey",p."remoteUrl",
+  }>(client, sql`SELECT r."userId" AS "ownerId",p.id AS "repoId",p."repoPath" AS "repositoryKey",p."remoteUrl",
     r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",
     r."agentDefinition"#>>'{repositoryAdmission,workspaceId}' AS "admissionWorkspace",
     r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",publication."remoteKey" AS "publicationKey"
-    FROM agent_runs r JOIN device_repos p ON p.id=r."deviceRepoId" AND p."userId"=r."userId" AND p."deviceId"=r."deviceId"
+    FROM ${agentRuns} r JOIN device_repos p ON p.id=r."deviceRepoId" AND p."userId"=r."userId" AND p."deviceId"=r."deviceId"
     JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
     LEFT JOIN run_publications publication ON publication."runId"=r.id AND publication."userId"=r."userId" AND publication."issueId"=r."issueId"
-    WHERE r.id=$1 FOR SHARE OF p,d`, [runId])
+    WHERE r.id=${runId} FOR SHARE OF p,d`)
   const workspaceId = row?.frozenWorkspace ?? row?.admissionWorkspace
   if (!row || row.repoId !== expectedRepoId || !workspaceId || workspaceId !== actor.workspaceId
     || [row.frozenWorkspace, row.admissionWorkspace].some(value => value && value !== workspaceId)

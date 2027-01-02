@@ -3,9 +3,12 @@ import { hostedSnapshot, sponsoredReviewPlacement } from '../cloud-computer/spon
 import { readReviewCheckpoint, type ReviewCheckpoint } from './cloudflare-review'
 import { createHash } from 'node:crypto'
 import { isAbsolute, normalize } from 'node:path'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
+import { agentRuns, bots, issues } from '@/lib/db/schema'
 import { causeFields, CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import type { ApiSession } from '../api-auth'
@@ -72,7 +75,7 @@ const PARKED_PHASES = new Set(['paused', 'review_starting', 'review_active', 're
 const TIMEOUTS_SQL = "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='20s'"
 const denied = () => new ReviewAuthorityError('review_scope_denied')
 
-const RUN_COLUMNS = `r.id,r."userId",r."issueId",r."deviceId",r."deviceRepoId",r."deviceTokenId",r."worktreePath",
+const RUN_COLUMNS = sql`r.id,r."userId",r."issueId",r."deviceId",r."deviceRepoId",r."deviceTokenId",r."worktreePath",
   r.status,r."pauseReason",r."stopReason",r."leaseExpiresAt",r."stopRequestedAt",r."startedAt",r."finishedAt",r."sessionId",r.attempt,r."machineAuthority",
   r."workspaceId" AS "storedWorkspace",r."agentDefinition"#>>'{taskMachine,provider}' AS "taskProvider",
   r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",
@@ -82,8 +85,9 @@ const RUN_COLUMNS = `r.id,r."userId",r."issueId",r."deviceId",r."deviceRepoId",r
   r."agentDefinition"#>>'{repositoryAdmission,issueId}' AS "admissionTask",
   r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",
   b."workspaceId" AS "botWorkspace",c."workspaceId" AS "bindingWorkspace",c."ownerId" AS "bindingOwner",
-  COALESCE(${safePointSettledRawSql('r')},false) AS "safeExit",r.report->'safePoint'->>'observedAt' AS "exitObservedAt"`
-const RUN_JOINS = `LEFT JOIN bots b ON b.id=r."botId" LEFT JOIN computer_run_bindings c ON c."runId"=r.id`
+  COALESCE(${sql.raw(safePointSettledRawSql('r'))},false) AS "safeExit",r.report->'safePoint'->>'observedAt' AS "exitObservedAt"`
+const RUN_JOINS = sql`LEFT JOIN ${bots} b ON b.id=r."botId" LEFT JOIN computer_run_bindings c ON c."runId"=r.id`
+const PRIMARY_THREAD_RUN = sql.raw(primaryTaskThreadRunPredicate('r'))
 const MACHINE_COLUMNS = '"runId","ownerId","workspaceId","issueId","deviceId","repoId","sandboxId","snapshotId",epoch,"operationId",state,lifecycle'
 
 export function credentialOf(session: ApiSession): ReviewCredential {
@@ -131,6 +135,12 @@ async function lockWorkspaceScope(workspace: PoolClient, workspaceId: string, us
   }
 }
 
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(db: Pick<Pool | PoolClient, 'query'>, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return db.query<T>(text, params)
+}
+
 async function verifyLockedReviewAuthority(
   client: PoolClient, session: ApiSession, credential: ReviewCredential,
   taskId: string, workspaceId: string, initialRunId: string, expected: ReviewAuthorityExpectation, forWrite: boolean,
@@ -139,20 +149,21 @@ async function verifyLockedReviewAuthority(
   const credentialExpiresAt = await lockCredential(client, session, credential)
   // A grant serializes with a new Run's FK KEY SHARE on this Task. A plain
   // SHARE lock would let its revocation trigger run before our lease INSERT.
-  const { rows: [lockedTask] } = await client.query<{ workspaceId: string | null; ownershipState: string }>(
-    `SELECT "workspaceId","ownershipState" FROM issues WHERE id=$1 FOR ${forWrite ? 'UPDATE' : 'SHARE'}`, [taskId])
+  const taskLock = forWrite ? sql.raw('UPDATE') : sql.raw('SHARE')
+  const { rows: [lockedTask] } = await querySql<{ workspaceId: string | null; ownershipState: string }>(client,
+    sql`SELECT "workspaceId","ownershipState" FROM ${issues} WHERE id=${taskId} FOR ${taskLock}`)
   if (!lockedTask) throw new ReviewAuthorityError('review_not_found')
   if (lockedTask.ownershipState !== 'bound' || lockedTask.workspaceId !== workspaceId) throw denied()
   await taskForActor(client, session, taskId)
   if ((await client.query('SELECT 1 FROM workspace_deletions WHERE id=$1', [workspaceId])).rowCount) throw denied()
-  const { rows: [run] } = await client.query<Run>(`SELECT ${RUN_COLUMNS} FROM agent_runs r ${RUN_JOINS}
-    WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR SHARE OF r`, [taskId])
+  const { rows: [run] } = await querySql<Run>(client, sql`SELECT ${RUN_COLUMNS} FROM ${agentRuns} r ${RUN_JOINS}
+    WHERE r."issueId"=${taskId} AND ${PRIMARY_THREAD_RUN} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR SHARE OF r`)
   if (!run || run.id !== initialRunId) throw new ReviewAuthorityError('review_binding_changed')
   // A Factory bind can hold Run UPDATE while the SELECT above waits with an
   // earlier snapshot. Re-read classification after obtaining Run SHARE;
   // that lock now prevents another bind before our capability commits.
-  const { rows: [currentThread] } = await client.query<{ id: string }>(`SELECT r.id FROM agent_runs r
-    WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
+  const { rows: [currentThread] } = await querySql<{ id: string }>(client, sql`SELECT r.id FROM ${agentRuns} r
+    WHERE r."issueId"=${taskId} AND ${PRIMARY_THREAD_RUN} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`)
   if (currentThread?.id !== run.id) throw new ReviewAuthorityError('review_binding_changed')
   if (run.userId !== session.user.id) throw new ReviewAuthorityError('not_owner_terminal')
   if (!run.deviceId || !run.deviceRepoId || !run.deviceTokenId) throw new ReviewAuthorityError('review_machine_gone')
@@ -238,8 +249,8 @@ export async function resolveTaskReviewAuthority<T>(database: Pool, membership: 
   // Match the same Task execution category as review context / latestTaskRun.
   // Factory checkers and group chats never replace the person's checkout.
   // Filtering by owner or machine here would silently fall back after handoff.
-  const { rows: [initial] } = await database.query<Run>(`SELECT ${RUN_COLUMNS} FROM agent_runs r ${RUN_JOINS}
-    WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
+  const { rows: [initial] } = await querySql<Run>(database, sql`SELECT ${RUN_COLUMNS} FROM ${agentRuns} r ${RUN_JOINS}
+    WHERE r."issueId"=${taskId} AND ${PRIMARY_THREAD_RUN} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`)
   if (!initial) throw new ReviewAuthorityError('review_not_found')
   if (initial.userId !== session.user.id) throw new ReviewAuthorityError('not_owner_terminal')
   if (expected.runId && expected.runId !== initial.id) throw new ReviewAuthorityError('review_binding_changed')

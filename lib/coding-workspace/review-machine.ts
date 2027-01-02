@@ -8,6 +8,7 @@ import { E2B_RENEW_LEAD_MS, E2B_REVIEW_TIMEOUT_MARGIN_MS } from '../cloud-comput
 import type { Pool } from 'pg'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, devices, issues } from '@/lib/db/schema'
 import { TerminalError } from '@mikka/protocol/coding-terminal'
 import { bestEffortCleanup } from '../primitives/cleanup'
@@ -21,6 +22,7 @@ import { safePointSettledSql } from '@/lib/run-safe-point'
 type Lease = ReviewSessionLease
 type Dependencies = { database: Pick<Pool, 'connect' | 'query'>; resume: (scope: TaskReviewAuthority & { sandboxId: string }, milliseconds: number, signal?: AbortSignal) => Promise<void | number> }
 const TERMINAL = new Set(['succeeded', 'failed'])
+const dialect = new PgDialect()
 
 /** A review lease resumes the same parked VM's memory, never an Agent claim,
  * device credential, worker bootstrap, repository checkout or new sandbox. */
@@ -70,8 +72,10 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='15s'")
     // Same APP lock order as lifecycle/deletion. Do not hold any lock across
     // E2B I/O; the durable lease/intent fences its completion afterwards.
-    await client.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [scope.taskId])
-    await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR SHARE', [scope.runId, scope.ownerId])
+    const lockIssue = dialect.sqlToQuery(sql`SELECT id FROM ${issues} WHERE id=${scope.taskId} FOR SHARE`)
+    const lockRun = dialect.sqlToQuery(sql`SELECT id FROM ${agentRuns} WHERE id=${scope.runId} AND "userId"=${scope.ownerId} FOR SHARE`)
+    await client.query(lockIssue.sql, lockIssue.params)
+    await client.query(lockRun.sql, lockRun.params)
     await client.query('SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR UPDATE', [scope.runId])
     const claimed = await drizzle(client).execute(sql`UPDATE thread_machines m SET lifecycle=m.lifecycle||jsonb_build_object(
         'phase','review_resume_requested','reviewSessionId',${lease.id}::text),"lifecycleAt"=clock_timestamp()

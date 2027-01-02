@@ -1,20 +1,29 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { CodingWorkspaceError, runWorktreeIdentity, type RunWorktreeIdentity } from '@mikka/protocol/coding-workspace'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
+import { sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { issueForUser } from '../issue-access'
 import { tokenWorkspace } from '../tokens/principal'
 
 export type WorkspaceQuery = Pick<Pool | PoolClient, 'query'>
 export type WorkspaceActor = { userId: string; workspaceId: string }
 
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(db: WorkspaceQuery, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return db.query<T>(text, params)
+}
+
 /** The task VM can have a different repository row from its Bot runtime.
  * Discover it through the same authorization, never from a client guess. */
 export async function discoverRunWorktree(database: WorkspaceQuery, membership: WorkspaceQuery, actor: WorkspaceActor, runId: string) {
-  const { rows: [run] } = await database.query<{ deviceRepoId: string | null }>(
-    'SELECT "deviceRepoId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, actor.userId])
+  const { rows: [run] } = await querySql<{ deviceRepoId: string | null }>(database,
+    sql`SELECT "deviceRepoId" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${actor.userId}`)
   if (!run?.deviceRepoId) throw new CodingWorkspaceError('workspace_not_found')
   return resolveRunWorktree(database, membership, actor, runId, run.deviceRepoId)
 }
@@ -41,20 +50,20 @@ export async function assertRunVisibility(database: WorkspaceQuery, membership: 
  * access on that person's private device or subscription VM. */
 export async function resolveRunWorktree(database: WorkspaceQuery, membership: WorkspaceQuery,
   actor: WorkspaceActor, runId: string, repoId: string): Promise<{ identity: RunWorktreeIdentity; tokenId: string }> {
-  const { rows: [row] } = await database.query<RunBinding>(`SELECT r.id,r."userId",r."issueId",r."deviceId",r."deviceRepoId",r."deviceTokenId",r."worktreePath",
+  const { rows: [row] } = await querySql<RunBinding>(database, sql`SELECT r.id,r."userId",r."issueId",r."deviceId",r."deviceRepoId",r."deviceTokenId",r."worktreePath",
     p."repoPath" AS "remoteKey",p."remoteUrl",r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",
     r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",pub."remoteKey" AS "publicationKey",
     r."agentDefinition"#>>'{repositoryAdmission,workspaceId}' AS "admissionWorkspace",
     t."boundWorkspaceId" AS "tokenWorkspace",m."workspaceId" AS "machineWorkspace",m.state AS "machineState",d.kind,
     m."sandboxId",m.epoch::text,m."operationId",r."stopRequestedAt" IS NOT NULL AS stopped,
     r."leaseExpiresAt">clock_timestamp() AS "leaseValid",r.status IN ('preparing','running','waiting_input','finishing') AS active
-    FROM agent_runs r JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d."removedAt" IS NULL AND d.enabled
+    FROM ${agentRuns} r JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d."removedAt" IS NULL AND d.enabled
     JOIN device_repos p ON p.id=r."deviceRepoId" AND p."deviceId"=d.id AND p."userId"=r."userId"
     JOIN device_tokens t ON t.id=r."deviceTokenId" AND t."userId"=r."userId" AND t."revokedAt" IS NULL
       AND (t."expiresAt" IS NULL OR t."expiresAt">clock_timestamp()) AND (t."boundDeviceId" IS NULL OR t."boundDeviceId"=d.id)
     LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."deviceId"=r."deviceId"
     LEFT JOIN run_publications pub ON pub."runId"=r.id AND pub."userId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND p.id=$3`, [runId, actor.userId, repoId])
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND p.id=${repoId}`)
   if (!row) throw new CodingWorkspaceError('workspace_not_found')
   // Current task links can move between workspaces. They cannot establish the
   // original tenant of an older checkout with no frozen execution evidence.

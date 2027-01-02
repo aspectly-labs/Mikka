@@ -143,8 +143,11 @@ function fixture(t: TestContext, options: { count?: number; added?: boolean; bef
   const queries: { sql: string; values: unknown[] }[] = []
   const database = { async query(sql: string, values: unknown[] = []) {
     queries.push({ sql, values }); state.onQuery?.(sql, values)
-    assert.deepEqual(values, [scope.identity.runId, owner, scope.taskId, repositoryKey])
-    const rows = sql.includes('WITH related AS') ? state.related : sql.includes('FROM run_publications p') ? state.direct : undefined
+    const isRelated = sql.includes('WITH related AS')
+    assert.deepEqual(values, isRelated
+      ? [scope.identity.runId, scope.identity.runId, owner, scope.taskId, repositoryKey]
+      : [scope.identity.runId, owner, scope.taskId, repositoryKey])
+    const rows = isRelated ? state.related : sql.includes('FROM run_publications p') ? state.direct : undefined
     assert.ok(rows, 'only immutable host publication/original Factory association queries are allowed')
     return { rows: structuredClone(rows), rowCount: rows.length, command: 'SELECT', fields: [], oid: 0 }
   } } as unknown as Pool
@@ -459,7 +462,7 @@ test('Factory review stays on the original candidate/producer and its host publi
   const related = f.queries.find(query => query.sql.includes('WITH related AS'))!
   assert.match(related.sql, /factory_candidates c WHERE c\."runId"=\$1/)
   assert.match(related.sql, /factory_attempts a JOIN factory_candidates c ON c\.id=a\."candidateId"/)
-  assert.match(related.sql, /a\."runId"=\$1/)
+  assert.match(related.sql, /a\."runId"=\$2/)
   assert.match(related.sql, /p\."runId"=producer\.id/)
   assert.doesNotMatch(related.sql, /currentCandidateId|ORDER BY|LIMIT 1/)
   const captured = await f.capture()

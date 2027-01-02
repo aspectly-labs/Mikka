@@ -1,5 +1,8 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { runCheckpoints } from '@/lib/db/schema'
 import { CodingWorkspaceError, type RunWorktreeIdentity, type WorkspaceReadRequest } from '@mikka/protocol/coding-workspace'
 import { diffSnapshot } from '@mikka/protocol/coding-workspace-review'
 import {
@@ -93,6 +96,8 @@ type CheckpointRow = { snapshotId: string | null; baseSha: string; headSha: stri
 type SnapshotRow = { id: string; snapshot: unknown; createdAt: Date }
 type LegacyRow = { baseCommit: string; files: number; takenAt: Date; unavailableReason: 'too_large' | null }
 
+const dialect = new PgDialect()
+
 export async function readCheckpointEntries(client: WorkspaceQuery, scope: ReviewScope): Promise<GitCheckpointList['checkpoints']> {
   const { rows: [review] } = await client.query<CheckpointRow>(`SELECT "snapshotId","baseSha","headSha","treeSha",reason,"capturedAt"
     FROM coding_workspace_checkpoint_reviews WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3`,
@@ -100,8 +105,9 @@ export async function readCheckpointEntries(client: WorkspaceQuery, scope: Revie
   const { rows: snapshots } = await client.query<SnapshotRow>(`SELECT id,snapshot,"createdAt" FROM coding_workspace_snapshots
     WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3 AND source='checkpoint' ORDER BY "createdAt" DESC,id DESC LIMIT 50`,
   [scope.identity.runId, scope.identity.repoId, scope.identity.workspaceId])
-  const { rows: [legacy] } = await client.query<LegacyRow>(`SELECT "baseCommit",files,"takenAt","unavailableReason" FROM run_checkpoints
-    WHERE "runId"=$1 AND "userId"=$2`, [scope.identity.runId, scope.identity.ownerId])
+  const legacyStmt = dialect.sqlToQuery(sql`SELECT "baseCommit",files,"takenAt","unavailableReason" FROM ${runCheckpoints}
+    WHERE "runId"=${scope.identity.runId} AND "userId"=${scope.identity.ownerId}`)
+  const { rows: [legacy] } = await client.query<LegacyRow>(legacyStmt.sql, legacyStmt.params)
   const restorableLegacy = Boolean(legacy && !legacy.unavailableReason && review && !review.reason && review.baseSha === legacy.baseCommit)
   const entries: GitCheckpointList['checkpoints'] = []
   for (const row of snapshots) {

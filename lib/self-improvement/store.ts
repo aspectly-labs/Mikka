@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, issues } from '@/lib/db/schema'
 import { withPoolTransaction } from '@/lib/db/pool-transaction'
 import { readPendingImprovementFailures } from '@/lib/tenant-data/improvement-evidence'
 import { digest, ImprovementError, type Feedback } from './contract'
@@ -9,8 +12,14 @@ import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
 import { assignedSkillForRun } from './assignments'
 import { decisionProposalJudge, PROPOSAL_CAP_HOURS, PROPOSAL_QUESTION, proposalInput, readProposalAnswer, type ProposalJudge } from './proposal-judgment'
 
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(tx: PoolClient, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return tx.query<T>(text, params)
+}
+
 type Authorize = (userId: string, issueId: string, tx: PoolClient) => Promise<boolean>
-interface Run {
+type Run = {
   id: string; userId: string; issueId: string; agentId: string; deviceRepoId: string;
   deviceId: string; repository: string; sessionId: string; status: string; report: Record<string, unknown> | null;
   stopRequestedAt: Date | null; startedAt: Date | null; finishedAt: Date; attempt: number; retryOf: string | null
@@ -36,14 +45,15 @@ async function runWithOwnedRun<T>(
 ) {
   if (!userId) throw new ImprovementError('notFound')
   return withPoolTransaction(deps.pool, async tx => {
-    const { rows: [source] } = await tx.query('SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, userId])
+    const { rows: [source] } = await querySql<{ issueId: string | null }>(tx,
+      sql`SELECT "issueId" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId}`)
     if (!source?.issueId) throw new ImprovementError('notFound')
-    await tx.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [source.issueId])
+    await querySql(tx, sql`SELECT id FROM ${issues} WHERE id=${source.issueId} FOR SHARE`)
     if (!await deps.authorize(userId, source.issueId, tx)) throw new ImprovementError('notFound')
-    const { rows: [run] } = await tx.query<Run>(
-      `SELECT r.*, coalesce(repo."remoteUrl", repo."repoPath") AS repository
-       FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
-       WHERE r.id=$1 AND r."userId"=$2 FOR SHARE OF r,repo`, [runId, userId])
+    const { rows: [run] } = await querySql<Run>(tx,
+      sql`SELECT r.*, coalesce(repo."remoteUrl", repo."repoPath") AS repository
+       FROM ${agentRuns} r JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
+       WHERE r.id=${runId} AND r."userId"=${userId} FOR SHARE OF r,repo`)
     if (!run?.issueId || run.issueId !== source.issueId) throw new ImprovementError('notFound')
     if (run.stopRequestedAt || !['succeeded', 'failed'].includes(run.status) || !run.sessionId || !run.finishedAt)
       throw new ImprovementError('runUnavailable')

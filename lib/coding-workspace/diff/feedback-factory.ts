@@ -1,6 +1,9 @@
 import 'server-only'
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { WorkspaceReviewError, type DiffSnapshot, type ReviewBatchRequest } from '@mikka/protocol/coding-workspace-review'
+import { agentRuns } from '@/lib/db/schema'
 import type { FactoryTask } from '../../factory/store'
 import { lockFactoryCompletionTasks } from '../../run-completion-effects'
 import { lockFactoryHostDispatch } from '../../factory/task-dispatch'
@@ -12,6 +15,7 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 
 type FrozenFactory = NonNullable<NonNullable<FrozenReviewBatch['agent']>['factory']>
 const outdated = () => new WorkspaceReviewError('workspace_snapshot_outdated')
+const dialect = new PgDialect()
 
 async function sourceFactory(tx: PoolClient, scope: ReviewScope) {
   const { rows } = await tx.query<FactoryTask>(`SELECT t.* FROM factory_tasks t WHERE t."userId"=$2 AND t."issueId"=$3
@@ -83,9 +87,10 @@ export async function lockReviewFeedbackTarget(tx: PoolClient, scope: ReviewScop
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['task-thread', ownerId, scope.taskId])])
     await lockFactoryHostDispatch(tx, ownerId, scope.taskId)
   }
-  const { rows: [run] } = await tx.query<{ agentId: string; botId: string | null }>(`SELECT r."agentId",CASE WHEN f.id IS NOT NULL THEN f."botId" ELSE r."botId" END AS "botId"
-    FROM agent_runs r LEFT JOIN LATERAL (SELECT t.id,t."botId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
-      WHERE a."runId"=r.id AND t."userId"=r."userId" LIMIT 1) f ON true WHERE r.id=$1 AND r."userId"=$2`, [runId, ownerId])
+  const stmt = dialect.sqlToQuery(sql`SELECT r."agentId",CASE WHEN f.id IS NOT NULL THEN f."botId" ELSE r."botId" END AS "botId"
+    FROM ${agentRuns} r LEFT JOIN LATERAL (SELECT t.id,t."botId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
+      WHERE a."runId"=r.id AND t."userId"=r."userId" LIMIT 1) f ON true WHERE r.id=${runId} AND r."userId"=${ownerId}`)
+  const { rows: [run] } = await tx.query<{ agentId: string; botId: string | null }>(stmt.sql, stmt.params)
   if (!run) throw outdated()
   if (!UNFINISHED_RUN_STATUSES.some(status => status === scope.status)) await lockCliAgentPolicy(tx, ownerId, run.agentId, run.botId)
   if (scope.taskId) await tx.query('SELECT id FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2 ORDER BY id FOR UPDATE', [ownerId, scope.taskId])

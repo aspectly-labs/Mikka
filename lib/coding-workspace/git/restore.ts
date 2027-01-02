@@ -1,5 +1,8 @@
 import 'server-only'
 import { gunzipSync } from 'node:zlib'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { runCheckpoints } from '@/lib/db/schema'
 import type { WorkspaceQuery } from '../identity'
 import { CodingWorkspaceError, type WorkspaceReadRequest } from '@mikka/protocol/coding-workspace'
 import {
@@ -14,6 +17,7 @@ import { applyGitPreview, readCheckpointEntries, type GitDependencies } from './
 
 export type { GitDependencies } from './service'
 
+const dialect = new PgDialect()
 const unavailable = (cause?: unknown) => new WorkspaceGitError('workspace_git_restore_unavailable',
   cause === undefined ? undefined : { cause })
 
@@ -22,9 +26,8 @@ const unavailable = (cause?: unknown) => new WorkspaceGitError('workspace_git_re
 async function checkpointPayload(database: WorkspaceQuery, scope: ReviewScope, checkpointId: string) {
   const entry = (await readCheckpointEntries(database, scope)).find(candidate => candidate.checkpointId === checkpointId)
   if (!entry?.restorable) throw unavailable()
-  const { rows: [legacy] } = await database.query<{ baseCommit: string; patch: Buffer | null; unavailableReason: 'too_large' | null }>(
-    'SELECT "baseCommit",patch,"unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2',
-    [scope.identity.runId, scope.identity.ownerId])
+  const stmt = dialect.sqlToQuery(sql`SELECT "baseCommit",patch,"unavailableReason" FROM ${runCheckpoints} WHERE "runId"=${scope.identity.runId} AND "userId"=${scope.identity.ownerId}`)
+  const { rows: [legacy] } = await database.query<{ baseCommit: string; patch: Buffer | null; unavailableReason: 'too_large' | null }>(stmt.sql, stmt.params)
   if (!legacy?.patch || legacy.unavailableReason || legacy.baseCommit !== entry.revision.baseSha) throw unavailable()
   let patch: Buffer
   try { patch = gunzipSync(legacy.patch, { maxOutputLength: WORKSPACE_GIT_MAX_PATCH_BYTES }) }

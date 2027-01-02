@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, issues } from '@/lib/db/schema'
 import { withPoolTransaction } from '@/lib/db/pool-transaction'
 import { z } from 'zod'
 import { skillArtifactRefSchema, type SkillArtifactRef } from '@mikka/protocol/skill'
@@ -9,6 +12,12 @@ import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
 import { digest, ImprovementError } from './contract'
 import { SKILL_PATH } from './regression'
 import { canonicalSkill, githubRepository, readCommittedSkill, type SkillSourceReader } from './source'
+
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(tx: PoolClient, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return tx.query<T>(text, params)
+}
 
 type Authorize = (userId: string, issueId: string, tx: PoolClient) => Promise<boolean>
 export interface SkillCandidateMetadata {
@@ -94,7 +103,7 @@ async function loadRegistrationContext(tx: PoolClient, authorize: Authorize, use
   // Factory writers already take task, then issue, then run locks.
   const { rows: [task] } = await tx.query('SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR UPDATE', [binding.taskId, userId])
   if (!task || task.issueId !== binding.issueId) throw new ImprovementError('notFound')
-  await tx.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [task.issueId])
+  await querySql(tx, sql`SELECT id FROM ${issues} WHERE id=${task.issueId} FOR SHARE`)
   if (!await authorize(userId, task.issueId, tx)) throw new ImprovementError('notFound')
   if (task.attemptId !== binding.attemptId || task.revision !== binding.revision || !task.candidateId ||
     task.candidateId !== binding.candidateId || ['cancelled', 'revoked'].includes(task.status))
@@ -114,28 +123,41 @@ async function loadRegistrationContext(tx: PoolClient, authorize: Authorize, use
     throw new ImprovementError('sourceMismatch')
   if (!z.uuid().safeParse(link.request?.deviceRepoId).success) throw new ImprovementError('sourceMismatch')
   await lockSkillScope(tx, userId, task.issueId, link.request.deviceRepoId)
-  const { rows: [run] } = await tx.query(`SELECT r.*,coalesce(repo."remoteUrl",repo."repoPath") AS repository
-    FROM agent_runs r JOIN agents a ON a.id=r."agentId" AND a."userId"=$2 AND a."deviceId"=r."deviceId"
-    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=$2 AND repo."deviceId"=r."deviceId"
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=$2 AND d.enabled=true
-    WHERE r.id=$1 AND r."userId"=$2 FOR SHARE OF r,a,repo,d`, [candidate.runId, userId])
+  const { rows: [run] } = await querySql<{
+    issueId: string; status: string; stopRequestedAt: Date | null; stopReason: string | null
+    sessionId: string | null; startedAt: Date | null; finishedAt: Date | null
+    agentId: string; deviceRepoId: string; repository: string
+    report: { publish?: { commit?: string; pushed?: boolean }; verify?: { status?: string }; sourceCommit?: string } | null
+  }>(tx, sql`SELECT r.*,coalesce(repo."remoteUrl",repo."repoPath") AS repository
+    FROM ${agentRuns} r JOIN agents a ON a.id=r."agentId" AND a."userId"=${userId} AND a."deviceId"=r."deviceId"
+    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=${userId} AND repo."deviceId"=r."deviceId"
+    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=${userId} AND d.enabled=true
+    WHERE r.id=${candidate.runId} AND r."userId"=${userId} FOR SHARE OF r,a,repo,d`)
   if (!run || run.issueId !== task.issueId || run.status !== 'succeeded' || run.stopRequestedAt ||
     run.stopReason !== 'submitted' || !run.sessionId || !run.startedAt || !run.finishedAt ||
-    attempt.sessionId !== run.sessionId || run.report?.publish?.commit !== candidate.sha ||
+    attempt.sessionId !== run.sessionId || !run.report?.publish || run.report.publish.commit !== candidate.sha ||
     run.report.publish.pushed !== true || run.report.verify?.status !== 'passed' ||
     !/^[a-f0-9]{40}$/.test(run.report.sourceCommit ?? '') ||
     link.request?.agentId !== run.agentId || link.request?.deviceRepoId !== run.deviceRepoId ||
     githubRepository(candidate.repository) !== githubRepository(run.repository))
     throw new ImprovementError('sourceMismatch')
-  const { rows: sources } = await tx.query(`SELECT r.*,s.snapshot,s."scorerDigest",s.outcome,s.bucket,
+  const { rows: sources } = await querySql<{
+    id: string; issueId: string; agentId: string; deviceRepoId: string; deviceId: string
+    stopRequestedAt: Date | null; status: string; startedAt: Date | null; finishedAt: Date | null; sessionId: string | null
+    outcome: string; scorerDigest: string; bucket: string; sourceBucket: string; repository: string; scoreId: string
+    report: unknown; snapshot: {
+      repository?: string; runId?: string; issueId?: string; agentId?: string; deviceRepoId?: string
+      sessionId?: string; reportDigest?: string; skillArtifact?: unknown; skillReceipt?: { id?: string }
+    } | null
+  }>(tx, sql`SELECT r.*,s.snapshot,s."scorerDigest",s.outcome,s.bucket,
     src."scoreId",src."runId" AS "sourceRunId",src.bucket AS "sourceBucket",
     coalesce(repo."remoteUrl",repo."repoPath") AS repository
-    FROM improvement_proposal_sources src JOIN improvement_scores s ON s.id=src."scoreId" AND s."userId"=$2
-    JOIN agent_runs r ON r.id=src."runId" AND r.id=s."runId" AND r."userId"=$2
-    JOIN agents a ON a.id=r."agentId" AND a."userId"=$2 AND a."deviceId"=r."deviceId"
-    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=$2 AND repo."deviceId"=r."deviceId"
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=$2 AND d.enabled=true
-    WHERE src."proposalId"=$1 AND src."userId"=$2 ORDER BY r.id FOR SHARE OF r,a,repo,d`, [proposal.id, userId])
+    FROM improvement_proposal_sources src JOIN improvement_scores s ON s.id=src."scoreId" AND s."userId"=${userId}
+    JOIN ${agentRuns} r ON r.id=src."runId" AND r.id=s."runId" AND r."userId"=${userId}
+    JOIN agents a ON a.id=r."agentId" AND a."userId"=${userId} AND a."deviceId"=r."deviceId"
+    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=${userId} AND repo."deviceId"=r."deviceId"
+    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=${userId} AND d.enabled=true
+    WHERE src."proposalId"=${proposal.id} AND src."userId"=${userId} ORDER BY r.id FOR SHARE OF r,a,repo,d`)
   const { rows: [count] } = await tx.query('SELECT count(*)::int AS total FROM improvement_proposal_sources WHERE "proposalId"=$1', [proposal.id])
   if (!sources.length || sources.length !== count.total) throw new ImprovementError('sourceRequired')
   if (digest(proposal.candidate.sourceIds) !== digest(sources.map(source => source.scoreId).sort()))

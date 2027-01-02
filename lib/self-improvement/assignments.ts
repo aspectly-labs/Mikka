@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, issues } from '@/lib/db/schema'
 import { withPoolTransaction } from '@/lib/db/pool-transaction'
 import { z } from 'zod'
 import { skillAssignmentReceiptSchema } from '@mikka/protocol/skill'
@@ -9,6 +12,12 @@ import { currentSkillEligibility, lockSkillScope, resolveSkillVersion, type Skil
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
 
+const dialect = new PgDialect()
+const querySql = <T extends QueryResultRow = QueryResultRow>(db: Pick<Pool | PoolClient, 'query'>, statement: SQL) => {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return db.query<T>(text, params)
+}
+
 type Authorize = (userId: string, issueId: string, tx: PoolClient) => Promise<boolean>
 type EvaluationPurpose = { purpose: 'evaluation'; evaluationId: string }
 type ActivePurpose = { purpose: 'active'; evaluationId: null }
@@ -17,19 +26,28 @@ interface AssignmentDeps {
   authorize: Authorize
   authorizeEvaluation?: SkillEvaluationAuthorization
 }
+type AssignmentRunRow = {
+  id: string; issueId: string; agentId: string; deviceRepoId: string; deviceId: string; botId: string | null
+  status: string; startedAt: Date | null; leaseExpiresAt: Date | null; stopRequestedAt: Date | null; sessionId: string | null
+  agentDeviceId: string; agentHarness: string; deviceKind: string
+  agentDefinition: { harness?: string } | null
+  questionContinuation: { requireSessionResume?: boolean; originRunId: string; originSessionId: string; questionId: string } | null
+}
 
 async function loadOwnedAssignmentRun(deps: AssignmentDeps, tx: PoolClient, userId: string, runId: string, lockRun = false) {
   if (!z.uuid().safeParse(runId).success) throw new ImprovementError('notFound')
-  const { rows: [source] } = await tx.query('SELECT "issueId","deviceRepoId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, userId])
+  const { rows: [source] } = await querySql<{ issueId: string | null; deviceRepoId: string | null }>(tx,
+    sql`SELECT "issueId","deviceRepoId" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId}`)
   if (!source?.issueId || !source.deviceRepoId) throw new ImprovementError('notFound')
-  await tx.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [source.issueId])
+  await querySql(tx, sql`SELECT id FROM ${issues} WHERE id=${source.issueId} FOR SHARE`)
   if (!await deps.authorize(userId, source.issueId, tx)) throw new ImprovementError('notFound')
   await lockSkillScope(tx, userId, source.issueId, source.deviceRepoId)
-  const { rows: [run] } = await tx.query(`SELECT r.*,a."deviceId" AS "agentDeviceId",a.harness AS "agentHarness",d.kind AS "deviceKind" FROM agent_runs r
-    JOIN agents a ON a.id=r."agentId" AND a."userId"=$2
-    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=$2 AND repo."deviceId"=r."deviceId"
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=$2 AND d.enabled=true
-    WHERE r.id=$1 AND r."userId"=$2 ${lockRun ? 'FOR UPDATE OF r FOR SHARE OF a,repo,d' : 'FOR SHARE OF r,a,repo,d'}`, [runId, userId])
+  const lockClause = lockRun ? sql.raw('FOR UPDATE OF r FOR SHARE OF a,repo,d') : sql.raw('FOR SHARE OF r,a,repo,d')
+  const { rows: [run] } = await querySql<AssignmentRunRow>(tx, sql`SELECT r.*,a."deviceId" AS "agentDeviceId",a.harness AS "agentHarness",d.kind AS "deviceKind" FROM ${agentRuns} r
+    JOIN agents a ON a.id=r."agentId" AND a."userId"=${userId}
+    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=${userId} AND repo."deviceId"=r."deviceId"
+    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=${userId} AND d.enabled=true
+    WHERE r.id=${runId} AND r."userId"=${userId} ${lockClause}`)
   if (!run?.issueId || run.issueId !== source.issueId || run.deviceRepoId !== source.deviceRepoId) throw new ImprovementError('notFound')
   // Same-device ownership also covers queue-time configuration before the
   // host provisions a task machine; cloud claim separately requires placement.
@@ -144,12 +162,12 @@ async function continueQuestionAssignment(deps: AssignmentDeps, userId: string, 
 async function preflightAssignment(deps: AssignmentDeps, userId: string, runId: string, supportsArtifacts: boolean, supportsTeam = false) {
   const { rows: [selection] } = await deps.pool.query('SELECT * FROM improvement_skill_selections WHERE "runId"=$1', [runId])
   if (!selection) {
-    const { rows: [ancestor] } = await deps.pool.query(`WITH RECURSIVE lineage AS (
-      SELECT id,"retryOf","questionContinuation","userId",0 AS depth FROM agent_runs WHERE id=$1 AND "userId"=$2
-      UNION ALL SELECT r.id,r."retryOf",r."questionContinuation",r."userId",l.depth+1 FROM agent_runs r JOIN lineage l
-        ON r.id::text IN (l."retryOf"::text,l."questionContinuation"->>'originRunId') WHERE r."userId"=$2 AND l.depth<10
-    ) SELECT 1 FROM lineage l LEFT JOIN improvement_skill_selections s ON s."runId"=l.id AND s."userId"=$2
-      WHERE s."runId" IS NOT NULL OR l.depth=10 LIMIT 1`, [runId, userId])
+    const { rows: [ancestor] } = await querySql(deps.pool, sql`WITH RECURSIVE lineage AS (
+      SELECT id,"retryOf","questionContinuation","userId",0 AS depth FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId}
+      UNION ALL SELECT r.id,r."retryOf",r."questionContinuation",r."userId",l.depth+1 FROM ${agentRuns} r JOIN lineage l
+        ON r.id::text IN (l."retryOf"::text,l."questionContinuation"->>'originRunId') WHERE r."userId"=${userId} AND l.depth<10
+    ) SELECT 1 FROM lineage l LEFT JOIN improvement_skill_selections s ON s."runId"=l.id AND s."userId"=${userId}
+      WHERE s."runId" IS NOT NULL OR l.depth=10 LIMIT 1`)
     if (ancestor) throw new ImprovementError('sourceRequired')
     return
   }
@@ -201,9 +219,9 @@ async function recordAssignmentClaim(
 }
 
 async function lockQuestionAssignment(deps: AssignmentDeps, userId: string, issueId: string, runId: string, tx: PoolClient) {
-  const { rows: [source] } = await tx.query(`SELECT repo."repoPath" FROM agent_runs r
+  const { rows: [source] } = await querySql<{ repoPath: string }>(tx, sql`SELECT repo."repoPath" FROM ${agentRuns} r
     JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 FOR SHARE OF repo`, [runId, userId, issueId])
+    WHERE r.id=${runId} AND r."userId"=${userId} AND r."issueId"=${issueId} FOR SHARE OF repo`)
   if (!source) throw new ImprovementError('sourceMismatch')
   // Admission and continuations use the same repository -> issue order: the
   // person's repository installation row, then the issue.

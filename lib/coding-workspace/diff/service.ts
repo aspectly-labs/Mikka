@@ -2,6 +2,9 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { runCheckpoints } from '@/lib/db/schema'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { diffFilePatch, diffSnapshot, WorkspaceReviewError, type DiffFileMetadata, type DiffFilePatch,
   type DiffSelection, type DiffSnapshot } from '@mikka/protocol/coding-workspace-review'
@@ -12,6 +15,8 @@ import { requestWorkspaceRead, workspaceResultMaskPolicy } from '../requests'
 import { resolveReviewScope, withReviewTransaction, type ReviewActor, type ReviewScope } from './authority'
 import { manifestRevision, readDiffSnapshot, readDiffFilePage, readStoredDiffFile, retainDiffFilePatch, retainDiffSnapshot } from './store'
 import type { GitHubPullSummary, ObservedPullState } from './github-state'
+
+const dialect = new PgDialect()
 
 export interface ExternalDiffProvider {
   capture(scope: ReviewScope, selection: Extract<DiffSelection, { source: 'commit' | 'pull_request' }>, mask: Masker): Promise<Parameters<typeof retainDiffSnapshot>[2]>
@@ -50,9 +55,8 @@ async function checkpoint(deps: DiffDependencies, scope: ReviewScope): Promise<D
     WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3`, [scope.identity.runId, scope.identity.repoId, scope.identity.workspaceId])
   if (current?.snapshotId && !current.reason) return { ...await readDiffSnapshot(deps.database, scope, current.snapshotId), observedAt: current.capturedAt.toISOString() }
   if (current) return unavailableSnapshot(scope, 'checkpoint', current.reason ?? 'missing_evidence', current)
-  const { rows: [legacy] } = await deps.database.query<{ baseSha: string; capturedAt: Date; reason: string | null }>(
-    'SELECT "baseCommit" AS "baseSha","takenAt" AS "capturedAt","unavailableReason" AS reason FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2',
-    [scope.identity.runId, scope.identity.ownerId])
+  const stmt = dialect.sqlToQuery(sql`SELECT "baseCommit" AS "baseSha","takenAt" AS "capturedAt","unavailableReason" AS reason FROM ${runCheckpoints} WHERE "runId"=${scope.identity.runId} AND "userId"=${scope.identity.ownerId}`)
+  const { rows: [legacy] } = await deps.database.query<{ baseSha: string; capturedAt: Date; reason: string | null }>(stmt.sql, stmt.params)
   // A legacy gzip patch has no full-source proof or capture HEAD. Never expose
   // it through this API, even when an old Changes panel displayed it directly.
   return unavailableSnapshot(scope, 'checkpoint', legacy?.reason === 'too_large' ? 'too_large' : 'missing_evidence', legacy)

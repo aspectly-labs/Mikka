@@ -1,7 +1,10 @@
 import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
+import { agentRuns } from '@/lib/db/schema'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, workspacePath } from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_MAX_BLOB_BYTES, WorkspaceReviewError, type DiffSnapshot,
@@ -125,26 +128,29 @@ function candidateRepository(value: string): string {
   } catch { throw unavailable() }
 }
 
+const dialect = new PgDialect()
+
 /** Resolve only this Run's host publication, or its original Factory
  * candidate. A Task's newest PR or newest candidate is not this Run's source. */
 export async function associatedGitHubPull(database: Pick<Pool, 'query'>, scope: ReviewScope): Promise<Association> {
   if (!scope.taskId) throw unavailable()
   const { runId, ownerId, repositoryKey: canonicalKey } = scope.identity
+  const directStmt = dialect.sqlToQuery(sql`SELECT p."pullRequest" FROM run_publications p
+    JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
+    WHERE r.id=${runId} AND r."userId"=${ownerId} AND r."issueId"=${scope.taskId} AND p."remoteKey"=${canonicalKey} AND p.status='published'`)
+  const relatedStmt = dialect.sqlToQuery(sql`WITH related AS (
+      SELECT c.* FROM factory_candidates c WHERE c."runId"=${runId}
+      UNION SELECT c.* FROM factory_attempts a JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId" WHERE a."runId"=${runId}
+    ) SELECT c.id,c."taskId",c."runId",c.sha,c.kind,c.repository,p."pullRequest",
+      EXISTS(SELECT 1 FROM improvement_skill_candidates s WHERE s."candidateId"=c.id) AS skill
+    FROM related c JOIN factory_tasks t ON t.id=c."taskId" AND t."userId"=${ownerId} AND t."issueId"=${scope.taskId}
+    JOIN ${agentRuns} producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."issueId"=t."issueId"
+    LEFT JOIN run_publications p ON p."runId"=producer.id AND p."userId"=producer."userId" AND p."issueId"=t."issueId"
+      AND p."remoteKey"=${canonicalKey} AND p.status='published'`)
   const [direct, related] = await Promise.all([
-    database.query<{ pullRequest: unknown }>(`SELECT p."pullRequest" FROM run_publications p
-      JOIN agent_runs r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
-      WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 AND p."remoteKey"=$4 AND p.status='published'`,
-    [runId, ownerId, scope.taskId, canonicalKey]),
+    database.query<{ pullRequest: unknown }>(directStmt.sql, directStmt.params),
     database.query<{ id: string; taskId: string; runId: string; sha: string | null; kind: string; repository: string;
-      pullRequest: unknown; skill: boolean }>(`WITH related AS (
-        SELECT c.* FROM factory_candidates c WHERE c."runId"=$1
-        UNION SELECT c.* FROM factory_attempts a JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId" WHERE a."runId"=$1
-      ) SELECT c.id,c."taskId",c."runId",c.sha,c.kind,c.repository,p."pullRequest",
-        EXISTS(SELECT 1 FROM improvement_skill_candidates s WHERE s."candidateId"=c.id) AS skill
-      FROM related c JOIN factory_tasks t ON t.id=c."taskId" AND t."userId"=$2 AND t."issueId"=$3
-      JOIN agent_runs producer ON producer.id=c."runId" AND producer."userId"=t."userId" AND producer."issueId"=t."issueId"
-      LEFT JOIN run_publications p ON p."runId"=producer.id AND p."userId"=producer."userId" AND p."issueId"=t."issueId"
-        AND p."remoteKey"=$4 AND p.status='published'`, [runId, ownerId, scope.taskId, canonicalKey]),
+      pullRequest: unknown; skill: boolean }>(relatedStmt.sql, relatedStmt.params),
   ])
   if (direct.rows.length > 1 || related.rows.length > 1) throw unavailable()
   const candidate = related.rows[0]
