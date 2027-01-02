@@ -7,6 +7,7 @@ import { mailConfigured } from './mail-delivery'
 import { webConnectionEnabled, webConnectionURL } from './web-connection/policy'
 import { DESKTOP_RELEASES_URL } from './platform/desktop-releases'
 import { runtimeEnv } from '@/lib/env/server'
+import { publishDiagnosticError } from './primitives/diagnostics'
 
 type Environment = Record<string, string | undefined>
 type Query = (sql: string) => Promise<{ rows: Array<{ hasUsers?: unknown }> }>
@@ -44,7 +45,10 @@ export async function readServerInfo(options: { env?: Environment; query?: Query
       const query: Query = options.query ?? (async sql => (await import('./db')).pool.query(sql))
       const result = await query('SELECT EXISTS (SELECT 1 FROM "user") AS "hasUsers"')
       if (typeof result.rows[0]?.hasUsers === 'boolean') { databaseReady = true; hasUsers = result.rows[0].hasUsers }
-    } catch { /* Public availability only; driver errors can contain credentials. */ }
+    } catch (error) {
+      // Public availability only; driver errors can contain credentials.
+      publishDiagnosticError('server-info.databaseProbe', error)
+    }
     try {
       if (options.signIn) signIn = await options.signIn()
       else if (env.GITHUB_SIGN_IN_USE_APP === 'true') signIn.github = await (await import('./auth')).githubSignInEnabled()

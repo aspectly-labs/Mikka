@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bestEffortCleanup, drainResponseBody, drainStream, rollbackQuietly, safeErrorSummary } from './cleanup'
+import { bestEffortCleanup, drainResponseBody, drainStream, joinSettlement, rollbackQuietly, safeErrorSummary } from './cleanup'
 
 test('safeErrorSummary reads own/prototype data properties without invoking throwing getters', () => {
   let nameGetterCalls = 0
@@ -161,4 +161,14 @@ test('rollbackQuietly issues ROLLBACK and warns without throwing if connection i
     errorName: 'Error',
     errorCode: '57P01',
   }])
+})
+
+test('joinSettlement awaits settlement and notifies callback on rejection without rejecting', async () => {
+  const seen: unknown[] = []
+  await joinSettlement(Promise.resolve('ok'), error => { seen.push(error) })
+  assert.equal(seen.length, 0)
+
+  const failure = new Error('primary-owned-failure')
+  await joinSettlement(Promise.reject(failure), error => { seen.push(error) })
+  assert.deepEqual(seen, [failure])
 })

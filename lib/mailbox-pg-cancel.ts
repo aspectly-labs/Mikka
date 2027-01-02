@@ -2,6 +2,7 @@ import type { ClientConfig, PoolClient } from 'pg'
 import type { EventEmitter } from 'node:events'
 import { createPostgresClient } from './db/client'
 import { mailboxDiagnostic } from './mailbox-diagnostics'
+import { runDiagnosticSafely } from './primitives/diagnostics'
 
 type Wire = EventEmitter & {
   connect(...args: (number | string)[]): void
@@ -46,7 +47,7 @@ export async function cancelMailboxBackend(client: PoolClient, makeWire: (option
       // Keep the error listener until this wire is collected: destroying a
       // TLS socket may deliver a final asynchronous error after close.
       wire.removeListener('connect', connected); wire.removeListener('sslconnect', send); wire.removeListener('end', ended)
-      try { wire.stream.destroy() } catch { /* bounded control connection only */ }
+      runDiagnosticSafely('mailbox-pg-cancel.destroyStream', () => { wire.stream.destroy() }, undefined, { backendPID: pid })
       resolve(result)
     }
     const send = () => { if (done) return; try { wire.cancel(pid!, key!); sent = true; mailboxDiagnostic('cancel.sent', { backendPID: pid }) } catch { finish('failed') } }

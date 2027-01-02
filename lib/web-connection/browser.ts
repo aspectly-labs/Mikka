@@ -7,6 +7,7 @@ import { canonicalWebServer } from './policy'
 import { WebConnectionError, WebServerDirectory } from './client'
 import { selectedLiveURLAllowed } from './selection'
 import { clearWebServerAssets, openConnectedAsset, readConnectedFrame } from './assets'
+import { safeErrorSummary } from '../primitives/cleanup'
 
 const installed = Symbol.for('mikka.web.server-transport')
 
@@ -19,7 +20,12 @@ export function installWebServerTransport(target: Window) {
   if (!canonicalWebServer(appUrl)) return
   const original = target.fetch.bind(target)
   let storage: Storage | undefined, sessionStorage: Storage | undefined
-  try { storage = target.localStorage; sessionStorage = target.sessionStorage } catch { /* Browser storage can be denied. */ }
+  try {
+    storage = target.localStorage
+    sessionStorage = target.sessionStorage
+  } catch (error) {
+    console.warn('[web-connection] browser storage unavailable', safeErrorSummary(error))
+  }
   const directory = new WebServerDirectory({ appUrl, fetch: original, storage, sessionStorage,
     isSiteLink: () => siteLinkKind(new URL(target.location.href)) !== null,
     onChange: async () => {

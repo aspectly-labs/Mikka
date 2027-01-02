@@ -3,6 +3,7 @@ import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Span
 import { isTracingSuppressed } from '@opentelemetry/core'
 import type { SpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { httpTracePeer } from '@/lib/env/hosts'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 
 type Request = { method: string; origin: string | URL }
 type Message = { request: Request; response?: { statusCode: number }; error?: unknown }
@@ -52,7 +53,7 @@ export class HttpClientTracing implements SpanProcessor {
 
   private subscribe(name: string, work: (message: Message) => void): void {
     const receive = (message: unknown) => {
-      try { work(message as Message) } catch { /* diagnostic subscribers run inside the transport and must never throw */ }
+      try { work(message as Message) } catch (error) { publishDiagnosticError('tracing.httpClient.subscriber', error, { channel: name }) }
     }
     channel(name).subscribe(receive)
     this.subscriptions.push({ name, receive })

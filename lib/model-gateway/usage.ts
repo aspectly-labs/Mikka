@@ -1,3 +1,5 @@
+import { parseJsonResult } from '../primitives/json'
+
 /** Quantities in the provider receipt. Metered pricing is owned by Metronome. */
 export type GatewayProtocol = 'anthropic' | 'openai'
 
@@ -28,7 +30,8 @@ function gatewayEvents(body: string): Record<string, any>[] {
     if (!json && !line.startsWith('data:')) continue
     const data = json ? line : line.slice(5).trim()
     if (!data || data === '[DONE]') continue
-    try { events.push(JSON.parse(data)) } catch { /* a partial line: skipped */ }
+    const parsed = parseJsonResult(data)
+    if (parsed.ok) events.push(parsed.value)
   }
   return events.filter((value): value is Record<string, any> => value !== null && typeof value === 'object')
 }

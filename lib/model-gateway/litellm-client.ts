@@ -10,6 +10,7 @@ import { gatewayLiteLlm, managedLiteLlmModel } from './config'
 import { isGatewayGenerationId } from '@mikka/protocol/model-gateway-generation-id'
 import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { managedSearchRoute, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './provider-config'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 import { toMicros } from './usage'
 import { applyServiceTier } from './upstream'
 import type { ModelSpeedMode } from '../model-routing'
@@ -79,8 +80,9 @@ async function gatewayGenerationCost(config: ReturnType<typeof connection>, mode
       await response.body?.cancel()
       if (response.status !== 404) return null
     }
-  } catch {
+  } catch (error) {
     // Keep the ID on the unknown receipt if the lookup failed or was interrupted.
+    publishDiagnosticError('model-gateway.litellm.generationCost', error, { generationId })
   }
   return null
 }

@@ -6,6 +6,7 @@ import { telemetryId } from '@mikka/protocol/trace-context'
 import { MODEL_FIRST_TOKEN, modelFinishReason, modelMetric, modelTokenUsage } from '@/lib/model-call-timing'
 import { serverPostHog, type ServerPostHog } from '@/lib/posthog-server'
 import { captureTraceContext, traceAttributes, traceMetadata } from './context'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 type CallArgs = Parameters<Model['doGenerate']>[0]
@@ -178,7 +179,9 @@ function beginGeneration(options: ObservedModelOptions, args: Pick<CallArgs, 'ab
       if (distinctId === 'mikka:server') properties.$process_person_profile = false
       const posthog = options.posthog === undefined ? serverPostHog() : options.posthog
       posthog?.capture({ distinctId, event: '$ai_generation', timestamp: startedAt, properties })
-    } catch { /* telemetry is best effort, including a rejected analytics queue */ }
+    } catch (telemetryError) {
+      publishDiagnosticError('tracing.ai.finish', telemetryError)
+    }
     finally { span.end() }
   }
   const terminalOutcome = (otherwise: Outcome): Outcome => streamError !== undefined || finishReason === 'error' ? 'error' : receivedFinish ? 'success' : otherwise

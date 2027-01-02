@@ -10,6 +10,7 @@ import { personalSettingValues } from '@/lib/settings/schema'
 import { personLocale } from '@/lib/suggestions/action-title-server'
 import { localClock, safeTimeZone } from '@/lib/suggestions/briefing'
 import { clampSubject, EVIDENCE_MAX, mergedEvidence, mergedValue, planConsolidation, raisedConfidence, subjectKey, type ConsolidationDecider, type FactInput } from './facts'
+import { safeErrorSummary } from '../primitives/cleanup'
 import { foldRepository } from './repository'
 
 // Each person's profile (R-73). Every read and write is keyed by the person's
@@ -210,8 +211,9 @@ function consolidationDecider(userId: string): ConsolidationDecider {
       ])
       const workspaceId = await executionWorkspace(userId, null)
       return await hostedBillingScope.run({ workspaceId, ownerId: userId }, () => decide('profile-consolidation', input, questions))
-    } catch {
+    } catch (error) {
       // decide() never throws; a budget or workspace lookup failure is also no answer.
+      console.warn('[profile] consolidation decider failed', safeErrorSummary(error))
       return null
     }
   }

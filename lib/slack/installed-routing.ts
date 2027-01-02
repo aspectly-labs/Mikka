@@ -1,4 +1,5 @@
 import { selectableSlackChannel, slackTeamId, slackUserId } from './install-provider'
+import { parseJsonResult } from '../primitives/json'
 
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
@@ -38,11 +39,9 @@ export function signedCoordinates(app: string, input: unknown) {
     sender = u.id
     channel = record(p.channel).id ?? record(p.container).channel_id
     if (!channel && p.type === 'view_submission') {
-      try {
-        channel = record(JSON.parse(String(record(p.view).private_metadata))).channelId
-      } catch {
-        return null
-      }
+      const parsed = parseJsonResult(String(record(p.view).private_metadata))
+      if (!parsed.ok) return null
+      channel = record(parsed.value).channelId
     }
   } else return null
   if (

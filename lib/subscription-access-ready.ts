@@ -1,5 +1,6 @@
 import 'server-only'
 import type { CredentialScope, WorkerConfiguration } from './subscription-worker-client'
+import { parseJsonResult } from './primitives/json'
 
 type ObjectValue = Record<string, unknown>
 const object = (value: unknown): value is ObjectValue => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -32,17 +33,17 @@ function date(value: unknown): number | undefined {
 function jwtExpiry(token: string): number | undefined {
   const parts = token.trim().split('.')
   if (parts.length !== 3 || parts[1].length % 4 === 1 || !/^[A-Za-z0-9_-]+={0,2}$/.test(parts[1])) return
-  try {
-    const encoded = parts[1] + (parts[1].length % 4 === 2 ? '==' : parts[1].length % 4 === 3 ? '=' : '')
-    const bytes = Buffer.from(encoded, 'base64url'), canonical = bytes.toString('base64url')
-    if (encoded !== canonical.padEnd(Math.ceil(canonical.length / 4) * 4, '=')) return 0
-    const exp: unknown = JSON.parse(bytes.toString('utf8')).exp
-    // CPA recognizes a positive fractional numeric exp before truncating it.
-    // An unrepresentable positive value must never fall back to a later date.
-    if (typeof exp === 'number' && exp > 0) return unix(exp) ?? 0
-    if (typeof exp === 'string' && /^\s*\+?\d+\s*$/.test(exp) && Number(exp) > 0) return unix(exp) ?? 0
-    return undefined
-  } catch { return undefined }
+  const encoded = parts[1] + (parts[1].length % 4 === 2 ? '==' : parts[1].length % 4 === 3 ? '=' : '')
+  const bytes = Buffer.from(encoded, 'base64url'), canonical = bytes.toString('base64url')
+  if (encoded !== canonical.padEnd(Math.ceil(canonical.length / 4) * 4, '=')) return 0
+  const parsed = parseJsonResult(bytes.toString('utf8'))
+  if (!parsed.ok || !object(parsed.value)) return undefined
+  const exp: unknown = parsed.value.exp
+  // CPA recognizes a positive fractional numeric exp before truncating it.
+  // An unrepresentable positive value must never fall back to a later date.
+  if (typeof exp === 'number' && exp > 0) return unix(exp) ?? 0
+  if (typeof exp === 'string' && /^\s*\+?\d+\s*$/.test(exp) && Number(exp) > 0) return unix(exp) ?? 0
+  return undefined
 }
 
 /**

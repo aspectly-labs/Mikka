@@ -7,6 +7,8 @@
  * their previously cached values.
  */
 import { getPublicPosthogHost, getPublicPosthogKey, type EnvMap } from '@/lib/env'
+import { drainResponseBody } from '../primitives/cleanup'
+import { publishDiagnosticError } from '../primitives/diagnostics'
 import type { RuntimeConfigEnvironment } from './schema'
 
 const RUNTIME_CONFIG_DISTINCT_ID = 'mikka-deployment'
@@ -73,9 +75,13 @@ export function createPostHogRuntimeConfigAdapter(env: EnvMap): RuntimeConfigAda
           redirect: 'manual',
           signal: AbortSignal.timeout(DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS),
         })
-        if (!response.ok) return null
+        if (!response.ok) {
+          await drainResponseBody(response, 'runtime-config.posthog.errorBody')
+          return null
+        }
         result = await response.json()
-      } catch {
+      } catch (error) {
+        publishDiagnosticError('runtime-config.posthog.fetch', error)
         return null
       }
 

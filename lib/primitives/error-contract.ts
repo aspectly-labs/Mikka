@@ -15,6 +15,7 @@
  *   and API routes share one authoritative primitive.
  */
 
+import { safeErrorSummary } from './cleanup'
 import { isResetTime, parseRefusalString, resetTime } from './error-input'
 
 import {
@@ -104,7 +105,8 @@ function own(value: unknown, key: string): unknown {
   try {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
     return descriptor && 'value' in descriptor ? descriptor.value : undefined
-  } catch {
+  } catch (error) {
+    console.warn('[error-contract] own property inspection failed', safeErrorSummary(error))
     return undefined
   }
 }
@@ -125,7 +127,8 @@ function hasOnlyFields(value: unknown, allowed: ReadonlySet<string>): value is o
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   try {
     return Reflect.ownKeys(value).every(key => typeof key === 'string' && allowed.has(key))
-  } catch {
+  } catch (error) {
+    console.warn('[error-contract] ownKeys inspection failed', safeErrorSummary(error))
     return false
   }
 }

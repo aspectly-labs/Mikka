@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { runtimeEnv, type EnvMap } from '../env/server'
 import { openSecret, sealSecret, type Sealed } from '../secrets/crypto'
+import { rollbackQuietly } from '../primitives/cleanup'
 import {
   createState,
   installPlatform,
@@ -44,7 +45,7 @@ async function transaction<T>(pool: Database, work: (client: PoolClient) => Prom
     await client.query('COMMIT')
     return result
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined)
+    await rollbackQuietly(client, 'slack.installationStore.rollback')
     throw error
   } finally {
     client.release()
