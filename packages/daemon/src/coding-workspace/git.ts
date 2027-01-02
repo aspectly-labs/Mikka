@@ -22,8 +22,8 @@ import { buildChildEnv } from '../env'
 import type { JournalEntry } from '../runs/journal'
 import { type gitFor, guardedGit, readWorkspaceRevertPreview } from './diff'
 import {
-  deletePinnedFile, missing, openPinnedRoot, parentDirectoryExists, safeFile, statFence, verifyPinnedRoot,
-  writePinnedFile, type PinnedRootOptions, type PinnedWorkspaceRoot,
+  deletePinnedFile, isSafeWorkspacePath, missing, openPinnedRoot, parentDirectoryExists, safeFile, statFence,
+  verifyPinnedRoot, writePinnedFile, type PinnedRootOptions, type PinnedRootStrategy, type PinnedWorkspaceRoot,
 } from './pinned-root'
 import { gitLogArgs, gitText, historyCursor, parseGitLog, parseHistoryCursor, parsePorcelainV2 } from './git-parse'
 
@@ -291,8 +291,8 @@ function runGit(cwd: string, args: string[], env: Record<string, string>, signal
     stdin: 'ignore', maxBuffer: maximum, cancelSignal: signal, killDescendants: true, timeout: 20_000 })
 }
 
-async function readTempFile(worktree: string, path: string): Promise<{ exists: boolean; bytes: Buffer | null; mode: Mode | null; reason: PlanConflict['reason'] | null }> {
-  if (!visibleWorkspacePath(path)) throw new CodingWorkspaceError('workspace_path_unavailable')
+async function readTempFile(worktree: string, path: string, strategy: PinnedRootStrategy): Promise<{ exists: boolean; bytes: Buffer | null; mode: Mode | null; reason: PlanConflict['reason'] | null }> {
+  if (!isSafeWorkspacePath(path, strategy)) throw new CodingWorkspaceError('workspace_path_unavailable')
   const full = join(worktree, ...path.split('/'))
   if (!full.startsWith(`${worktree}${sep}`)) throw new CodingWorkspaceError('workspace_path_unavailable')
   try {
@@ -345,7 +345,7 @@ async function dryRunCheckpoint(git: Git, root: PinnedWorkspaceRoot, identity: W
         const destination = await observePath(root, item.path)
         if (destination.exists || destination.unsafe) { conflicts.push({ path: item.path, reason: 'rename' }); continue }
       }
-      const target = await readTempFile(worktree, item.path)
+      const target = await readTempFile(worktree, item.path, root.strategy)
       if (target.reason) { conflicts.push({ path: item.path, reason: target.reason }); continue }
       // A create needs its directory chain to exist in the real worktree;
       // discovering that mid-copy would leave the plan half applied.

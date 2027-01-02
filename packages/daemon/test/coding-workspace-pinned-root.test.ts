@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
@@ -19,7 +19,8 @@ import { readWorkspaceDiffReceipt } from '../src/coding-workspace/diff'
 import { readWorkspace, readWorkspaceReceipt } from '../src/coding-workspace/files'
 import { handleWorkspaceGitRequest } from '../src/coding-workspace/git'
 import {
-  isSameWorkspacePath, openPinnedRoot, parentDirectoryExists, safeFile, verifyPinnedRoot, type PinnedRootStrategy,
+  deletePinnedFile, isSafeWorkspacePath, isSameWorkspacePath, missing, openPinnedRoot, parentDirectoryExists, safeFile,
+  verifyPinnedRoot, writePinnedFile, type PinnedRootStrategy,
 } from '../src/coding-workspace/pinned-root'
 import { RunJournal } from '../src/runs/journal'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
@@ -105,6 +106,7 @@ async function makeFixture(strategy: PinnedRootStrategy, options?: { symlinkPare
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   cleanupTempDirs()
 })
 
@@ -424,6 +426,105 @@ describe.each(['linux', 'posix', 'win32'] as const)('coding workspace end-to-end
     const receipt = await fixture.sendGit({ kind: 'git_status' })
     expect(swapped).toBe(true)
     expect(receipt).toEqual({ result: { ok: false, code: 'workspace_version_conflict' }, files: [] })
+  })
+
+  it('throws workspace_version_conflict (never missing) when relPath is unlinked mid-read inside safeFile', async () => {
+    const fixture = await makeFixture(strategy)
+    fixture.write('unlink-race.txt', 'ephemeral-body\n')
+    const { root: pinned } = await openPinnedRoot(fixture.command({ kind: 'tree' }), fixture.entry, fixture.rootOpts)
+    try {
+      let caught: unknown
+      try {
+        await safeFile(pinned, 'unlink-race.txt', async file => {
+          const text = await file.readFile('utf8')
+          unlinkSync(join(fixture.root, 'unlink-race.txt'))
+          return text
+        })
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(CodingWorkspaceError)
+      expect((caught as CodingWorkspaceError).code).toBe('workspace_version_conflict')
+      expect(missing(caught)).toBe(false)
+    } finally {
+      await pinned.close()
+    }
+  })
+})
+
+describe('Windows security hardening (NTFS ADS, trailing dots/spaces, reserved devices, and gitattributes env)', () => {
+  it('rejects NTFS ADS, trailing dot/space, and reserved device names across pinned-root operations under win32', async () => {
+    const fixture = await makeFixture('win32')
+    const forbidden = [
+      'server.key::$DATA',
+      'foo/a.txt:hidden',
+      'server.key.',
+      'secrets ',
+      'CON',
+      'sub/COM1.txt',
+      'NUL',
+      'LPT1.txt',
+      'dir./file.txt',
+      'dir /file.txt',
+    ]
+    for (const badPath of forbidden) {
+      expect(isSafeWorkspacePath(badPath, 'win32')).toBe(false)
+    }
+    for (const safePath of ['src/config.ts', 'src/console.ts', 'src/nullable.ts', 'README.md']) {
+      expect(isSafeWorkspacePath(safePath, 'win32')).toBe(true)
+    }
+
+    const { root: pinned } = await openPinnedRoot(fixture.command({ kind: 'tree' }), fixture.entry, fixture.rootOpts)
+    try {
+      for (const badPath of ['server.key::$DATA', 'server.key.', 'secrets ', 'CON', 'sub/COM1.txt']) {
+        expect(await parentDirectoryExists(pinned, badPath)).toBe(false)
+        await expect(safeFile(pinned, badPath, async () => 'unreachable')).rejects.toMatchObject({
+          name: 'CodingWorkspaceError',
+          code: 'workspace_path_unavailable',
+        })
+        await expect(writePinnedFile(pinned, badPath, Buffer.from('x'), false, { createOnly: true })).rejects.toMatchObject({
+          name: 'CodingWorkspaceError',
+          code: 'workspace_path_unavailable',
+        })
+        await expect(deletePinnedFile(pinned, badPath, 'fake-fence')).rejects.toMatchObject({
+          name: 'CodingWorkspaceError',
+          code: 'workspace_path_unavailable',
+        })
+      }
+    } finally {
+      await pinned.close()
+    }
+  })
+
+  it('fails closed with workspace_unsupported when USERPROFILE or XDG_CONFIG_HOME supplies external git attributes under win32', async () => {
+    const fixture = await makeFixture('win32')
+    fixture.write('tracked.txt', 'modified-under-win32\n')
+
+    // Clean environment succeeds first as baseline control
+    const cleanHome = join(fixture.directory, 'clean-home')
+    mkdirSync(cleanHome, { recursive: true })
+    vi.stubEnv('HOME', cleanHome)
+    vi.stubEnv('XDG_CONFIG_HOME', '')
+    vi.stubEnv('USERPROFILE', '')
+    const cleanSnap = await fixture.diff({ kind: 'diff_snapshot', source: 'working' })
+    expect(cleanSnap.result).toMatchObject({ ok: true, kind: 'diff_snapshot' })
+
+    // USERPROFILE\.config\git\attributes must trigger fail-closed workspace_unsupported
+    const profileDir = join(fixture.directory, 'win-profile')
+    mkdirSync(join(profileDir, '.config', 'git'), { recursive: true })
+    writeFileSync(join(profileDir, '.config', 'git', 'attributes'), '* text=auto\n')
+    vi.stubEnv('USERPROFILE', profileDir)
+    const profileSnap = await fixture.diff({ kind: 'diff_snapshot', source: 'working' })
+    expect(profileSnap.result).toEqual({ ok: false, code: 'workspace_unsupported' })
+
+    // XDG_CONFIG_HOME\git\attributes must also trigger fail-closed workspace_unsupported
+    vi.stubEnv('USERPROFILE', '')
+    const xdgDir = join(fixture.directory, 'win-xdg')
+    mkdirSync(join(xdgDir, 'git'), { recursive: true })
+    writeFileSync(join(xdgDir, 'git', 'attributes'), '* text=auto\n')
+    vi.stubEnv('XDG_CONFIG_HOME', xdgDir)
+    const xdgSnap = await fixture.diff({ kind: 'diff_snapshot', source: 'working' })
+    expect(xdgSnap.result).toEqual({ ok: false, code: 'workspace_unsupported' })
   })
 })
 

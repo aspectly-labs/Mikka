@@ -109,12 +109,17 @@ async function conversionSettings(git: Git, strategy: PinnedRootStrategy) {
   // explicitly unsupported, rather than ignored and reported as a fake edit.
   const externalNull = external === '/dev/null' || (strategy === 'win32' && external.toLowerCase() === 'nul')
   if (external && !externalNull) throw new CodingWorkspaceError('workspace_unsupported')
-  const host = buildChildEnv({})
+  const host = buildChildEnv({ adapterAllow: ['USERPROFILE', 'XDG_CONFIG_HOME'] })
   const defaults = ['/etc/gitattributes', '/usr/etc/gitattributes', '/usr/local/etc/gitattributes']
   if (!external) {
-    const homeDir = host.HOME || (strategy === 'win32' ? host.USERPROFILE : undefined)
-    const configHome = host.XDG_CONFIG_HOME || (homeDir ? join(homeDir, '.config') : undefined)
-    if (configHome) defaults.push(join(configHome, 'git', 'attributes'))
+    if (host.XDG_CONFIG_HOME) {
+      defaults.push(join(host.XDG_CONFIG_HOME, 'git', 'attributes'))
+    } else {
+      if (host.HOME) defaults.push(join(host.HOME, '.config', 'git', 'attributes'))
+      if (strategy === 'win32' && host.USERPROFILE && host.USERPROFILE !== host.HOME) {
+        defaults.push(join(host.USERPROFILE, '.config', 'git', 'attributes'))
+      }
+    }
   }
   const info = join(git.commonDir, 'info')
   if (await existsWithoutReading(info)) {

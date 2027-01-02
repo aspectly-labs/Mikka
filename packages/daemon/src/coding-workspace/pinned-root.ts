@@ -59,6 +59,18 @@ function normalizePath(filePath: string, strategy: PinnedRootStrategy): string {
   return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
 }
 
+const WIN32_RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:[ .]*\.|$)/i
+
+/** Cross-platform path safety check: enforces protocol visibility plus
+ * Windows NTFS ADS (`:`), trailing `.`/` `, and reserved device names. */
+export function isSafeWorkspacePath(relPath: string, strategy: PinnedRootStrategy): boolean {
+  if (!relPath || !visibleWorkspacePath(relPath)) return false
+  if (strategy !== 'win32') return true
+  return relPath.split('/').every(
+    segment => !segment.includes(':') && !/[. ]$/.test(segment) && !WIN32_RESERVED_DEVICE.test(segment),
+  )
+}
+
 export function isSameWorkspacePath(left: string, right: string, strategy: PinnedRootStrategy): boolean {
   return normalizePath(left, strategy) === normalizePath(right, strategy)
 }
@@ -66,8 +78,7 @@ export function isSameWorkspacePath(left: string, right: string, strategy: Pinne
 function isContainedPath(rootCanonical: string, candidateCanonical: string, strategy: PinnedRootStrategy): boolean {
   const root = normalizePath(rootCanonical, strategy)
   const candidate = normalizePath(candidateCanonical, strategy)
-  if (candidate === root) return false
-  return candidate.startsWith(root.endsWith('/') ? root : `${root}/`)
+  return candidate !== root && candidate.startsWith(root.endsWith('/') ? root : `${root}/`)
 }
 
 async function readLinuxMountId(handle: FileHandle): Promise<string> {
@@ -84,10 +95,7 @@ function sameDirIdentity(stat: BigIntStats, device: bigint, inode: bigint): bool
  * Linux uses /proc/self/fd + mnt_id; macOS/POSIX pins an O_DIRECTORY FD with
  * canonical realpath + (dev, ino) verification; Windows pins canonical realpath
  * + (dev, ino) with reparse-point rejection and case-insensitive root bounds. */
-async function openPinnedWorkspaceRoot(
-  worktreePath: string,
-  options?: PinnedRootOptions,
-): Promise<PinnedWorkspaceRoot> {
+async function openPinnedWorkspaceRoot(worktreePath: string, options?: PinnedRootOptions): Promise<PinnedWorkspaceRoot> {
   const strategy = options?.strategy ?? defaultPinnedRootStrategy(options?.platform)
   const resolved = resolve(worktreePath)
   try {
@@ -131,11 +139,7 @@ async function openPinnedWorkspaceRoot(
 }
 
 /** Pin the authorized checkout for a parsed command. Caller owns root.close(). */
-export async function openPinnedRoot(
-  command: WorkspaceReadCommand,
-  entry: JournalEntry | undefined,
-  options?: PinnedRootOptions,
-) {
+export async function openPinnedRoot(command: WorkspaceReadCommand, entry: JournalEntry | undefined, options?: PinnedRootOptions) {
   const { identity, expiresAt } = command
   const remaining = Date.parse(expiresAt) - Date.now()
   if (remaining <= 0) throw new CodingWorkspaceError('workspace_request_expired')
@@ -161,17 +165,11 @@ export async function verifyPinnedRoot(root: PinnedWorkspaceRoot): Promise<void>
       if (!fdStat.isDirectory() || fdStat.dev !== root.device || fdStat.ino !== root.inode) throw conflict()
     }
     const [origStat, canonStat, origReal, canonReal] = await Promise.all([
-      lstat(root.originalPath, { bigint: true }),
-      lstat(root.path, { bigint: true }),
-      realpath(root.originalPath),
-      realpath(root.path),
+      lstat(root.originalPath, { bigint: true }), lstat(root.path, { bigint: true }),
+      realpath(root.originalPath), realpath(root.path),
     ])
-    if (!sameDirIdentity(origStat, root.device, root.inode) || !sameDirIdentity(canonStat, root.device, root.inode)) {
-      throw conflict()
-    }
-    if (!isSameWorkspacePath(origReal, root.path, root.strategy) || !isSameWorkspacePath(canonReal, root.path, root.strategy)) {
-      throw conflict()
-    }
+    if (!sameDirIdentity(origStat, root.device, root.inode) || !sameDirIdentity(canonStat, root.device, root.inode)) throw conflict()
+    if (!isSameWorkspacePath(origReal, root.path, root.strategy) || !isSameWorkspacePath(canonReal, root.path, root.strategy)) throw conflict()
   } catch (cause) {
     if (cause instanceof CodingWorkspaceError) throw cause
     throw conflict(cause)
@@ -207,10 +205,15 @@ async function safeFileLinux<T>(root: PinnedWorkspaceRoot, relPath: string, use:
     const selected = await realpath(`/proc/self/fd/${parent.fd}`)
     if (selected !== resolve(root.path, relPath) || await realpath(root.gitPath) !== root.path) throw denied()
     const result = await use(parent)
-    if (await realpath(`/proc/self/fd/${parent.fd}`) !== selected
-      || await realpath(resolve(root.path, relPath)) !== selected
-      || await realpath(root.gitPath) !== root.path) {
-      throw conflict()
+    try {
+      if (await realpath(`/proc/self/fd/${parent.fd}`) !== selected
+        || await realpath(resolve(root.path, relPath)) !== selected
+        || await realpath(root.gitPath) !== root.path) {
+        throw conflict()
+      }
+    } catch (postCause) {
+      if (postCause instanceof CodingWorkspaceError) throw postCause
+      throw conflict(postCause)
     }
     return result
   } catch (cause) {
@@ -241,9 +244,7 @@ async function safeFileWalked<T>(root: PinnedWorkspaceRoot, relPath: string, use
     if (!fdStat.isFile() || fdStat.nlink !== 1n || fdStat.dev !== target.dev || fdStat.ino !== target.ino) throw denied()
     const selected = await realpath(target.fullPath)
     const expected = join(root.path, ...parts)
-    if (!isSameWorkspacePath(selected, expected, root.strategy) || !isContainedPath(root.path, selected, root.strategy)) {
-      throw denied()
-    }
+    if (!isSameWorkspacePath(selected, expected, root.strategy) || !isContainedPath(root.path, selected, root.strategy)) throw denied()
     await verifyPinnedRoot(root)
     const result = await use(handle)
     try {
@@ -251,9 +252,7 @@ async function safeFileWalked<T>(root: PinnedWorkspaceRoot, relPath: string, use
       if (!afterFd.isFile() || afterFd.nlink !== 1n || afterFd.dev !== target.dev || afterFd.ino !== target.ino) throw conflict()
       await verifyWalkedSegments(root, walked)
       const afterReal = await realpath(target.fullPath)
-      if (!isSameWorkspacePath(afterReal, selected, root.strategy) || !isContainedPath(root.path, afterReal, root.strategy)) {
-        throw conflict()
-      }
+      if (!isSameWorkspacePath(afterReal, selected, root.strategy) || !isContainedPath(root.path, afterReal, root.strategy)) throw conflict()
     } catch (postCause) {
       if (postCause instanceof CodingWorkspaceError) throw postCause
       throw conflict(postCause)
@@ -268,7 +267,7 @@ async function safeFileWalked<T>(root: PinnedWorkspaceRoot, relPath: string, use
 /** Open a workspace-relative regular file strictly inside `root`, rejecting
  * symlinks, hardlinks, special files, cross-device links, and concurrent swaps. */
 export async function safeFile<T>(root: PinnedWorkspaceRoot, relPath: string, use: (file: FileHandle) => Promise<T>): Promise<T> {
-  if (!visibleWorkspacePath(relPath) || !relPath) throw denied()
+  if (!isSafeWorkspacePath(relPath, root.strategy)) throw denied()
   return root.strategy === 'linux' ? safeFileLinux(root, relPath, use) : safeFileWalked(root, relPath, use)
 }
 
@@ -302,10 +301,7 @@ async function walkOrCreateParent(root: PinnedWorkspaceRoot, relPath: string, cr
   try {
     for (let index = 0; index < parts.length - 1; index++) {
       current = join(current, parts[index]!)
-      let stat = await lstat(current, { bigint: true }).catch((error: unknown) => {
-        if (missing(error)) return null
-        throw error
-      })
+      let stat = await lstat(current, { bigint: true }).catch((error: unknown) => (missing(error) ? null : Promise.reject(error)))
       if (!stat && create) {
         await verifyWalkedSegments(root, walked)
         await mkdir(current).catch((error: unknown) => {
@@ -329,7 +325,7 @@ async function walkOrCreateParent(root: PinnedWorkspaceRoot, relPath: string, cr
 /** Whether every parent directory between the pinned root and `relPath` exists
  * as a real directory inside `root` without symlinks or mount crossings. */
 export async function parentDirectoryExists(root: PinnedWorkspaceRoot, relPath: string): Promise<boolean> {
-  if (!visibleWorkspacePath(relPath) || !relPath) return false
+  if (!isSafeWorkspacePath(relPath, root.strategy)) return false
   if (root.strategy === 'linux') {
     let opened: Awaited<ReturnType<typeof openLinuxParent>> | undefined
     try { opened = await openLinuxParent(root, relPath, false); return true }
@@ -337,19 +333,12 @@ export async function parentDirectoryExists(root: PinnedWorkspaceRoot, relPath: 
     finally { if (opened) await Promise.all(opened.parents.map(handle => handle.close())) }
   }
   try { await walkOrCreateParent(root, relPath, false); return true }
-  catch (cause) {
-    if (cause instanceof CodingWorkspaceError && cause.code === 'workspace_path_unavailable') return false
-    throw cause
-  }
+  catch (cause) { if (cause instanceof CodingWorkspaceError && cause.code === 'workspace_path_unavailable') return false; throw cause }
 }
 
 async function writeTargetHandle(
-  root: PinnedWorkspaceRoot,
-  targetPath: string,
-  bytes: Buffer,
-  executable: boolean,
-  expectation: { fence?: string; createOnly?: boolean },
-  walked: readonly WalkedSegment[] | null,
+  root: PinnedWorkspaceRoot, targetPath: string, bytes: Buffer, executable: boolean,
+  expectation: { fence?: string; createOnly?: boolean }, walked: readonly WalkedSegment[] | null,
 ) {
   let targetLstat: BigIntStats | null = null
   if (walked && !expectation.createOnly) {
@@ -386,13 +375,10 @@ async function writeTargetHandle(
 
 /** Write through the pinned root with CAS fence / O_EXCL protection. */
 export async function writePinnedFile(
-  root: PinnedWorkspaceRoot,
-  relPath: string,
-  bytes: Buffer,
-  executable: boolean,
+  root: PinnedWorkspaceRoot, relPath: string, bytes: Buffer, executable: boolean,
   expectation: { fence?: string; createOnly?: boolean },
 ): Promise<void> {
-  if (!visibleWorkspacePath(relPath) || !relPath) throw denied()
+  if (!isSafeWorkspacePath(relPath, root.strategy)) throw denied()
   let linuxParents: FileHandle[] = []
   try {
     const opened = root.strategy === 'linux'
@@ -409,17 +395,14 @@ export async function writePinnedFile(
 
 /** Delete a single regular file inside `root` matching `expectedFence`. */
 export async function deletePinnedFile(root: PinnedWorkspaceRoot, relPath: string, expectedFence?: string): Promise<void> {
-  if (!visibleWorkspacePath(relPath) || !relPath) throw denied()
+  if (!isSafeWorkspacePath(relPath, root.strategy)) throw denied()
   let linuxParents: FileHandle[] = []
   try {
     const opened = root.strategy === 'linux'
       ? await openLinuxParent(root, relPath, false)
       : await walkOrCreateParent(root, relPath, false)
     if ('parents' in opened) linuxParents = opened.parents
-    const stat = await lstat(opened.targetPath, { bigint: true }).catch((error: unknown) => {
-      if (!missing(error)) throw error
-      return null
-    })
+    const stat = await lstat(opened.targetPath, { bigint: true }).catch((error: unknown) => (missing(error) ? null : Promise.reject(error)))
     if (!stat) { if (expectedFence !== undefined) throw conflict(); return }
     if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n || stat.dev !== root.device) throw denied()
     if (expectedFence === undefined || statFence(stat) !== expectedFence) throw conflict()
