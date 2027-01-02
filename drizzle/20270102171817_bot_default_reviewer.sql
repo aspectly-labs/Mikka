@@ -1,5 +1,5 @@
 -- target: MIKKA_DATABASE_URL
--- migrate: reviewed-data #5177 Adds nullable bots."defaultReviewerId" column and extends bots_distinct_workers CHECK constraint; modifies zero existing rows.
+-- migrate: reviewed-data #5331 Adds nullable bots."defaultReviewerId" column and extends bots_distinct_workers CHECK constraint; modifies zero existing rows.
 
 -- A Bot's Reviewer is independent of its Implementer and Planner. Preserve a
 -- disabled Worker's ID until the owner changes the assignment.
