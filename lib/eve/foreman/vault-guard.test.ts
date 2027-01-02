@@ -174,3 +174,18 @@ test('finishForemanTurn blocks vault secrets inside settledCards before persisti
   assert.equal(settleCardChecks, 1)
   assert.equal(storedCards, null, 'card containing vault secret must never persist in factory_attempts')
 })
+
+test('recordForemanStream redacts pattern credentials split across consecutive stream chunks', async () => {
+  storedStream = null
+  const input = { ownerId, workspaceId, botId, threadId, attemptId }
+  const firstHalf = 'ghp_1234567890'
+  const secondHalf = 'abcdefghij1234567890abcdef'
+
+  await runtime.recordForemanStream(input, sessionId, [{ type: 'text-delta', delta: 'Token: ' + firstHalf }])
+  await runtime.recordForemanStream(input, sessionId, [{ type: 'text-delta', delta: secondHalf + ' done' }])
+  assert.ok(storedStream && typeof storedStream === 'object')
+  const persistedText = (storedStream as { text?: string }).text ?? ''
+  assert.ok(persistedText.includes('[secret:github-token]'), `expected redacted token in ${persistedText}`)
+  assert.ok(!persistedText.includes(firstHalf), 'raw token prefix must not persist unredacted')
+  assert.ok(!persistedText.includes(secondHalf), 'raw token suffix must not persist unredacted')
+})

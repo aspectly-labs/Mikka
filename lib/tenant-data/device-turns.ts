@@ -13,7 +13,7 @@ export type DeviceRow = {
   picked: string | null; preferred: string | null
 }
 type Job = ThreadForemanInput & {
-  automated: boolean
+  automation: unknown
   quote: string | null
   branchContext: string | null
   referencedFiles: unknown
@@ -64,7 +64,7 @@ export function saveDeviceModel(client: Query, scope: DeviceModelOwner, botId: s
 
 type DeviceActor = { ownerId: string; deviceId: string; tokenId: string }
 
-function pendingTurns(actor: DeviceActor) {
+function pendingTurns(actor: DeviceActor, includeAutomation = false) {
   return sql`FROM factory_thread_turns f
       JOIN device_foremen p ON p.device_id=f.execution_device_id AND p.owner_id=f.owner_id AND f.runtime->>'model'=ANY(p.models)
       JOIN ${devices} d ON d.id=p.device_id AND d."ownerId"=p.owner_id AND d.kind='local' AND d.enabled AND d."removedAt" IS NULL
@@ -75,27 +75,28 @@ function pendingTurns(actor: DeviceActor) {
       JOIN ${factoryTasks} ft ON ft."attemptId"=f.attempt_id AND ft."userId"=f.owner_id AND ft."botId"=f.bot_id
         AND ft."workspaceId"=f.workspace_id AND ft."threadId"=f.thread_id AND ft.reason='foreman' AND ft.status='running'
       WHERE f.execution_device_id=${actor.deviceId} AND f.owner_id=${actor.ownerId} AND f.outcome IS NULL AND f.stop_requested_at IS NULL
+        AND (${includeAutomation}::boolean OR NOT (f.settings ? 'automation'))
         AND ${sql.raw(deviceSessionOpenSql())} AND p.configured_at>=d."sessionOpenedAt"
         AND f.execution_token_id=p.token_id AND p.token_id=${actor.tokenId}`
 }
 
 // Only scope IDs cross the workspace boundary before authorization. Recheck
 // eligibility under the selected workspace before returning any content.
-export async function pendingDeviceWorkspaces(client: Query, actor: DeviceActor) {
+export async function pendingDeviceWorkspaces(client: Query, actor: DeviceActor, includeAutomation = false) {
   const { rows } = await client.query<{ workspaceId: string }>(...pgStatement(sql`
-    SELECT f.workspace_id AS "workspaceId" ${pendingTurns(actor)}
+    SELECT f.workspace_id AS "workspaceId" ${pendingTurns(actor, includeAutomation)}
     GROUP BY f.workspace_id ORDER BY MIN(f.created_at), f.workspace_id`))
   return rows
 }
 
-export async function readDeviceTurn(client: Query, actor: DeviceActor, workspaceId: string) {
+export async function readDeviceTurn(client: Query, actor: DeviceActor, workspaceId: string, includeAutomation = false) {
   const { rows: [job] } = await client.query<Job>(...pgStatement(sql`
     SELECT f.attempt_id AS "attemptId", f.thread_id AS "threadId", f.workspace_id AS "workspaceId",
-      f.owner_id AS "ownerId", f.bot_id AS "botId", f.message, f.settings ? 'automation' AS automated,
+      f.owner_id AS "ownerId", f.bot_id AS "botId", f.message, f.settings->'automation' AS automation,
       f.settings#>>'{reference,quote}' AS quote, f.settings#>>'{branchContext,transcript}' AS "branchContext",
       f.settings->'referencedFiles' AS "referencedFiles", f.settings->'repositories' AS repositories,
       f.settings->>'repositoryKey' AS "repositoryKey", f.runtime->>'model' AS model
-    ${pendingTurns(actor)} AND f.workspace_id=${workspaceId}
+    ${pendingTurns(actor, includeAutomation)} AND f.workspace_id=${workspaceId}
     ORDER BY f.created_at,f.attempt_id LIMIT 1`))
   return job
 }

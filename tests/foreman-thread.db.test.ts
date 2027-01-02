@@ -79,6 +79,7 @@ test('A signed-in paired device relays Bot and new threads through the active Fa
   await post({...setup,ownerId:other.id},400)
   await post({...setup,model:'missing'},400)
   await post({...setup,url:'https://outside.test'},400)
+  await post({ action: 'stream', attemptId: randomUUID(), chunks: [{ type: 'text-delta', delta: 'x'.repeat(1024 * 1024 + 128) }] }, 413)
   assert.equal(await registeredForemanModel(pool,p.id,deviceId),null)
   assert.deepEqual(await post(setup),{configured:true})
   assert.equal(await registeredForemanModel(pool,p.id,deviceId),'qwen')
