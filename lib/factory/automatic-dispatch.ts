@@ -246,13 +246,20 @@ export function automaticFactoryDispatch(pool: Pool) {
     const prior = selectStageProfile ? null : threadRunModel(source.agentDefinition)
     if (revision && !sameAccountEntry(prior)) throw new FactoryError('factoryRecoveryExecutorUnavailable')
     const selection: Partial<RunModel> = checkStart?.selection ?? prior ?? inheritedPolicy
-    // Planning never lends its identity to the implementer. A newly
-    // approved stage uses the assigned Worker's current execution settings.
+    // Planning never lends its identity to the implementer. Review uses the
+    // Factory's configured Reviewer (or built-in reviewer) in an isolated session.
     const implementerId = firstImplementation ? await (await import('./profile-request')).plannedImplementer(tx, task) : undefined
     if (firstImplementation && !implementerId) throw new FactoryError('factorySourceMismatch')
+    let reviewerId: string | undefined
+    if (check && !checkStart && task.botId) {
+      const bot = await (await import('../bot-settings-store')).readOwnedBotSettings(tx, { ownerId: task.userId, workspaceId }, task.botId)
+      if (!bot) throw new FactoryError('factoryNotFound')
+      reviewerId = bot.defaultReviewerId ?? undefined
+    }
+    const stageProfileId = firstImplementation ? implementerId : reviewerId
     const profileChoice = selectStageProfile && !checkStart ? await (await import('./agent-profile')).resolveAgentProfileDispatch(pool, {
       ownerId: task.userId, workspaceId, botId: task.botId,
-    }, { issueId: task.issueId, stage: task.stage, profileId: implementerId,
+    }, { issueId: task.issueId, stage: task.stage, profileId: stageProfileId,
       cloudPurpose: source.remoteUrl ? 'task' : 'desktop',
     }, { transaction: tx }) : undefined
     if (profileChoice?.target.kind === 'none') throw new FactoryError('factoryCheckHarnessUnavailable')

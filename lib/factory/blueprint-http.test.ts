@@ -124,3 +124,24 @@ test('Blueprint validation identifies invalid workspace and Bot filters and leav
     return true
   })
 })
+
+test('Blueprint projection queries and returns review alongside spec and implement in workerAssignments', async () => {
+  const botId = randomUUID()
+  const reviewerId = randomUUID()
+  let capturedSql = ''
+  const pool = {
+    query: async (sqlText: string) => {
+      capturedSql = sqlText
+      return {
+        rows: [{
+          stageRows: [],
+          recentRows: [],
+          workerAssignments: { spec: 'planner', implement: 'implementer', review: reviewerId },
+        }],
+      }
+    },
+  }
+  const result = await readWorkspaceBlueprints(pool as never, { ...scope, botId })
+  assert.match(capturedSql, /"defaultReviewerId"/)
+  assert.deepEqual(result.workerAssignments, { spec: 'planner', implement: 'implementer', review: reviewerId })
+})

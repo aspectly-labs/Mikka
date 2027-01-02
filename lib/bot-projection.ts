@@ -38,6 +38,7 @@ interface OwnedBotSettings {
   defaultAgent: BotDefaultAgent | null
   defaultProfileId: string | null
   defaultPlannerId: string | null
+  defaultReviewerId: string | null
   runsOn: BotRunsOn | null
   instructions?: string
   effort: ModelRoutingEffort | null
@@ -110,6 +111,7 @@ export function projectOwnedBotSettings(row: OwnedBotSettings & { coordinator?: 
     defaultAgent: row.defaultAgent ?? null,
     defaultProfileId: row.defaultProfileId ?? null,
     defaultPlannerId: row.defaultPlannerId ?? null,
+    defaultReviewerId: row.defaultReviewerId ?? null,
     runsOn: row.runsOn ?? null,
     effort: row.effort ?? null,
   }

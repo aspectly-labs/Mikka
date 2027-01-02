@@ -44,7 +44,7 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   // A stale profile assignment or clear must also lose to an archive that
   // commits between the ownership check and the write.
   const owned = and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId),
-    settings.defaultProfileId !== undefined || settings.defaultPlannerId !== undefined ? isNull(bots.archivedAt) : undefined)
+    settings.defaultProfileId !== undefined || settings.defaultPlannerId !== undefined || settings.defaultReviewerId !== undefined ? isNull(bots.archivedAt) : undefined)
   const findMine = () => db.select({ id: bots.id }).from(bots).where(owned).limit(1)
   let binding: SQL | undefined
   if (Object.keys(settings).length) {
@@ -62,7 +62,7 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   try {
     const write = (executor: Pick<typeof db, 'update'>) => executor.update(bots)
       .set({ ...patch, ...settings, updatedAt: new Date() }).where(and(owned, binding)).returning(returned)
-    const rows = settings.defaultPlannerId || settings.defaultProfileId
+    const rows = settings.defaultPlannerId || settings.defaultProfileId || settings.defaultReviewerId
       ? await db.transaction(async tx => {
         await assertBotWorkerDefaults(tx, owner, settings)
         return write(tx)

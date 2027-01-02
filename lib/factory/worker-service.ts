@@ -122,7 +122,8 @@ export async function createWorkspaceWorker(
   }
   const effectiveKey = bodyKey?.toLowerCase() ?? (z.uuid().safeParse(headerKey).success ? headerKey?.toLowerCase() : headerKey)
   const requestId = effectiveKey ? deriveScopedRequestId(scope, effectiveKey) : undefined
-  const stage = input.capabilityRole === 'analyst' ? 'spec' : 'execute'
+  const stage = input.capabilityRole === 'analyst' ? 'spec'
+    : input.capabilityRole === 'reviewer' ? 'review' : 'execute'
   const created = await store.create(scope, toAgentProfileInput(input), requestId, input.mark, input.routing, stage)
   return {...agentProfileToWorker(created), routing:input.routing}
 }
@@ -148,6 +149,9 @@ export async function updateWorkspaceWorker(
     throw new AgentProfileError('agentProfilePinConflict')
   }
   const nextMode = input.conversationMode ?? current.conversationMode
+  if (role === 'reviewer' && nextMode === 'persistent') {
+    throw new AgentProfileError('agentProfilePinConflict')
+  }
   const updated = await store.update(scope, id, input.version ?? current.version, {
     name: input.name,
     description: input.description ?? current.description,

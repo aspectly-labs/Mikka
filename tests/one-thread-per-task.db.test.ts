@@ -213,7 +213,7 @@ test('dispatch follows the original thread and never picks a replacement', { ski
     }
     const active = await blueprint()
     assert.equal(active.recentRuns.find(item => item.id === taskId)?.workerId, mode === 'builtin' ? 'planner' : second.id)
-    if (mode === 'builtin') assert.deepEqual(active.workerAssignments, { spec: 'planner', implement: 'implementer' })
+    if (mode === 'builtin') assert.deepEqual(active.workerAssignments, { spec: 'planner', implement: 'implementer', review: 'reviewer' })
     await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [plan.runId, randomUUID()])
     await persistRunCompletion(ownerId, plan.runId, { stopReason: 'submitted', report: {
       summary: 'Implement the signed-out case, then verify it in the login flow.', filesChanged: [],
@@ -223,7 +223,7 @@ test('dispatch follows the original thread and never picks a replacement', { ski
     const { rows: [task] } = await pool.query('SELECT stage,status,revision FROM factory_tasks WHERE id=$1', [taskId])
     assert.deepEqual([task.stage, task.status], ['spec', 'passed'])
     await defaults(first.id, other.id)
-    assert.deepEqual((await blueprint()).workerAssignments, { spec: first.id, implement: other.id })
+    assert.deepEqual((await blueprint()).workerAssignments, { spec: first.id, implement: other.id, review: 'reviewer' })
     if (!bound) {
       assert.equal((await dispatch(who, request)).runId, plan.runId)
       assert.equal((await dispatch(who, { ...request, note: 'Different request' })).error, 'factoryReplayMismatch')
