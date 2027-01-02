@@ -48,8 +48,8 @@ test('daily-baseline-ratchet workflow verifies strict shrink-only safety before 
   const [job] = Object.values(workflow.jobs)
   const steps = job.steps
 
-  const writeIndex = steps.findIndex(step => /anti-bloat-policy\.mjs --write-baseline/.test(step.run ?? ''))
-  const verifyIndex = steps.findIndex(step => /anti-bloat-policy\.mjs --strict-ratchet --base origin\/main/.test(step.run ?? ''))
+  const writeIndex = steps.findIndex(step => /check-knip\.mjs --write-baseline/.test(step.run ?? ''))
+  const verifyIndex = steps.findIndex(step => /anti-bloat-policy\.mjs --base origin\/main/.test(step.run ?? ''))
   const diffIndex = steps.findIndex(step => /git diff --quiet/.test(step.run ?? ''))
   const prIndex = steps.findIndex(step => /gh pr create/.test(step.run ?? ''))
 
@@ -60,7 +60,6 @@ test('daily-baseline-ratchet workflow verifies strict shrink-only safety before 
 
   const writeRun = steps[writeIndex].run
   for (const script of [
-    'scripts/anti-bloat-policy.mjs --write-baseline',
     'scripts/check-knip.mjs --write-baseline',
   ]) {
     assert.ok(writeRun.includes(script), `writer step must run ${script}`)
@@ -68,13 +67,14 @@ test('daily-baseline-ratchet workflow verifies strict shrink-only safety before 
 
   const verifyRun = steps[verifyIndex].run
   for (const check of [
-    'scripts/anti-bloat-policy.mjs --strict-ratchet --base origin/main',
+    'scripts/anti-bloat-policy.mjs --base origin/main',
     'scripts/check-knip.mjs --strict-ratchet --base origin/main',
     'node scripts/check-copy.mjs',
   ]) {
     assert.ok(verifyRun.includes(check), `verify step must run ${check}`)
   }
   for (const retired of [
+    'scripts/anti-bloat-baseline.json',
     'scripts/route-guard-baseline.json',
     'scripts/architecture-boundary-baseline.json',
     'scripts/external-client-mock-baseline.json',
@@ -98,10 +98,10 @@ test('daily-baseline-ratchet workflow verifies strict shrink-only safety before 
   // Extract the PR body template and validate it against Mikka's real PR acceptance and screenshot rules.
   const bodyMatch = prRun.match(/BODY=\$\(cat <<EOF\n([\s\S]*?)\nEOF\n\)/)
   assert.ok(bodyMatch, 'PR step must define a heredoc BODY')
-  const renderedBody = bodyMatch[1].replace('${DIFF_STAT}', ' scripts/anti-bloat-baseline.json | 4 ----')
+  const renderedBody = bodyMatch[1].replace('${DIFF_STAT}', ' scripts/knip-production-baseline.json | 4 ----')
   const acceptance = inspectAcceptance({
     body: renderedBody,
-    files: ['scripts/anti-bloat-baseline.json'],
+    files: ['scripts/knip-production-baseline.json'],
     draft: false,
   })
   assert.equal(acceptance.status, 'pass', `rendered PR body must pass PR acceptance check: ${JSON.stringify(acceptance)}`)
