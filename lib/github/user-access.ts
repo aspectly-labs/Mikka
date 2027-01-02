@@ -16,6 +16,7 @@ import {
   type PullRequestFileContents,
   type PullRequestFiles,
 } from './pull-files'
+import { syncUserRepositoryInstallations } from './repository-installation-sync'
 
 export { githubGet, type PullRequestFileContents, type PullRequestFiles }
 
@@ -91,7 +92,11 @@ async function authorizedRepositories(headers: Headers) {
 }
 
 /** What this one user's own GitHub token reaches through the Mikka App: the live source the Plugins page shows. */
-async function repositoriesForUser(userId: string, headers?: Headers, options: { budget?: RequestBudget; localAppOnly?: boolean } = {}) {
+async function repositoriesForUser(
+  userId: string,
+  headers?: Headers,
+  options: { budget?: RequestBudget; localAppOnly?: boolean; syncInstallations?: boolean } = {},
+) {
   const cloud = options.localAppOnly ? null : await (await import('./cloud')).cloudGitHubRepositories(userId)
   if (cloud) return cloud
   const appId = (await readGitHubAppConfig()).id
@@ -141,6 +146,9 @@ async function repositoriesForUser(userId: string, headers?: Headers, options: {
       }
     }
     if (!result.next) break
+  }
+  if (options.syncInstallations) {
+    await syncUserRepositoryInstallations(userId, githubAccountId, repositories, options.budget)
   }
   return { githubAccountId, login, installationAccounts, installations, repositories, token }
 }
@@ -306,14 +314,14 @@ export async function readPullRequestFileContents(
 }
 
 /** For server code acting for a user id with no browser request (the Coordinator). Never returns the token. */
-export async function listRepositoriesForUser(userId: string) {
-  const { token: _token, ...result } = await repositoriesForUser(userId)
+export async function listRepositoriesForUser(userId: string, options?: { budget?: RequestBudget }) {
+  const { token: _token, ...result } = await repositoriesForUser(userId, undefined, { ...options, syncInstallations: true })
   return result
 }
 
 /** Live GitHub user/App repository intersection; no access is inferred from installation redirect parameters. */
 export async function listAuthorizedRepositories(viewerId: string, headers: Headers) {
-  const { githubAccountId, installations, repositories } = await repositoriesForUser(viewerId, headers)
+  const { githubAccountId, installations, repositories } = await repositoriesForUser(viewerId, headers, { syncInstallations: true })
   return { githubAccountId, installations, repositories }
 }
 

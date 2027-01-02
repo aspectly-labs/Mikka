@@ -519,7 +519,7 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [r.f.where.id, member.id])
         const query = appPool!.query, routeQuery = mock.method(appPool!, 'query', new Proxy(query, { apply(fn, self, args) {
           const result = Reflect.apply(fn, self, args)
-          if (typeof args[0] === 'string' && args[0].includes('FROM coding_workspace_bindings b JOIN agent_runs r')) {
+          if (typeof args[0] === 'string' && /FROM coding_workspace_bindings b JOIN "?agent_runs"? r/.test(args[0])) {
             return Promise.resolve(result).then(async value => {
               await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [r.f.where.id, member.id])
               return value

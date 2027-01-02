@@ -57,6 +57,8 @@ export type AutomationSeams = {
   slackChannels?: (ownerId: string, workspaceId: string) => Promise<Set<string> | null>
   /** Whether the workspace can still use a repository an event trigger names. */
   repository?: (workspaceId: string, repository: string) => Promise<boolean>
+  /** Optional pre-transaction GitHub installation cache warm for interactive schedule commands. */
+  prepareRepositories?: (ownerId: string, workspaceId: string, repositories: readonly string[], task?: DispatchTask) => Promise<void>
   /** Whether the workspace still has this Environment, not archived. */
   environment?: (workspaceId: string, environmentId: string, ownerId: string) => Promise<boolean>
   /** A schedule cannot steer another person's thread or another Factory. */
